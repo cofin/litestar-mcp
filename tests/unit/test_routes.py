@@ -1638,12 +1638,12 @@ def test_executor_path_substitution_and_scope_query_encoding() -> None:
     handler = route.route_handlers[0]
     scope, _ = _build_dispatch_scope(
         handler,
-        {"slug": "café", "opt": None, "tag": "ok"},
+        {"slug": "item-é", "opt": None, "tag": "ok"},
         base_scope={"headers": [(b"content-encoding", b"gzip"), (b"transfer-encoding", b"chunked"), (b"x-ok", b"1")]},
         app=app,
         path_parameters=route.path_parameters,
     )
-    assert scope["raw_path"] == b"/items/caf%C3%A9"
+    assert scope["raw_path"] == b"/items/item-%C3%A9"
     assert scope["query_string"] == b"tag=ok"
     header_names = {k.lower() for k, _ in scope["headers"]}
     assert b"content-encoding" not in header_names
