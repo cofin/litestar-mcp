@@ -171,37 +171,91 @@ def _build_tool_metadata_and_opt(tool: Tool) -> tuple[dict[str, Any], dict[str, 
     return metadata, route_opt
 
 
-def build_controller_tool_handler(tool: Tool) -> HTTPRouteHandler:
-    """Return a POST /tools/<name> handler that dispatches a bound controller tool."""
-    sig, annotations, renamed_params = _build_tool_endpoint_signature(tool, is_controller=True)
+async def _invoke_tool_endpoint(
+    tool: Tool,
+    self_obj: Any,
+    kwargs: dict[str, Any],
+    *,
+    litestar_di_names: frozenset[str],
+    renamed_params: dict[str, str],
+) -> Any:
+    """Separate Litestar-resolved dependencies from user arguments and execute `tool`."""
+    req = kwargs.pop("request", None)
+    resolved_deps = {pname: kwargs.pop(pname) for pname in litestar_di_names if pname in kwargs}
+    for endpoint_name, original_name in renamed_params.items():
+        if endpoint_name in kwargs:
+            kwargs[original_name] = kwargs.pop(endpoint_name)
+    call_args = await _merge_raw_body_args(tool, req, kwargs)
+    ctx = ToolContext.from_connection(req) if req is not None else None
+    target = tool.__get__(self_obj, type(self_obj)) if self_obj is not None else tool
+    return await target.execute(call_args, context=ctx, resolved_dependencies=resolved_deps or None)
 
-    async def _controller_tool_endpoint(self: Any, **kwargs: Any) -> Any:
-        req = kwargs.pop("request", None)
-        for endpoint_name, original_name in renamed_params.items():
-            if endpoint_name in kwargs:
-                kwargs[original_name] = kwargs.pop(endpoint_name)
-        call_args = await _merge_raw_body_args(tool, req, kwargs)
-        ctx = ToolContext.from_connection(req) if req is not None else None
-        bound = tool.__get__(self, type(self))
-        return await bound.execute(call_args, context=ctx)
 
-    _controller_tool_endpoint.__name__ = f"_tool_endpoint_{tool.name}"
-    _controller_tool_endpoint.__qualname__ = f"_tool_endpoint_{tool.name}"
-    _controller_tool_endpoint.__doc__ = tool.description
-    _controller_tool_endpoint.__annotations__ = annotations
-    setattr(_controller_tool_endpoint, "__signature__", sig)
+def _register_tool_endpoint(
+    tool: Tool,
+    *,
+    path: str,
+    is_controller: bool,
+    guards: "Sequence[Guard]",
+    dependencies: "dict[str, Any] | None",
+) -> HTTPRouteHandler:
+    """Build, annotate, attach metadata to, and register an internal POST tool handler."""
+    sig, annotations, renamed_params = _build_tool_endpoint_signature(tool, is_controller=is_controller)
+    litestar_di_names = frozenset(pname for pname, spec in tool.di_parameters.items() if spec.source_kind == "litestar")
+
+    if is_controller:
+
+        async def _endpoint(self: Any, **kwargs: Any) -> Any:
+            return await _invoke_tool_endpoint(
+                tool,
+                self,
+                kwargs,
+                litestar_di_names=litestar_di_names,
+                renamed_params=renamed_params,
+            )
+
+        endpoint: Any = _endpoint
+    else:
+
+        async def _standalone_endpoint(**kwargs: Any) -> Any:
+            return await _invoke_tool_endpoint(
+                tool,
+                None,
+                kwargs,
+                litestar_di_names=litestar_di_names,
+                renamed_params=renamed_params,
+            )
+
+        endpoint = _standalone_endpoint
+
+    endpoint.__name__ = f"_tool_endpoint_{tool.name}"
+    endpoint.__qualname__ = f"_tool_endpoint_{tool.name}"
+    endpoint.__doc__ = tool.description
+    endpoint.__annotations__ = annotations
+    setattr(endpoint, "__signature__", sig)
 
     metadata, route_opt = _build_tool_metadata_and_opt(tool)
-    set_mcp_metadata(_controller_tool_endpoint, metadata)
+    set_mcp_metadata(endpoint, metadata)
 
-    handler_deps = {k: v for k, v in tool.dependencies.items() if k in tool.di_parameters}
     return post(
-        f"/tools/{tool.name}",
-        guards=[require_internal_dispatch],
-        dependencies=handler_deps or None,
+        path=path,
+        guards=list(guards),
+        dependencies=dependencies or None,
         include_in_schema=False,
         opt=route_opt,
-    )(_controller_tool_endpoint)
+    )(endpoint)
+
+
+def build_controller_tool_handler(tool: Tool) -> HTTPRouteHandler:
+    """Return a POST /tools/<name> handler that dispatches a bound controller tool."""
+    handler_deps = {k: v for k, v in tool.dependencies.items() if k in tool.di_parameters}
+    return _register_tool_endpoint(
+        tool,
+        path=f"/tools/{tool.name}",
+        is_controller=True,
+        guards=[require_internal_dispatch],
+        dependencies=handler_deps or None,
+    )
 
 
 def build_tool_route_handler(
@@ -214,38 +268,14 @@ def build_tool_route_handler(
     """Return a standalone POST <base_path>/internal/tools/<name> handler for a tool."""
     if dependencies:
         tool.register_dependencies(dependencies)
-    sig, annotations, renamed_params = _build_tool_endpoint_signature(tool, is_controller=False)
-
-    async def _standalone_tool_endpoint(**kwargs: Any) -> Any:
-        req = kwargs.pop("request", None)
-        for endpoint_name, original_name in renamed_params.items():
-            if endpoint_name in kwargs:
-                kwargs[original_name] = kwargs.pop(endpoint_name)
-        call_args = await _merge_raw_body_args(tool, req, kwargs)
-        ctx = ToolContext.from_connection(req) if req is not None else None
-        return await tool.execute(call_args, context=ctx)
-
-    _standalone_tool_endpoint.__name__ = f"_tool_endpoint_{tool.name}"
-    _standalone_tool_endpoint.__qualname__ = f"_tool_endpoint_{tool.name}"
-    _standalone_tool_endpoint.__doc__ = tool.description
-    _standalone_tool_endpoint.__annotations__ = annotations
-    setattr(_standalone_tool_endpoint, "__signature__", sig)
-
-    metadata, route_opt = _build_tool_metadata_and_opt(tool)
-    set_mcp_metadata(_standalone_tool_endpoint, metadata)
-
     clean_base = base_path.rstrip("/")
-    path = f"{clean_base}/internal/tools/{tool.name}"
-
     merged_deps: dict[str, Any] = dict(tool.dependencies)
     if dependencies:
         merged_deps.update(dependencies)
-
-    route_guards = [require_internal_dispatch, *(guards or ())]
-    return post(
-        path=path,
-        guards=route_guards,
+    return _register_tool_endpoint(
+        tool,
+        path=f"{clean_base}/internal/tools/{tool.name}",
+        is_controller=False,
+        guards=[require_internal_dispatch, *(guards or ())],
         dependencies=merged_deps or None,
-        include_in_schema=False,
-        opt=route_opt,
-    )(_standalone_tool_endpoint)
+    )

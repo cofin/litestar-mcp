@@ -19,7 +19,9 @@ import re
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+from urllib.parse import unquote
 
 from litestar.stores.registry import StoreRegistry
 
@@ -45,6 +47,7 @@ __all__ = (
     "get_all_mcp_metadata",
     "get_handler_function",
     "get_mcp_metadata",
+    "handler_tags",
     "match_uri",
     "mcp_prompt",
     "mcp_resource",
@@ -76,8 +79,8 @@ _SINGLE_SUBSCHEMA_SPECS: "tuple[tuple[str, str | None, bool], ...]" = (
     ("then", None, False),
     ("else", None, False),
 )
-_STRUCTURED_FIELDS: "tuple[str, str, str]" = ("when_to_use", "returns", "agent_instructions")
 _VAR_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
+_MAX_DESCRIPTION_WALK_DEPTH = 128
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _GOOGLE_HEADER_LOWER = frozenset(
     {
@@ -271,6 +274,14 @@ def get_handler_function(handler: "BaseRouteHandler") -> "Callable[..., Any]":
     return getattr(resolved, "__dishka_orig_func__", resolved)
 
 
+def handler_tags(handler: "Any") -> "set[str]":
+    """Resolve effective tag strings for a Litestar route handler across ownership layers."""
+    resolve_tags = getattr(handler, "resolve_tags", None)
+    if callable(resolve_tags) and getattr(handler, "ownership_layers", None):
+        return {str(tag) for tag in cast("Sequence[Any]", resolve_tags())}
+    return {str(tag) for tag in (getattr(handler, "tags", None) or ())}
+
+
 def should_include_handler(name: "str", tags: "set[str]", config: "MCPConfig") -> "bool":
     """Determine whether a handler should be included based on config filters.
 
@@ -431,7 +442,7 @@ def mcp_tool(
             if read_only is not None:
                 metadata["read_only"] = bool(read_only)
         if scopes is not None:
-            metadata["scopes"] = scopes
+            metadata["scopes"] = list(scopes)
         raw_task = task if task is not None else task_support
         if raw_task is not None:
             metadata["task_support"] = normalize_task_support(raw_task)
@@ -593,7 +604,10 @@ def mcp_prompt(
     def decorator(fn: "F") -> "F":
         metadata: dict[str, Any] = {"type": "prompt", "name": name or _callable_name(fn)}
         _apply_descriptor_metadata(metadata, title=title, icons=icons, meta=meta)
-        _apply_non_none_fields(metadata, {"description": description, "arguments": arguments})
+        _apply_non_none_fields(
+            metadata,
+            {"description": description, "arguments": copy.deepcopy(arguments) if arguments is not None else None},
+        )
         _REGISTRY.set(fn, metadata, kind="prompt")
         return fn
 
@@ -834,36 +848,35 @@ def parse_template(template: "str") -> "list[Segment]":
     return segments
 
 
+@lru_cache(maxsize=512)
+def _compile_uri_template(template: "str") -> "tuple[re.Pattern[str], tuple[str, ...]]":
+    segments = parse_template(template)
+    parts: list[str] = ["^"]
+    var_names: list[str] = []
+    for seg in segments:
+        if isinstance(seg, _Literal):
+            parts.append(re.escape(seg.text))
+        else:
+            parts.append("([^/]+)")
+            var_names.append(seg.name)
+    parts.append("$")
+    return re.compile("".join(parts)), tuple(var_names)
+
+
 def match_uri(template: "str", uri: "str") -> "dict[str, str] | None":
     """Match ``uri`` against ``template`` and extract variable values."""
-    segments = parse_template(template)
-    values: dict[str, str] = {}
-    remaining = uri
-    for i, seg in enumerate(segments):
-        if isinstance(seg, _Literal):
-            if not remaining.startswith(seg.text):
-                return None
-            remaining = remaining[len(seg.text) :]
-            continue
-
-        next_literal: str | None = next(
-            (s.text for s in segments[i + 1 :] if isinstance(s, _Literal)),
-            None,
-        )
-        if next_literal is None:
-            value, rest = remaining, ""
-        else:
-            idx = remaining.find(next_literal)
-            if idx < 0:
-                return None
-            value, rest = remaining[:idx], remaining[idx:]
-        if not value or "/" in value:
-            return None
-        values[seg.name] = value
-        remaining = rest
-
-    if remaining:
+    pattern, var_names = _compile_uri_template(template)
+    match = pattern.match(uri)
+    if match is None:
         return None
+    values: dict[str, str] = {}
+    for name, captured in zip(var_names, match.groups(), strict=True):
+        if not captured or "/" in captured:
+            return None
+        existing = values.get(name)
+        if existing is not None and existing != captured:
+            return None
+        values[name] = captured
     return values
 
 
@@ -922,10 +935,12 @@ def _validate_output_schema_value(output_schema: "Any") -> "dict[str, Any] | boo
     current: Mapping[str, Any] = normalized
     visited_refs: frozenset[str] = frozenset()
     while "$ref" in current and "type" not in current:
-        resolved = _resolve_local_schema_ref(current, defs, visited_refs)
-        if resolved is None:
+        ref = current.get("$ref")
+        if not isinstance(ref, str) or not ref.startswith(_DEFS_REF_PREFIX) or ref in visited_refs:
             break
-        ref, _, target = resolved
+        target = defs.get(_unescape_json_pointer_segment(ref[len(_DEFS_REF_PREFIX) :]))
+        if not isinstance(target, Mapping):
+            break
         visited_refs = visited_refs | {ref}
         current = target
 
@@ -936,24 +951,8 @@ def _validate_output_schema_value(output_schema: "Any") -> "dict[str, Any] | boo
 
 
 def _unescape_json_pointer_segment(segment: "str") -> "str":
-    """Unescape RFC 6901 `~1` and `~0` tokens in a local JSON Pointer segment."""
-    return segment.replace("~1", "/").replace("~0", "~")
-
-
-def _resolve_local_schema_ref(
-    schema: "Mapping[str, Any]",
-    defs: "Mapping[str, Any]",
-    visited_refs: "frozenset[str]",
-) -> "tuple[str, str, Mapping[str, Any]] | None":
-    """Resolve a local `#/$defs/<Name>` pointer against `defs` when not yet visited."""
-    ref = schema.get("$ref")
-    if not isinstance(ref, str) or not ref.startswith(_DEFS_REF_PREFIX) or ref in visited_refs:
-        return None
-    def_name = ref[len(_DEFS_REF_PREFIX) :]
-    target = defs.get(def_name)
-    if not isinstance(target, Mapping):
-        return None
-    return ref, def_name, target
+    """Unescape RFC 6901 percent-encoding and `~1` / `~0` tokens in a local JSON Pointer segment."""
+    return unquote(segment).replace("~1", "/").replace("~0", "~")
 
 
 def _merge_schema_defs(
@@ -999,6 +998,7 @@ class _SchemaDescriptionWalker:
 
     results: "list[tuple[str, str]]"
     expanded: "set[int]"
+    depth: "int" = 0
 
     def walk(
         self,
@@ -1009,10 +1009,27 @@ class _SchemaDescriptionWalker:
         path: "tuple[str, ...]" = (),
         self_path: "tuple[str, ...]" = (),
     ) -> "None":
+        if self.depth >= _MAX_DESCRIPTION_WALK_DEPTH:
+            return
         node_id = id(schema)
         if node_id in self.expanded:
             return
         self.expanded.add(node_id)
+        self.depth += 1
+        try:
+            self._walk_expanded(schema, defs=defs, definitions=definitions, path=path, self_path=self_path)
+        finally:
+            self.depth -= 1
+
+    def _walk_expanded(
+        self,
+        schema: "Mapping[str, Any]",
+        *,
+        defs: "Mapping[str, Any]",
+        definitions: "Mapping[str, Any]",
+        path: "tuple[str, ...]" = (),
+        self_path: "tuple[str, ...]" = (),
+    ) -> "None":
 
         if self_path:
             own_desc = schema.get("description")

@@ -641,10 +641,11 @@ async def test_watchdog_times_out_old_run() -> None:
     wf = DynamicWorkflow(name="timeout_wf")
     wf.add_node("slow_node", handler=lambda _c: "ok")
 
-    app, engine, plugin = _make_engine_and_app([wf], watchdog_interval=30.0, run_timeout_seconds=0.0)
+    app, engine, plugin = _make_engine_and_app([wf], watchdog_interval=30.0, run_timeout_seconds=0.01)
     async with AsyncTestClient(app):
         service = plugin.config.get_service(app.state)
         run_id = await engine.start("timeout_wf")
+        await anyio.sleep(0.02)
 
         status = await watch_workflow(run_id=run_id, tick=1, workflow_engine=engine)
         assert status == "failed"
@@ -704,3 +705,62 @@ async def test_standalone_worker_lifespan_runs_workflow() -> None:
 
     assert run.status == "completed"
     assert ctx.node_outputs["b"] == {"v": 2}
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"run_timeout_seconds": 0.0}, "run_timeout_seconds"),
+        ({"run_timeout_seconds": -1.0}, "run_timeout_seconds"),
+        ({"run_timeout_seconds": float("nan")}, "run_timeout_seconds"),
+        ({"run_timeout_seconds": float("inf")}, "run_timeout_seconds"),
+        ({"run_timeout_seconds": True}, "run_timeout_seconds"),
+        ({"watchdog_interval": 0.0}, "watchdog_interval"),
+        ({"watchdog_interval": -5.0}, "watchdog_interval"),
+        ({"watchdog_interval": float("nan")}, "watchdog_interval"),
+        ({"watchdog_interval": False}, "watchdog_interval"),
+        ({"store_ttl_seconds": 0}, "store_ttl_seconds"),
+        ({"store_ttl_seconds": -10}, "store_ttl_seconds"),
+        ({"store_ttl_seconds": True}, "store_ttl_seconds"),
+    ],
+)
+def test_durable_workflow_engine_validates_timing_and_ttl(kwargs: dict[str, Any], match: str) -> None:
+    """DurableWorkflowEngine rejects non-positive, non-finite, or boolean timeout and TTL values."""
+    wf = DynamicWorkflow(name="wf")
+    wf.add_node("n1", handler=lambda _c: 1)
+    with pytest.raises(ValueError, match=match):
+        DurableWorkflowEngine([wf], **kwargs)
+
+
+def test_durable_workflow_engine_computes_and_propagates_store_ttl() -> None:
+    """DurableWorkflowEngine sizes store TTL past run_timeout_seconds and honors explicit overrides."""
+    wf = DynamicWorkflow(name="wf")
+    wf.add_node("n1", handler=lambda _c: 1)
+    default_engine = DurableWorkflowEngine(
+        [wf], store=MemoryStore(), run_timeout_seconds=100_000.0, watchdog_interval=60.0
+    )
+    assert default_engine.store.ttl_seconds == 103_600
+
+    explicit_engine = DurableWorkflowEngine([wf], store=MemoryStore(), store_ttl_seconds=5000)
+    assert explicit_engine.store.ttl_seconds == 5000
+
+
+@pytest.mark.anyio
+async def test_durable_workflow_execute_node_skips_terminated_run() -> None:
+    """execute_node returns early without running handler when the run is already terminal."""
+    ran = False
+
+    def _handler(_c: WorkflowContext) -> str:
+        nonlocal ran
+        ran = True
+        return "should-not-run"
+
+    wf = DynamicWorkflow(name="term_wf")
+    wf.add_node("step1", handler=_handler)
+    app, engine, _plugin = _make_engine_and_app([wf], watchdog_interval=None)
+    async with AsyncTestClient(app):
+        run_id = await engine.start("term_wf")
+        await engine.store.set_run_status(run_id, "failed", error="timed out")
+        await engine.execute_node(run_id, "step1")
+        assert ran is False
+        assert await engine.store.get_node(run_id, "step1") is None

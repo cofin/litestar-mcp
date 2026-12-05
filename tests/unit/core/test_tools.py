@@ -6,6 +6,7 @@ from typing import Any, Literal
 import msgspec
 import pytest
 from litestar import Litestar
+from litestar.di import Provide
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
@@ -152,7 +153,8 @@ async def test_execute_tool_calls_success_and_error() -> None:
 
     assert results[2].call_id == "c3"
     assert results[2].is_error
-    assert "tool failure" in (results[2].error or "")
+    assert results[2].error == "ToolFailureError: Tool execution failed"
+    assert "tool failure" not in (results[2].error or "")
 
     assert results[3].call_id == "c4"
     assert results[3].is_error
@@ -621,3 +623,48 @@ def test_tool_from_schema_rejects_invalid_wire_arguments(bad_args: dict[str, Any
     payload = decode_json(resp["result"]["content"][0]["text"])
     assert payload["error"] == "Invalid tool arguments"
     assert payload["errors"]
+
+
+@pytest.mark.anyio
+async def test_tool_execute_rejects_caller_injected_dependency_override() -> None:
+    """Caller-supplied arguments matching DI or context parameters are rejected."""
+
+    def provide_user() -> dict[str, str]:
+        return {"id": "trusted", "role": "viewer"}
+
+    @tool(dependencies={"current_user": Provide(provide_user, sync_to_thread=False)})
+    async def secret_op(query: str, current_user: dict[str, str], ctx: ToolContext) -> dict[str, Any]:
+        return {"query": query, "user": current_user, "has_ctx": isinstance(ctx, ToolContext)}
+
+    with pytest.raises(ToolArgumentError, match="current_user"):
+        await secret_op.execute({"query": "x", "current_user": {"id": "spoofed", "role": "admin"}})
+
+    with pytest.raises(ToolArgumentError, match="ctx"):
+        await secret_op.execute({"query": "x", "ctx": "spoofed"})
+
+    normal = await secret_op.execute({"query": "ok"})
+    assert normal == {"query": "ok", "user": {"id": "trusted", "role": "viewer"}, "has_ctx": True}
+
+    trusted = await secret_op.execute(
+        {"query": "ok"},
+        resolved_dependencies={"current_user": {"id": "from-litestar", "role": "editor"}},
+    )
+    assert trusted == {"query": "ok", "user": {"id": "from-litestar", "role": "editor"}, "has_ctx": True}
+
+
+@pytest.mark.anyio
+async def test_execute_tool_calls_preserves_argument_error_details() -> None:
+    """ToolArgumentError messages stay informative while unexpected exceptions are sanitized."""
+
+    @tool
+    async def strict_num(count: int) -> int:
+        return count
+
+    results = await execute_tool_calls(
+        [ToolCall(name="strict_num", call_id="c-arg", arguments={"count": "not-an-int"})],
+        {"strict_num": strict_num},
+    )
+    assert len(results) == 1
+    assert results[0].is_error is True
+    assert "ToolArgumentError" in (results[0].error or "")
+    assert "Failed to validate arguments" in (results[0].error or "")

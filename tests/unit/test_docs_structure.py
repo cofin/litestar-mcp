@@ -359,10 +359,10 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
 
 
 @pytest.mark.parametrize(
-    ("rel_path", "required_tokens", "forbidden_tokens"),
+    ("doc_path", "required_tokens", "forbidden_tokens"),
     (
         (
-            "learn/resources.md",
+            DOCS_DIR / "learn/resources.md",
             (
                 "uri=",
                 "text/html;profile=mcp-app",
@@ -380,7 +380,7 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
             ('"notifications/resources/list_changed": true',),
         ),
         (
-            "learn/tools.md",
+            DOCS_DIR / "learn/tools.md",
             (
                 "generate_schema_for_handler",
                 "TypedDict",
@@ -397,7 +397,7 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
             ("generate_json_schema_for_handler",),
         ),
         (
-            "learn/discovery.md",
+            DOCS_DIR / "learn/discovery.md",
             (
                 '"2025-11-25"',
                 "Mcp-Session-Id",
@@ -409,27 +409,8 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
             ),
             (),
         ),
-    ),
-    ids=("resources-guide", "tools-guide", "discovery-guide"),
-)
-def test_learn_guides_cover_mcp_2025_and_ui_contracts(
-    rel_path: "str",
-    required_tokens: "tuple[str, ...]",
-    forbidden_tokens: "tuple[str, ...]",
-) -> "None":
-    """Verify resources, tools, and discovery guides document MCP 2025-11-25, schema, and UI contracts."""
-    text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
-    missing = [token for token in required_tokens if token not in text]
-    assert missing == [], f"docs/{rel_path} missing required tokens: {missing}"
-    present = [token for token in forbidden_tokens if token in text]
-    assert present == [], f"docs/{rel_path} contains forbidden tokens: {present}"
-
-
-@pytest.mark.parametrize(
-    ("rel_path", "required_tokens", "forbidden_tokens"),
-    (
         (
-            "learn/skills.md",
+            DOCS_DIR / "learn/skills.md",
             (
                 "expose_as_prompts",
                 "list_changed",
@@ -443,7 +424,7 @@ def test_learn_guides_cover_mcp_2025_and_ui_contracts(
             ("_MISSING",),
         ),
         (
-            "learn/configuration.md",
+            DOCS_DIR / "learn/configuration.md",
             (
                 "auto_output_schema",
                 "ui_mime_types",
@@ -457,7 +438,7 @@ def test_learn_guides_cover_mcp_2025_and_ui_contracts(
             (),
         ),
         (
-            "learn/marking-routes.md",
+            DOCS_DIR / "learn/marking-routes.md",
             (
                 "generate_schema_for_handler",
                 "mcp_output_schema",
@@ -471,27 +452,8 @@ def test_learn_guides_cover_mcp_2025_and_ui_contracts(
             ),
             ("generate_json_schema_for_handler",),
         ),
-    ),
-    ids=("skills-guide", "configuration-guide", "marking-routes-guide"),
-)
-def test_skills_config_and_marking_guides_cover_new_contracts(
-    rel_path: "str",
-    required_tokens: "tuple[str, ...]",
-    forbidden_tokens: "tuple[str, ...]",
-) -> "None":
-    """Verify skills, configuration, and marking-routes guides document SEP-2640 and MCPOptKeys updates."""
-    text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
-    missing = [token for token in required_tokens if token not in text]
-    assert missing == [], f"docs/{rel_path} missing required tokens: {missing}"
-    present = [token for token in forbidden_tokens if token in text]
-    assert present == [], f"docs/{rel_path} contains forbidden tokens: {present}"
-
-
-@pytest.mark.parametrize(
-    ("rel_path", "required_tokens", "forbidden_tokens"),
-    (
         (
-            "learn/prompts.md",
+            DOCS_DIR / "learn/prompts.md",
             (
                 "mcp_prompt_meta",
                 "meta=",
@@ -502,7 +464,7 @@ def test_skills_config_and_marking_guides_cover_new_contracts(
             (),
         ),
         (
-            "learn/stdio-and-bridge.md",
+            DOCS_DIR / "learn/stdio-and-bridge.md",
             (
                 "2025-11-25",
                 "Mcp-Session-Id",
@@ -514,7 +476,7 @@ def test_skills_config_and_marking_guides_cover_new_contracts(
             (),
         ),
         (
-            "agents/protocol-bridges.md",
+            DOCS_DIR / "agents/protocol-bridges.md",
             (
                 "include_app_only",
                 "execute_tool",
@@ -525,27 +487,8 @@ def test_skills_config_and_marking_guides_cover_new_contracts(
             ),
             ("wraps each handler's underlying callable in a `Tool(handler_fn, name=tool_name)`",),
         ),
-    ),
-    ids=("prompts-guide", "stdio-bridge-guide", "protocol-bridges-guide"),
-)
-def test_prompts_stdio_and_bridge_guides_cover_new_contracts(
-    rel_path: "str",
-    required_tokens: "tuple[str, ...]",
-    forbidden_tokens: "tuple[str, ...]",
-) -> "None":
-    """Verify prompts, stdio/bridge, and protocol-bridges guides document metadata and execute_tool dispatch."""
-    text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
-    missing = [token for token in required_tokens if token not in text]
-    assert missing == [], f"docs/{rel_path} missing required tokens: {missing}"
-    present = [token for token in forbidden_tokens if token in text]
-    assert present == [], f"docs/{rel_path} contains forbidden tokens: {present}"
-
-
-@pytest.mark.parametrize(
-    ("rel_path", "required_tokens", "forbidden_tokens"),
-    (
         (
-            "queues/mcp-tasks.md",
+            DOCS_DIR / "queues/mcp-tasks.md",
             (
                 "progress_token",
                 "session_id",
@@ -559,7 +502,7 @@ def test_prompts_stdio_and_bridge_guides_cover_new_contracts(
             ("InProcessTaskExecutor",),
         ),
         (
-            "queues/deployment.md",
+            DOCS_DIR / "queues/deployment.md",
             (
                 "2025-11-25",
                 "litestar_mcp_sessions",
@@ -578,7 +521,7 @@ def test_prompts_stdio_and_bridge_guides_cover_new_contracts(
             ),
         ),
         (
-            "security/observability.md",
+            DOCS_DIR / "security/observability.md",
             (
                 "default_log_level",
                 "logging/setLevel",
@@ -590,25 +533,6 @@ def test_prompts_stdio_and_bridge_guides_cover_new_contracts(
             ),
             (r"\|",),
         ),
-    ),
-    ids=("mcp-tasks-guide", "queues-deployment-guide", "security-observability-guide"),
-)
-def test_queues_and_security_guides_cover_logging_and_dual_transport(
-    rel_path: "str",
-    required_tokens: "tuple[str, ...]",
-    forbidden_tokens: "tuple[str, ...]",
-) -> "None":
-    """Verify MCP tasks, deployment, and observability guides document progress, sessions, and RFC 5424 logs."""
-    text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
-    missing = [token for token in required_tokens if token not in text]
-    assert missing == [], f"docs/{rel_path} missing required tokens: {missing}"
-    present = [token for token in forbidden_tokens if token in text]
-    assert present == [], f"docs/{rel_path} contains forbidden tokens: {present}"
-
-
-@pytest.mark.parametrize(
-    ("doc_path", "required_tokens"),
-    (
         (
             REPO_ROOT / "README.md",
             (
@@ -622,6 +546,7 @@ def test_queues_and_security_guides_cover_logging_and_dual_transport(
                 "io.modelcontextprotocol/ui",
                 "list-skills",
             ),
+            (),
         ),
         (
             DOCS_DIR / "index.md",
@@ -635,6 +560,7 @@ def test_queues_and_security_guides_cover_logging_and_dual_transport(
                 "SkillCatalog",
                 "list-skills",
             ),
+            (),
         ),
         (
             ARCHITECTURE_DIR / "index.md",
@@ -649,26 +575,10 @@ def test_queues_and_security_guides_cover_logging_and_dual_transport(
                 "include_app_only",
                 "list-skills",
             ),
+            (),
         ),
-    ),
-    ids=("readme-contracts", "docs-index-contracts", "architecture-index-contracts"),
-)
-def test_landing_and_architecture_docs_cover_mcp_2025_and_cli_contracts(
-    doc_path: "Path",
-    required_tokens: "tuple[str, ...]",
-) -> "None":
-    """Verify README, docs home, and architecture overview document MCP 2025-11-25, UI, and CLI contracts."""
-    text = doc_path.read_text(encoding="utf-8")
-    rel_label = doc_path.relative_to(REPO_ROOT).as_posix()
-    missing = [token for token in required_tokens if token not in text]
-    assert missing == [], f"{rel_label} missing required tokens: {missing}"
-
-
-@pytest.mark.parametrize(
-    ("rel_path", "required_tokens"),
-    (
         (
-            "getting-started/index.md",
+            DOCS_DIR / "getting-started/index.md",
             (
                 "2025-11-25",
                 "Mcp-Session-Id",
@@ -678,9 +588,10 @@ def test_landing_and_architecture_docs_cover_mcp_2025_and_cli_contracts(
                 "io.modelcontextprotocol/ui",
                 "SkillCatalog",
             ),
+            (),
         ),
         (
-            "getting-started/installation.md",
+            DOCS_DIR / "getting-started/installation.md",
             (
                 "2025-11-25",
                 "GET /mcp",
@@ -692,9 +603,10 @@ def test_landing_and_architecture_docs_cover_mcp_2025_and_cli_contracts(
                 "SkillCatalog",
                 "list-skills",
             ),
+            (),
         ),
         (
-            "getting-started/quickstart.md",
+            DOCS_DIR / "getting-started/quickstart.md",
             (
                 "2025-11-25",
                 "Mcp-Session-Id",
@@ -706,25 +618,10 @@ def test_landing_and_architecture_docs_cover_mcp_2025_and_cli_contracts(
                 "io.modelcontextprotocol/ui",
                 "list-skills",
             ),
+            (),
         ),
-    ),
-    ids=("getting-started-index", "getting-started-installation", "getting-started-quickstart"),
-)
-def test_getting_started_docs_cover_mcp_2025_and_cli_contracts(
-    rel_path: "str",
-    required_tokens: "tuple[str, ...]",
-) -> "None":
-    """Verify getting-started guides document MCP 2025-11-25 streaming, UI, outputSchema, and list-skills."""
-    text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
-    missing = [token for token in required_tokens if token not in text]
-    assert missing == [], f"docs/{rel_path} missing required tokens: {missing}"
-
-
-@pytest.mark.parametrize(
-    ("rel_path", "required_tokens"),
-    (
         (
-            "security/index.md",
+            DOCS_DIR / "security/index.md",
             (
                 "2025-11-25",
                 "GET /mcp",
@@ -734,9 +631,10 @@ def test_getting_started_docs_cover_mcp_2025_and_cli_contracts(
                 "logging/setLevel",
                 "MCPRequestContext.log",
             ),
+            (),
         ),
         (
-            "reference/index.md",
+            DOCS_DIR / "reference/index.md",
             (
                 "SkillCatalog",
                 "SUPPORTED_PROTOCOL_VERSIONS",
@@ -744,11 +642,12 @@ def test_getting_started_docs_cover_mcp_2025_and_cli_contracts(
                 "UI_EXTENSION",
                 "type_to_output_schema",
                 "list-skills",
-                "v0.20.2",
+                "v0.21.0",
             ),
+            (),
         ),
         (
-            "learn/index.md",
+            DOCS_DIR / "learn/index.md",
             (
                 '("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26")',
                 "GET /mcp",
@@ -760,18 +659,45 @@ def test_getting_started_docs_cover_mcp_2025_and_cli_contracts(
                 "listChanged",
                 "list-skills",
             ),
+            (),
         ),
     ),
-    ids=("security-index-contracts", "reference-index-contracts", "learn-index-contracts"),
+    ids=(
+        "resources-guide",
+        "tools-guide",
+        "discovery-guide",
+        "skills-guide",
+        "configuration-guide",
+        "marking-routes-guide",
+        "prompts-guide",
+        "stdio-bridge-guide",
+        "protocol-bridges-guide",
+        "mcp-tasks-guide",
+        "queues-deployment-guide",
+        "security-observability-guide",
+        "readme-contracts",
+        "docs-index-contracts",
+        "architecture-index-contracts",
+        "getting-started-index",
+        "getting-started-installation",
+        "getting-started-quickstart",
+        "security-index-contracts",
+        "reference-index-contracts",
+        "learn-index-contracts",
+    ),
 )
-def test_security_reference_and_learn_index_cover_new_contracts(
-    rel_path: "str",
+def test_documentation_pages_cover_contract_tokens(
+    doc_path: "Path",
     required_tokens: "tuple[str, ...]",
+    forbidden_tokens: "tuple[str, ...]",
 ) -> "None":
-    """Verify security, reference, and learn index pages cover MCP 2025-11-25, exports, and v0.20.2 changelog."""
-    text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
+    """Verify documentation pages include required contract tokens and omit retired ones."""
+    text = doc_path.read_text(encoding="utf-8")
+    rel_label = doc_path.relative_to(REPO_ROOT).as_posix()
     missing = [token for token in required_tokens if token not in text]
-    assert missing == [], f"docs/{rel_path} missing required tokens: {missing}"
+    assert missing == [], f"{rel_label} missing required tokens: {missing}"
+    present = [token for token in forbidden_tokens if token in text]
+    assert present == [], f"{rel_label} contains forbidden tokens: {present}"
 
 
 @pytest.mark.parametrize(

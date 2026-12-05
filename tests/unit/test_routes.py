@@ -4,6 +4,7 @@ import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Annotated, Any
 
 import msgspec
@@ -27,9 +28,13 @@ from litestar_mcp import (
     mcp_tool,
     tool,
 )
+from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCErrorException
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.mcp.config import UI_EXTENSION, UI_MIME_TYPE
-from litestar_mcp.mcp.service import MCPRequestContext, get_mcp_request_context
+from litestar_mcp.mcp.content import normalize_content_block
+from litestar_mcp.mcp.executor import _build_dispatch_scope, _substitute_path
+from litestar_mcp.mcp.routes import _request_subject, decode_mcp_header_value, encode_mcp_header_value
+from litestar_mcp.mcp.service import MCPHandlerService, MCPRequestContext, get_mcp_request_context
 from tests.unit.conftest import mcp_envelope, mcp_post, mcp_post_async
 
 APP_HTML = "<!doctype html><html><body><h1>Explorer</h1></body></html>"
@@ -1540,3 +1545,180 @@ def test_auto_output_schema_omits_schema_and_succeeds_for_type_encoded_returns(r
         result = call_json["result"]
         assert result["isError"] is False
         assert from_json(result["content"][0]["text"]) == expected_payload
+
+
+@pytest.mark.parametrize(
+    ("allowed_hosts", "host_header", "method", "expected_status"),
+    [
+        (["example.com"], "example.com", "POST", 200),
+        (["example.com"], "EXAMPLE.COM", "POST", 200),
+        (["example.com"], "evil.example", "POST", 403),
+        (["localhost:*"], "localhost:8080", "POST", 200),
+        (["localhost:*"], "localhost:abc", "POST", 403),
+        (["[::1]:*"], "[::1]:9000", "POST", 200),
+        (["[::1]:*"], "[::1]:bad", "POST", 403),
+        (["example.com"], "evil.example", "GET", 403),
+        (["example.com"], "evil.example", "DELETE", 403),
+    ],
+)
+def test_allowed_hosts_enforces_host_header_on_mcp_endpoints(
+    allowed_hosts: list[str],
+    host_header: str,
+    method: str,
+    expected_status: int,
+) -> None:
+    """Verify MCPConfig.allowed_hosts enforces exact and wildcard-port host matches across HTTP verbs."""
+    app = Litestar(plugins=[LitestarMCP(MCPConfig(allowed_hosts=allowed_hosts))])
+    with TestClient(app=app) as client:
+        if method == "POST":
+            body, headers = mcp_envelope("server/discover", {})
+            response = client.post("/mcp", json=body, headers={**headers, "Host": host_header})
+        elif method == "GET":
+            response = client.get(
+                "/mcp",
+                headers={"Accept": "text/event-stream", "MCP-Protocol-Version": "2025-11-25", "Host": host_header},
+            )
+        else:
+            response = client.delete(
+                "/mcp",
+                headers={"MCP-Protocol-Version": "2026-07-28", "Host": host_header},
+            )
+    assert response.status_code == expected_status
+    if expected_status == 403:
+        assert response.json()["error"]["message"] == "Host not allowed"
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [
+        ({"user": SimpleNamespace(account_id="acc-1", subject="sub-1")}, "acc-1"),
+        ({"user": SimpleNamespace(account_id="", subject="sub-2")}, "sub-2"),
+        ({"user": SimpleNamespace(account_id="   ", subject=None, user=SimpleNamespace(id="inner-1"))}, "inner-1"),
+        ({"auth": SimpleNamespace(principal=SimpleNamespace(account_id="ctx-acc"))}, "ctx-acc"),
+        ({"litestar_security": SimpleNamespace(principal=SimpleNamespace(subject="sec-sub"))}, "sec-sub"),
+        ({"user": {"id": "", "sub": "   "}}, None),
+        ({"user": SimpleNamespace(id="   ", sub="")}, None),
+    ],
+)
+def test_request_subject_handles_principals_and_skips_blank_ids(
+    scope: dict[str, Any],
+    expected: str | None,
+) -> None:
+    """Verify _request_subject resolves Principal/SecurityContext subjects and ignores empty/whitespace IDs."""
+    fake_request: Any = SimpleNamespace(scope=scope)
+    assert _request_subject(fake_request) == expected
+
+
+@pytest.mark.parametrize("raw_value", [" leading", "trailing ", " both ", "hello\tworld", "=?base64?already"])
+def test_mcp_header_value_round_trips_whitespace_and_sentinels(raw_value: str) -> None:
+    """Verify encode_mcp_header_value base64-encodes leading/trailing spaces and sentinel prefixes."""
+    encoded = encode_mcp_header_value(raw_value)
+    assert encoded.startswith("=?base64?")
+    assert decode_mcp_header_value(encoded) == raw_value
+
+
+@pytest.mark.parametrize("malformed", ["=?base64?=", "=?base64?not-valid!?="])
+def test_decode_mcp_header_value_rejects_malformed_sentinels(malformed: str) -> None:
+    """Verify decode_mcp_header_value rejects overlapping or invalid base64 sentinels."""
+    with pytest.raises(ValueError, match="Invalid MCP Base64 header value"):
+        decode_mcp_header_value(malformed)
+
+
+def test_executor_path_substitution_and_scope_query_encoding() -> None:
+    """Verify single-pass path substitution, non-ASCII raw_path encoding, and omission of None query params."""
+    substituted = _substitute_path("/items/{a:str}/{b:str}", {"a": r"x\1{b}", "b": "end"})
+    assert substituted == r"/items/x\1{b}/end"
+
+    @get("/items/{slug:str}", sync_to_thread=False)
+    def fetch_item(slug: str, opt: str | None = None, tag: str | None = None) -> dict[str, Any]:
+        return {"slug": slug, "opt": opt, "tag": tag}
+
+    app = Litestar(route_handlers=[fetch_item])
+    route: Any = next(r for r in app.routes if r.path == "/items/{slug:str}")
+    handler = route.route_handlers[0]
+    scope, _ = _build_dispatch_scope(
+        handler,
+        {"slug": "item-é", "opt": None, "tag": "ok"},
+        base_scope={"headers": [(b"content-encoding", b"gzip"), (b"transfer-encoding", b"chunked"), (b"x-ok", b"1")]},
+        app=app,
+        path_parameters=route.path_parameters,
+    )
+    assert scope["raw_path"] == b"/items/item-%C3%A9"
+    assert scope["query_string"] == b"tag=ok"
+    header_names = {k.lower() for k, _ in scope["headers"]}
+    assert b"content-encoding" not in header_names
+    assert b"transfer-encoding" not in header_names
+    assert b"x-ok" in header_names
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("method", "params"),
+    [
+        ("tools_call", {"name": 123}),
+        ("tools_call", {"name": ["bad"]}),
+        ("prompts_get", {"name": 123}),
+        ("tasks_get", {"taskId": 123}),
+        ("tasks_update", {"taskId": {"bad": 1}, "inputResponses": {}}),
+        ("tasks_cancel", {"taskId": True}),
+    ],
+)
+async def test_service_rejects_non_string_identifiers_with_invalid_params(
+    method: str,
+    params: dict[str, Any],
+) -> None:
+    """Verify tools/prompts/tasks handlers reject non-string name and taskId parameters with -32602."""
+    plugin = LitestarMCP(MCPConfig(tasks=True))
+    app = Litestar(plugins=[plugin])
+    service = MCPHandlerService(
+        config=plugin.config,
+        discovered_tools={},
+        discovered_resources={},
+        discovered_prompts={},
+        app_ref=app,
+        registry=plugin.registry,
+        task_store=plugin.task_store,
+    )
+    ctx = MCPRequestContext(client_id="unit", owner_id=None, client_capabilities=TASKS_CAPABILITIES)
+    with pytest.raises(JSONRPCErrorException) as exc_info:
+        await getattr(service, method)(params, ctx)
+    assert exc_info.value.error.code == INVALID_PARAMS
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {"type": "image", "data": "QUFBQUFB", "mimeType": "image/png"},
+        {"type": "audio", "data": "QUFBQUFB", "mimeType": "audio/wav"},
+        {
+            "type": "resource",
+            "resource": {"uri": "mem://x", "mimeType": "application/octet-stream", "blob": "QUFBQUFB"},
+        },
+        {"type": "resource", "resource": {"uri": "mem://x", "mimeType": "application/octet-stream", "blob": "!" * 12}},
+    ],
+)
+def test_normalize_content_block_enforces_blob_cap_across_media_blocks(block: dict[str, Any]) -> None:
+    """Verify max_blob_bytes applies to resource.blob, image.data, audio.data, and invalid oversized base64."""
+    with pytest.raises(ValueError, match="max_blob_bytes"):
+        normalize_content_block(block, max_blob_bytes=3)
+
+
+@pytest.mark.parametrize(
+    ("openapi_disabled", "exclude_operations"),
+    [
+        (True, None),
+        (False, ["openapi"]),
+    ],
+)
+def test_openapi_resource_omitted_when_disabled_or_excluded(
+    openapi_disabled: bool,
+    exclude_operations: list[str] | None,
+) -> None:
+    """Verify litestar://openapi is omitted from resources/list and resources/read when disabled or excluded."""
+    kwargs: dict[str, Any] = {"openapi_config": None} if openapi_disabled else {}
+    app = Litestar(plugins=[LitestarMCP(MCPConfig(exclude_operations=exclude_operations))], **kwargs)
+    with TestClient(app=app) as client:
+        listed = mcp_post(client, "resources/list", {}).json()["result"]["resources"]
+        assert all(entry["uri"] != "litestar://openapi" for entry in listed)
+        read_resp = mcp_post(client, "resources/read", {"uri": "litestar://openapi"}).json()
+        assert read_resp["error"]["code"] == INVALID_PARAMS

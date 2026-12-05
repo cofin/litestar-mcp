@@ -460,3 +460,62 @@ async def test_thinking_config_includes_only_set_fields() -> None:
     assert config.thinking_config.thinking_budget == 2048
     assert config.thinking_config.include_thoughts is True
     assert config.thinking_config.thinking_level is None
+
+
+def test_google_genai_client_with_injected_client_raises_missing_dependency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GoogleGenAIClient raises MissingDependencyError when google.genai.types is missing even with client=."""
+    monkeypatch.setitem(sys.modules, "google.genai.types", None)
+    client = GoogleGenAIClient(client=object())
+    with pytest.raises(MissingDependencyError) as exc_info:
+        client._ensure_client()
+    assert exc_info.value.package == "google-genai"
+
+
+@pytest.mark.anyio
+async def test_google_genai_client_null_provider_metadata_and_stream_aclose() -> None:
+    """stream_turn handles null google provider_metadata and closes response_stream on early exit."""
+    closed = False
+
+    class _ClosableStream:
+        def __init__(self) -> None:
+            self._yielded = False
+
+        def __aiter__(self) -> "_ClosableStream":
+            return self
+
+        async def __anext__(self) -> Any:
+            if self._yielded:
+                raise StopAsyncIteration
+            self._yielded = True
+            return types.GenerateContentResponse(
+                candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text="first")]))]
+            )
+
+        async def aclose(self) -> None:
+            nonlocal closed
+            closed = True
+
+    class _StubModels:
+        async def generate_content_stream(self, **_kwargs: Any) -> _ClosableStream:
+            return _ClosableStream()
+
+    class _StubAio:
+        models = _StubModels()
+
+    class _StubClient:
+        aio = _StubAio()
+
+    client = GoogleGenAIClient(client=_StubClient())
+    call_obj = ToolCall(name="op", call_id="c1", arguments={}, provider_metadata=cast("Any", {"google": None}))
+    gen = client.stream_turn(
+        system_instruction=None,
+        messages=[AgentMessage(role="assistant", tool_calls=[call_obj])],
+        tools=[],
+    )
+    first = await anext(gen)
+    assert first.text == "first"
+    await cast("Any", gen).aclose()
+    assert closed is True
+    assert client._types_module is types

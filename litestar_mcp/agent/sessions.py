@@ -3,7 +3,9 @@
 import time
 from collections import OrderedDict
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
+from urllib.parse import quote
 
 import anyio
 
@@ -42,31 +44,40 @@ class SessionStore(Protocol):
         ...
 
 
+@dataclass(slots=True)
+class _LockEntry:
+    """Reference-counted per-session lock preventing premature eviction while held or awaited."""
+
+    lock: "anyio.Lock"
+    waiters: "int" = 0
+
+
 class MemorySessionStore:
-    """Process-local LRU session store with TTL expiry and per-session locks."""
+    """Process-local LRU session store with TTL expiry and reference-counted per-session locks."""
 
     def __init__(self, *, max_sessions: "int" = 1024, ttl_seconds: "float" = 3600.0) -> "None":
         """Initialize in-memory session store."""
         self._max_sessions = max_sessions
         self._ttl_seconds = ttl_seconds
         self._sessions: OrderedDict[tuple[str, str], tuple[float, list[AgentMessage]]] = OrderedDict()
-        self._locks: dict[tuple[str, str], anyio.Lock] = {}
-
-    def _get_lock(self, key: "tuple[str, str]") -> "anyio.Lock":
-        """Retrieve or create lock for key."""
-        lock = self._locks.get(key)
-        if lock is None:
-            lock = anyio.Lock()
-            self._locks[key] = lock
-        return lock
+        self._locks: dict[tuple[str, str], _LockEntry] = {}
 
     @asynccontextmanager
     async def lock(self, owner: "str", session_id: "str") -> "AsyncIterator[None]":
-        """Acquire per-session lock."""
+        """Acquire a reference-counted per-session lock removed when the last waiter exits."""
         key = (owner, session_id)
-        lock = self._get_lock(key)
-        async with lock:
-            yield
+        entry = self._locks.get(key)
+        if entry is None:
+            entry = _LockEntry(lock=anyio.Lock())
+            self._locks[key] = entry
+        entry.waiters += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.waiters -= 1
+            if entry.waiters == 0 and self._locks.get(key) is entry:
+                self._locks.pop(key, None)
 
     async def load(self, owner: "str", session_id: "str") -> "list[AgentMessage] | None":
         """Load messages if entry exists and has not expired."""
@@ -77,7 +88,6 @@ class MemorySessionStore:
         saved_at, messages = entry
         if time.monotonic() - saved_at > self._ttl_seconds:
             self._sessions.pop(key, None)
-            self._locks.pop(key, None)
             return None
         self._sessions.move_to_end(key)
         return list(messages)
@@ -88,12 +98,17 @@ class MemorySessionStore:
         self._sessions[key] = (time.monotonic(), list(messages))
         self._sessions.move_to_end(key)
         while len(self._sessions) > self._max_sessions:
-            evicted_key, _ = self._sessions.popitem(last=False)
-            self._locks.pop(evicted_key, None)
+            self._sessions.popitem(last=False)
 
 
 class LitestarStoreSessionStore:
-    """Session store over a Litestar Store backend."""
+    """Session store over a Litestar Store backend with single-replica process-local locks.
+
+    Per-session locks serialize concurrent turns inside a single worker process.
+    Because Litestar ``Store`` backends do not expose distributed locks or
+    compare-and-set primitives, multi-replica deployments should coordinate
+    concurrent writes externally when needed.
+    """
 
     def __init__(
         self,
@@ -106,27 +121,28 @@ class LitestarStoreSessionStore:
         self._store = store
         self._ttl_seconds = ttl_seconds
         self._key_prefix = key_prefix
-        self._locks: dict[str, anyio.Lock] = {}
+        self._locks: dict[str, _LockEntry] = {}
 
     def _format_key(self, owner: "str", session_id: "str") -> "str":
-        """Format full storage key."""
-        return f"{self._key_prefix}:{owner}:{session_id}"
-
-    def _get_lock(self, key: "str") -> "anyio.Lock":
-        """Retrieve or create lock for formatted key."""
-        lock = self._locks.get(key)
-        if lock is None:
-            lock = anyio.Lock()
-            self._locks[key] = lock
-        return lock
+        """Format full storage key with percent-encoded owner and session id."""
+        return f"{self._key_prefix}:{quote(owner, safe='')}:{quote(session_id, safe='')}"
 
     @asynccontextmanager
     async def lock(self, owner: "str", session_id: "str") -> "AsyncIterator[None]":
-        """Acquire per-session lock."""
+        """Acquire a reference-counted single-replica per-session lock."""
         key = self._format_key(owner, session_id)
-        lock = self._get_lock(key)
-        async with lock:
-            yield
+        entry = self._locks.get(key)
+        if entry is None:
+            entry = _LockEntry(lock=anyio.Lock())
+            self._locks[key] = entry
+        entry.waiters += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.waiters -= 1
+            if entry.waiters == 0 and self._locks.get(key) is entry:
+                self._locks.pop(key, None)
 
     async def load(self, owner: "str", session_id: "str") -> "list[AgentMessage] | None":
         """Load and decode conversation messages from storage backend."""

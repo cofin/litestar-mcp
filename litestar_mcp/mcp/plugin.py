@@ -15,7 +15,7 @@ from litestar_mcp.core.sse import SubscriptionManager
 from litestar_mcp.mcp.cli import mcp_group
 from litestar_mcp.mcp.config import MCPConfig, MCPSkillsConfig, MCPTaskConfig
 from litestar_mcp.mcp.prompt_controller import PromptController
-from litestar_mcp.mcp.registry import PromptRegistration, Registry, _same_handler
+from litestar_mcp.mcp.registry import PromptRegistration, Registry, _same_handler, resolve_descriptor_fields
 from litestar_mcp.mcp.routes import MCPController
 from litestar_mcp.mcp.service import MCPHandlerService
 from litestar_mcp.mcp.skill_controller import SkillController
@@ -24,9 +24,7 @@ from litestar_mcp.mcp.tasks import MCPTaskRuntime, MCPTaskStore, TaskRecord
 from litestar_mcp.mcp.tool_handlers import build_tool_route_handler
 from litestar_mcp.utils import (
     classify_resource_uri,
-    clean_icons,
     clean_meta,
-    clean_title,
     get_all_mcp_metadata,
     get_handler_function,
     get_mcp_metadata,
@@ -47,7 +45,6 @@ if TYPE_CHECKING:
     from litestar.types import Guard
 
     from litestar_mcp.core.tools import Tool
-    from litestar_mcp.utils import Kind
 
 __all__ = (
     "TASK_STORE_NAME",
@@ -456,10 +453,11 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         metadata = dict(get_mcp_metadata(fn, kind="prompt") or get_mcp_metadata(callable_fn, kind="prompt") or {})
         opt_keys = self._config.opt_keys
         if metadata.get("type") != "prompt" and isinstance(fn, BaseRouteHandler) and isinstance(fn.opt, dict):
-            if opt_keys.prompt in fn.opt:
+            opt_prompt_name = self._opt_name(fn, opt_keys.prompt)
+            if opt_prompt_name is not None:
                 metadata = {
                     "type": "prompt",
-                    "name": self._opt_name(fn, opt_keys.prompt),
+                    "name": opt_prompt_name,
                     "title": fn.opt.get(opt_keys.prompt_title),
                     "description": fn.opt.get(opt_keys.prompt_description),
                     "arguments": fn.opt.get(opt_keys.prompt_arguments),
@@ -524,11 +522,12 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         handler_opt = handler.opt
         opt_keys = self._config.opt_keys
         tool_entries = [entry for entry in metadata_entries if entry.get("type") == "tool"]
-        is_tool = bool(handler_opt.get("_mcp_synthesized_tool")) or opt_keys.tool in handler_opt or bool(tool_entries)
+        opt_tool_name = self._opt_name(handler, opt_keys.tool)
+        is_tool = bool(handler_opt.get("_mcp_synthesized_tool")) or opt_tool_name is not None or bool(tool_entries)
         if not is_tool:
             return
-        if opt_keys.tool in handler_opt:
-            tool_name = self._opt_name(handler, opt_keys.tool)
+        if opt_tool_name is not None:
+            tool_name = opt_tool_name
         elif tool_entries and isinstance(tool_entries[0].get("name"), str) and tool_entries[0]["name"]:
             tool_name = str(tool_entries[0]["name"])
         else:
@@ -550,37 +549,6 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             handler_opt.setdefault(opt_keys.tool_icons, [copy.deepcopy(dict(item)) for item in tool_obj.icons])
         if tool_obj.meta:
             handler_opt.setdefault(opt_keys.tool_meta, copy.deepcopy(dict(tool_obj.meta)))
-
-    def _resolve_role_descriptors(
-        self,
-        handler: BaseRouteHandler,
-        kind: "Kind",
-        metadata: dict[str, Any] | None = None,
-    ) -> "tuple[str | None, list[dict[str, Any]] | None, dict[str, Any] | None]":
-        """Resolve normalized `(title, icons, meta)` for `kind` with `handler.opt` precedence."""
-        fn = get_handler_function(handler)
-        effective_meta = (
-            metadata
-            if metadata is not None
-            else (get_mcp_metadata(handler, kind=kind) or get_mcp_metadata(fn, kind=kind) or {})
-        )
-        handler_opt = handler.opt or {}
-        opt_keys = self._config.opt_keys
-
-        title = clean_title(handler_opt.get(opt_keys.for_field("title", kind))) or clean_title(
-            effective_meta.get("title")
-        )
-        icons = clean_icons(handler_opt.get(opt_keys.for_field("icons", kind))) or clean_icons(
-            effective_meta.get("icons")
-        )
-        merged_meta: dict[str, Any] = {}
-        dec_meta = clean_meta(effective_meta.get("meta"))
-        if dec_meta is not None:
-            merged_meta.update(dec_meta)
-        opt_meta = clean_meta(handler_opt.get(opt_keys.for_field("meta", kind)))
-        if opt_meta is not None:
-            merged_meta.update(opt_meta)
-        return title, icons, (merged_meta or None)
 
     def _register_from_metadata(self, handler: BaseRouteHandler, metadata: dict[str, Any]) -> None:
         """Register MCP handler from extracted metadata."""
@@ -605,7 +573,12 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 uri_template=effective_template,
             )
             if template_uri is not None:
-                title, icons, meta = self._resolve_role_descriptors(handler, "resource", metadata)
+                title, icons, meta = resolve_descriptor_fields(
+                    handler,
+                    kind="resource",
+                    opt_keys=self._config.opt_keys,
+                    metadata=metadata,
+                )
                 self._registry.register_resource_template(
                     metadata["name"],
                     handler,
@@ -628,7 +601,12 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             else:
                 prompt_name = metadata["name"]
                 instructions = None
-            title, icons, meta = self._resolve_role_descriptors(handler, "prompt", metadata)
+            title, icons, meta = resolve_descriptor_fields(
+                handler,
+                kind="prompt",
+                opt_keys=self._config.opt_keys,
+                metadata=metadata,
+            )
             self._registry.register_prompt_handler(
                 prompt_name,
                 handler,
@@ -642,15 +620,14 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
 
     def _register_from_opt(self, handler: BaseRouteHandler) -> None:
         """Register MCP handler from handler.opt keys."""
-        tool_key = self._config.opt_keys.tool
-        resource_key = self._config.opt_keys.resource
-        uri_key = self._config.opt_keys.resource_uri
-        template_key = self._config.opt_keys.resource_template
-        prompt_key = self._config.opt_keys.prompt
-        if tool_key in handler.opt:
-            self._registry.register_tool(self._opt_name(handler, tool_key), handler)
-        if resource_key in handler.opt:
-            resource_name = self._opt_name(handler, resource_key)
+        opt_keys = self._config.opt_keys
+        tool_name = self._opt_name(handler, opt_keys.tool)
+        if tool_name is not None:
+            self._registry.register_tool(tool_name, handler)
+        resource_name = self._opt_name(handler, opt_keys.resource)
+        if resource_name is not None:
+            uri_key = opt_keys.resource_uri
+            template_key = opt_keys.resource_template
             fn = get_handler_function(handler)
             dec_meta = get_mcp_metadata(handler, kind="resource") or get_mcp_metadata(fn, kind="resource") or {}
             dec_uri = dec_meta.get("resource_uri") if dec_meta.get("name") == resource_name else None
@@ -671,7 +648,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 uri_template=effective_template,
             )
             if template_uri is not None:
-                title, icons, meta = self._resolve_role_descriptors(handler, "resource")
+                title, icons, meta = resolve_descriptor_fields(handler, kind="resource", opt_keys=opt_keys)
                 self._registry.register_resource_template(
                     resource_name,
                     handler,
@@ -682,21 +659,20 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 )
             else:
                 self._registry.register_resource(resource_name, handler)
-        if prompt_key in handler.opt:
-            opt_keys = self._config.opt_keys
+        raw_name = self._opt_name(handler, opt_keys.prompt)
+        if raw_name is not None:
             owner = (
                 getattr(get_handler_function(handler), "__self__", None)
                 or getattr(handler.fn, "__self__", None)
                 or getattr(handler, "owner", None)
             )
-            raw_name = self._opt_name(handler, prompt_key)
             if isinstance(owner, PromptController):
                 prompt_name = owner.qualify_prompt_name(raw_name)
                 instructions = owner.instructions
             else:
                 prompt_name = raw_name
                 instructions = None
-            title, icons, meta = self._resolve_role_descriptors(handler, "prompt")
+            title, icons, meta = resolve_descriptor_fields(handler, kind="prompt", opt_keys=opt_keys)
             self._registry.register_prompt_handler(
                 prompt_name,
                 handler,
@@ -709,16 +685,19 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             )
 
     @staticmethod
-    def _opt_name(handler: BaseRouteHandler, key: str) -> str:
-        """Return the primitive name stored under ``handler.opt[key]``.
+    def _opt_name(handler: BaseRouteHandler, key: str) -> "str | None":
+        """Return the primitive name stored under ``handler.opt[key]``, or ``None`` when opted out.
 
-        ``True`` names the primitive after the handler function, so
-        ``@get("/users", mcp_tool=True)`` registers a tool named after the function.
+        ``True`` names the primitive after the handler function, while ``False``,
+        ``None``, blank strings, or other non-string values disable opt-based registration.
         """
-        value = handler.opt[key]
+        value = handler.opt.get(key)
         if value is True:
             return str(get_handler_function(handler).__name__)
-        return str(value)
+        if isinstance(value, str):
+            stripped = value.strip()
+            return stripped or None
+        return None
 
 
 def _tool_header_validation_schema(handler: "BaseRouteHandler") -> "dict[str, Any]":

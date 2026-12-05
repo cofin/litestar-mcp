@@ -1,6 +1,5 @@
 """Litestar controller providing HTTP and SSE streaming endpoints for agents."""
 
-from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -17,7 +16,7 @@ from litestar.status_codes import HTTP_200_OK
 from litestar_mcp.agent.guards import BudgetExceededError
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.spec import AgentMessage  # noqa: TC001
-from litestar_mcp.agent.streaming import AgentStreamFrame
+from litestar_mcp.agent.streaming import TERMINAL_EVENTS, AgentStreamFrame
 from litestar_mcp.core._streaming import (
     DEFAULT_STREAM_CLEANUP_TIMEOUT,
     StreamCleanupMiddleware,
@@ -87,13 +86,15 @@ class AgentChatController(Controller):
 
     path = "/agent"
     ping_interval: "float" = 15.0
+    allow_client_dynamic_context: "bool" = False
+    """Whether HTTP callers may provide ``dynamic_context`` prepended to system instructions."""
 
     def _turn(self, request: "Request[Any, Any, Any]", data: "ChatRequest") -> "TurnRequest":
         """Build TurnRequest from connection request and payload data."""
         return TurnRequest(
             user_message=data.message,
             session_id=data.session_id,
-            dynamic_context=data.dynamic_context,
+            dynamic_context=data.dynamic_context if self.allow_client_dynamic_context else None,
             context=ToolContext.from_connection(request),
         )
 
@@ -125,8 +126,13 @@ class AgentChatController(Controller):
         turn_id = first.turn_id if first is not None else uuid4().hex
 
         async def events() -> "AsyncIterator[ServerSentEventMessage]":
+            terminal_yielded = False
+            last_seq = 0
             try:
                 if first is not None:
+                    if first.event_type in TERMINAL_EVENTS:
+                        terminal_yielded = True
+                    last_seq = max(last_seq, first.seq)
                     yield first.to_sse_message(encoders)
                 while True:
                     frame: AgentStreamFrame | None = None
@@ -138,9 +144,30 @@ class AgentChatController(Controller):
                     if idle.cancelled_caught or frame is None:
                         yield AgentStreamFrame(event_type="ping", turn_id=turn_id).to_sse_message(encoders)
                         continue
+                    if frame.event_type in TERMINAL_EVENTS:
+                        terminal_yielded = True
+                    last_seq = max(last_seq, frame.seq)
                     yield frame.to_sse_message(encoders)
-                with suppress(Exception):
+                try:
                     await owner.result()
+                except BudgetExceededError as exc:
+                    if not terminal_yielded:
+                        err_frame = AgentStreamFrame(
+                            event_type="error",
+                            turn_id=turn_id,
+                            seq=last_seq + 1,
+                            payload={"error": str(exc)},
+                        )
+                        yield err_frame.to_sse_message(encoders)
+                except Exception:  # noqa: BLE001
+                    if not terminal_yielded:
+                        err_frame = AgentStreamFrame(
+                            event_type="error",
+                            turn_id=turn_id,
+                            seq=last_seq + 1,
+                            payload={"error": "Internal agent error"},
+                        )
+                        yield err_frame.to_sse_message(encoders)
             finally:
                 await owner.close()
 

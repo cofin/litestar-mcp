@@ -5,6 +5,7 @@ import hashlib
 import logging
 import mimetypes
 import os
+import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -46,7 +47,42 @@ _SHA256_DIGEST_LENGTH = 71
 _DIGEST_HEX_CHARS = frozenset("0123456789abcdef")
 _UNSET = object()
 _MAX_POSITIONAL_ARGS = 2
+_MIN_PRINTABLE_ASCII = 0x20
+_ASCII_DEL = 0x7F
 _logger = logging.getLogger(__name__)
+
+
+class _NoAliasSafeLoader(yaml.SafeLoader):  # type: ignore[misc]
+    """Safe YAML loader that rejects alias references to prevent alias expansion."""
+
+    def compose_node(self, parent: "yaml.Node | None", index: "Any") -> "yaml.Node | None":
+        """Compose a YAML node while rejecting alias events."""
+        if self.check_event(yaml.AliasEvent):
+            msg = "YAML aliases are not allowed in SKILL.md frontmatter"
+            raise yaml.YAMLError(msg)
+        return super().compose_node(parent, index)
+
+
+def _read_file_bounded(path: "Path", max_bytes: "int") -> "bytes":
+    """Open `path` without following symlinks and read at most `max_bytes + 1` bytes."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    fd = os.open(path, flags)
+    try:
+        file_stat = os.fstat(fd)
+    except BaseException:
+        os.close(fd)
+        raise
+    if not stat.S_ISREG(file_stat.st_mode):
+        os.close(fd)
+        msg = f"Skill file is not a regular file: {path}"
+        raise OSError(msg)
+    with os.fdopen(fd, "rb") as handle:
+        return handle.read(max_bytes + 1)
+
+
+def _has_unsafe_uri_chars(value: "str") -> "bool":
+    """Return whether `value` contains ASCII control characters, `?`, or `#`."""
+    return any(ord(ch) < _MIN_PRINTABLE_ASCII or ord(ch) == _ASCII_DEL or ch in "?#" for ch in value)
 
 
 class SkillIntegrityError(Exception):
@@ -104,7 +140,7 @@ class SkillFile:
         if not isinstance(self.mime_type, str) or not self.mime_type:
             msg = "SkillFile mime_type must be a non-empty string"
             raise ValueError(msg)
-        if not isinstance(self.size, int) or self.size < 0:
+        if isinstance(self.size, bool) or not isinstance(self.size, int) or self.size < 0:
             msg = f"SkillFile size must be a non-negative integer, got {self.size!r}"
             raise ValueError(msg)
         if not _is_valid_sha256_digest(self.digest):
@@ -524,10 +560,10 @@ class FilesystemSkillSource:
         max_files_per_skill: "int" = 512,
         max_bytes_per_skill: "int" = 16_777_216,
     ) -> "None":
-        if max_files_per_skill <= 0:
+        if isinstance(max_files_per_skill, bool) or max_files_per_skill <= 0:
             msg = "max_files_per_skill must be positive"
             raise ValueError(msg)
-        if max_bytes_per_skill <= 0:
+        if isinstance(max_bytes_per_skill, bool) or max_bytes_per_skill <= 0:
             msg = "max_bytes_per_skill must be positive"
             raise ValueError(msg)
 
@@ -586,12 +622,12 @@ class FilesystemSkillSource:
         return self._skills_by_name.get(name)
 
     async def read_file(self, request: "Request[Any, Any, Any]", skill: "Skill", file: "SkillFile", /) -> "bytes":
-        """Read ``file.path`` from disk asynchronously."""
+        """Read ``file.path`` from disk asynchronously without following symlinks."""
         del request, skill
         if file.path is None:
             msg = f"Skill file has no filesystem path: {file.uri}"
             raise LookupError(msg)
-        return await anyio.Path(file.path).read_bytes()
+        return await anyio.to_thread.run_sync(_read_file_bounded, file.path, file.size)
 
 
 class SkillCatalog:
@@ -989,7 +1025,7 @@ def parse_frontmatter(text: "str") -> "dict[str, Any]":
 
     yaml_block = "\n".join(lines[1:closing_index])
     try:
-        loaded = yaml.safe_load(yaml_block)
+        loaded = yaml.load(yaml_block, Loader=_NoAliasSafeLoader)  # noqa: S506
     except yaml.YAMLError as exc:
         msg = f"SKILL.md frontmatter is not valid YAML: {exc}"
         raise ImproperlyConfiguredException(msg) from exc
@@ -1006,7 +1042,7 @@ def parse_skill_uri(uri: "str") -> "tuple[str, str] | None":
     if not isinstance(uri, str) or not uri.startswith(SKILL_URI_PREFIX):
         return None
     remainder = uri[len(SKILL_URI_PREFIX) :]
-    if not remainder or remainder.endswith("/") or "\\" in remainder:
+    if not remainder or remainder.endswith("/") or "\\" in remainder or _has_unsafe_uri_chars(remainder):
         return None
 
     parts = remainder.split("/")
@@ -1018,17 +1054,86 @@ def parse_skill_uri(uri: "str") -> "tuple[str, str] | None":
     return name, relative_path
 
 
+def _read_bounded_skill_bytes(path: "Path", *, skill_name: "str", remaining: "int", max_bytes: "int") -> "bytes":
+    """Read one skill file with `lstat` pre-check and `O_NOFOLLOW` byte bound."""
+    try:
+        candidate_size = path.lstat().st_size
+    except OSError as exc:
+        msg = f"Failed to read {path}: {exc}"
+        raise ImproperlyConfiguredException(msg) from exc
+    if candidate_size > remaining:
+        reached = (max_bytes - remaining) + candidate_size
+        msg = f"Skill '{skill_name}' exceeds max_bytes_per_skill={max_bytes} (reached {reached} bytes)"
+        raise ImproperlyConfiguredException(msg)
+    try:
+        data = _read_file_bounded(path, remaining)
+    except OSError as exc:
+        msg = f"Failed to read {path}: {exc}"
+        raise ImproperlyConfiguredException(msg) from exc
+    if len(data) > remaining:
+        reached = (max_bytes - remaining) + len(data)
+        msg = f"Skill '{skill_name}' exceeds max_bytes_per_skill={max_bytes} (reached {reached} bytes)"
+        raise ImproperlyConfiguredException(msg)
+    return data
+
+
+def _collect_skill_paths(skill_dir: "Path", resolved_root: "Path", *, max_files: "int") -> "list[tuple[str, Path]]":
+    """Walk `skill_dir` enforcing `max_files` before resolving paths and verifying root containment."""
+    candidates: list[tuple[str, Path]] = []
+    for dirpath, dirnames, filenames in os.walk(skill_dir, followlinks=False):
+        current_dir = Path(dirpath)
+        dirnames[:] = [
+            dirname for dirname in dirnames if not dirname.startswith(".") and not (current_dir / dirname).is_symlink()
+        ]
+        for filename in filenames:
+            if filename.startswith("."):
+                continue
+            candidate = current_dir / filename
+            if candidate.is_symlink() or not candidate.is_file():
+                continue
+            candidates.append((candidate.relative_to(skill_dir).as_posix(), candidate))
+            if len(candidates) > max_files:
+                msg = (
+                    f"Skill '{skill_dir.name}' contains {len(candidates)} files, "
+                    f"exceeding max_files_per_skill={max_files}"
+                )
+                raise ImproperlyConfiguredException(msg)
+
+    resolved_entries: list[tuple[str, Path]] = []
+    for rel, candidate in candidates:
+        resolved_path = candidate.resolve()
+        if not resolved_path.is_relative_to(resolved_root):
+            msg = f"Skill file {candidate} resolves outside skill root {skill_dir}"
+            raise ImproperlyConfiguredException(msg)
+        resolved_entries.append((rel, resolved_path))
+    resolved_entries.sort(key=lambda item: item[0])
+    return resolved_entries
+
+
 def load_skill(
     skill_dir: "Path",
     *,
     max_files: "int",
     max_bytes: "int",
 ) -> "Skill":
-    """Load and validate a single skill directory."""
+    """Load and validate a single skill directory without following symlinks."""
+    if skill_dir.is_symlink():
+        msg = f"Skill directory {skill_dir} must not be a symlink"
+        raise ImproperlyConfiguredException(msg)
+    resolved_root = skill_dir.resolve()
     skill_md_path = skill_dir / "SKILL.md"
+    if skill_md_path.is_symlink():
+        msg = f"Skill '{skill_dir.name}' has a symlinked SKILL.md ({skill_md_path}), which is not allowed"
+        raise ImproperlyConfiguredException(msg)
+    if not skill_md_path.resolve().is_relative_to(resolved_root):
+        msg = f"Skill '{skill_dir.name}' SKILL.md resolves outside {skill_dir}"
+        raise ImproperlyConfiguredException(msg)
+    skill_md_bytes = _read_bounded_skill_bytes(
+        skill_md_path, skill_name=skill_dir.name, remaining=max_bytes, max_bytes=max_bytes
+    )
     try:
-        skill_md_text = skill_md_path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
+        skill_md_text = skill_md_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
         msg = f"Failed to read {skill_md_path}: {exc}"
         raise ImproperlyConfiguredException(msg) from exc
 
@@ -1043,44 +1148,24 @@ def load_skill(
         msg = f"Skill '{skill_dir.name}' in {skill_dir} must declare a non-empty 'description' in frontmatter"
         raise ImproperlyConfiguredException(msg)
 
-    collected_paths: list[tuple[str, Path]] = []
-    for dirpath, dirnames, filenames in os.walk(skill_dir, followlinks=False):
-        current_dir = Path(dirpath)
-        dirnames[:] = [
-            dirname for dirname in dirnames if not dirname.startswith(".") and not (current_dir / dirname).is_symlink()
-        ]
-        for filename in filenames:
-            if filename.startswith("."):
-                continue
-            candidate = current_dir / filename
-            if candidate.is_symlink() or not candidate.is_file():
-                continue
-            rel = candidate.relative_to(skill_dir).as_posix()
-            collected_paths.append((rel, candidate.resolve()))
-
-    if len(collected_paths) > max_files:
-        msg = (
-            f"Skill '{skill_dir.name}' contains {len(collected_paths)} files, exceeding max_files_per_skill={max_files}"
-        )
-        raise ImproperlyConfiguredException(msg)
-
-    collected_paths.sort(key=lambda item: item[0])
-
+    collected_paths = _collect_skill_paths(skill_dir, resolved_root, max_files=max_files)
     total_bytes = 0
     skill_files: list[SkillFile] = []
     for relative_path, resolved_path in collected_paths:
-        try:
-            data = resolved_path.read_bytes()
-        except OSError as exc:
-            msg = f"Failed to read skill file {resolved_path}: {exc}"
-            raise ImproperlyConfiguredException(msg) from exc
-
+        if relative_path == "SKILL.md":
+            data = skill_md_bytes
+        else:
+            data = _read_bounded_skill_bytes(
+                resolved_path,
+                skill_name=skill_dir.name,
+                remaining=max_bytes - total_bytes,
+                max_bytes=max_bytes,
+            )
         file_size = len(data)
         total_bytes += file_size
         if total_bytes > max_bytes:
             msg = f"Skill '{skill_dir.name}' exceeds max_bytes_per_skill={max_bytes} (reached {total_bytes} bytes)"
             raise ImproperlyConfiguredException(msg)
-
         skill_files.append(
             SkillFile(
                 relative_path=relative_path,
@@ -1169,7 +1254,14 @@ def _copy_meta(meta: "Any") -> "dict[str, Any] | None":
 
 
 def _validate_skill_name(name: "str") -> "None":
-    if not isinstance(name, str) or not name or name in {".", ".."} or "/" in name or "\\" in name:
+    if (
+        not isinstance(name, str)
+        or not name
+        or name in {".", ".."}
+        or "/" in name
+        or "\\" in name
+        or _has_unsafe_uri_chars(name)
+    ):
         msg = f"Invalid skill name: {name!r}"
         raise ValueError(msg)
 
@@ -1181,6 +1273,7 @@ def _validate_relative_path(relative_path: "str") -> "None":
         or relative_path.startswith("/")
         or relative_path.endswith("/")
         or "\\" in relative_path
+        or _has_unsafe_uri_chars(relative_path)
     ):
         msg = f"Invalid skill file relative_path: {relative_path!r}"
         raise ValueError(msg)

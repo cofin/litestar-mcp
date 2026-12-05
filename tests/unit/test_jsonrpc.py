@@ -7,6 +7,7 @@ from litestar import Litestar, get
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
+from litestar_mcp.core._cursor import decode_cursor, encode_cursor
 from litestar_mcp.core.jsonrpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -14,8 +15,10 @@ from litestar_mcp.core.jsonrpc import (
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     JSONRPCError,
+    JSONRPCErrorException,
     JSONRPCRequest,
     JSONRPCRouter,
+    parse_request,
 )
 from tests.unit.conftest import mcp_post
 
@@ -425,3 +428,30 @@ class TestLegacyEndpointsRemoved:
     def test_messages_endpoint_removed(self, client: "TestClient[Any]") -> "None":
         resp = client.post("/mcp/messages", json={})
         assert resp.status_code in (404, 405)
+
+
+@pytest.mark.parametrize("bad_params", [[], None, "text", 123])
+def test_parse_request_rejects_non_object_params(bad_params: "Any") -> "None":
+    """parse_request rejects non-object JSON-RPC params."""
+    with pytest.raises(JSONRPCErrorException) as exc_info:
+        parse_request({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": bad_params})
+    assert exc_info.value.error.code == INVALID_PARAMS
+
+
+def test_parse_request_distinguishes_explicit_null_id_from_notification() -> "None":
+    """Explicit null id is not classified as a notification."""
+    req_null = parse_request({"jsonrpc": "2.0", "id": None, "method": "ping"})
+    req_notif = parse_request({"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert req_null.is_notification is False
+    assert req_notif.is_notification is True
+
+
+@pytest.mark.parametrize(
+    "bad_cursor",
+    ["", "!!MA==", "LTE=", " " * 70, "MV8wMDA=", "ICs0MiAK", "2aHYog=="],
+)
+def test_decode_cursor_rejects_malformed_inputs(bad_cursor: "str") -> "None":
+    """decode_cursor enforces canonical ASCII-digit base64 encoding and length cap."""
+    assert decode_cursor(encode_cursor(42)) == 42
+    with pytest.raises(ValueError, match="Invalid cursor"):
+        decode_cursor(bad_cursor)

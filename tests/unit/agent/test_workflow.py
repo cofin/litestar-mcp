@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from litestar_mcp.agent.guards import TurnBudget
 from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.spec import Agent, AgentMessage
@@ -189,3 +190,47 @@ async def test_workflow_engine_records_error_on_failed_step() -> None:
     assert step_result.status == "failed"
     assert step_result.output is None
     assert step_result.error == "RuntimeError: database offline"
+
+
+@pytest.mark.anyio
+async def test_workflow_engine_honors_distinct_node_agent_with_default_runtime() -> None:
+    """WorkflowEngine creates a runtime targeting node.agent while inheriting default_runtime policies."""
+
+    default_model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="from-default-model")]])
+    custom_model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="from-custom-agent")]])
+    root_agent = Agent(name="root", instructions="root rules", model=default_model)
+    other_agent = Agent(name="other", instructions="other rules", model=custom_model)
+    inherited_agent = Agent(name="inherited", instructions="inherited rules")
+
+    default_rt = AgentRuntime(
+        target=root_agent,
+        default_model=default_model,
+        budget=TurnBudget(max_turns=3),
+    )
+    wf = DynamicWorkflow("multi-agent")
+    wf.add_node("custom", agent=other_agent)
+    wf.add_node("inherited", agent=inherited_agent)
+
+    ctx = await WorkflowEngine(default_runtime=default_rt).execute_run(wf, initial_state={"input": "hello"})
+    assert ctx.node_outputs["custom"] == "from-custom-agent"
+    assert ctx.node_outputs["inherited"] == "from-default-model"
+    assert custom_model.call_history[0]["system_instruction"] == "other rules"
+    assert default_model.call_history[0]["system_instruction"] == "inherited rules"
+
+
+@pytest.mark.parametrize(
+    ("node", "match"),
+    [
+        (WorkflowNode(name="empty"), "requires either an agent or a handler"),
+        (WorkflowNode(name="zero", handler=lambda _c: 1, timeout_seconds=0.0), "timeout_seconds"),
+        (WorkflowNode(name="neg", handler=lambda _c: 1, timeout_seconds=-1.0), "timeout_seconds"),
+        (WorkflowNode(name="nan", handler=lambda _c: 1, timeout_seconds=float("nan")), "timeout_seconds"),
+        (WorkflowNode(name="inf", handler=lambda _c: 1, timeout_seconds=float("inf")), "timeout_seconds"),
+        (WorkflowNode(name="bool", handler=lambda _c: 1, timeout_seconds=True), "timeout_seconds"),
+    ],
+)
+def test_dynamic_workflow_add_node_validates_prebuilt_node(node: WorkflowNode, match: str) -> None:
+    """DynamicWorkflow.add_node validates target presence and timeout_seconds on prebuilt WorkflowNode."""
+    wf = DynamicWorkflow("validated")
+    with pytest.raises(ValueError, match=match):
+        wf.add_node(node)

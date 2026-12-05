@@ -534,6 +534,16 @@ def test_agent_and_a2a_svg_diagrams_have_current_symbols_and_unnumbered_titles(d
     assert [_SvgBlockValidator.validate(svg_block) for svg_block in svg_blocks]
 
 
+@pytest.fixture(scope="module")
+def postbuilt_objects_inv(tmp_path_factory: pytest.TempPathFactory) -> str:
+    """Build `objects.inv` once for reference symbol anchor assertions."""
+    site_dir = tmp_path_factory.mktemp("site-inv")
+    run_postbuild(site_dir=site_dir, docs_dir=REPO_ROOT / "docs")
+    inv_bytes = (site_dir / "objects.inv").read_bytes()
+    lines = inv_bytes.splitlines(keepends=True)
+    return zlib.decompress(b"".join(lines[4:])).decode("utf-8")
+
+
 @pytest.mark.parametrize(
     "symbol_entry",
     [
@@ -544,16 +554,20 @@ def test_agent_and_a2a_svg_diagrams_have_current_symbols_and_unnumbered_titles(d
         "litestar_mcp.mcp.registry.Registry.notify_resources_list_changed py:method 1 reference/primitives-and-skills/#litestar_mcp.mcp.registry.Registry.notify_resources_list_changed",
         "litestar_mcp.mcp.registry.Registry.notify_skills_list_changed py:method 1 reference/primitives-and-skills/#litestar_mcp.mcp.registry.Registry.notify_skills_list_changed",
         "litestar_mcp.mcp.skills.SkillCatalog.notify_list_changed py:method 1 reference/primitives-and-skills/#litestar_mcp.mcp.skills.SkillCatalog.notify_list_changed",
+        "litestar_mcp.mcp.service.MCPSession py:class 1 reference/plugin-and-config/#litestar_mcp.mcp.service.MCPSession",
+        "litestar_mcp.mcp.service.MCPSessionStore py:class 1 reference/plugin-and-config/#litestar_mcp.mcp.service.MCPSessionStore",
+        "litestar_mcp.core.schema_builder.typed_dict_to_json_schema py:function 1 reference/core-and-observability/#litestar_mcp.core.schema_builder.typed_dict_to_json_schema",
+        "litestar_mcp.core.schema_builder.unwrap_root_object_schema py:function 1 reference/core-and-observability/#litestar_mcp.core.schema_builder.unwrap_root_object_schema",
+        "litestar_mcp.core.schema_builder.type_to_output_schema py:function 1 reference/core-and-observability/#litestar_mcp.core.schema_builder.type_to_output_schema",
+        "litestar_mcp.core.schema_builder.generate_output_schema_for_handler py:function 1 reference/core-and-observability/#litestar_mcp.core.schema_builder.generate_output_schema_for_handler",
+        "litestar_mcp.core.sse.validate_log_level py:function 1 reference/core-and-observability/#litestar_mcp.core.sse.validate_log_level",
+        "litestar_mcp.core.sse.log_level_allows py:function 1 reference/core-and-observability/#litestar_mcp.core.sse.log_level_allows",
+        "litestar_mcp.mcp.tasks.MCPTaskStore.update_status_message py:method 1 reference/tasks-and-queues/#litestar_mcp.mcp.tasks.MCPTaskStore.update_status_message",
     ],
 )
-def test_postbuild_indexes_primitives_and_skills_symbols(tmp_path: Path, symbol_entry: str) -> None:
-    """Verify `run_postbuild` indexes `primitives-and-skills.md` symbols and methods in `objects.inv`."""
-    site_dir = tmp_path / "site"
-    run_postbuild(site_dir=site_dir, docs_dir=REPO_ROOT / "docs")
-    inv_bytes = (site_dir / "objects.inv").read_bytes()
-    lines = inv_bytes.splitlines(keepends=True)
-    decompressed = zlib.decompress(b"".join(lines[4:])).decode("utf-8")
-    assert symbol_entry in decompressed
+def test_postbuild_indexes_reference_symbol_anchors(postbuilt_objects_inv: str, symbol_entry: str) -> None:
+    """Verify `run_postbuild` indexes reference page symbols and methods in `objects.inv`."""
+    assert symbol_entry in postbuilt_objects_inv
 
 
 @pytest.mark.parametrize(
@@ -629,30 +643,6 @@ def test_reference_api_pages_document_protocol_and_runtime_contracts(
     for heading in headings:
         assert "`" not in heading
         assert not re.match(r"^\d+\.", heading)
-
-
-@pytest.mark.parametrize(
-    "symbol_entry",
-    [
-        "litestar_mcp.mcp.service.MCPSession py:class 1 reference/plugin-and-config/#litestar_mcp.mcp.service.MCPSession",
-        "litestar_mcp.mcp.service.MCPSessionStore py:class 1 reference/plugin-and-config/#litestar_mcp.mcp.service.MCPSessionStore",
-        "litestar_mcp.core.schema_builder.typed_dict_to_json_schema py:function 1 reference/core-and-observability/#litestar_mcp.core.schema_builder.typed_dict_to_json_schema",
-        "litestar_mcp.core.schema_builder.unwrap_root_object_schema py:function 1 reference/core-and-observability/#litestar_mcp.core.schema_builder.unwrap_root_object_schema",
-        "litestar_mcp.core.schema_builder.type_to_output_schema py:function 1 reference/core-and-observability/#litestar_mcp.core.schema_builder.type_to_output_schema",
-        "litestar_mcp.core.schema_builder.generate_output_schema_for_handler py:function 1 reference/core-and-observability/#litestar_mcp.core.schema_builder.generate_output_schema_for_handler",
-        "litestar_mcp.core.sse.validate_log_level py:function 1 reference/core-and-observability/#litestar_mcp.core.sse.validate_log_level",
-        "litestar_mcp.core.sse.log_level_allows py:function 1 reference/core-and-observability/#litestar_mcp.core.sse.log_level_allows",
-        "litestar_mcp.mcp.tasks.MCPTaskStore.update_status_message py:method 1 reference/tasks-and-queues/#litestar_mcp.mcp.tasks.MCPTaskStore.update_status_message",
-    ],
-)
-def test_postbuild_indexes_protocol_and_runtime_reference_anchors(tmp_path: Path, symbol_entry: str) -> None:
-    """Verify `run_postbuild` indexes all synchronized `plugin-and-config`, `core-and-observability`, and `tasks-and-queues` anchors."""
-    site_dir = tmp_path / "site"
-    run_postbuild(site_dir=site_dir, docs_dir=REPO_ROOT / "docs")
-    inv_bytes = (site_dir / "objects.inv").read_bytes()
-    lines = inv_bytes.splitlines(keepends=True)
-    decompressed = zlib.decompress(b"".join(lines[4:])).decode("utf-8")
-    assert symbol_entry in decompressed
 
 
 @pytest.mark.parametrize(

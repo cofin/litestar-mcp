@@ -15,13 +15,12 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast, get_args, get_o
 
 from litestar import Litestar, Response
 from litestar.constants import RESERVED_KWARGS
-from litestar.exceptions import PermissionDeniedException
 from litestar.handlers import get, post
 from litestar.openapi.spec import Operation
 from litestar.serialization import get_serializer
 from litestar.types import Empty, TypeDecodersSequence
 
-from litestar_mcp.core.schema_builder import unwrap_root_object_schema
+from litestar_mcp.core.schema_builder import validate_output_schema_arg
 from litestar_mcp.core.serialization import encode_json
 from litestar_mcp.mcp.config import MCPConfig
 from litestar_mcp.mcp.content import (
@@ -31,6 +30,7 @@ from litestar_mcp.mcp.content import (
     MCPToolResult,
     is_content_block,
 )
+from litestar_mcp.mcp.executor import _is_json_media_type, require_internal_dispatch
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio
 from litestar_mcp.utils import classify_resource_uri, clean_icons, clean_meta, clean_title
@@ -67,7 +67,6 @@ if TYPE_CHECKING:
 
 __all__ = ("MCP",)
 
-_INTERNAL_DISPATCH_SCOPE_KEY = "litestar_mcp.internal_dispatch"
 _FULL_TEMPLATE_SEGMENT_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 _SAFE_SEGMENT_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
 _ROUTE_HANDLER_KWARG_NAMES = (
@@ -112,13 +111,6 @@ _ROUTE_HANDLER_KWARG_NAMES = (
 )
 
 
-def _require_internal_dispatch(connection: "Any", _route_handler: "Any") -> "None":
-    """Reject direct HTTP access to standalone wrapper internal routes."""
-    if not connection.scope.get(_INTERNAL_DISPATCH_SCOPE_KEY):
-        msg = "Standalone MCP internal routes are not directly accessible"
-        raise PermissionDeniedException(msg)
-
-
 def _build_standalone_route_kwargs(
     handler_kwargs: "dict[str, Any]",
     *,
@@ -133,7 +125,7 @@ def _build_standalone_route_kwargs(
         route_kwargs["sync_to_thread"] = False
 
     user_guards = route_kwargs.pop("guards", None)
-    guards = [_require_internal_dispatch]
+    guards: list[Any] = [require_internal_dispatch]
     if user_guards is not None:
         guards.extend(list(user_guards))
 
@@ -228,11 +220,14 @@ def _standalone_resource_internal_path(base_path: "str", uri: "str", resource_na
     segments = [_normalize_resource_path_segment(seg, uri) for part in raw_parts for seg in part.split("/") if seg]
     if not segments:
         segments = [_normalize_resource_path_segment(resource_name, uri)]
-    digest = hashlib.sha256(uri.encode("utf-8")).hexdigest()[:8]
-    if not parsed.scheme:
-        segments.append(f"u-{digest}")
-    if parsed.params or parsed.query or parsed.fragment:
-        segments.append(f"qf-{digest}")
+    needs_scheme_digest = not parsed.scheme
+    needs_qf_digest = bool(parsed.params or parsed.query or parsed.fragment)
+    if needs_scheme_digest or needs_qf_digest:
+        digest = hashlib.sha256(uri.encode("utf-8")).hexdigest()[:8]
+        if needs_scheme_digest:
+            segments.append(f"u-{digest}")
+        if needs_qf_digest:
+            segments.append(f"qf-{digest}")
     return _standalone_internal_path(base_path, "resources", *segments)
 
 
@@ -295,26 +290,30 @@ def _resolve_litestar_app_env(app: "Litestar") -> "str | None":
 
     frame = inspect.currentframe()
     caller_frame = None
-    while frame:
-        module = inspect.getmodule(frame)
-        if module and "litestar_mcp" not in module.__name__:
-            caller_frame = frame
-            break
-        frame = frame.f_back
+    try:
+        while frame:
+            module = inspect.getmodule(frame)
+            if module and "litestar_mcp" not in module.__name__:
+                caller_frame = frame
+                break
+            frame = frame.f_back
 
-    if not caller_frame:
-        return None
+        if not caller_frame:
+            return None
 
-    caller_globals = caller_frame.f_globals
-    caller_module = inspect.getmodule(caller_frame)
-    if not caller_module:
-        return None
+        caller_globals = caller_frame.f_globals
+        caller_module = inspect.getmodule(caller_frame)
+        if not caller_module:
+            return None
 
-    app_var_name = None
-    for name, val in caller_globals.items():
-        if val is app:
-            app_var_name = name
-            break
+        app_var_name = None
+        for name, val in caller_globals.items():
+            if val is app:
+                app_var_name = name
+                break
+    finally:
+        del frame
+        del caller_frame
 
     if not app_var_name:
         return None
@@ -334,22 +333,6 @@ def _resolve_litestar_app_env(app: "Litestar") -> "str | None":
             module_name = file_path.stem
 
     return f"{module_name}:{app_var_name}"
-
-
-def _validate_standalone_output_schema(output_schema: "Any") -> "dict[str, Any] | bool | None":
-    """Validate and normalize an `output_schema` policy passed to `MCP.tool`."""
-    if output_schema is None:
-        return None
-    if isinstance(output_schema, bool):
-        return output_schema
-    if not isinstance(output_schema, Mapping):
-        msg = "output_schema must be a mapping, bool, or None"
-        raise TypeError(msg)
-    resolved_schema = unwrap_root_object_schema(dict(output_schema))
-    if resolved_schema.get("type") != "object":
-        msg = "output_schema mapping must resolve to root type 'object'"
-        raise ValueError(msg)
-    return resolved_schema
 
 
 def _merge_type_encoders(app_encoders: "Any", route_encoders: "Any") -> "TypeEncodersMap | None":
@@ -381,28 +364,22 @@ def _make_type_encoders_resolver(
     return fallback_encoders, handler_ref, _resolve_encoders
 
 
-def _json_response_wrapper(
+def _wrap_standalone_response(
     fn: "Callable[..., Any]",
     *,
+    responder: "Callable[[Any], Any]",
     path: "str" = "",
     dependencies: "Mapping[str, Any] | None" = None,
-    type_encoders: "TypeEncodersMap | None" = None,
-    type_encoders_resolver: "Callable[[], TypeEncodersMap | None] | None" = None,
     allow_body: "bool" = True,
 ) -> "Callable[..., Any]":
-    """Wrap a handler function to return a JSON `Response` or MCP content helper."""
-
-    def _active_encoders() -> "TypeEncodersMap | None":
-        resolved = type_encoders_resolver() if type_encoders_resolver is not None else None
-        return resolved or type_encoders
-
+    """Wrap a standalone handler with `responder` and normalize its Litestar signature."""
     if inspect.iscoroutinefunction(fn):
 
         @wraps(fn)
         async def async_wrapped(*args: "Any", **kwargs: "Any") -> "Any":
             if not allow_body and "_mcp_param_data" in kwargs:
                 kwargs["data"] = kwargs.pop("_mcp_param_data")
-            return _to_json_response(await fn(*args, **kwargs), type_encoders=_active_encoders())
+            return responder(await fn(*args, **kwargs))
 
         return normalize_synthesized_handler_signature(
             async_wrapped,
@@ -416,7 +393,7 @@ def _json_response_wrapper(
     def sync_wrapped(*args: "Any", **kwargs: "Any") -> "Any":
         if not allow_body and "_mcp_param_data" in kwargs:
             kwargs["data"] = kwargs.pop("_mcp_param_data")
-        return _to_json_response(fn(*args, **kwargs), type_encoders=_active_encoders())
+        return responder(fn(*args, **kwargs))
 
     return normalize_synthesized_handler_signature(
         sync_wrapped,
@@ -456,14 +433,6 @@ def _to_json_response(res: "Any", *, type_encoders: "TypeEncodersMap | None" = N
     return Response(content=res, media_type="application/json", type_encoders=type_encoders)
 
 
-def _is_json_compatible_media_type(media_type: "str | None") -> "bool":
-    """Return whether `media_type` represents JSON content safe for Litestar JSON serialization."""
-    if not media_type:
-        return False
-    base = media_type.split(";", 1)[0].strip().lower()
-    return base == "application/json" or base.endswith("+json")
-
-
 def _to_resource_response(res: "Any", *, media_type: "str | None" = None) -> "Response[Any]":
     """Convert a standalone resource return value into a Litestar Response without JSON-quoting raw text or bytes."""
     if isinstance(res, Response):
@@ -474,47 +443,8 @@ def _to_resource_response(res: "Any", *, media_type: "str | None" = None) -> "Re
         return Response(content=res, media_type=media_type or "text/plain")
     if res is None:
         return Response(content=b"", media_type=media_type or "text/plain")
-    target_media_type = media_type if _is_json_compatible_media_type(media_type) else "application/json"
+    target_media_type = media_type if media_type and _is_json_media_type(media_type) else "application/json"
     return Response(content=res, media_type=target_media_type)
-
-
-def _resource_response_wrapper(
-    fn: "Callable[..., Any]",
-    *,
-    path: "str" = "",
-    dependencies: "Mapping[str, Any] | None" = None,
-    media_type: "str | None" = None,
-) -> "Callable[..., Any]":
-    """Wrap a standalone resource handler preserving raw `str`/`bytes` media types and Litestar signature hints."""
-    if inspect.iscoroutinefunction(fn):
-
-        @wraps(fn)
-        async def async_wrapped(*args: "Any", **kwargs: "Any") -> "Any":
-            if "_mcp_param_data" in kwargs:
-                kwargs["data"] = kwargs.pop("_mcp_param_data")
-            return _to_resource_response(await fn(*args, **kwargs), media_type=media_type)
-
-        return normalize_synthesized_handler_signature(
-            async_wrapped,
-            fn,
-            path=path,
-            dependencies=dependencies,
-            allow_body=False,
-        )
-
-    @wraps(fn)
-    def sync_wrapped(*args: "Any", **kwargs: "Any") -> "Any":
-        if "_mcp_param_data" in kwargs:
-            kwargs["data"] = kwargs.pop("_mcp_param_data")
-        return _to_resource_response(fn(*args, **kwargs), media_type=media_type)
-
-    return normalize_synthesized_handler_signature(
-        sync_wrapped,
-        fn,
-        path=path,
-        dependencies=dependencies,
-        allow_body=False,
-    )
 
 
 class MCP:
@@ -539,7 +469,7 @@ class MCP:
         route_handlers: "list[ControllerRouterHandler] | None" = None,
         **kwargs: "Any",
     ) -> "None":
-        resolved_plugins = plugins or []
+        resolved_plugins = list(plugins) if plugins else []
         found_plugin: LitestarMCP | None = None
         for p in resolved_plugins:
             if isinstance(p, LitestarMCP):
@@ -561,7 +491,7 @@ class MCP:
 
         self.plugin: LitestarMCP = found_plugin
 
-        self._route_handlers = route_handlers or []
+        self._route_handlers = list(route_handlers) if route_handlers else []
         self._plugins = resolved_plugins
         self._kwargs = kwargs
         self._app: Litestar | None = None
@@ -637,7 +567,7 @@ class MCP:
         passed through to Litestar's `post()` route decorator.
         """
         route_kwargs = _collect_route_handler_kwargs(locals())
-        validated_output = _validate_standalone_output_schema(output_schema)
+        validated_output = validate_output_schema_arg(output_schema)
         cleaned_title = clean_title(title)
         cleaned_icons = clean_icons(icons)
         cleaned_meta = clean_meta(meta)
@@ -675,12 +605,13 @@ class MCP:
                     default_opt={opt_keys.description: description or fn.__doc__ or ""},
                 ),
             )(
-                _json_response_wrapper(
+                _wrap_standalone_response(
                     fn,
+                    responder=lambda res: _to_json_response(
+                        res, type_encoders=_resolve_encoders() or fallback_encoders
+                    ),
                     path=path,
                     dependencies=route_kwargs.get("dependencies"),
-                    type_encoders=fallback_encoders,
-                    type_encoders_resolver=_resolve_encoders,
                 )
             )
             handler_ref.append(handler)
@@ -792,11 +723,12 @@ class MCP:
                     },
                 ),
             )(
-                _resource_response_wrapper(
+                _wrap_standalone_response(
                     fn,
+                    responder=lambda res: _to_resource_response(res, media_type=configured_mime),
                     path=path,
                     dependencies=route_kwargs.get("dependencies"),
-                    media_type=configured_mime,
+                    allow_body=False,
                 )
             )
             self.plugin.register_dynamic_handler(handler)
@@ -898,12 +830,13 @@ class MCP:
                     default_opt={opt_keys.prompt_description: description or fn.__doc__ or ""},
                 ),
             )(
-                _json_response_wrapper(
+                _wrap_standalone_response(
                     fn,
+                    responder=lambda res: _to_json_response(
+                        res, type_encoders=_resolve_encoders() or fallback_encoders
+                    ),
                     path=path,
                     dependencies=route_kwargs.get("dependencies"),
-                    type_encoders=fallback_encoders,
-                    type_encoders_resolver=_resolve_encoders,
                     allow_body=False,
                 )
             )

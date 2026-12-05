@@ -3,6 +3,7 @@
 import time
 from typing import Any
 
+import anyio
 import pytest
 from litestar.stores.memory import MemoryStore
 
@@ -97,17 +98,67 @@ async def test_memory_session_store_ttl_expiry(monkeypatch: pytest.MonkeyPatch) 
 
 
 @pytest.mark.anyio
-async def test_memory_session_store_ttl_eviction_removes_lock(monkeypatch: pytest.MonkeyPatch) -> None:
-    """MemorySessionStore removes the per-session lock when an expired entry is evicted on load."""
+async def test_memory_session_store_refcounted_lock_cleanup_and_eviction_safety(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """MemorySessionStore releases idle locks immediately and keeps active locks across eviction."""
     current_time = 1000.0
-    monkeypatch.setattr(time, "monotonic", lambda: current_time)
+    store = MemorySessionStore(max_sessions=1, ttl_seconds=10.0)
+    with monkeypatch.context() as mp:
+        mp.setattr(time, "monotonic", lambda: current_time)
+        async with store.lock("alice", "sess-1"):
+            assert ("alice", "sess-1") in store._locks
+            await store.save("alice", "sess-1", [AgentMessage(role="user", content="hi")])
+        assert ("alice", "sess-1") not in store._locks
 
-    store = MemorySessionStore(ttl_seconds=10.0)
-    async with store.lock("alice", "sess-1"):
-        await store.save("alice", "sess-1", [AgentMessage(role="user", content="hi")])
-    assert ("alice", "sess-1") in store._locks
+    active = 0
+    max_active = 0
+    first_entered = anyio.Event()
+    second_started = anyio.Event()
 
-    current_time += 11.0
-    loaded = await store.load("alice", "sess-1")
-    assert loaded is None
+    async def _first() -> None:
+        nonlocal active, max_active
+        async with store.lock("alice", "sess-1"):
+            active += 1
+            max_active = max(max_active, active)
+            first_entered.set()
+            await second_started.wait()
+            with monkeypatch.context() as mp:
+                mp.setattr(time, "monotonic", lambda: current_time)
+                await store.save("bob", "sess-2", [AgentMessage(role="user", content="evict")])
+                mp.setattr(time, "monotonic", lambda: current_time + 20.0)
+                await store.load("alice", "sess-1")
+            await anyio.sleep(0.02)
+            active -= 1
+
+    async def _second() -> None:
+        nonlocal active, max_active
+        await first_entered.wait()
+        second_started.set()
+        async with store.lock("alice", "sess-1"):
+            active += 1
+            max_active = max(max_active, active)
+            active -= 1
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_first)
+        tg.start_soon(_second)
+
+    assert max_active == 1
     assert ("alice", "sess-1") not in store._locks
+
+
+@pytest.mark.anyio
+async def test_litestar_store_session_key_percent_encodes_colons() -> None:
+    """LitestarStoreSessionStore percent-encodes owner and session_id to prevent colon collisions."""
+    store = LitestarStoreSessionStore(MemoryStore(), ttl_seconds=3600)
+    m1 = [AgentMessage(role="user", content="from a:b")]
+    m2 = [AgentMessage(role="user", content="from a")]
+    await store.save("a:b", "c", m1)
+    await store.save("a", "b:c", m2)
+
+    assert await store.load("a:b", "c") == m1
+    assert await store.load("a", "b:c") == m2
+    async with store.lock("a:b", "c"):
+        assert len(store._locks) == 1
+    assert store._locks == {}

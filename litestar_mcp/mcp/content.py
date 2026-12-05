@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
-from litestar.serialization import encode_json
+from litestar_mcp.core.serialization import encode_json
 
 _CONTENT_BLOCK_REQUIRED_KEYS: "dict[str, frozenset[str]]" = {
     "text": frozenset({"text"}),
@@ -208,20 +208,36 @@ def normalize_content_block(value: "Any", *, max_blob_bytes: "int | None" = None
     return {"type": "text", "text": encode_json(value).decode("utf-8")}
 
 
-def _enforce_dict_blob_size(block: "dict[str, Any]", *, max_blob_bytes: "int | None") -> "None":
-    if max_blob_bytes is None or block.get("type") != "resource":
-        return
-    resource = block.get("resource")
-    if not isinstance(resource, dict):
-        return
-    blob = resource.get("blob")
-    if not isinstance(blob, str):
-        return
+def _enforce_base64_blob_size(encoded: "str", *, max_blob_bytes: "int") -> "None":
+    """Validate base64 payload size against `max_blob_bytes` before decoding."""
+    stripped = "".join(encoded.split()) if any(ch.isspace() for ch in encoded) else encoded
+    max_encoded_len = ((max_blob_bytes + 2) // 3) * 4
+    if len(stripped) > max_encoded_len:
+        enforce_blob_size(max((len(stripped) * 3) // 4, max_blob_bytes + 1), max_blob_bytes=max_blob_bytes)
     try:
-        size = len(base64.b64decode(blob, validate=True))
-    except ValueError:
-        return
+        size = len(base64.b64decode(stripped, validate=True))
+    except ValueError as exc:
+        msg = "Invalid base64 payload in MCP content block"
+        raise ValueError(msg) from exc
     enforce_blob_size(size, max_blob_bytes=max_blob_bytes)
+
+
+def _enforce_dict_blob_size(block: "dict[str, Any]", *, max_blob_bytes: "int | None") -> "None":
+    if max_blob_bytes is None:
+        return
+    variant = block.get("type")
+    if variant == "resource":
+        resource = block.get("resource")
+        if not isinstance(resource, dict):
+            return
+        payload = resource.get("blob")
+    elif variant in {"image", "audio"}:
+        payload = block.get("data")
+    else:
+        return
+    if not isinstance(payload, str):
+        return
+    _enforce_base64_blob_size(payload, max_blob_bytes=max_blob_bytes)
 
 
 __all__ = (

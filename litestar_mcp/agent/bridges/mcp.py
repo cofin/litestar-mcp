@@ -23,7 +23,6 @@ from litestar_mcp.mcp.content import (
 )
 from litestar_mcp.mcp.executor import MCPToolErrorResult, blank_http_scope, execute_tool
 from litestar_mcp.mcp.plugin import LitestarMCP
-from litestar_mcp.mcp.prompt_controller import PromptController
 from litestar_mcp.mcp.registry import (
     is_model_visible_tool_meta,
     resolve_descriptor_fields,
@@ -64,12 +63,17 @@ def agent_to_mcp(agent_or_group: Agent | AgentGroup, path: str = "/mcp") -> Lite
 
     skills_list: list[type[Any]] = []
     seen_skills: set[type[Any]] = set()
+    skill_tool_names: set[str] = set()
     for ag in agents:
         for s in ag.skills:
             ctrl_type = s if isinstance(s, type) else type(s)
             if ctrl_type not in seen_skills:
                 seen_skills.add(ctrl_type)
                 skills_list.append(ctrl_type)
+        for s_inst in ag.skill_instances:
+            if hasattr(s_inst, "get_tools"):
+                for skill_tool in s_inst.get_tools():
+                    skill_tool_names.add(skill_tool.name)
 
     config = MCPConfig(base_path=path, skill_controllers=skills_list)
     plugin = LitestarMCP(config=config)
@@ -77,7 +81,7 @@ def agent_to_mcp(agent_or_group: Agent | AgentGroup, path: str = "/mcp") -> Lite
     registered_names: set[str] = set()
     for ag in agents:
         for t in ag.tool_set:
-            if t.name in registered_names:
+            if t.name in registered_names or t.name in skill_tool_names:
                 continue
             plugin.register_tool(t)
             registered_names.add(t.name)
@@ -153,29 +157,6 @@ def _make_remote_call(client: Any, target_name: str) -> Callable[..., Any]:
     return _remote_call
 
 
-def _extract_tool_metadata(item: Any) -> tuple[str, str, dict[str, Any]]:
-    """Extract tool name, description, and input schema from a dict or object."""
-    if isinstance(item, Mapping):
-        name = str(item.get("name", "tool"))
-        raw_desc: Any = item.get("description")
-        description = str(raw_desc) if raw_desc is not None else ""
-        raw_schema: Any = item.get("inputSchema") or item.get("parameters")
-        schema = (
-            copy.deepcopy(dict(raw_schema)) if isinstance(raw_schema, Mapping) else {"type": "object", "properties": {}}
-        )
-        return name, description, schema
-    name = str(getattr(item, "name", item))
-    raw_obj_desc: Any = getattr(item, "description", None)
-    description = str(raw_obj_desc) if raw_obj_desc is not None else ""
-    raw_obj_schema: Any = getattr(item, "inputSchema", None) or getattr(item, "parameters", None)
-    schema = (
-        copy.deepcopy(dict(raw_obj_schema))
-        if isinstance(raw_obj_schema, Mapping)
-        else {"type": "object", "properties": {}}
-    )
-    return name, description, schema
-
-
 def _extract_remote_tool_spec(
     item: Any,
 ) -> tuple[
@@ -189,14 +170,19 @@ def _extract_remote_tool_spec(
     dict[str, Any] | None,
 ]:
     """Extract full SEP-1865 and MCP tool descriptor fields from a remote dict or object."""
-    name, description, schema = _extract_tool_metadata(item)
     if isinstance(item, Mapping):
+        name = str(item.get("name", "tool"))
+        raw_desc: Any = item.get("description")
+        raw_schema: Any = item.get("inputSchema") or item.get("parameters")
         raw_annotations: Any = item.get("annotations")
         raw_output: Any = item.get("outputSchema") if "outputSchema" in item else item.get("output_schema")
         raw_title: Any = item.get("title")
         raw_icons: Any = item.get("icons")
         raw_meta: Any = item.get("_meta") if "_meta" in item else item.get("meta")
     else:
+        name = str(getattr(item, "name", item))
+        raw_desc = getattr(item, "description", None)
+        raw_schema = getattr(item, "inputSchema", None) or getattr(item, "parameters", None)
         raw_annotations = getattr(item, "annotations", None)
         raw_output = getattr(item, "outputSchema", None)
         if raw_output is None:
@@ -207,13 +193,15 @@ def _extract_remote_tool_spec(
         if raw_meta is None:
             raw_meta = getattr(item, "meta", None)
 
+    description = str(raw_desc) if raw_desc is not None else ""
+    schema = (
+        copy.deepcopy(dict(raw_schema)) if isinstance(raw_schema, Mapping) else {"type": "object", "properties": {}}
+    )
     annotations = (
         copy.deepcopy(dict(raw_annotations)) if isinstance(raw_annotations, Mapping) and raw_annotations else None
     )
     output_schema = (
-        unwrap_root_object_schema(copy.deepcopy(dict(raw_output)))
-        if isinstance(raw_output, Mapping) and raw_output
-        else None
+        unwrap_root_object_schema(dict(raw_output)) if isinstance(raw_output, Mapping) and raw_output else None
     )
     return (
         name,
@@ -308,10 +296,6 @@ def _scan_local_tool_handlers(client: LitestarMCP) -> tuple[dict[str, Any], dict
                     skill_tools_by_name=skill_tools_by_name,
                 )
                 continue
-            if (isinstance(dyn_handler, type) and issubclass(dyn_handler, PromptController)) or isinstance(
-                dyn_handler, PromptController
-            ):
-                continue
             if isinstance(dyn_handler, BaseRouteHandler) and _is_tool_handler(dyn_handler, opt_keys):
                 dyn_name = _resolve_dynamic_tool_name(dyn_handler, opt_keys)
                 if dyn_name:
@@ -363,6 +347,10 @@ def _build_execution_request(app: Litestar, ctx: "ToolContext | None") -> Reques
     state: dict[str, Any] = dict(ctx.state) if ctx.state else {}
     if ctx.tenant_id is not None:
         state.setdefault("tenant_id", ctx.tenant_id)
+    if ctx.roles:
+        state.setdefault("roles", ctx.roles)
+    if ctx.scopes:
+        state.setdefault("scopes", ctx.scopes)
     if non_app_dishka is not None:
         state["dishka_container"] = non_app_dishka
 
@@ -371,7 +359,15 @@ def _build_execution_request(app: Litestar, ctx: "ToolContext | None") -> Reques
 
     scope = blank_http_scope(app)
     if ctx.user is not None:
-        scope["user"] = ctx.user
+        if isinstance(ctx.user, Mapping) and (ctx.roles or ctx.scopes):
+            user_copy = dict(ctx.user)
+            if ctx.roles and "roles" not in user_copy:
+                user_copy["roles"] = list(ctx.roles)
+            if ctx.scopes and "scopes" not in user_copy:
+                user_copy["scopes"] = list(ctx.scopes)
+            scope["user"] = user_copy
+        else:
+            scope["user"] = ctx.user
     if ctx.auth is not None:
         scope["auth"] = ctx.auth
     if ctx.session_id is not None:

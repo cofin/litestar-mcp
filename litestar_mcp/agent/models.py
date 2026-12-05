@@ -1,5 +1,6 @@
 """Model client abstractions and Google GenAI SDK integration."""
 
+import inspect
 from dataclasses import dataclass, field
 from importlib import import_module
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
@@ -115,7 +116,7 @@ def _build_contents(
             parts.append(types.Part(text=message.content))
 
         for call in message.tool_calls:
-            google = call.provider_metadata.get("google", {})
+            google = call.provider_metadata.get("google") or {}
             provider_ids[call.call_id] = google.get("call_id")
             parts.append(
                 types.Part(
@@ -260,6 +261,7 @@ class GoogleGenAIClient:
         self.http_client = http_client
         self.http_options = http_options
         self._client = client
+        self._types_module: Any | None = None
 
     @property
     def provider_name(self) -> "str":
@@ -277,20 +279,23 @@ class GoogleGenAIClient:
         return None
 
     def _ensure_client(self) -> "tuple[Any, Any]":
-        """Lazily load google.genai and initialize client."""
-        if self._client is not None:
-            types_module = import_module("google.genai.types")
-            return self._client, types_module
+        """Lazily load google.genai and cache the types module and SDK client."""
+        if self._client is not None and self._types_module is not None:
+            return self._client, self._types_module
 
         try:
+            types_module = self._types_module if self._types_module is not None else import_module("google.genai.types")
+            if self._client is not None:
+                self._types_module = types_module
+                return self._client, types_module
             genai_module = import_module("google.genai")
-            types_module = import_module("google.genai.types")
         except ImportError as exc:
             raise MissingDependencyError(
                 package="google-genai",
                 extra="google-genai",
             ) from exc
 
+        self._types_module = types_module
         client_kwargs: dict[str, Any] = {}
         if self.api_key is not None:
             client_kwargs["api_key"] = self.api_key
@@ -351,12 +356,19 @@ class GoogleGenAIClient:
         )
 
         last_usage: Any = None
-        async for chunk in response_stream:
-            deltas, usage = _parse_chunk_deltas(chunk)
-            if usage is not None:
-                last_usage = usage
-            for delta in deltas:
-                yield delta
+        try:
+            async for chunk in response_stream:
+                deltas, usage = _parse_chunk_deltas(chunk)
+                if usage is not None:
+                    last_usage = usage
+                for delta in deltas:
+                    yield delta
+        finally:
+            aclose_fn = getattr(response_stream, "aclose", None)
+            if callable(aclose_fn):
+                res = aclose_fn()
+                if inspect.isawaitable(res):
+                    await res
 
         if last_usage is not None:
             yield ModelDelta(

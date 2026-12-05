@@ -10,11 +10,11 @@ import inspect
 import logging
 import math
 import re
-from collections.abc import Iterable, Mapping
+import secrets
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
 from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar, cast, get_type_hints, overload
-from uuid import uuid4
 
 import anyio
 import msgspec
@@ -54,6 +54,7 @@ from litestar_mcp.mcp.error_mapping import (
 from litestar_mcp.mcp.executor import (
     MCPHandlerResponse,
     MCPToolErrorResult,
+    _is_text_media_type,
     blank_http_scope,
     execute_handler,
     execute_handler_response,
@@ -87,6 +88,7 @@ from litestar_mcp.utils import (
     classify_resource_uri,
     get_handler_function,
     get_mcp_metadata,
+    handler_tags,
     match_uri,
     normalize_task_support,
     render_description,
@@ -136,6 +138,7 @@ MISSING_REQUIRED_CLIENT_CAPABILITY = -32021
 _MAX_SESSION_ID_LENGTH = 512
 _MIN_VISIBLE_ASCII = 0x21
 _MAX_VISIBLE_ASCII = 0x7E
+_MAX_VALIDATION_DEPTH = 64
 
 
 class MCPSession(msgspec.Struct, kw_only=True):
@@ -160,18 +163,33 @@ class MCPSession(msgspec.Struct, kw_only=True):
 class MCPSessionStore:
     """Litestar `Store`-backed persistence for `Mcp-Session-Id` session records."""
 
-    def __init__(self, store: "Store", *, ttl_seconds: "float" = 3600.0) -> "None":
+    def __init__(
+        self,
+        store: "Store",
+        *,
+        ttl_seconds: "float" = 3600.0,
+        max_subscriptions: "int" = 1024,
+    ) -> "None":
         if isinstance(ttl_seconds, bool) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
             msg = "ttl_seconds must be positive and finite"
             raise ValueError(msg)
+        if isinstance(max_subscriptions, bool) or max_subscriptions <= 0:
+            msg = "max_subscriptions must be a positive integer"
+            raise ValueError(msg)
         self._store = store
         self._ttl_seconds = ttl_seconds
+        self._max_subscriptions = max_subscriptions
         self._lock = asyncio.Lock()
 
     @property
     def ttl_seconds(self) -> "float":
         """Return the configured session TTL in seconds."""
         return self._ttl_seconds
+
+    @property
+    def max_subscriptions(self) -> "int":
+        """Return the configured maximum subscriptions per session."""
+        return self._max_subscriptions
 
     async def create(
         self,
@@ -183,7 +201,7 @@ class MCPSessionStore:
     ) -> "MCPSession":
         """Create and persist a new owner-scoped MCP session record."""
         session = MCPSession(
-            session_id=uuid4().hex,
+            session_id=secrets.token_urlsafe(32),
             protocol_version=protocol_version,
             owner_id=owner_id,
             client_capabilities=copy.deepcopy(client_capabilities) if client_capabilities is not None else None,
@@ -226,6 +244,9 @@ class MCPSessionStore:
 
         def _apply(session: "MCPSession") -> "None":
             if uri not in session.subscriptions:
+                if len(session.subscriptions) >= self._max_subscriptions:
+                    msg = f"Session subscription limit exceeded (max {self._max_subscriptions})"
+                    raise ValueError(msg)
                 session.subscriptions.append(uri)
 
         return await self._mutate(session_id, owner_id, _apply)
@@ -314,9 +335,17 @@ def resolve_session_store(app: "Litestar") -> "Store":
 def get_session_store(app: "Litestar", config: "MCPConfig") -> "MCPSessionStore":
     """Return the cached `MCPSessionStore` bound to `app.state`."""
     existing: Any = getattr(app.state, "mcp_session_store", None)
-    if isinstance(existing, MCPSessionStore) and existing.ttl_seconds == config.session_ttl_seconds:
+    if (
+        isinstance(existing, MCPSessionStore)
+        and existing.ttl_seconds == config.session_ttl_seconds
+        and existing.max_subscriptions == config.max_subscriptions_per_session
+    ):
         return existing
-    session_store = MCPSessionStore(resolve_session_store(app), ttl_seconds=config.session_ttl_seconds)
+    session_store = MCPSessionStore(
+        resolve_session_store(app),
+        ttl_seconds=config.session_ttl_seconds,
+        max_subscriptions=config.max_subscriptions_per_session,
+    )
     app.state.mcp_session_store = session_store
     return session_store
 
@@ -446,23 +475,6 @@ def _serialize_tool_content(value: "Any") -> "str":
     return encode_json(value).decode("utf-8")
 
 
-def _is_resource_text_media_type(mime_type: "str") -> "bool":
-    """Return whether a resource body should be sent as MCP text."""
-    base = mime_type.split(";", 1)[0].strip().lower()
-    return (
-        base.startswith("text/")
-        or base == "application/json"
-        or base.endswith(("+json", "+xml"))
-        or base
-        in {
-            "application/javascript",
-            "application/xml",
-            "application/x-yaml",
-            "application/yaml",
-        }
-    )
-
-
 def _explicit_resource_mime_type(handler: "BaseRouteHandler", config: "MCPConfig") -> "str | None":
     """Return explicitly configured MCP resource MIME metadata from handler opt or decorator metadata."""
     opt = getattr(handler, "opt", None) or {}
@@ -484,15 +496,6 @@ def _handler_media_type(handler: "BaseRouteHandler") -> "str | None":
     if isinstance(handler_media_type, str) and handler_media_type:
         return handler_media_type
     return None
-
-
-def _handler_tags(handler: "BaseRouteHandler") -> "set[str]":
-    """Resolve effective tags for a Litestar route handler including router and controller ancestry."""
-    tags = set(cast("Iterable[str]", getattr(handler, "tags", None) or ()))
-    resolve_tags = getattr(handler, "resolve_tags", None)
-    if callable(resolve_tags) and getattr(handler, "ownership_layers", None):
-        tags.update(cast("Iterable[str]", resolve_tags()))
-    return tags
 
 
 def _apply_descriptor_fields(
@@ -561,7 +564,7 @@ def _resource_content_from_bytes(
 ) -> "dict[str, Any]":
     """Build one MCP ResourceContents object from raw bytes."""
     content: dict[str, Any] = {"uri": uri, "mimeType": mime_type}
-    if _is_resource_text_media_type(mime_type):
+    if _is_text_media_type(mime_type):
         try:
             content["text"] = body.decode("utf-8")
         except UnicodeDecodeError:
@@ -590,7 +593,7 @@ def _resource_content_from_response(
         and (
             not response.media_type
             or (response.media_type == "text/plain" and handler_media_type in {None, "text/plain"})
-            or (response.media_type == "application/json" and _is_resource_text_media_type(explicit_mime_type))
+            or (response.media_type == "application/json" and _is_text_media_type(explicit_mime_type))
         )
     ):
         resolved_mime_type = explicit_mime_type
@@ -799,6 +802,44 @@ def _validate_string_constraints(
             errors.append({"path": pointer, "message": f"Must match pattern {pattern!r}"})
 
 
+def _canonical_json_value(value: "Any") -> "Any":
+    """Normalize dicts/lists/numbers so structurally equal JSON values encode to identical bytes."""
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return value
+    if isinstance(value, float) and value.is_integer() and math.isfinite(value):
+        return int(value)
+    if isinstance(value, dict):
+        return {str(k): _canonical_json_value(value[k]) for k in sorted(value, key=str)}
+    if isinstance(value, list):
+        return [_canonical_json_value(item) for item in value]
+    return value
+
+
+def _has_duplicate_json_items(items: "list[Any]") -> "bool":
+    """Return whether `items` contains duplicate JSON values distinguishing `bool` from `int`."""
+    seen_scalars: set[tuple[str, Any]] = set()
+    seen_complex: set[bytes] = set()
+    for item in items:
+        if item is None:
+            key: tuple[str, Any] = ("null", None)
+        elif isinstance(item, bool):
+            key = ("bool", item)
+        elif isinstance(item, str):
+            key = ("str", item)
+        elif isinstance(item, (int, float)):
+            key = ("num", item) if math.isfinite(item) else ("nonfinite", str(item))
+        else:
+            encoded = encode_json(_canonical_json_value(item))
+            if encoded in seen_complex:
+                return True
+            seen_complex.add(encoded)
+            continue
+        if key in seen_scalars:
+            return True
+        seen_scalars.add(key)
+    return False
+
+
 def _validate_json_schema_node(
     value: "Any",
     schema: "Mapping[str, Any]",
@@ -807,7 +848,10 @@ def _validate_json_schema_node(
     pointer: "str",
     errors: "list[dict[str, str]]",
     visited_refs: "frozenset[str]" = frozenset(),
+    depth: "int" = 0,
 ) -> "None":
+    if depth > _MAX_VALIDATION_DEPTH:
+        return
     ref = schema.get("$ref")
     if isinstance(ref, str) and ref.startswith("#/$defs/") and ref not in visited_refs:
         target = defs.get(ref[len("#/$defs/") :])
@@ -820,6 +864,7 @@ def _validate_json_schema_node(
                 pointer=pointer,
                 errors=errors,
                 visited_refs=visited_refs | {ref},
+                depth=depth + 1,
             )
             if len(errors) > before_count or len(schema) == 1:
                 return
@@ -844,6 +889,7 @@ def _validate_json_schema_node(
                     pointer=pointer,
                     errors=errors,
                     visited_refs=visited_refs,
+                    depth=depth + 1,
                 )
 
     for combinator in ("anyOf", "oneOf"):
@@ -862,6 +908,7 @@ def _validate_json_schema_node(
                     pointer=pointer,
                     errors=branch_errors,
                     visited_refs=visited_refs,
+                    depth=depth + 1,
                 )
                 if not branch_errors:
                     matched += 1
@@ -918,7 +965,8 @@ def _validate_json_schema_node(
                     defs=defs,
                     pointer=child_ptr,
                     errors=errors,
-                    visited_refs=visited_refs,
+                    visited_refs=frozenset(),
+                    depth=depth + 1,
                 )
     elif isinstance(value, list):
         min_items = schema.get("minItems")
@@ -927,11 +975,8 @@ def _validate_json_schema_node(
         max_items = schema.get("maxItems")
         if isinstance(max_items, int) and not isinstance(max_items, bool) and len(value) > max_items:
             errors.append({"path": pointer, "message": f"Array must contain at most {max_items} items"})
-        if schema.get("uniqueItems") is True:
-            for idx, item in enumerate(value):
-                if any(_json_value_equals(item, prev) for prev in value[:idx]):
-                    errors.append({"path": pointer, "message": "Array items must be unique"})
-                    break
+        if schema.get("uniqueItems") is True and _has_duplicate_json_items(value):
+            errors.append({"path": pointer, "message": "Array items must be unique"})
         items_schema = schema.get("items")
         if isinstance(items_schema, Mapping):
             for idx, item in enumerate(value):
@@ -941,7 +986,8 @@ def _validate_json_schema_node(
                     defs=defs,
                     pointer=f"{pointer}/{idx}",
                     errors=errors,
-                    visited_refs=visited_refs,
+                    visited_refs=frozenset(),
+                    depth=depth + 1,
                 )
 
 
@@ -976,7 +1022,6 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
         return []
 
     advertised_params = get_advertised_handler_parameters(handler)
-    python_to_wire = {p.python_name: p.wire_name for p in advertised_params}
     resolved_args, consumed, _ = resolve_tool_argument_aliases(tool_args, advertised_params)
     normalized_args = {key: value for key, value in tool_args.items() if key not in consumed}
     normalized_args.update(
@@ -1033,8 +1078,7 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
         if name not in recognized_scalar_names:
             if data_type is not None:
                 continue
-            display_name = python_to_wire.get(name, name)
-            errors.append({"path": "/arguments", "message": f"Unexpected argument: {display_name}"})
+            errors.append({"path": "/arguments", "message": f"Unexpected argument: {name}"})
             continue
         declared = declared_by_name.get(name)
         if declared is not None:
@@ -1237,15 +1281,21 @@ class MCPHandlerService:
         except JSONRPCErrorException as exc:
             await self.task_store.fail(record.task_id, exc.error)
         except asyncio.CancelledError:
-            with anyio.CancelScope(shield=True):
+            with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
                 await self.task_store.mark_cancelled(record.task_id)
             raise
-        except Exception as exc:  # noqa: BLE001
-            await self.task_store.fail(
-                record.task_id,
-                JSONRPCError(code=INTERNAL_ERROR, message=str(exc)),
-                status_message=str(exc),
-            )
+        except Exception as exc:
+            _logger.exception("Background task failed: %s", record.task_id)
+            with contextlib.suppress(TaskLookupError):
+                await self.task_store.fail(
+                    record.task_id,
+                    JSONRPCError(
+                        code=INTERNAL_ERROR,
+                        message="Internal error",
+                        data={"error": type(exc).__name__},
+                    ),
+                    status_message="Task execution failed.",
+                )
 
     def _prepare_user_dependency_call(
         self,
@@ -1369,7 +1419,7 @@ class MCPHandlerService:
             ),
         )
         handler = self.discovered_tools.get(call.tool_name)
-        if handler is None:
+        if handler is None or not should_include_handler(call.tool_name, handler_tags(handler), self.config):
             await self.task_store.fail(
                 call.task_id,
                 JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {call.tool_name}"),
@@ -1385,15 +1435,21 @@ class MCPHandlerService:
         except JSONRPCErrorException as exc:
             await self.task_store.fail(call.task_id, exc.error)
         except asyncio.CancelledError:
-            with anyio.CancelScope(shield=True):
+            with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
                 await self.task_store.mark_cancelled(call.task_id)
             raise
-        except Exception as exc:  # noqa: BLE001
-            await self.task_store.fail(
-                call.task_id,
-                JSONRPCError(code=INTERNAL_ERROR, message=str(exc)),
-                status_message=str(exc),
-            )
+        except Exception as exc:
+            _logger.exception("Background task attempt failed: %s", call.task_id)
+            with contextlib.suppress(TaskLookupError):
+                await self.task_store.fail(
+                    call.task_id,
+                    JSONRPCError(
+                        code=INTERNAL_ERROR,
+                        message="Internal error",
+                        data={"error": type(exc).__name__},
+                    ),
+                    status_message="Task execution failed.",
+                )
 
     def _server_capabilities(self, *, protocol_version: "str | None" = None) -> "dict[str, Any]":
         """Build the MCP server capabilities object."""
@@ -1512,7 +1568,7 @@ class MCPHandlerService:
         """Build the unpaginated list of advertised MCP tool specifications."""
         tools: list[dict[str, Any]] = []
         for name, handler in sorted(self.discovered_tools.items()):
-            if not should_include_handler(name, _handler_tags(handler), self.config):
+            if not should_include_handler(name, handler_tags(handler), self.config):
                 continue
 
             fn = get_handler_function(handler)
@@ -1585,13 +1641,13 @@ class MCPHandlerService:
     async def tools_call(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Invoke a registered MCP tool synchronously or promote it to a background task."""
         tool_name = params.get("name")
-        if not tool_name:
+        if not isinstance(tool_name, str) or not tool_name:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
 
         handler = self.discovered_tools.get(tool_name)
         if handler is None:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
-        if not should_include_handler(tool_name, _handler_tags(handler), self.config):
+        if not should_include_handler(tool_name, handler_tags(handler), self.config):
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
 
         fn = get_handler_function(handler)
@@ -1693,7 +1749,15 @@ class MCPHandlerService:
             try:
                 await executor.submit(record, call)
             except Exception as exc:
-                raise JSONRPCErrorException(JSONRPCError(code=INTERNAL_ERROR, message=str(exc))) from exc
+                _logger.exception("Task executor submission failed: %s", record.task_id)
+                submit_error = JSONRPCError(
+                    code=INTERNAL_ERROR,
+                    message="Task submission failed",
+                    data={"error": type(exc).__name__},
+                )
+                with contextlib.suppress(TaskLookupError):
+                    await task_store.fail(record.task_id, submit_error)
+                raise JSONRPCErrorException(submit_error) from exc
             return {"resultType": "task", **record.to_dict()}
 
         record = await task_store.create(context.owner_id)
@@ -1723,18 +1787,27 @@ class MCPHandlerService:
         await task_store.attach_runner(record.task_id, background_task)
         return {"resultType": "task", **record.to_dict()}
 
+    def _openapi_resource_enabled(self) -> "bool":
+        return (
+            self.app_ref is not None
+            and getattr(self.app_ref, "openapi_config", None) is not None
+            and not (self.config.exclude_operations and "openapi" in self.config.exclude_operations)
+        )
+
     async def resources_list(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Return a paginated list of concrete MCP resources and visible skill files."""
-        resources = [
-            {
-                "uri": "litestar://openapi",
-                "name": "openapi",
-                "description": "OpenAPI schema for this Litestar application",
-                "mimeType": "application/json",
-            }
-        ]
+        resources: list[dict[str, Any]] = []
+        if self._openapi_resource_enabled():
+            resources.append(
+                {
+                    "uri": "litestar://openapi",
+                    "name": "openapi",
+                    "description": "OpenAPI schema for this Litestar application",
+                    "mimeType": "application/json",
+                }
+            )
         for name, handler in self.discovered_resources.items():
-            if not should_include_handler(name, _handler_tags(handler), self.config):
+            if not should_include_handler(name, handler_tags(handler), self.config):
                 continue
 
             fn = get_handler_function(handler)
@@ -1775,7 +1848,7 @@ class MCPHandlerService:
             return {"resourceTemplates": []}
         templates = []
         for entry in self.registry.templates.values():
-            if not should_include_handler(entry.name, _handler_tags(entry.handler), self.config):
+            if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
                 continue
             fn = get_handler_function(entry.handler)
             template_entry: dict[str, Any] = {
@@ -1810,7 +1883,7 @@ class MCPHandlerService:
         if not isinstance(uri, str) or not uri:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Invalid resource URI: {uri}"))
 
-        if uri == "litestar://openapi" and self.app_ref is not None:
+        if uri == "litestar://openapi" and self._openapi_resource_enabled():
             return {
                 "contents": [
                     {
@@ -1830,14 +1903,15 @@ class MCPHandlerService:
                 if match is None or not self._should_include_skill(match.skill):
                     raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
                 skill_file = match.file
-                if not _is_resource_text_media_type(skill_file.mime_type):
+                if not _is_text_media_type(skill_file.mime_type):
                     try:
                         enforce_blob_size(skill_file.size, max_blob_bytes=self.config.max_blob_bytes)
                     except ValueError as exc:
-                        raise JSONRPCErrorException(mcp_error_for_resource_read(exc)) from exc
+                        raise JSONRPCErrorException(mcp_error_for_resource_read(exc, detail=str(exc))) from exc
                 try:
                     body = await self.skill_catalog.read_file(context.request, match)
                 except SkillIntegrityError as exc:
+                    _logger.exception("Skill file integrity check failed: %s", uri)
                     raise JSONRPCErrorException(mcp_error_for_resource_read(exc)) from exc
                 except LookupError as exc:
                     raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri)) from exc
@@ -1851,7 +1925,7 @@ class MCPHandlerService:
                     uri, body, mime_type=skill_file.mime_type, max_blob_bytes=self.config.max_blob_bytes
                 )
             except ValueError as exc:
-                raise JSONRPCErrorException(mcp_error_for_resource_read(exc)) from exc
+                raise JSONRPCErrorException(mcp_error_for_resource_read(exc, detail=str(exc))) from exc
             meta = (
                 skill_file.meta
                 if skill_file.meta is not None
@@ -1871,7 +1945,7 @@ class MCPHandlerService:
         )
         if resource_match is not None:
             resource_name, handler = resource_match
-            if not should_include_handler(resource_name, _handler_tags(handler), self.config):
+            if not should_include_handler(resource_name, handler_tags(handler), self.config):
                 raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
             return await self._read_matched_resource(handler, {}, uri, context)
 
@@ -1880,7 +1954,7 @@ class MCPHandlerService:
             extracted = match_uri(entry.template, uri)
             if extracted is None:
                 continue
-            if not should_include_handler(entry.name, _handler_tags(entry.handler), self.config):
+            if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
                 continue
             return await self._read_matched_resource(
                 entry.handler,
@@ -1916,6 +1990,7 @@ class MCPHandlerService:
         except MCPToolErrorResult as err:
             raise JSONRPCErrorException(mcp_error_for_resource_read(err)) from err
         except Exception as exc:
+            _logger.exception("Resource handler execution failed: %s", uri)
             raise JSONRPCErrorException(mcp_error_for_resource_read(exc)) from exc
 
         if isinstance(response.content, MCPInputRequiredResult):
@@ -1930,7 +2005,7 @@ class MCPHandlerService:
                 max_blob_bytes=self.config.max_blob_bytes,
             )
         except ValueError as exc:
-            raise JSONRPCErrorException(mcp_error_for_resource_read(exc)) from exc
+            raise JSONRPCErrorException(mcp_error_for_resource_read(exc, detail=str(exc))) from exc
 
         _, _, meta = resolve_descriptor_fields(
             handler,
@@ -1968,11 +2043,14 @@ class MCPHandlerService:
                         message=f"Not authorized to subscribe to resource: {uri}",
                     )
                 )
-        session = await get_session_store(self.app_ref, self.config).add_subscription(
-            context.session_id,
-            context.owner_id,
-            uri,
-        )
+        try:
+            session = await get_session_store(self.app_ref, self.config).add_subscription(
+                context.session_id,
+                context.owner_id,
+                uri,
+            )
+        except ValueError as exc:
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
         if session is None:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Session not found or expired"))
         if self.registry is not None and self.registry.has_subscription_manager:
@@ -2142,7 +2220,7 @@ class MCPHandlerService:
     async def prompts_get(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Render a registered or skill-projected MCP prompt with caller-supplied string arguments."""
         prompt_name = params.get("name")
-        if not prompt_name:
+        if not isinstance(prompt_name, str) or not prompt_name:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
 
         registration = self.discovered_prompts.get(prompt_name)
@@ -2218,7 +2296,7 @@ class MCPHandlerService:
                     JSONRPCError(
                         code=INTERNAL_ERROR,
                         message="Prompt execution failed",
-                        data={"error": type(exc).__name__, "detail": str(exc)},
+                        data={"error": type(exc).__name__},
                     )
                 ) from exc
             if isinstance(result, MCPInputRequiredResult):
@@ -2258,7 +2336,7 @@ class MCPHandlerService:
                     JSONRPCError(
                         code=INTERNAL_ERROR,
                         message="Prompt execution failed",
-                        data={"error": type(exc).__name__, "detail": str(exc)},
+                        data={"error": type(exc).__name__},
                     )
                 ) from exc
             if isinstance(result, MCPInputRequiredResult):
@@ -2278,7 +2356,7 @@ class MCPHandlerService:
         if self.task_store is None:
             raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Task store not configured"))
         task_id = params.get("taskId")
-        if not task_id:
+        if not isinstance(task_id, str) or not task_id:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'taskId'"))
         try:
             record = await self.task_store.get(task_id, context.owner_id)
@@ -2292,7 +2370,7 @@ class MCPHandlerService:
         if self.task_store is None:
             raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Task store not configured"))
         task_id = params.get("taskId")
-        if not task_id:
+        if not isinstance(task_id, str) or not task_id:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'taskId'"))
         input_responses = params.get("inputResponses")
         if not isinstance(input_responses, dict):
@@ -2331,7 +2409,18 @@ class MCPHandlerService:
                     )
                     await self.task_store.set_dispatch(task_id, call)
                     await self.task_store.delete_job_id(task_id)
-                    await executor.resume(call)
+                    try:
+                        await executor.resume(call)
+                    except Exception as exc:
+                        _logger.exception("Task executor resume failed: %s", task_id)
+                        resume_error = JSONRPCError(
+                            code=INTERNAL_ERROR,
+                            message="Task resume failed",
+                            data={"error": type(exc).__name__},
+                        )
+                        with contextlib.suppress(TaskLookupError):
+                            await self.task_store.fail(task_id, resume_error)
+                        raise JSONRPCErrorException(resume_error) from exc
         except TaskLookupError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
         return {}
@@ -2342,7 +2431,7 @@ class MCPHandlerService:
         if self.task_store is None:
             raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Task store not configured"))
         task_id = params.get("taskId")
-        if not task_id:
+        if not isinstance(task_id, str) or not task_id:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'taskId'"))
         try:
             raw_executor = self.task_config.executor if self.task_config is not None else None
@@ -2450,13 +2539,13 @@ class MCPHandlerService:
         candidates: list[tuple[str, BaseRouteHandler, ResourceTemplate | None]] = [
             (_resource_uri(name, handler, self.config), handler, None)
             for name, handler in self.discovered_resources.items()
-            if should_include_handler(name, _handler_tags(handler), self.config)
+            if should_include_handler(name, handler_tags(handler), self.config)
         ]
         if self.registry is not None:
             candidates.extend(
                 (entry.template, entry.handler, entry)
                 for entry in self.registry.templates.values()
-                if should_include_handler(entry.name, _handler_tags(entry.handler), self.config)
+                if should_include_handler(entry.name, handler_tags(entry.handler), self.config)
             )
 
         advertised: list[str] = []
@@ -2505,7 +2594,7 @@ class MCPHandlerService:
                     advertised.append(file_mime if "profile=mcp-app" in file_mime.lower() else UI_MIME_TYPE)
 
         for name, tool_handler in sorted(self.discovered_tools.items()):
-            if not should_include_handler(name, _handler_tags(tool_handler), self.config):
+            if not should_include_handler(name, handler_tags(tool_handler), self.config):
                 continue
             _, _, tool_meta = resolve_descriptor_fields(tool_handler, kind="tool", opt_keys=self.config.opt_keys)
             if tool_meta is not None and isinstance(tool_meta.get("ui"), Mapping):
@@ -2567,7 +2656,8 @@ class MCPHandlerService:
                     JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {prompt_name}")
                 ) from exc
             except SkillIntegrityError as exc:
-                raise JSONRPCErrorException(JSONRPCError(code=INTERNAL_ERROR, message=str(exc))) from exc
+                _logger.exception("Skill prompt integrity check failed: %s", prompt_name)
+                raise JSONRPCErrorException(mcp_error_for_resource_read(exc)) from exc
             except UnicodeDecodeError as exc:
                 raise JSONRPCErrorException(
                     JSONRPCError(code=INTERNAL_ERROR, message=f"Skill prompt '{prompt_name}' is not valid UTF-8")

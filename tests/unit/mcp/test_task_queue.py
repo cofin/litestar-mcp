@@ -1782,3 +1782,48 @@ async def test_queued_task_enforces_anon_vs_owner_isolation_and_clears_job_id_on
         assert owner_status["result"]["status"] == "cancelled"
         assert await plugin.task_store.get_job_id(task_id) is None
         await plugin.task_store.delete_job_id(task_id)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("loader_mode", ["returns_none", "raises"])
+async def test_worker_fails_closed_when_principal_loader_returns_none_or_raises(loader_mode: str) -> None:
+    """run_mcp_tool_task fails the task without calling the tool when principal_loader returns None or raises."""
+    invoked = False
+
+    @get("/sensitive-op")
+    @mcp_tool(name="sensitive_op", task_support="optional")
+    async def sensitive_op() -> dict[str, str]:
+        nonlocal invoked
+        invoked = True
+        return {"ok": "should-not-run"}
+
+    async def _failing_loader(_owner_id: str) -> Any:
+        if loader_mode == "raises":
+            msg = "identity store unavailable"
+            raise RuntimeError(msg)
+        return None
+
+    executor = QueueTaskExecutor(principal_loader=_failing_loader)
+    app, _ = _make_queued_app(
+        executor=executor,
+        execution_backend="immediate",
+        extra_handlers=[sensitive_op],
+    )
+    async with AsyncTestClient(app) as client:
+        created = await _mcp_post(
+            client,
+            "tools/call",
+            {"name": "sensitive_op", "arguments": {}},
+            headers={"X-User-Id": "alice"},
+        )
+        task_id = created["result"]["taskId"]
+        status = await _mcp_post(
+            client,
+            "tasks/get",
+            {"taskId": task_id},
+            headers={"X-User-Id": "alice"},
+        )
+        assert status["result"]["status"] == "failed"
+        assert status["result"]["error"]["code"] == INTERNAL_ERROR
+        assert status["result"]["error"]["message"] == "Task principal could not be loaded"
+    assert invoked is False

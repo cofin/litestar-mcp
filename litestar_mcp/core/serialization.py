@@ -69,6 +69,7 @@ _T = TypeVar("_T")
 _SerializerKey: TypeAlias = "tuple[type[Any] | None, bool, frozenset[tuple[Any, Any]] | None]"
 _PRIMITIVE_TYPES: "tuple[type[Any], ...]" = (str, bytes, int, float, bool)
 _SERIALIZER_LOCK: "RLock" = RLock()
+_MAX_SERIALIZER_CACHE_SIZE = 1024
 _SCHEMA_SERIALIZERS: "dict[_SerializerKey, SchemaSerializer]" = {}
 
 
@@ -293,17 +294,26 @@ def serialize_collection(
         A list where each non-primitive item has been dumped.
     """
     serialized: list[Any] = []
-    local_cache: dict[_SerializerKey, SchemaSerializer] = {}
+    local_cache: dict[type[Any], SchemaSerializer] = {}
+    encoders_key = _hash_type_encoders(type_encoders)
     for item in items:
         if isinstance(item, _PRIMITIVE_TYPES) or item is None or isinstance(item, dict):
             serialized.append(item)
             continue
-        key = _make_serializer_key(item, exclude_unset, type_encoders)
-        pipeline = local_cache.get(key) if key is not None else None
-        if pipeline is None:
-            pipeline = get_collection_serializer(item, exclude_unset=exclude_unset, type_encoders=type_encoders)
-            if key is not None:
-                local_cache[key] = pipeline
+        item_type = type(item)
+        if encoders_key is _UNHASHABLE_ENCODERS:
+            pipeline = SchemaSerializer(None, _build_dump_function(item, exclude_unset, type_encoders))
+        else:
+            cached_pipeline = local_cache.get(item_type)
+            if cached_pipeline is None:
+                cached_pipeline = _get_or_create_serializer(
+                    item,
+                    (item_type, exclude_unset, cast("frozenset[tuple[Any, Any]] | None", encoders_key)),
+                    exclude_unset,
+                    type_encoders,
+                )
+                local_cache[item_type] = cached_pipeline
+            pipeline = cached_pipeline
         serialized.append(pipeline.dump_one(item))
     return serialized
 
@@ -335,14 +345,7 @@ def get_collection_serializer(
     key = _make_serializer_key(sample, exclude_unset, type_encoders)
     if key is None:
         return SchemaSerializer(None, _build_dump_function(sample, exclude_unset, type_encoders))
-    with _SERIALIZER_LOCK:
-        pipeline = _SCHEMA_SERIALIZERS.get(key)
-        if pipeline is not None:
-            return pipeline
-        dump = _build_dump_function(sample, exclude_unset, type_encoders)
-        pipeline = SchemaSerializer(key, dump)
-        _SCHEMA_SERIALIZERS[key] = pipeline
-        return pipeline
+    return _get_or_create_serializer(sample, key, exclude_unset, type_encoders)
 
 
 class SchemaSerializer:
@@ -394,20 +397,50 @@ def _dump_identity_dict(value: "Any") -> "dict[str, Any]":
     return cast("dict[str, Any]", value)
 
 
+_UNHASHABLE_ENCODERS: "object" = object()
+
+
+def _hash_type_encoders(
+    type_encoders: "Mapping[Any, Callable[[Any], Any]] | None",
+) -> "frozenset[tuple[Any, Any]] | object | None":
+    if not type_encoders:
+        return None
+    try:
+        return frozenset(type_encoders.items())
+    except TypeError:
+        return _UNHASHABLE_ENCODERS
+
+
+def _get_or_create_serializer(
+    sample: "Any",
+    key: "_SerializerKey",
+    exclude_unset: "bool",
+    type_encoders: "Mapping[Any, Callable[[Any], Any]] | None",
+) -> "SchemaSerializer":
+    with _SERIALIZER_LOCK:
+        pipeline = _SCHEMA_SERIALIZERS.get(key)
+        if pipeline is not None:
+            _SCHEMA_SERIALIZERS[key] = _SCHEMA_SERIALIZERS.pop(key)
+            return pipeline
+        dump = _build_dump_function(sample, exclude_unset, type_encoders)
+        pipeline = SchemaSerializer(key, dump)
+        if len(_SCHEMA_SERIALIZERS) >= _MAX_SERIALIZER_CACHE_SIZE:
+            _SCHEMA_SERIALIZERS.pop(next(iter(_SCHEMA_SERIALIZERS)))
+        _SCHEMA_SERIALIZERS[key] = pipeline
+        return pipeline
+
+
 def _make_serializer_key(
     sample: "Any",
     exclude_unset: "bool",
     type_encoders: "Mapping[Any, Callable[[Any], Any]] | None",
 ) -> "_SerializerKey | None":
     """Return the cache key, or ``None`` when the encoder map is not hashable."""
-    encoders_key: frozenset[tuple[Any, Any]] | None = None
-    if type_encoders:
-        try:
-            encoders_key = frozenset(type_encoders.items())
-        except TypeError:
-            return None
+    encoders_key = _hash_type_encoders(type_encoders)
+    if encoders_key is _UNHASHABLE_ENCODERS:
+        return None
     sample_type = None if sample is None or isinstance(sample, dict) else type(sample)
-    return (sample_type, exclude_unset, encoders_key)
+    return (sample_type, exclude_unset, cast("frozenset[tuple[Any, Any]] | None", encoders_key))
 
 
 def _build_dump_function(

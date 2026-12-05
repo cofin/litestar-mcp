@@ -7,7 +7,10 @@ from uuid import uuid4
 
 import msgspec
 from litestar.di import NamedDependency
+from litestar.exceptions import ImproperlyConfiguredException
 
+from litestar_mcp.agent.runtime import TurnRequest
+from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.exceptions import MissingDependencyError
 
@@ -112,8 +115,12 @@ def get_channels_service() -> Any:
 
 
 async def _run_agent_turn_body(envelope: dict[str, Any]) -> dict[str, Any]:
-    """Execute the core logic of an agent turn."""
-    from litestar_mcp.agent.runtime import TurnRequest
+    """Execute the core logic of a queued agent turn and publish owner-scoped frames.
+
+    Imports ``emit_agent_frame`` lazily to break the module import cycle with
+    ``litestar_mcp.queues.bridge``, which imports ``PrincipalSnapshot`` and
+    ``QueuedTurnManager`` from this module.
+    """
     from litestar_mcp.queues.bridge import emit_agent_frame
 
     queued_turn = msgspec.convert(envelope, QueuedTurn, strict=False)
@@ -128,8 +135,8 @@ async def _run_agent_turn_body(envelope: dict[str, Any]) -> dict[str, Any]:
     roles: tuple[str, ...] = ()
     scopes: tuple[str, ...] = ()
     if queued_turn.principal is not None:
-        if queued_turn.principal.user_id:
-            user_obj = {"id": queued_turn.principal.user_id}
+        if queued_turn.principal.user_id is not None and queued_turn.principal.user_id.strip():
+            user_obj = {"id": queued_turn.principal.user_id.strip()}
         tenant_id = queued_turn.principal.tenant
         roles = tuple(queued_turn.principal.roles)
         scopes = tuple(queued_turn.principal.scopes)
@@ -157,14 +164,18 @@ async def _run_agent_turn_body(envelope: dict[str, Any]) -> dict[str, Any]:
     )
 
     channels = get_channels_service()
+    owner_key = tool_context.owner_key() or ANONYMOUS_OWNER
     seq = 1
+    failed = False
     async for frame in runtime.stream(turn_request):
+        if frame.event_type == "error":
+            failed = True
         if channels is not None:
-            await emit_agent_frame(channels, queued_turn.turn_id, frame, seq=seq)
+            await emit_agent_frame(channels, queued_turn.turn_id, frame, owner=owner_key, seq=seq)
         seq += 1
 
     return {
-        "status": "completed",
+        "status": "failed" if failed else "completed",
         "session_id": queued_turn.session_id,
         "turn_id": queued_turn.turn_id,
         "agent_name": queued_turn.agent_name,
@@ -234,12 +245,14 @@ class QueuedTurnManager:
             )
         else:
             enqueue_fn = getattr(run_agent_turn, "enqueue", None)
-            if callable(enqueue_fn):
-                await cast("Any", enqueue_fn)(
-                    envelope=envelope_dict,
-                    key=f"agent-turn:{session_id}:{tid}",
-                    queue="agent",
-                )
+            if not callable(enqueue_fn):
+                msg = "QueuedTurnManager requires a configured queue_service or callable enqueue task"
+                raise ImproperlyConfiguredException(msg)
+            await cast("Any", enqueue_fn)(
+                envelope=envelope_dict,
+                key=f"agent-turn:{session_id}:{tid}",
+                queue="agent",
+            )
         return tid
 
 

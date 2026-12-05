@@ -192,13 +192,13 @@ class MCPTaskConfig:
         """Optional `MCPTaskExecutor` that runs task-augmented tool calls outside the creating request (`None` auto-wires `QueueTaskExecutor` when `QueuePlugin` is registered, or pass `"in_process"` / `False` to force in-process background tasks)."""
 
     def __post_init__(self) -> "None":
-        if self.default_ttl_ms < 0:
+        if isinstance(self.default_ttl_ms, bool) or self.default_ttl_ms < 0:
             msg = "default_ttl_ms must be non-negative"
             raise ValueError(msg)
-        if self.max_ttl_ms < self.default_ttl_ms:
+        if isinstance(self.max_ttl_ms, bool) or self.max_ttl_ms < self.default_ttl_ms:
             msg = "max_ttl_ms must be greater than or equal to default_ttl_ms"
             raise ValueError(msg)
-        if self.poll_interval_ms <= 0:
+        if isinstance(self.poll_interval_ms, bool) or self.poll_interval_ms <= 0:
             msg = "poll_interval_ms must be positive"
             raise ValueError(msg)
         disable_auto = self.executor in (False, "in_process")
@@ -254,10 +254,10 @@ class MCPSkillsConfig:
         if not self.paths and not self.sources:
             msg = "MCPSkillsConfig requires at least one entry in paths or sources"
             raise ValueError(msg)
-        if self.max_files_per_skill <= 0:
+        if isinstance(self.max_files_per_skill, bool) or self.max_files_per_skill <= 0:
             msg = "max_files_per_skill must be positive"
             raise ValueError(msg)
-        if self.max_bytes_per_skill <= 0:
+        if isinstance(self.max_bytes_per_skill, bool) or self.max_bytes_per_skill <= 0:
             msg = "max_bytes_per_skill must be positive"
             raise ValueError(msg)
 
@@ -350,6 +350,10 @@ class MCPConfig:
     """Initial RFC 5424 severity threshold applied to new sessions and log subscriptions before `logging/setLevel` overrides it."""
     filter_app_only_tools: "bool" = False
     """Whether `tools/list` omits SEP-1865 app-only tools (`_meta.ui.visibility` without `"model"`) when an initialized caller omits `io.modelcontextprotocol/ui` capabilities (`tools/call` stays callable)."""
+    allowed_hosts: "list[str] | None" = None
+    """Optional allowlist of lowercase `Host` header entries (`host`, `host:port`, or `hostname:*` including bracketed IPv6 `[::1]:*`) enforced on MCP endpoints for DNS rebinding protection."""
+    max_subscriptions_per_session: "int" = 1024
+    """Maximum number of resource subscriptions stored per session and filter entries accepted per `subscriptions/listen` request."""
 
     def __post_init__(self) -> "None":
         validate_stream_cleanup_timeout(self.stream_cleanup_timeout)
@@ -361,36 +365,53 @@ class MCPConfig:
         ):
             msg = f"session_ttl_seconds must be positive and finite, got {self.session_ttl_seconds}"
             raise ValueError(msg)
-        if self.list_page_size <= 0:
+        if isinstance(self.list_page_size, bool) or self.list_page_size <= 0:
             msg = f"list_page_size must be a positive integer, got {self.list_page_size}"
             raise ValueError(msg)
-        if self.max_blob_bytes is not None and self.max_blob_bytes < 0:
+        if self.max_blob_bytes is not None and (isinstance(self.max_blob_bytes, bool) or self.max_blob_bytes < 0):
             msg = f"max_blob_bytes must be non-negative or None, got {self.max_blob_bytes}"
             raise ValueError(msg)
-        if self.cache_ttl_ms < 0:
+        if isinstance(self.cache_ttl_ms, bool) or self.cache_ttl_ms < 0:
             msg = f"cache_ttl_ms must be non-negative, got {self.cache_ttl_ms}"
             raise ValueError(msg)
-        if self.subscription_max_streams <= 0:
+        if isinstance(self.subscription_max_streams, bool) or self.subscription_max_streams <= 0:
             msg = f"subscription_max_streams must be positive, got {self.subscription_max_streams}"
             raise ValueError(msg)
-        if self.subscription_keepalive_seconds <= 0:
-            msg = f"subscription_keepalive_seconds must be positive, got {self.subscription_keepalive_seconds}"
+        if (
+            isinstance(self.subscription_keepalive_seconds, bool)
+            or not math.isfinite(self.subscription_keepalive_seconds)
+            or self.subscription_keepalive_seconds <= 0
+        ):
+            msg = (
+                f"subscription_keepalive_seconds must be positive and finite, got {self.subscription_keepalive_seconds}"
+            )
             raise ValueError(msg)
-        if self.stream_queue_capacity <= 0:
+        if isinstance(self.max_subscriptions_per_session, bool) or self.max_subscriptions_per_session <= 0:
+            msg = f"max_subscriptions_per_session must be a positive integer, got {self.max_subscriptions_per_session}"
+            raise ValueError(msg)
+        if isinstance(self.stream_queue_capacity, bool) or self.stream_queue_capacity <= 0:
             msg = f"stream_queue_capacity must be positive, got {self.stream_queue_capacity}"
             raise ValueError(msg)
-        if self.max_tool_description_length is not None and self.max_tool_description_length <= 0:
+        if self.max_tool_description_length is not None and (
+            isinstance(self.max_tool_description_length, bool) or self.max_tool_description_length <= 0
+        ):
             msg = f"max_tool_description_length must be positive or None, got {self.max_tool_description_length}"
             raise ValueError(msg)
-        if self.max_param_description_length is not None and self.max_param_description_length <= 0:
+        if self.max_param_description_length is not None and (
+            isinstance(self.max_param_description_length, bool) or self.max_param_description_length <= 0
+        ):
             msg = f"max_param_description_length must be positive or None, got {self.max_param_description_length}"
             raise ValueError(msg)
-        if self.max_output_field_description_length is not None and self.max_output_field_description_length <= 0:
+        if self.max_output_field_description_length is not None and (
+            isinstance(self.max_output_field_description_length, bool) or self.max_output_field_description_length <= 0
+        ):
             msg = (
                 "max_output_field_description_length must be positive or None, "
                 f"got {self.max_output_field_description_length}"
             )
             raise ValueError(msg)
+        if self.allowed_hosts is not None:
+            _validate_allowed_hosts(self.allowed_hosts)
         if self.tasks is True:
             self.tasks = MCPTaskConfig()
         self.ui_mime_types = _normalize_ui_mime_types(self.ui_mime_types)
@@ -399,6 +420,18 @@ class MCPConfig:
     def task_config(self) -> "MCPTaskConfig | None":
         """Return the normalized task configuration, if task support is enabled."""
         return normalize_task_config(self.tasks)
+
+
+def _validate_allowed_hosts(value: "object") -> "None":
+    """Validate that `allowed_hosts` is a sequence of non-empty host strings."""
+    invalid_host_sequence = isinstance(value, (str, bytes)) or not isinstance(value, Sequence)
+    if invalid_host_sequence:
+        msg = "allowed_hosts must be a sequence of non-empty host strings"
+        raise ValueError(msg)
+    for item in cast("Sequence[object]", value):
+        if not isinstance(item, str) or not item.strip():
+            msg = f"allowed_hosts entries must be non-empty strings, got {item!r}"
+            raise ValueError(msg)
 
 
 def _normalize_ui_mime_types(value: "object") -> "tuple[str, ...] | None":

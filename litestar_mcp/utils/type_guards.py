@@ -117,7 +117,7 @@ def is_attrs_schema(cls: "Any") -> "TypeGuard[type[AttrsInstanceStub]]":
     Returns:
         bool
     """
-    return ATTRS_INSTALLED and attrs_has(cls)
+    return isinstance(cls, type) and ATTRS_INSTALLED and attrs_has(cls)
 
 
 def is_schema_model(obj: "Any") -> "TypeGuard[Any]":

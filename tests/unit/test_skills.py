@@ -7,11 +7,20 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from litestar import Litestar, get
+from litestar.exceptions import ImproperlyConfiguredException
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, mcp_prompt
 from litestar_mcp.mcp.service import SKILLS_EXTENSION, TASKS_EXTENSION
-from litestar_mcp.mcp.skills import Skill, SkillCatalog, SkillFile, load_skill
+from litestar_mcp.mcp.skills import (
+    Skill,
+    SkillCatalog,
+    SkillFile,
+    compute_digest,
+    load_skill,
+    parse_frontmatter,
+    parse_skill_uri,
+)
 from tests.unit.conftest import mcp_envelope, mcp_post
 
 if TYPE_CHECKING:
@@ -839,3 +848,58 @@ async def test_skills_list_changed_config_gates_skill_notifications_only(
     finally:
         object.__setattr__(manager, "publish", monkeypatch_orig)
     assert published == expected_methods
+
+
+def test_parse_frontmatter_rejects_yaml_aliases() -> None:
+    """Verify parse_frontmatter rejects YAML anchor/alias references."""
+    doc = "---\nname: alpha\ndescription: test\na: &a [x, y]\nb: *a\n---\n\nbody\n"
+    with pytest.raises(ImproperlyConfiguredException, match="alias"):
+        parse_frontmatter(doc)
+
+
+@pytest.mark.parametrize("symlink_kind", ["dir", "skill_md"])
+def test_load_skill_rejects_symlinks(tmp_path: "Path", symlink_kind: str) -> None:
+    """Verify load_skill rejects both symlinked skill directories and symlinked SKILL.md files."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    outside_md = outside / "SKILL.md"
+    outside_md.write_text("---\nname: linked\ndescription: outside\n---\n\n# Outside\n", encoding="utf-8")
+
+    skill_dir = tmp_path / "linked"
+    if symlink_kind == "dir":
+        skill_dir.symlink_to(outside, target_is_directory=True)
+    else:
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").symlink_to(outside_md)
+
+    with pytest.raises(ImproperlyConfiguredException, match="symlink"):
+        load_skill(skill_dir, max_files=10, max_bytes=10_000)
+
+
+@pytest.mark.parametrize(
+    "bad_uri",
+    [
+        "skill://alpha/notes\x00.md",
+        "skill://alpha/notes\n.md",
+        "skill://alpha/notes\x7f.md",
+        "skill://alpha/SKILL.md?raw=1",
+        "skill://alpha/SKILL.md#section",
+        "skill://bad?name/SKILL.md",
+    ],
+)
+def test_parse_skill_uri_rejects_control_query_and_fragment_chars(bad_uri: str) -> None:
+    """Verify parse_skill_uri returns None for control characters, `?`, and `#`."""
+    assert parse_skill_uri(bad_uri) is None
+
+
+def test_skill_file_rejects_bool_size() -> None:
+    """Verify SkillFile rejects boolean values for size."""
+    with pytest.raises(ValueError, match="size"):
+        SkillFile(
+            relative_path="SKILL.md",
+            path=None,
+            uri="skill://alpha/SKILL.md",
+            mime_type="text/markdown",
+            size=True,
+            digest=compute_digest(b"a"),
+        )

@@ -1,6 +1,7 @@
 import asyncio
 import json
 from collections.abc import AsyncGenerator
+from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, Mock
 
@@ -36,6 +37,7 @@ from google.protobuf.json_format import MessageToDict  # type: ignore[import-unt
 from litestar import Litestar, Request, get
 from litestar.config.csrf import CSRFConfig
 from litestar.connection import ASGIConnection
+from litestar.datastructures import Headers
 from litestar.exceptions import ImproperlyConfiguredException, NotAuthorizedException, PermissionDeniedException
 from litestar.handlers import BaseRouteHandler
 from litestar.middleware import AbstractAuthenticationMiddleware, AuthenticationResult, DefineMiddleware
@@ -44,6 +46,7 @@ from litestar.testing import AsyncTestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.a2a import A2AConfig, LitestarA2A
+from litestar_mcp.a2a.plugin import _JsonRpcTransport, _LitestarUser
 
 if TYPE_CHECKING:
     from litestar.config.app import AppConfig
@@ -1253,13 +1256,22 @@ async def test_tenant_resolution_priority_params_then_path_then_header() -> None
     app = Litestar(plugins=[LitestarA2A(make_card(), handler)])
 
     async with AsyncTestClient(app=app) as client:
+        matching_payload = send_payload()
+        matching_payload["params"]["tenant"] = "path-tenant"
+        ok_match = await client.post(
+            "/a2a/path-tenant",
+            headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"},
+            json=matching_payload,
+        )
+        assert ok_match.status_code == 200
         param_payload = send_payload()
         param_payload["params"]["tenant"] = "param-tenant"
-        await client.post(
-            "/a2a/path-tenant",
+        ok_param = await client.post(
+            "/a2a",
             headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"},
             json=param_payload,
         )
+        assert ok_param.status_code == 200
         await client.post(
             "/a2a/path-tenant",
             headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"},
@@ -1271,7 +1283,118 @@ async def test_tenant_resolution_priority_params_then_path_then_header() -> None
             json=send_payload(),
         )
 
-    assert [ctx.tenant for ctx in handler.contexts] == ["param-tenant", "path-tenant", "header-tenant"]
+    assert [ctx.tenant for ctx in handler.contexts] == [
+        "path-tenant",
+        "param-tenant",
+        "path-tenant",
+        "header-tenant",
+    ]
+
+
+@pytest.mark.anyio
+async def test_conflicting_path_and_param_tenant_rejected() -> None:
+    """Conflicting URL path tenant and params.tenant are rejected on JSON-RPC and HTTP+JSON."""
+    handler = StubHandler()
+    app = Litestar(plugins=[LitestarA2A(make_card(), handler)])
+
+    async with AsyncTestClient(app=app) as client:
+        rpc_payload = send_payload()
+        rpc_payload["params"]["tenant"] = "other-tenant"
+        rpc_res = await client.post(
+            "/a2a/path-tenant",
+            headers={"A2A-Version": "1.0"},
+            json=rpc_payload,
+        )
+        assert rpc_res.status_code == 200
+        assert rpc_res.json()["error"]["code"] == -32602
+
+        rest_res = await client.post(
+            "/a2a/path-tenant/message:send",
+            headers={"A2A-Version": "1.0"},
+            json={
+                "tenant": "other-tenant",
+                "message": {"messageId": "m-1", "role": "ROLE_USER", "parts": [{"text": "hi"}]},
+            },
+        )
+        assert rest_res.status_code == 400
+        assert rest_res.json()["error"]["status"] == "INVALID_ARGUMENT"
+
+    assert handler.contexts == []
+
+
+@pytest.mark.parametrize(
+    ("url", "path"),
+    [
+        ("ftp://example.com/a2a", "/a2a"),
+        ("javascript://example.com/a2a", "/a2a"),
+        ("https://example.com/nested", "/"),
+    ],
+)
+def test_validate_card_rejects_non_http_scheme_and_non_root_url_for_root_path(url: str, path: str) -> None:
+    """_validate_card requires http/https schemes and exact root path when mounted at '/'."""
+    card = make_card()
+    card.supported_interfaces[0].url = url
+    with pytest.raises(ValueError, match="AgentCard must advertise"):
+        LitestarA2A(card, AsyncMock(), config=A2AConfig(path=path))
+
+
+@pytest.mark.parametrize(
+    ("principal", "expected_name"),
+    [
+        (MappingProxyType({"id": "", "sub": "alice"}), "alice"),
+        (MappingProxyType({"id": "   ", "username": " bob "}), "bob"),
+        (MappingProxyType({"id": "   "}), ""),
+        (SimpleNamespace(id="  ", sub="carol"), "carol"),
+    ],
+)
+def test_litestar_user_handles_mapping_and_strips_blank_identifiers(principal: Any, expected_name: str) -> None:
+    """_LitestarUser supports Mapping principals and skips blank or whitespace identifiers."""
+    user = _LitestarUser(principal)
+    assert user.user_name == expected_name
+
+
+@pytest.mark.anyio
+async def test_version_header_truncation_conflicting_headers_and_rest_error_handling() -> None:
+    """validate_version rejects conflicting headers, truncates long values, and HTTP+JSON maps bad UTF-8 and crashes."""
+
+    class _ExplodingHandler(StubHandler):
+        async def on_message_send(self, params: Any, context: Any = None) -> Any:
+            msg = "unexpected failure"
+            raise RuntimeError(msg)
+
+    app = Litestar(plugins=[LitestarA2A(make_card(), _ExplodingHandler())])
+    async with AsyncTestClient(app=app) as client:
+        long_ver = "9." + "0" * 120
+        long_res = await client.post("/a2a", headers={"A2A-Version": long_ver}, json=send_payload())
+        err_msg = long_res.json()["error"]["message"]
+        assert long_ver[:64] in err_msg
+        assert long_ver not in err_msg
+
+        conflict_res = await client.post(
+            "/a2a",
+            headers=[("A2A-Version", "1.0"), ("A2A-Version", "2.0")],
+            json=send_payload(),
+        )
+        assert "not supported" in conflict_res.json()["error"]["message"]
+
+        multi_headers = Headers.from_scope({"headers": [(b"a2a-version", b"1.0"), (b"a2a-version", b"2.0")]})  # type: ignore[arg-type]
+        with pytest.raises(Exception, match="Conflicting"):
+            _JsonRpcTransport.validate_version(SimpleNamespace(headers=multi_headers))  # type: ignore[arg-type]
+
+        bad_utf8 = await client.post(
+            "/a2a/message:send",
+            headers={"A2A-Version": "1.0", "content-type": "application/json"},
+            content=b"\xff\xfe",
+        )
+        assert bad_utf8.status_code == 400
+
+        crash_res = await client.post(
+            "/a2a/message:send",
+            headers={"A2A-Version": "1.0"},
+            json={"message": {"messageId": "m-crash", "role": "ROLE_USER", "parts": [{"text": "boom"}]}},
+        )
+        assert crash_res.status_code == 500
+        assert crash_res.json()["error"]["status"] == "INTERNAL"
 
 
 @pytest.mark.anyio

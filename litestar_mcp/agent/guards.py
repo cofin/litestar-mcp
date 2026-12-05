@@ -1,5 +1,6 @@
 """Execution budget guards and exceptions for AgentRuntime."""
 
+import math
 from dataclasses import dataclass
 
 from litestar_mcp.core.exceptions import LitestarMCPError
@@ -21,14 +22,18 @@ class TurnBudget:
     """Wall-clock timeout in seconds for the entire turn execution."""
 
     def __post_init__(self) -> None:
-        if self.max_turns <= 0:
+        if isinstance(self.max_turns, bool) or self.max_turns <= 0:
             msg = "max_turns must be positive"
             raise ValueError(msg)
-        if self.max_tool_calls <= 0:
+        if isinstance(self.max_tool_calls, bool) or self.max_tool_calls <= 0:
             msg = "max_tool_calls must be positive"
             raise ValueError(msg)
-        if self.timeout_seconds <= 0:
-            msg = "timeout_seconds must be positive"
+        if (
+            isinstance(self.timeout_seconds, bool)
+            or not math.isfinite(self.timeout_seconds)
+            or self.timeout_seconds <= 0
+        ):
+            msg = "timeout_seconds must be positive and finite"
             raise ValueError(msg)
 
 

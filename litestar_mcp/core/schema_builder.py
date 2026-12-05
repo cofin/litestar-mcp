@@ -7,12 +7,13 @@ import inspect
 import logging
 import re
 import typing
-from collections.abc import Mapping
+import weakref
+from collections.abc import Callable, Mapping
 from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, fields
-from functools import lru_cache
 from types import UnionType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, cast, get_args, get_origin
+from urllib.parse import unquote
 
 import msgspec
 from litestar.params import ParameterKwarg
@@ -30,6 +31,7 @@ from litestar_mcp.core.typing import (
 )
 from litestar_mcp.utils import get_handler_function, strip_docstring_sections
 from litestar_mcp.utils.handler_signature import (
+    _read_raw_annotations,
     _unwrap_annotated,
     get_advertised_handler_parameters,
 )
@@ -40,6 +42,7 @@ if TYPE_CHECKING:
 __all__ = (
     "attrs_to_json_schema",
     "basic_type_to_json_schema",
+    "cached_mcp_header_fields_for_handler",
     "cached_output_schema_for_handler",
     "cached_schema_for_handler",
     "collection_type_to_json_schema",
@@ -58,6 +61,7 @@ __all__ = (
     "union_type_to_json_schema",
     "unwrap_root_object_schema",
     "validate_mcp_header_schema",
+    "validate_output_schema_arg",
 )
 
 _logger = logging.getLogger(__name__)
@@ -106,12 +110,54 @@ _schema_build_state: "ContextVar[_SchemaBuildState | None]" = ContextVar(
 )
 
 
+_DEF_NAME_CLEAN_RE = re.compile(r"[^0-9A-Za-z_]")
+_MAX_HEADER_SCHEMA_DEPTH = 64
+_MAX_HEADER_SCHEMA_VISITS = 10_000
+_MAX_FALLBACK_CACHE_SIZE = 256
+
+
+class _HandlerWeakCache:
+    """Cache keyed weakly by route handler with a bounded fallback for unweakrefable doubles."""
+
+    __slots__ = ("_builder", "_fallback", "_weak")
+
+    def __init__(self, builder: "Callable[[BaseRouteHandler], Any]") -> "None":
+        self._builder = builder
+        self._weak: weakref.WeakKeyDictionary[Any, Any] = weakref.WeakKeyDictionary()
+        self._fallback: dict[Any, Any] = {}
+
+    def __call__(self, handler: "BaseRouteHandler") -> "Any":
+        try:
+            if handler in self._weak:
+                return self._weak[handler]
+            value = self._builder(handler)
+            self._weak[handler] = value
+        except TypeError:
+            if handler in self._fallback:
+                return self._fallback[handler]
+            value = self._builder(handler)
+            if len(self._fallback) >= _MAX_FALLBACK_CACHE_SIZE:
+                self._fallback.pop(next(iter(self._fallback)))
+            self._fallback[handler] = value
+            return value
+        else:
+            return value
+
+    def cache_clear(self) -> "None":
+        self._weak.clear()
+        self._fallback.clear()
+
+
+def _decode_def_ref(ref: "str") -> "str":
+    return unquote(ref[len(_DEFS_REF_PREFIX) :]).replace("~1", "/").replace("~0", "~")
+
+
 def _allocate_schema_def_name(state: "_SchemaBuildState", tp: "Any") -> "str":
     for name, owner in state.names.items():
         if owner == tp:
             return name
     raw_name = getattr(tp, "__name__", None) or "Model"
-    cleaned = re.sub(r"[^0-9A-Za-z_]", "_", str(raw_name)).strip("_") or "Model"
+    cleaned = _DEF_NAME_CLEAN_RE.sub("_", str(raw_name)).strip("_") or "Model"
     candidate = cleaned
     suffix = 2
     while candidate in state.names and state.names[candidate] != tp:
@@ -137,8 +183,7 @@ def _resolve_structured_field_types(tp: "Any", state: "_SchemaBuildState") -> "d
     try:
         return get_type_hints(tp, localns=localns or None, include_extras=True)
     except (NameError, TypeError, ValueError):
-        raw_annotations = getattr(tp, "__annotations__", None)
-        resolved = dict(raw_annotations) if isinstance(raw_annotations, Mapping) else {}
+        resolved = _read_raw_annotations(tp)
         for key, value in list(resolved.items()):
             if isinstance(value, str) and value in localns:
                 resolved[key] = localns[value]
@@ -151,22 +196,21 @@ def _finalize_root_schema(schema: "dict[str, Any]", state: "_SchemaBuildState") 
     result: dict[str, Any] = copy.deepcopy(schema)
     ref = result.get("$ref")
     if isinstance(ref, str) and ref.startswith(_DEFS_REF_PREFIX) and "type" not in result:
-        def_name = ref[len(_DEFS_REF_PREFIX) :]
+        def_name = _decode_def_ref(ref)
         target = state.defs.get(def_name)
         if isinstance(target, Mapping):
             result.pop("$ref", None)
             expanded = copy.deepcopy(dict(target))
             expanded.update(result)
             result = expanded
-    existing_defs = result.get("$defs")
-    merged_defs: dict[str, Any] = copy.deepcopy(dict(existing_defs)) if isinstance(existing_defs, Mapping) else {}
+    existing_defs = result.pop("$defs", None)
+    merged_defs: dict[str, Any] = dict(existing_defs) if isinstance(existing_defs, Mapping) else {}
     for name, definition in state.defs.items():
-        merged_defs.setdefault(name, copy.deepcopy(definition))
+        if name not in merged_defs:
+            merged_defs[name] = copy.deepcopy(definition)
     reachable = _collect_reachable_defs(result, merged_defs)
     if reachable:
-        result["$defs"] = {name: copy.deepcopy(merged_defs[name]) for name in merged_defs if name in reachable}
-    elif "$defs" in result and not existing_defs:
-        result.pop("$defs", None)
+        result["$defs"] = {name: merged_defs[name] for name in merged_defs if name in reachable}
     return result
 
 
@@ -257,44 +301,44 @@ def _convert_cycle_safe_object(
             _schema_build_state.reset(token)
 
 
-def dataclass_to_json_schema(dataclass_type: "Any") -> "dict[str, Any]":
-    """Convert dataclass to JSON Schema format."""
-
+def _structured_fields_to_json_schema(
+    cls: "Any",
+    class_fields: "Any",
+    is_required: "Callable[[Any], bool]",
+) -> "dict[str, Any]":
     def _build(state: "_SchemaBuildState") -> "dict[str, Any]":
-        hints = _resolve_structured_field_types(dataclass_type, state)
+        hints = _resolve_structured_field_types(cls, state)
         properties: dict[str, Any] = {}
         required: list[str] = []
-        for field in fields(dataclass_type):
-            field_type = hints.get(field.name, field.type)
-            properties[field.name] = type_to_json_schema(field_type)
-            if field.default is MISSING and field.default_factory is MISSING:
-                required.append(field.name)
+        for item in class_fields:
+            field_type = hints.get(item.name, item.type)
+            properties[item.name] = type_to_json_schema(field_type)
+            if is_required(item):
+                required.append(item.name)
         schema: dict[str, Any] = {"type": "object", "properties": properties}
         if required:
             schema["required"] = required
         return schema
 
-    return _convert_cycle_safe_object(dataclass_type, _build)
+    return _convert_cycle_safe_object(cls, _build)
+
+
+def dataclass_to_json_schema(dataclass_type: "Any") -> "dict[str, Any]":
+    """Convert dataclass to JSON Schema format."""
+    return _structured_fields_to_json_schema(
+        dataclass_type,
+        fields(dataclass_type),
+        lambda item: item.default is MISSING and item.default_factory is MISSING,
+    )
 
 
 def attrs_to_json_schema(attrs_type: "Any") -> "dict[str, Any]":
     """Convert attrs class to JSON Schema format."""
-
-    def _build(state: "_SchemaBuildState") -> "dict[str, Any]":
-        hints = _resolve_structured_field_types(attrs_type, state)
-        properties: dict[str, Any] = {}
-        required: list[str] = []
-        for field in attrs_fields(attrs_type):
-            field_type = hints.get(field.name, field.type)
-            properties[field.name] = type_to_json_schema(field_type)
-            if field.default is attrs_nothing:
-                required.append(field.name)
-        schema: dict[str, Any] = {"type": "object", "properties": properties}
-        if required:
-            schema["required"] = required
-        return schema
-
-    return _convert_cycle_safe_object(attrs_type, _build)
+    return _structured_fields_to_json_schema(
+        attrs_type,
+        attrs_fields(attrs_type),
+        lambda item: item.default is attrs_nothing,
+    )
 
 
 def typed_dict_to_json_schema(typed_dict_type: "Any") -> "dict[str, Any]":
@@ -446,7 +490,7 @@ def literal_type_to_json_schema(annotation: "Any") -> "dict[str, Any] | None":
         schema["type"] = "string"
     elif kinds == {bool}:
         schema["type"] = "boolean"
-    elif kinds <= {int}:
+    elif kinds == {int}:
         schema["type"] = "integer"
     return schema
 
@@ -513,13 +557,37 @@ def generate_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str, Any]"
     return schema
 
 
-@lru_cache(maxsize=1024)
+_INPUT_SCHEMA_CACHE = _HandlerWeakCache(generate_schema_for_handler)
+_HEADER_FIELDS_CACHE = _HandlerWeakCache(lambda h: tuple(iter_mcp_header_fields(cached_schema_for_handler(h))))
+
+
 def cached_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str, Any]":
     """Return `generate_schema_for_handler` output, computed once per handler.
 
     The returned schema is shared between callers and must not be mutated.
     """
-    return generate_schema_for_handler(handler)
+    return cast("dict[str, Any]", _INPUT_SCHEMA_CACHE(handler))
+
+
+def cached_mcp_header_fields_for_handler(
+    handler: "BaseRouteHandler",
+) -> "tuple[tuple[tuple[str, ...], str, dict[str, Any]], ...]":
+    """Return cached ``x-mcp-header`` property descriptors for a route handler."""
+    return cast("tuple[tuple[tuple[str, ...], str, dict[str, Any]], ...]", _HEADER_FIELDS_CACHE(handler))
+
+
+def validate_output_schema_arg(output_schema: "Any") -> "dict[str, Any] | bool | None":
+    """Validate and unwrap an explicit ``output_schema`` argument into a root object schema, bool, or None."""
+    if output_schema is None or isinstance(output_schema, bool):
+        return output_schema
+    if isinstance(output_schema, Mapping):
+        resolved = unwrap_root_object_schema(dict(output_schema))
+        if resolved.get("type") != "object":
+            msg = "output_schema mapping must resolve to root type 'object'"
+            raise ValueError(msg)
+        return resolved
+    msg = "output_schema must be a mapping, bool, or None"
+    raise TypeError(msg)
 
 
 def unwrap_root_object_schema(schema: "dict[str, Any]") -> "dict[str, Any]":
@@ -532,7 +600,7 @@ def unwrap_root_object_schema(schema: "dict[str, Any]") -> "dict[str, Any]":
     """
     result: dict[str, Any] = copy.deepcopy(dict(schema))
     raw_defs = result.pop("$defs", None)
-    defs: dict[str, Any] = copy.deepcopy(dict(raw_defs)) if isinstance(raw_defs, Mapping) else {}
+    defs: dict[str, Any] = dict(raw_defs) if isinstance(raw_defs, Mapping) else {}
     for def_value in list(defs.values()):
         hoist_definitions(def_value, defs)
     hoist_definitions(result, defs)
@@ -542,7 +610,7 @@ def unwrap_root_object_schema(schema: "dict[str, Any]") -> "dict[str, Any]":
         ref = result.get("$ref")
         if not isinstance(ref, str) or not ref.startswith(_DEFS_REF_PREFIX) or ref in visited_refs:
             break
-        def_name = ref[len(_DEFS_REF_PREFIX) :]
+        def_name = _decode_def_ref(ref)
         target = defs.get(def_name)
         if not isinstance(target, Mapping):
             break
@@ -555,7 +623,7 @@ def unwrap_root_object_schema(schema: "dict[str, Any]") -> "dict[str, Any]":
 
     reachable = _collect_reachable_defs(result, defs)
     if reachable:
-        result["$defs"] = {name: copy.deepcopy(defs[name]) for name in defs if name in reachable}
+        result["$defs"] = {name: defs[name] for name in defs if name in reachable}
     return result
 
 
@@ -607,14 +675,16 @@ def generate_output_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str
     return type_to_output_schema(_extract_handler_return_annotation(handler))
 
 
-@lru_cache(maxsize=1024)
+_OUTPUT_SCHEMA_CACHE = _HandlerWeakCache(generate_output_schema_for_handler)
+
+
 def cached_output_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str, Any] | None":
     """Return `generate_output_schema_for_handler` output, computed once per handler.
 
     Callers must `copy.deepcopy` the returned dictionary before mutating
     `properties` or `$defs`.
     """
-    return generate_output_schema_for_handler(handler)
+    return cast("dict[str, Any] | None", _OUTPUT_SCHEMA_CACHE(handler))
 
 
 _DEFS_REF_PREFIX = "#/$defs/"
@@ -638,12 +708,18 @@ def hoist_definitions(node: "Any", definitions: "dict[str, Any]") -> "None":
     local = node.pop("$defs", None)
     if isinstance(local, dict):
         renames: dict[str, str] = {}
+        allocated: set[str] = set()
         for name, definition in cast("dict[str, Any]", local).items():
             target = name
             suffix = 2
-            while target in definitions and definitions[target] != definition:
+            while (
+                (target in definitions and definitions[target] != definition)
+                or (target != name and target in local)
+                or target in allocated
+            ):
                 target = f"{name}{suffix}"
                 suffix += 1
+            allocated.add(target)
             if target != name:
                 renames[name] = target
         if renames:
@@ -666,52 +742,122 @@ def iter_mcp_header_fields(
     visited_refs: "frozenset[str]" = frozenset(),
 ) -> "list[tuple[tuple[str, ...], str, dict[str, Any]]]":
     """Return statically reachable ``x-mcp-header`` schema properties."""
-    fields: list[tuple[tuple[str, ...], str, dict[str, Any]]] = []
     schema_defs = schema.get("$defs")
     root_defs: dict[str, Any] = defs if defs is not None else (schema_defs if isinstance(schema_defs, dict) else {})
-    ref = schema.get("$ref")
-    if isinstance(ref, str) and ref.startswith(_DEFS_REF_PREFIX) and ref not in visited_refs:
-        target = root_defs.get(ref[len(_DEFS_REF_PREFIX) :])
-        if isinstance(target, dict):
-            fields.extend(
-                iter_mcp_header_fields(
-                    target,
-                    path=path,
-                    defs=root_defs,
-                    visited_refs=visited_refs | {ref},
-                )
-            )
-    properties = schema.get("properties")
-    if isinstance(properties, dict):
+    fields_out: list[tuple[tuple[str, ...], str, dict[str, Any]]] = []
+    no_header_defs: set[str] = set()
+    walker = _HeaderFieldWalker(root_defs=root_defs, fields_out=fields_out, no_header_defs=no_header_defs)
+    walker.walk(schema, path, visited_refs, 0)
+    return fields_out
+
+
+@dataclass(slots=True)
+class _HeaderFieldWalker:
+    root_defs: "dict[str, Any]"
+    fields_out: "list[tuple[tuple[str, ...], str, dict[str, Any]]]"
+    no_header_defs: "set[str]"
+    visits: "int" = 0
+
+    def walk(
+        self,
+        node: "dict[str, Any]",
+        cur_path: "tuple[str, ...]",
+        active_refs: "frozenset[str]",
+        depth: "int",
+        *,
+        declared_header: "str | None" = None,
+    ) -> "bool":
+        if depth > _MAX_HEADER_SCHEMA_DEPTH or self.visits >= _MAX_HEADER_SCHEMA_VISITS:
+            return False
+        self.visits += 1
+        found_ref = self._walk_ref(node, cur_path, active_refs, depth, declared_header)
+        found_props = self._walk_properties(node, cur_path, active_refs, depth)
+        found_comb = self._walk_combinators(node, cur_path, active_refs, depth, declared_header)
+        return found_ref or found_props or found_comb
+
+    def _walk_ref(
+        self,
+        node: "dict[str, Any]",
+        cur_path: "tuple[str, ...]",
+        active_refs: "frozenset[str]",
+        depth: "int",
+        declared_header: "str | None",
+    ) -> "bool":
+        ref = node.get("$ref")
+        if (
+            not isinstance(ref, str)
+            or not ref.startswith(_DEFS_REF_PREFIX)
+            or ref in active_refs
+            or ref in self.no_header_defs
+        ):
+            return False
+        target = self.root_defs.get(_decode_def_ref(ref))
+        if not isinstance(target, dict):
+            return False
+        target_header = target.get("x-mcp-header")
+        emitted = False
+        if cur_path and isinstance(target_header, str) and target_header != declared_header:
+            self.fields_out.append((cur_path, target_header, target))
+            emitted = True
+        next_header = target_header if isinstance(target_header, str) else declared_header
+        child_found = self.walk(target, cur_path, active_refs | {ref}, depth + 1, declared_header=next_header)
+        if emitted or child_found:
+            return True
+        if (
+            self.visits < _MAX_HEADER_SCHEMA_VISITS
+            and depth < _MAX_HEADER_SCHEMA_DEPTH
+            and (not active_refs or not isinstance(target_header, str))
+        ):
+            self.no_header_defs.add(ref)
+        return False
+
+    def _walk_properties(
+        self,
+        node: "dict[str, Any]",
+        cur_path: "tuple[str, ...]",
+        active_refs: "frozenset[str]",
+        depth: "int",
+    ) -> "bool":
+        properties = node.get("properties")
+        if not isinstance(properties, dict):
+            return False
+        found = False
         for property_name, property_schema in properties.items():
             if not isinstance(property_name, str) or not isinstance(property_schema, dict):
                 continue
-            property_path = (*path, property_name)
+            property_path = (*cur_path, property_name)
             header_name = property_schema.get("x-mcp-header")
             if isinstance(header_name, str):
-                fields.append((property_path, header_name, property_schema))
-            fields.extend(
-                iter_mcp_header_fields(
-                    property_schema,
-                    path=property_path,
-                    defs=root_defs,
-                    visited_refs=visited_refs,
-                )
-            )
-    for combinator in ("anyOf", "oneOf", "allOf"):
-        branches = schema.get(combinator)
-        if isinstance(branches, list):
+                self.fields_out.append((property_path, header_name, property_schema))
+                found = True
+            next_header = header_name if isinstance(header_name, str) else None
+            if self.walk(property_schema, property_path, active_refs, depth + 1, declared_header=next_header):
+                found = True
+        return found
+
+    def _walk_combinators(
+        self,
+        node: "dict[str, Any]",
+        cur_path: "tuple[str, ...]",
+        active_refs: "frozenset[str]",
+        depth: "int",
+        declared_header: "str | None",
+    ) -> "bool":
+        found = False
+        for combinator in ("anyOf", "oneOf", "allOf"):
+            branches = node.get(combinator)
+            if not isinstance(branches, list):
+                continue
             for branch in branches:
-                if isinstance(branch, dict):
-                    fields.extend(
-                        iter_mcp_header_fields(
-                            branch,
-                            path=path,
-                            defs=root_defs,
-                            visited_refs=visited_refs,
-                        )
-                    )
-    return fields
+                if isinstance(branch, dict) and self.walk(
+                    branch,
+                    cur_path,
+                    active_refs,
+                    depth + 1,
+                    declared_header=declared_header,
+                ):
+                    found = True
+        return found
 
 
 def validate_mcp_header_schema(schema: "dict[str, Any]") -> "None":
@@ -726,10 +872,22 @@ def validate_mcp_header_schema(schema: "dict[str, Any]") -> "None":
             msg = f"Duplicate x-mcp-header value {header_name!r}"
             raise ValueError(msg)
         seen.add(normalized)
-        schema_types = {property_schema.get("type")}
+        raw_type = property_schema.get("type")
+        if isinstance(raw_type, list):
+            schema_types: set[Any] = {item for item in raw_type if isinstance(item, str) and item != "null"}
+        else:
+            schema_types = {raw_type}
         any_of = property_schema.get("anyOf")
         if isinstance(any_of, list):
-            schema_types = {member.get("type") for member in any_of if isinstance(member, dict)}
+            schema_types = set()
+            for member in any_of:
+                if not isinstance(member, dict):
+                    continue
+                member_type = member.get("type")
+                if isinstance(member_type, list):
+                    schema_types.update(item for item in member_type if isinstance(item, str))
+                else:
+                    schema_types.add(member_type)
             schema_types.discard("null")
         if schema_types not in ({"string"}, {"integer"}, {"boolean"}):
             msg = f"x-mcp-header at {'.'.join(path)} must annotate a string, integer, or boolean"
@@ -745,7 +903,7 @@ def _rename_refs(node: "Any", renames: "dict[str, str]") -> "None":
         return
     ref = node.get("$ref")
     if isinstance(ref, str) and ref.startswith(_DEFS_REF_PREFIX):
-        name = ref[len(_DEFS_REF_PREFIX) :]
+        name = _decode_def_ref(ref)
         if name in renames:
             node["$ref"] = _DEFS_REF_PREFIX + renames[name]
     for value in node.values():
@@ -850,7 +1008,7 @@ def _collect_reachable_defs(root: "Any", defs: "Mapping[str, Any]") -> "set[str]
             return
         ref = node.get("$ref")
         if isinstance(ref, str) and ref.startswith(_DEFS_REF_PREFIX):
-            def_name = ref[len(_DEFS_REF_PREFIX) :]
+            def_name = _decode_def_ref(ref)
             if def_name in defs and def_name not in reachable:
                 reachable.add(def_name)
                 _walk(defs[def_name])
@@ -920,12 +1078,8 @@ def _extract_handler_return_annotation(handler: "BaseRouteHandler") -> "Any":
     try:
         hints = get_type_hints(fn, localns=localns or None, include_extras=True)
     except (NameError, TypeError, ValueError):
-        raw_annotations = getattr(fn, "__annotations__", None)
-        raw_ret = (
-            raw_annotations.get("return", inspect.Signature.empty)
-            if isinstance(raw_annotations, dict)
-            else inspect.Signature.empty
-        )
+        raw_annotations = _read_raw_annotations(fn)
+        raw_ret = raw_annotations.get("return", inspect.Signature.empty)
         if isinstance(raw_ret, str) and raw_ret in localns:
             return localns[raw_ret]
         return raw_ret

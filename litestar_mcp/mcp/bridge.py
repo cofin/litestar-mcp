@@ -20,7 +20,7 @@ from typing_extensions import Self
 from litestar_mcp.__metadata__ import __version__
 from litestar_mcp.core.exceptions import BridgeConnectionError, BridgeMessageTooLargeError
 from litestar_mcp.core.jsonrpc import JSONRPCError, error_response
-from litestar_mcp.core.schema_builder import iter_mcp_header_fields
+from litestar_mcp.core.schema_builder import _HEADER_TOKEN, iter_mcp_header_fields
 from litestar_mcp.core.serialization import from_json, to_json
 from litestar_mcp.mcp.client import mcp_request_headers, prepare_mcp_request
 from litestar_mcp.mcp.routes import (
@@ -41,6 +41,7 @@ _SEQUENTIAL_BRIDGE_METHODS = frozenset(
 )
 BEARER_TOKEN_PREFIX = "Bearer "  # noqa: S105
 DEFAULT_AUTH_HEADER_NAME = "Authorization"
+_MAX_PAGINATION_PAGES = 1000
 
 __all__ = (
     "BEARER_TOKEN_PREFIX",
@@ -227,6 +228,7 @@ class _StreamableHTTPBridgeClient:
         stdout: ByteSendStream,
         stderr: Any,
         max_event_size: int | None,
+        follow_redirects: bool = False,
     ) -> None:
         self._endpoint = endpoint
         self._stdout = stdout
@@ -237,7 +239,7 @@ class _StreamableHTTPBridgeClient:
             headers=dict(headers or {}),
             timeout=httpx2.Timeout(timeout, read=sse_read_timeout),
             auth=auth,
-            follow_redirects=True,
+            follow_redirects=follow_redirects,
             transport=transport,
         )
         self._tool_headers: dict[str, list[tuple[tuple[str, ...], str]]] | None = None
@@ -297,13 +299,15 @@ class _StreamableHTTPBridgeClient:
         if message.get("method") == "subscriptions/listen":
             if self._stdin_closed:
                 return
-            if message.get("id") is not None:
-                self._subscriptions.add(message["id"])
+            raw_id = message.get("id")
+            if _is_trackable_request_id(raw_id):
+                self._subscriptions.add(raw_id)
         prepared = self._prepare_message(message)
         headers = await self._mcp_headers(prepared)
         request_id = prepared.get("id")
+        trackable_id = _is_trackable_request_id(request_id)
         cancel_scope = anyio.CancelScope()
-        if request_id is not None:
+        if trackable_id:
             async with self._inflight_lock:
                 self._inflight[request_id] = cancel_scope
         try:
@@ -323,12 +327,15 @@ class _StreamableHTTPBridgeClient:
         except (httpx2.ConnectError, httpx2.ConnectTimeout) as exc:
             raise BridgeConnectionError(self._endpoint) from exc
         finally:
-            if request_id is not None:
+            if trackable_id:
+                self._subscriptions.discard(request_id)
                 async with self._inflight_lock:
                     self._inflight.pop(request_id, None)
 
     async def cancel_request(self, request_id: Any) -> None:
         """Close the HTTP response stream associated with a stdio request."""
+        if not _is_trackable_request_id(request_id):
+            return
         async with self._inflight_lock:
             scope = self._inflight.get(request_id)
         if scope is not None:
@@ -504,6 +511,8 @@ class _StreamableHTTPBridgeClient:
             await self._load_tool_headers()
         headers: dict[str, str] = {}
         for path, header_name in (self._tool_headers or {}).get(tool_name, ()):
+            if not _HEADER_TOKEN.fullmatch(header_name):
+                continue
             value: Any = arguments
             for part in path:
                 if not isinstance(value, dict) or part not in value:
@@ -521,8 +530,8 @@ class _StreamableHTTPBridgeClient:
                 return
             cache: dict[str, list[tuple[tuple[str, ...], str]]] = {}
             cursor: str | None = None
-            page = 0
-            while True:
+            seen_cursors: set[str] = set()
+            for page in range(_MAX_PAGINATION_PAGES):
                 params = {"cursor": cursor} if cursor is not None else {}
                 request = self._prepare_message(
                     {
@@ -549,14 +558,19 @@ class _StreamableHTTPBridgeClient:
                     if isinstance(tool, dict) and isinstance(tool.get("name"), str):
                         raw_schema = tool.get("inputSchema")
                         cache[tool["name"]] = (
-                            [(path, header) for path, header, _ in iter_mcp_header_fields(raw_schema)]
+                            [
+                                (path, header)
+                                for path, header, _ in iter_mcp_header_fields(raw_schema)
+                                if _HEADER_TOKEN.fullmatch(header)
+                            ]
                             if isinstance(raw_schema, dict)
                             else []
                         )
-                cursor = result.get("nextCursor") if isinstance(result, dict) else None
-                if not isinstance(cursor, str) or not cursor:
+                next_cursor = result.get("nextCursor") if isinstance(result, dict) else None
+                if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
                     break
-                page += 1
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
             self._tool_headers = cache
 
     async def _consume_sse_response(
@@ -632,8 +646,13 @@ async def _pump_stdin_to_remote(
         await bridge_client.close_subscriptions()
 
 
+def _is_trackable_request_id(request_id: Any) -> bool:
+    """Return whether `request_id` is a valid hashable JSON-RPC identifier."""
+    return isinstance(request_id, (str, int, float)) and not isinstance(request_id, bool)
+
+
 async def _iter_stdin_lines(stdin: ByteReceiveStream, *, max_message_size: int) -> AsyncIterator[bytes]:
-    buffer = b""
+    buffer = bytearray()
     while True:
         try:
             chunk = await stdin.receive(65536)
@@ -643,14 +662,18 @@ async def _iter_stdin_lines(stdin: ByteReceiveStream, *, max_message_size: int) 
             if buffer:
                 if max_message_size > 0 and len(buffer) > max_message_size:
                     raise BridgeMessageTooLargeError(max_message_size)
-                yield buffer
+                yield bytes(buffer)
             return
-        buffer += chunk
-        while b"\n" in buffer:
-            line, buffer = buffer.split(b"\n", 1)
-            if max_message_size > 0 and len(line) + 1 > max_message_size:
+        buffer.extend(chunk)
+        while True:
+            newline_index = buffer.find(b"\n")
+            if newline_index < 0:
+                break
+            line_len = newline_index + 1
+            if max_message_size > 0 and line_len > max_message_size:
                 raise BridgeMessageTooLargeError(max_message_size)
-            yield line + b"\n"
+            yield bytes(buffer[:line_len])
+            del buffer[:line_len]
         if max_message_size > 0 and len(buffer) > max_message_size:
             raise BridgeMessageTooLargeError(max_message_size)
 

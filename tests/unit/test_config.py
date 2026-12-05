@@ -24,6 +24,7 @@ from litestar_mcp.mcp.config import (
     LOG_LEVEL_SEVERITY,
     MCP_LOG_LEVELS,
     MCPLogLevel,
+    MCPTaskConfig,
     validate_log_level,
 )
 from tests.unit.conftest import mcp_post
@@ -286,3 +287,38 @@ def test_root_exports_skill_source_api() -> "None":
     assert SkillFile is not None
     assert SkillIntegrityError is not None
     assert SkillSource is not None
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"subscription_keepalive_seconds": True},
+        {"subscription_keepalive_seconds": float("nan")},
+        {"subscription_keepalive_seconds": float("inf")},
+        {"max_subscriptions_per_session": True},
+        {"max_subscriptions_per_session": 0},
+        {"allowed_hosts": "localhost"},
+        {"allowed_hosts": [""]},
+        {"allowed_hosts": ["   "]},
+    ],
+)
+def test_mcp_config_rejects_invalid_host_and_numeric_bounds(kwargs: dict[str, Any]) -> None:
+    """Verify MCPConfig rejects bool/non-finite keepalive, invalid max_subscriptions_per_session, and empty allowed_hosts."""
+    with pytest.raises(ValueError):
+        MCPConfig(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("factory", "kwargs"),
+    [
+        (MCPTaskConfig, {"default_ttl_ms": True}),
+        (MCPTaskConfig, {"max_ttl_ms": True}),
+        (MCPTaskConfig, {"poll_interval_ms": True}),
+        (MCPSkillsConfig, {"paths": [Path()], "max_files_per_skill": True}),
+        (MCPSkillsConfig, {"paths": [Path()], "max_bytes_per_skill": True}),
+    ],
+)
+def test_task_and_skills_configs_reject_bool_numeric_bounds(factory: Any, kwargs: dict[str, Any]) -> None:
+    """Verify MCPTaskConfig and MCPSkillsConfig reject booleans for numeric bounds."""
+    with pytest.raises(ValueError):
+        factory(**kwargs)

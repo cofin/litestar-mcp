@@ -162,7 +162,7 @@ def has_dishka_parameters(fn: "Callable[..., Any]") -> "bool":
     try:
         hints = get_type_hints(fn, include_extras=True)
     except (NameError, TypeError, ValueError):
-        hints = getattr(fn, "__annotations__", {})
+        hints = _read_raw_annotations(fn)
     try:
         sig = inspect.signature(fn)
     except (TypeError, ValueError):
@@ -307,7 +307,13 @@ _NUMPY_SECTION_TITLES = frozenset(
         "warnings",
     }
 )
-_SPHINX_PARAM_RE = re.compile(r"^:(?:param|parameter|arg|argument)(?:\s+[^:]+)?\s+(\w+)\s*:\s*(.+)$")
+_SPHINX_PARAM_PREFIXES = (":param ", ":parameter ", ":arg ", ":argument ")
+_MIN_SPHINX_HEADER_TOKENS = 2
+_MAX_ENCLOSING_CLASS_FRAMES = 4
+_GOOGLE_PARAM_RE = re.compile(r"^(\s+)(\w+)(?:\s*\([^)]*\))?\s*:\s*(.*)$")
+_NUMPY_UNDERLINE_RE = re.compile(r"^-{3,}\s*$")
+_NUMPY_PARAM_HEADER_RE = re.compile(r"^(\w+)(?:\s*:\s*.*)?$")
+_IDENT_WORD_RE = re.compile(r"^\w+$")
 
 
 def _parse_docstring_args(docstring: "str | None") -> "dict[str, str]":
@@ -320,7 +326,6 @@ def _parse_docstring_args(docstring: "str | None") -> "dict[str, str]":
     current_name: str | None = None
     current_desc: list[str] = []
     param_indent: int | None = None
-    param_re = re.compile(r"^(\s+)(\w+)(?:\s*\([^)]*\))?\s*:\s*(.*)$")
 
     for line in lines:
         stripped = line.strip()
@@ -335,7 +340,7 @@ def _parse_docstring_args(docstring: "str | None") -> "dict[str, str]":
             break
 
         line_indent = len(line) - len(line.lstrip())
-        match = param_re.match(line)
+        match = _GOOGLE_PARAM_RE.match(line)
         is_continuation = (
             current_name is not None
             and stripped
@@ -364,11 +369,19 @@ def _parse_docstring_args(docstring: "str | None") -> "dict[str, str]":
 
 def _parse_sphinx_docstring_args(lines: "list[str]", result: "dict[str, str]") -> "None":
     for line in lines:
-        sphinx_match = _SPHINX_PARAM_RE.match(line.strip())
-        if sphinx_match:
-            pname, pdesc = sphinx_match.group(1), sphinx_match.group(2).strip()
-            if pname not in result and pdesc:
-                result[pname] = pdesc
+        stripped = line.strip()
+        if not stripped.startswith(_SPHINX_PARAM_PREFIXES):
+            continue
+        header, sep, raw_desc = stripped[1:].partition(":")
+        if not sep:
+            continue
+        tokens = header.split()
+        if len(tokens) < _MIN_SPHINX_HEADER_TOKENS:
+            continue
+        pname = tokens[-1]
+        pdesc = raw_desc.strip()
+        if _IDENT_WORD_RE.match(pname) and pname not in result and pdesc:
+            result[pname] = pdesc
 
 
 def _parse_numpy_docstring_args(docstring: "str", result: "dict[str, str]") -> "None":
@@ -382,7 +395,7 @@ def _parse_numpy_docstring_args(docstring: "str", result: "dict[str, str]") -> "
         is_section_header = (
             sline.lower() in _NUMPY_SECTION_TITLES
             and idx + 1 < len(cleaned_lines)
-            and bool(re.match(r"^-{3,}\s*$", cleaned_lines[idx + 1].strip()))
+            and bool(_NUMPY_UNDERLINE_RE.match(cleaned_lines[idx + 1].strip()))
         )
         if not in_numpy_params:
             if is_section_header and sline.lower() in {"parameters", "other parameters"}:
@@ -397,7 +410,7 @@ def _parse_numpy_docstring_args(docstring: "str", result: "dict[str, str]") -> "
         if sline and not raw_line[0].isspace():
             if numpy_name is not None and numpy_name not in result and numpy_desc:
                 result[numpy_name] = " ".join(numpy_desc).strip()
-            header_match = re.match(r"^(\w+)(?:\s*:\s*.*)?$", sline)
+            header_match = _NUMPY_PARAM_HEADER_RE.match(sline)
             numpy_name = header_match.group(1) if header_match else None
             numpy_desc = []
         elif numpy_name is not None and sline:
@@ -430,8 +443,13 @@ def get_advertised_handler_parameters(
     with contextlib.suppress(AttributeError, TypeError):
         di_params = set(handler.resolve_dependencies().keys())
 
-    skipped_names = _ADVERTISED_RESERVED_KWARGS | di_params | set(_path_parameter_names(path_parameters))
-    handler_aliases = {python_name: wire_name for wire_name, python_name in parameter_aliases(handler).items()}
+    path_param_names = _path_parameter_names(path_parameters)
+    skipped_names = _ADVERTISED_RESERVED_KWARGS | di_params | set(path_param_names)
+    dep_input_params = iter_dependency_input_parameters(handler, path_param_names=path_param_names)
+    handler_aliases = {
+        python_name: wire_name
+        for wire_name, python_name in _parameter_aliases_with_deps(handler, dep_input_params).items()
+    }
     fn = get_handler_function(handler)
     doc_descriptions = _parse_docstring_args(getattr(fn, "__doc__", None))
 
@@ -458,8 +476,7 @@ def get_advertised_handler_parameters(
         )
         advertised_inputs.add((name, wire_name))
 
-    path_param_names = _path_parameter_names(path_parameters)
-    for name, param in iter_dependency_input_parameters(handler, path_param_names=path_param_names):
+    for name, param in dep_input_params:
         wire_name = _wire_name_for(name, param)
         if (name, wire_name) in advertised_inputs:
             continue
@@ -570,8 +587,15 @@ def iter_dependency_input_parameters(
 
 def parameter_aliases(handler: "BaseRouteHandler") -> "dict[str, str]":
     """Return ``{wire_name: python_name}`` for handler params whose wire name differs."""
+    return _parameter_aliases_with_deps(handler, iter_dependency_input_parameters(handler))
+
+
+def _parameter_aliases_with_deps(
+    handler: "BaseRouteHandler",
+    dep_input_params: "Iterable[tuple[str, inspect.Parameter]]",
+) -> "dict[str, str]":
     try:
-        fn = get_handler_function(handler)
+        fn: Any = get_handler_function(handler)
     except AttributeError:
         fn = handler
 
@@ -600,7 +624,7 @@ def parameter_aliases(handler: "BaseRouteHandler") -> "dict[str, str]":
         elif python_name in resolved_hints:
             param = param.replace(annotation=resolved_hints[python_name])
         _record_alias(aliases, python_name, _wire_name_for(python_name, param), handler_name)
-    for python_name, param in iter_dependency_input_parameters(handler):
+    for python_name, param in dep_input_params:
         _record_alias(aliases, python_name, _wire_name_for(python_name, param), handler_name)
     return aliases
 
@@ -618,7 +642,7 @@ def _handler_dishka_container(handler: "BaseRouteHandler") -> "Any":
     return getattr(state, "dishka_container", None)
 
 
-def _dishka_component(metas: "list[ParameterKwarg]") -> "str":
+def _dishka_component(metas: "list[Any]") -> "str":
     for meta in metas:
         component = getattr(meta, "component", None)
         if isinstance(component, str):
@@ -627,7 +651,7 @@ def _dishka_component(metas: "list[ParameterKwarg]") -> "str":
 
 
 def _dishka_dependency_key(annotation: "Any") -> "Any":
-    inner, metas = _unwrap_annotated(annotation)
+    inner, metas = _unwrap_all_annotated_metadata(annotation)
     if inner in {Any, inspect.Parameter.empty} or isinstance(inner, str):
         return None
 
@@ -684,10 +708,7 @@ def _unwrap_annotated(annotation: "Any") -> "tuple[Any, list[ParameterKwarg]]":
             metas.extend(arg_metas)
             changed = changed or stripped is not arg or bool(arg_metas)
         if changed and stripped_args:
-            stripped_union = stripped_args[0]
-            for arg in stripped_args[1:]:
-                stripped_union = stripped_union | arg
-            return stripped_union, metas
+            return cast("Any", Union)[tuple(stripped_args)], metas
     return annotation, []
 
 
@@ -878,24 +899,36 @@ def _is_context_or_connection_type(annotation: "Any") -> "bool":
     return issubclass(inner, ASGIConnection) or inner.__name__ == "ToolContext"
 
 
-def _read_raw_annotations(fn: "Callable[..., Any]") -> "dict[str, Any]":
+def _read_raw_annotations(obj: "Any") -> "dict[str, Any]":
     try:
-        raw = getattr(fn, "__annotations__", None)
+        raw = inspect.get_annotations(obj)
+    except (AttributeError, NameError, TypeError, ValueError):
+        raw = None
+    if isinstance(raw, Mapping):
+        return dict(raw)
+    try:
+        fallback = getattr(obj, "__annotations__", None)
     except (AttributeError, NameError, TypeError, ValueError):
         return {}
-    return dict(raw) if isinstance(raw, Mapping) else {}
+    return dict(fallback) if isinstance(fallback, Mapping) else {}
 
 
 def _capture_class_dependencies() -> "dict[str, Any]":
     frame = inspect.currentframe()
+    caller = None
     try:
         caller = frame.f_back if frame is not None else None
-        while caller is not None:
-            deps = caller.f_locals.get("dependencies")
-            if isinstance(deps, Mapping):
-                return dict(deps)
+        depth = 0
+        while caller is not None and depth < _MAX_ENCLOSING_CLASS_FRAMES:
+            f_locals = caller.f_locals
+            if "__qualname__" in f_locals and "__module__" in f_locals:
+                deps = f_locals.get("dependencies")
+                if isinstance(deps, Mapping):
+                    return dict(deps)
             caller = caller.f_back
+            depth += 1
     finally:
+        del caller
         del frame
     return {}
 

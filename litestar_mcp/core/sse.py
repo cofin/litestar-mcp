@@ -86,6 +86,11 @@ class _Subscription:
     send_acknowledgement: "bool" = True
     is_session_stream: "bool" = False
     authorize: "Callable[[str, dict[str, Any]], Awaitable[bool] | bool] | None" = None
+    resource_index: "frozenset[str]" = frozenset()
+    task_index: "frozenset[str]" = frozenset()
+
+
+_MAX_SESSION_LOG_LEVELS = 10_000
 
 
 class SubscriptionManager:
@@ -100,6 +105,12 @@ class SubscriptionManager:
         authorizer: "Callable[[str | None, str, dict[str, Any]], Awaitable[bool] | bool] | None" = None,
         default_log_level: "str" = "info",
     ) -> "None":
+        if isinstance(max_streams, bool) or max_streams <= 0:
+            msg = f"max_streams must be a positive integer, got {max_streams!r}"
+            raise ValueError(msg)
+        if isinstance(queue_capacity, bool) or queue_capacity <= 0:
+            msg = f"queue_capacity must be a positive integer, got {queue_capacity!r}"
+            raise ValueError(msg)
         self._max_streams = max_streams
         self._queue_capacity = queue_capacity
         self._channels = channels
@@ -134,6 +145,9 @@ class SubscriptionManager:
         """Validate and record the active RFC 5424 log severity threshold for `session_id`."""
         validated = validate_log_level(level)
         if session_id:
+            self._session_log_levels.pop(session_id, None)
+            if len(self._session_log_levels) >= _MAX_SESSION_LOG_LEVELS:
+                self._session_log_levels.pop(next(iter(self._session_log_levels)))
             self._session_log_levels[session_id] = validated
         return validated
 
@@ -164,7 +178,7 @@ class SubscriptionManager:
 
     def start(self) -> None:
         """Start cross-worker fan-out when a ChannelsPlugin was supplied."""
-        if self._channels is not None and self._broker_task is None:
+        if self._channels is not None and (self._broker_task is None or self._broker_task.done()):
             self._broker_task = asyncio.create_task(self._consume_broker())
 
     async def open(
@@ -176,27 +190,16 @@ class SubscriptionManager:
         authorize: "Callable[[str, dict[str, Any]], Awaitable[bool] | bool] | None" = None,
     ) -> "tuple[str, AsyncGenerator[dict[str, Any], None]]":
         """Open a filtered stream whose first item is its acknowledgement."""
-        async with self._lock:
-            if len(self._streams) >= self._max_streams:
-                msg = f"Subscription stream limit exceeded (max_streams={self._max_streams})"
-                raise StreamLimitExceeded(msg)
-            stream_id = str(uuid4())
-            accepted = self._normalize_filter(notifications)
-            state = _Subscription(
-                stream_id=stream_id,
-                subscription_id=subscription_id,
-                notifications=accepted,
-                queue=asyncio.Queue(maxsize=self._queue_capacity),
-                owner_id=owner_id,
-                include_subscription_meta=True,
-                send_acknowledgement=True,
-                is_session_stream=False,
-                authorize=authorize,
-            )
-            self._streams[stream_id] = state
-            state.queue.put_nowait(self._acknowledgement(state))
-
-        return stream_id, self._stream_events(stream_id, state)
+        return await self._register_stream(
+            subscription_id=subscription_id,
+            raw_notifications=notifications,
+            owner_id=owner_id,
+            session_id=None,
+            include_subscription_meta=True,
+            send_acknowledgement=True,
+            is_session_stream=False,
+            authorize=authorize,
+        )
 
     async def open_session_stream(
         self,
@@ -207,27 +210,54 @@ class SubscriptionManager:
         authorize: "Callable[[str, dict[str, Any]], Awaitable[bool] | bool] | None" = None,
     ) -> "tuple[str, AsyncGenerator[dict[str, Any], None]]":
         """Open a server-initiated session SSE stream without an acknowledgement frame."""
+        base: dict[str, Any] = dict.fromkeys(_METHOD_FILTERS.values(), True)
+        merged = {**base, **notifications} if notifications is not None else base
+        return await self._register_stream(
+            subscription_id=None,
+            raw_notifications=merged,
+            owner_id=owner_id,
+            session_id=session_id,
+            include_subscription_meta=False,
+            send_acknowledgement=False,
+            is_session_stream=True,
+            authorize=authorize,
+        )
+
+    async def _register_stream(
+        self,
+        *,
+        subscription_id: "Any",
+        raw_notifications: "dict[str, Any]",
+        owner_id: "str | None",
+        session_id: "str | None",
+        include_subscription_meta: "bool",
+        send_acknowledgement: "bool",
+        is_session_stream: "bool",
+        authorize: "Callable[[str, dict[str, Any]], Awaitable[bool] | bool] | None",
+    ) -> "tuple[str, AsyncGenerator[dict[str, Any], None]]":
         async with self._lock:
             if len(self._streams) >= self._max_streams:
                 msg = f"Subscription stream limit exceeded (max_streams={self._max_streams})"
                 raise StreamLimitExceeded(msg)
             stream_id = str(uuid4())
-            base: dict[str, Any] = dict.fromkeys(_METHOD_FILTERS.values(), True)
-            merged = {**base, **notifications} if notifications is not None else base
-            accepted = self._normalize_filter(merged)
+            accepted = self._normalize_filter(raw_notifications)
             state = _Subscription(
                 stream_id=stream_id,
-                subscription_id=None,
+                subscription_id=subscription_id,
                 notifications=accepted,
                 queue=asyncio.Queue(maxsize=self._queue_capacity),
                 session_id=session_id,
                 owner_id=owner_id,
-                include_subscription_meta=False,
-                send_acknowledgement=False,
-                is_session_stream=True,
+                include_subscription_meta=include_subscription_meta,
+                send_acknowledgement=send_acknowledgement,
+                is_session_stream=is_session_stream,
                 authorize=authorize,
+                resource_index=frozenset(accepted.get("resourceSubscriptions", ())),
+                task_index=frozenset(accepted.get("taskIds", ())),
             )
             self._streams[stream_id] = state
+            if send_acknowledgement:
+                state.queue.put_nowait(self._acknowledgement(state))
 
         return stream_id, self._stream_events(stream_id, state)
 
@@ -241,7 +271,9 @@ class SubscriptionManager:
                     continue
                 existing = state.notifications.get("resourceSubscriptions", [])
                 uris = list(existing) if isinstance(existing, list) else []
-                state.notifications["resourceSubscriptions"] = list(dict.fromkeys([*uris, uri]))
+                updated = list(dict.fromkeys([*uris, uri]))
+                state.notifications["resourceSubscriptions"] = updated
+                state.resource_index = frozenset(updated)
 
     async def remove_resource_subscription(self, session_id: "str", uri: "str") -> "None":
         """Unsubscribe all active streams bound to `session_id` from updates for `uri`."""
@@ -257,8 +289,10 @@ class SubscriptionManager:
                 remaining = list(dict.fromkeys(item for item in existing if item != uri))
                 if remaining:
                     state.notifications["resourceSubscriptions"] = remaining
+                    state.resource_index = frozenset(remaining)
                 else:
                     state.notifications.pop("resourceSubscriptions", None)
+                    state.resource_index = frozenset()
 
     async def publish(
         self,
@@ -420,7 +454,7 @@ class SubscriptionManager:
                 return False
         elif target_session_id is not None and state.session_id != target_session_id:
             return False
-        return self._matches(state.notifications, method, params)
+        return self._matches_state(state, method, params)
 
     def _matches_log_stream(
         self,
@@ -469,12 +503,12 @@ class SubscriptionManager:
     @staticmethod
     def _format_params(state: "_Subscription", params: "dict[str, Any]") -> "dict[str, Any]":
         tagged_params = dict(params)
+        raw_meta = tagged_params.get("_meta")
         if state.include_subscription_meta:
-            meta = dict(tagged_params.get("_meta") or {})
+            meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
             meta["io.modelcontextprotocol/subscriptionId"] = state.subscription_id
             tagged_params["_meta"] = meta
             return tagged_params
-        raw_meta = tagged_params.get("_meta")
         if isinstance(raw_meta, dict):
             cleaned_meta = {
                 key: value for key, value in raw_meta.items() if key != "io.modelcontextprotocol/subscriptionId"
@@ -504,18 +538,16 @@ class SubscriptionManager:
             state.queue.put_nowait(_CLOSED)
 
     async def _consume_broker(self) -> "None":
-        channels = self._channels
-        if channels is None:
-            return
         delay = _BROKER_RETRY_INITIAL
         while True:
+            channels = self._channels
+            if channels is None:
+                return
             try:
                 async with channels.start_subscription(_BROKER_CHANNEL) as subscriber:
-                    delay = _BROKER_RETRY_INITIAL
                     async for event in subscriber.iter_events():
+                        delay = _BROKER_RETRY_INITIAL
                         await self._publish_broker_event(event)
-            except asyncio.CancelledError:
-                raise
             except Exception:
                 _logger.exception("MCP subscription broker failed; resubscribing in %.1fs", delay)
             else:
@@ -613,6 +645,19 @@ class SubscriptionManager:
                 "_meta": {"io.modelcontextprotocol/subscriptionId": state.subscription_id},
             },
         }
+
+    @staticmethod
+    def _matches_state(state: "_Subscription", method: "str", params: "dict[str, Any]") -> "bool":
+        filter_name = _METHOD_FILTERS.get(method)
+        if filter_name is not None:
+            return state.notifications.get(filter_name) is True
+        if method == "notifications/resources/updated":
+            uri = params.get("uri")
+            return isinstance(uri, str) and uri in state.resource_index
+        if method == "notifications/tasks":
+            task_id = params.get("taskId")
+            return isinstance(task_id, str) and task_id in state.task_index
+        return False
 
     @staticmethod
     def _matches(notifications: "dict[str, Any]", method: "str", params: "dict[str, Any]") -> "bool":
