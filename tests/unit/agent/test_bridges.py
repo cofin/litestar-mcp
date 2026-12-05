@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
+import anyio
 import httpx2
 import msgspec
 import pytest
@@ -180,7 +181,13 @@ def test_agent_to_a2a_forwards_options_and_advertises_bindings() -> None:
     ("user_kind", "user_ident", "tenant", "expected"),
     [
         ("litestar_none", None, "", "anonymous"),
+        ("litestar_none", None, "alice", "anonymous:alice"),
+        ("litestar_none", None, "a:b", "anonymous:a%3Ab"),
         ("litestar_user", "alice", "acme", "acme:alice"),
+        ("litestar_user", "  alice  ", "  acme  ", "acme:alice"),
+        ("litestar_user", "   ", "acme", "anonymous:acme"),
+        ("litestar_user", "c", "a:b", "a%3Ab:c"),
+        ("litestar_user", "b:c", "a", "a:b%3Ac"),
         ("dict_sub", "bob", "corp", "corp:bob"),
         ("dict_uid", "u-1", "", "u-1"),
     ],
@@ -198,13 +205,36 @@ def test_default_owner_resolver_supports_litestar_user_and_mapping(
 
 
 @pytest.mark.skipif(not _HAS_A2A, reason="a2a extra not installed")
+@pytest.mark.parametrize(
+    ("user_mapping", "tenant", "expected"),
+    [
+        ({"is_authenticated": False, "user_id": "alice"}, "", "anonymous"),
+        ({"is_authenticated": False, "user_id": "alice"}, "acme", "anonymous:acme"),
+        ({"user_id": "   ", "sub": "bob"}, "corp", "corp:bob"),
+        ({"user_id": 0}, "", "0"),
+    ],
+)
+def test_default_owner_resolver_mapping_auth_and_whitespace(
+    user_mapping: dict[str, Any],
+    tenant: str,
+    expected: str,
+) -> None:
+    """_default_owner_resolver honors is_authenticated and trims blank fields on mappings."""
+    ctx = ServerCallContext(tenant=tenant)
+    ctx.user = cast("Any", user_mapping)
+    assert _default_owner_resolver(ctx) == expected
+
+
+@pytest.mark.skipif(not _HAS_A2A, reason="a2a extra not installed")
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("user_kind", "user_ident", "tenant", "expected_owner_key", "expected_tenant_id"),
     [
         ("litestar_none", None, "", None, None),
+        ("litestar_none", None, "acme", None, "acme"),
         ("litestar_user", "alice", "acme", "acme:alice", "acme"),
         ("litestar_user", "alice", "", "default:alice", None),
+        ("litestar_user", "b:c", "a:d", "a%3Ad:b%3Ac", "a:d"),
     ],
 )
 async def test_bridge_agent_executor_tool_context_owner_alignment(
@@ -787,3 +817,137 @@ async def test_mcp_to_tools_local_call_enforces_blob_limit_and_raises_tool_error
 
     with pytest.raises(PermissionDeniedException):
         await tools["guarded_tool"].execute({})
+
+
+@pytest.mark.anyio
+async def test_agent_to_mcp_preserves_guarded_skill_controller_routes() -> None:
+    """agent_to_mcp does not overwrite guarded SkillController tool routes with unguarded routes."""
+
+    def deny_guard(_connection: Any, _handler: Any) -> None:
+        raise PermissionDeniedException
+
+    class _GuardedSkill(SkillController):
+        path = "/guarded-skill"
+        prefix = "gs"
+        guards = [deny_guard]
+
+        @tool(name="secret_skill_tool")
+        def secret_skill_tool(self) -> dict[str, str]:
+            return {"secret": "value"}
+
+    agent = Agent(name="guarded_agent", tools=[ping], skills=[_GuardedSkill])
+    plugin = agent_to_mcp(agent, path="/mcp")
+    Litestar(plugins=[plugin])
+
+    bridged = {t.name: t for t in mcp_to_tools(plugin)}
+    assert "ping" in bridged
+    assert "secret_skill_tool" in bridged
+    assert await bridged["ping"].execute({}) == "pong"
+    with pytest.raises(PermissionDeniedException):
+        await bridged["secret_skill_tool"].execute({})
+
+
+@pytest.mark.anyio
+async def test_mcp_to_tools_preserves_roles_and_scopes_in_execution_request() -> None:
+    """_build_execution_request propagates ToolContext roles and scopes to state and dict user."""
+
+    @get("/inspect-auth", mcp_tool="inspect_auth", sync_to_thread=False)
+    def inspect_auth(request: Request[Any, Any, Any]) -> dict[str, Any]:
+        return {
+            "user": request.user,
+            "roles": list(request.state.roles),
+            "scopes": list(request.state.scopes),
+        }
+
+    plugin = LitestarMCP()
+    Litestar(route_handlers=[inspect_auth], plugins=[plugin])
+    bridged = mcp_to_tools(plugin)[0]
+    original_user = {"id": "u-1"}
+    ctx = ToolContext(user=original_user, roles=("admin",), scopes=("read", "write"))
+    res = await bridged.execute({}, context=ctx)
+    assert res == {
+        "user": {"id": "u-1", "roles": ["admin"], "scopes": ["read", "write"]},
+        "roles": ["admin"],
+        "scopes": ["read", "write"],
+    }
+    assert original_user == {"id": "u-1"}
+
+
+@pytest.mark.skipif(not _HAS_A2A, reason="a2a extra not installed")
+@pytest.mark.anyio
+async def test_agent_to_a2a_context_builder_specialist_skills_and_cancel() -> None:
+    """agent_to_a2a forwards context_builder, aggregates unique skills, generates session ids, and cancels turns."""
+
+    class _CoordSkill(SkillController):
+        path = "/coord-skill"
+        name = "coord_skill"
+        description = "Coordinator skill"
+
+        @tool(name="coord_tool")
+        def coord_tool(self) -> str:
+            return "coord"
+
+    class _SpecSkill(SkillController):
+        path = "/spec-skill"
+        name = "spec_skill"
+        description = "Specialist skill"
+
+        @tool(name="spec_tool")
+        def spec_tool(self) -> str:
+            return "spec"
+
+    started = anyio.Event()
+    cancelled = anyio.Event()
+    seen_sessions: list[str] = []
+
+    class _BlockingRuntime(AgentRuntime):
+        async def run_turn(self, turn: TurnRequest) -> TurnResponse:
+            seen_sessions.append(turn.session_id or "")
+            started.set()
+            try:
+                await anyio.sleep(10.0)
+            except anyio.get_cancelled_exc_class():
+                cancelled.set()
+                raise
+            return cast("TurnResponse", SimpleNamespace(content="done"))
+
+    def custom_ctx_builder(_req: Any, ctx: ServerCallContext) -> ServerCallContext:
+        return ctx
+
+    coord = Agent(name="coord", skills=[_CoordSkill])
+    spec = Agent(name="spec", skills=[_CoordSkill, _SpecSkill])
+    group = AgentGroup(coordinator=coord, specialists=[spec])
+    plugin = agent_to_a2a(
+        group,
+        base_url="http://testserver",
+        runtime=_BlockingRuntime(target=group),
+        context_builder=custom_ctx_builder,
+    )
+    assert plugin.config.context_builder is custom_ctx_builder
+    assert [s.id for s in plugin.agent_card.skills] == ["coord_skill", "spec_skill"]
+
+    executor = cast("Any", plugin.request_handler).agent_executor
+    events: list[Any] = []
+
+    async def _record(event: Any) -> None:
+        events.append(event)
+
+    event_queue = cast("EventQueue", SimpleNamespace(enqueue_event=_record))
+    req_ctx = SimpleNamespace(
+        current_task=None,
+        task_id="task-cancel-1",
+        context_id="",
+        message=None,
+        call_context=ServerCallContext(),
+        get_user_input=lambda: "wait",
+    )
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(executor.execute, cast("RequestContext", req_ctx), event_queue)
+        await started.wait()
+        await executor.cancel(cast("RequestContext", req_ctx), event_queue)
+
+    assert cancelled.is_set()
+    assert seen_sessions[0] != ""
+    assert seen_sessions[0] != "a2a-default"
+    assert not executor._active_scopes

@@ -1,14 +1,14 @@
 """Store-backed workflow run and node records with single-writer keys."""
 
-import asyncio
 import time
 from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
+import anyio
 import msgspec
-from litestar.serialization import decode_json, encode_json
 
 from litestar_mcp.agent.workflow import StepResult, StepStatus, WorkflowContext
+from litestar_mcp.core.serialization import decode_json, encode_json
 
 if TYPE_CHECKING:
     from litestar.stores.base import Store
@@ -182,11 +182,17 @@ class WorkflowStore:
         if not name_list:
             return {}
 
-        async def _fetch(node_name: str) -> tuple[str, NodeRecord | None]:
-            return node_name, await self.get_node(run_id, node_name)
+        results: dict[str, NodeRecord] = {}
 
-        fetched = await asyncio.gather(*(_fetch(n) for n in name_list))
-        return {node_name: record for node_name, record in fetched if record is not None}
+        async def _fetch(node_name: str) -> None:
+            record = await self.get_node(run_id, node_name)
+            if record is not None:
+                results[node_name] = record
+
+        async with anyio.create_task_group() as tg:
+            for node_name in name_list:
+                tg.start_soon(_fetch, node_name)
+        return results
 
     def to_context(
         self,

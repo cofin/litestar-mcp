@@ -2,6 +2,7 @@
 
 import copy
 import enum
+import time
 import typing
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, cast
@@ -23,6 +24,7 @@ from litestar_mcp.core.schema_builder import (
     dataclass_to_json_schema,
     generate_output_schema_for_handler,
     generate_schema_for_handler,
+    hoist_definitions,
     iter_mcp_header_fields,
     msgspec_to_json_schema,
     pydantic_to_json_schema,
@@ -31,6 +33,7 @@ from litestar_mcp.core.schema_builder import (
     typed_dict_to_json_schema,
     union_type_to_json_schema,
     unwrap_root_object_schema,
+    validate_mcp_header_schema,
 )
 from litestar_mcp.mcp.content import MCPBlobResource, MCPInputRequiredResult, MCPResourceLink, MCPToolResult
 from litestar_mcp.utils.handler_signature import _unwrap_annotated
@@ -1848,3 +1851,37 @@ def test_recursive_structured_types_emit_ref_and_defs_without_recursion_error(
     handler_schema = generate_schema_for_handler(route_handler)
     assert "node" in handler_schema["properties"]
     assert expected_def_name in handler_schema["$defs"]
+
+
+def test_iter_mcp_header_fields_diamond_defs_and_scalar_ref() -> None:
+    """Diamond $defs graphs terminate fast via memoization and scalar $ref headers are detected."""
+    defs: dict[str, Any] = {"D0": {"type": "string"}}
+    for level in range(1, 26):
+        prev = f"#/$defs/D{level - 1}"
+        defs[f"D{level}"] = {"type": "object", "properties": {"a": {"$ref": prev}, "b": {"$ref": prev}}}
+    diamond = {"type": "object", "properties": {"root": {"$ref": "#/$defs/D25"}}, "$defs": defs}
+    started = time.monotonic()
+    assert iter_mcp_header_fields(diamond) == []
+    assert time.monotonic() - started < 1.0
+
+    scalar_ref_schema: dict[str, Any] = {
+        "$defs": {"TenantHdr": {"type": ["string", "null"], "x-mcp-header": "X-Tenant"}},
+        "properties": {"tenant": {"$ref": "#/$defs/TenantHdr"}},
+    }
+    found = [(p, h) for p, h, _ in iter_mcp_header_fields(scalar_ref_schema)]
+    assert found == [(("tenant",), "X-Tenant")]
+    validate_mcp_header_schema(scalar_ref_schema)
+
+    existing_defs: dict[str, Any] = {"A": {"type": "string"}}
+    node: dict[str, Any] = {
+        "$defs": {"A": {"type": "integer"}, "A2": {"type": "boolean"}},
+        "properties": {"x": {"$ref": "#/$defs/A"}, "y": {"$ref": "#/$defs/A2"}},
+    }
+    hoist_definitions(node, existing_defs)
+    assert node["properties"]["x"]["$ref"] != node["properties"]["y"]["$ref"]
+    assert len(existing_defs) == 3
+
+    class EmptyEnum(enum.Enum):
+        pass
+
+    assert type_to_json_schema(EmptyEnum) == {"enum": []}

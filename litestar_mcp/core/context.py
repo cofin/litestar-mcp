@@ -1,8 +1,10 @@
 """Runtime identity and request context passed to tools."""
 
+from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -110,23 +112,31 @@ class ToolContext:
         tenant = self.tenant_id
         if tenant is None and isinstance(self.state, dict):
             tenant = self.state.get("tenant_id") or self.state.get("tenant")
-        tenant = tenant or "default"
-        return f"{tenant}:{user_id}"
+        tenant_str = str(tenant).strip() if tenant is not None else ""
+        safe_tenant = quote(tenant_str or "default", safe="")
+        safe_user = quote(user_id, safe="")
+        return f"{safe_tenant}:{safe_user}"
 
     @staticmethod
     def _resolve_user_id(user: Any) -> str | None:
-        """Extract a string user id from a string, dict, or object."""
+        """Extract a non-empty string user id from a string, mapping, or object."""
         if isinstance(user, str):
-            return user
-        if isinstance(user, dict):
+            stripped = user.strip()
+            return stripped or None
+        if isinstance(user, Mapping):
             for key in _USER_ID_FIELDS:
-                if user.get(key) is not None:
-                    return str(user[key])
+                val = user.get(key)
+                if val is not None:
+                    text = str(val).strip()
+                    if text:
+                        return text
             return None
         for field_name in _USER_ID_FIELDS:
             val = getattr(user, field_name, None)
             if val is not None:
-                return str(val)
+                text = str(val).strip()
+                if text:
+                    return text
         return None
 
     @staticmethod
@@ -142,7 +152,7 @@ class ToolContext:
             with suppress(Exception):
                 auth = getattr(connection, "auth", None)
 
-        if auth is not None and user is None:
+        if auth is not None and user is None and not isinstance(auth, (str, bytes)):
             user = auth
 
         return user, auth
@@ -252,14 +262,21 @@ class ToolContext:
 
     @staticmethod
     def _extract_items(obj: Any, key: str) -> list[str]:
-        """Extract list of string values from attribute or dict key."""
-        if hasattr(obj, key):
-            val = getattr(obj, key)
-            if hasattr(val, "_mock_return_value"):
+        """Extract list of string values from attribute or mapping key."""
+        raw: Any = None
+        if isinstance(obj, Mapping):
+            raw = obj.get(key)
+        elif hasattr(obj, key):
+            candidate = getattr(obj, key)
+            if hasattr(candidate, "_mock_return_value"):
                 return []
-            return [str(item) for item in val]
-        if isinstance(obj, dict) and key in obj:
-            return [str(item) for item in obj[key]]
+            raw = candidate
+        if raw is None or isinstance(raw, (bytes, bytearray)):
+            return []
+        if isinstance(raw, str):
+            return raw.split()
+        if isinstance(raw, Iterable):
+            return [str(item) for item in raw]
         return []
 
     @staticmethod

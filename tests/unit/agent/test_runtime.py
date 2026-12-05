@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -282,3 +283,157 @@ def test_runtime_plugin_provides_runtime_dependency() -> None:
     app = Litestar(plugins=[runtime])
 
     assert "runtime" in app.dependencies
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "match"),
+    [
+        ({"max_turns": 0}, "max_turns"),
+        ({"max_turns": -1}, "max_turns"),
+        ({"max_turns": True}, "max_turns"),
+        ({"max_tool_calls": 0}, "max_tool_calls"),
+        ({"max_tool_calls": False}, "max_tool_calls"),
+        ({"timeout_seconds": 0.0}, "timeout_seconds"),
+        ({"timeout_seconds": -5.0}, "timeout_seconds"),
+        ({"timeout_seconds": float("nan")}, "timeout_seconds"),
+        ({"timeout_seconds": float("inf")}, "timeout_seconds"),
+        ({"timeout_seconds": float("-inf")}, "timeout_seconds"),
+        ({"timeout_seconds": True}, "timeout_seconds"),
+    ],
+)
+def test_turn_budget_rejects_invalid_limits(kwargs: dict[str, Any], match: str) -> None:
+    """TurnBudget rejects booleans, non-positive limits, and non-finite timeouts."""
+    with pytest.raises(ValueError, match=match):
+        TurnBudget(**kwargs)
+
+
+@pytest.mark.anyio
+async def test_specialist_transfer_to_agent_is_ignored() -> None:
+    """Only the coordinator may transfer control to another specialist."""
+    model = MockModelClient(
+        responses=[
+            [
+                ModelDelta(
+                    event_type="tool_call",
+                    tool_name="transfer_to_agent",
+                    call_id="t1",
+                    arguments={"target_agent": "spec_a", "reason": "initial"},
+                ),
+            ],
+            [
+                ModelDelta(
+                    event_type="tool_call",
+                    tool_name="transfer_to_agent",
+                    call_id="t2",
+                    arguments={"target_agent": "spec_b", "reason": "lateral"},
+                ),
+            ],
+            [
+                ModelDelta(event_type="delta", text="still spec_a"),
+            ],
+        ]
+    )
+    coordinator = Agent(name="coordinator", model=model)
+    spec_a = Agent(name="spec_a", model=model)
+    spec_b = Agent(name="spec_b", model=model)
+    group = AgentGroup(coordinator=coordinator, specialists=[spec_a, spec_b])
+    runtime = AgentRuntime(target=group)
+
+    frames: list[AgentStreamFrame] = []
+    async with runtime.open_stream(TurnRequest(turn_id="t-lat", user_message="route")) as stream:
+        frames.extend([frame async for frame in stream])
+
+    transfers = [f.agent_name for f in frames if f.event_type == "agent_transfer"]
+    assert transfers == ["spec_a"]
+    complete = next(f for f in frames if f.event_type == "complete")
+    assert complete.agent_name == "spec_a"
+
+
+@pytest.mark.anyio
+async def test_runtime_sanitizes_unexpected_error_frame_and_suppresses_excess_tool_call_frames() -> None:
+    """Unexpected errors emit generic SSE messages while budget errors suppress excess tool_call frames."""
+
+    class ExplodingModel:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            msg = "secret database password leaked"
+            if not kwargs.get("_noop"):
+                raise RuntimeError(msg)
+            yield ModelDelta(event_type="delta", text="unreachable")
+
+    err_runtime = AgentRuntime(target=Agent(name="boom", model=ExplodingModel()))
+    err_frames: list[AgentStreamFrame] = []
+    async with err_runtime.open_stream(TurnRequest(user_message="go")) as stream:
+        err_frames.extend([frame async for frame in stream])
+    error_frame = next(f for f in err_frames if f.event_type == "error")
+    assert error_frame.payload == {"error": "Internal agent error"}
+
+    excess_model = MockModelClient(
+        responses=[
+            [
+                ModelDelta(event_type="tool_call", tool_name="square", call_id="c1", arguments={"n": 1}),
+                ModelDelta(event_type="tool_call", tool_name="square", call_id="c2", arguments={"n": 2}),
+                ModelDelta(event_type="tool_call", tool_name="square", call_id="c3", arguments={"n": 3}),
+            ]
+        ]
+    )
+    budget_runtime = AgentRuntime(
+        target=Agent(name="capped", tools=[square], model=excess_model),
+        budget=TurnBudget(max_tool_calls=1),
+    )
+    budget_frames: list[AgentStreamFrame] = []
+    async with budget_runtime.open_stream(TurnRequest(user_message="go")) as stream:
+        budget_frames.extend([frame async for frame in stream])
+    assert len([f for f in budget_frames if f.event_type == "tool_call"]) == 1
+    budget_err_frame = next(f for f in budget_frames if f.event_type == "error")
+    assert budget_err_frame.payload is not None
+    assert "max_tool_calls=1" in str(budget_err_frame.payload["error"])
+
+
+@pytest.mark.anyio
+async def test_runtime_enforces_deadline_on_compaction_and_closes_span_on_cancel() -> None:
+    """Compaction hook obeys turn deadline and cancelled turns still close their span."""
+
+    async def slow_compact(msgs: list[AgentMessage]) -> list[AgentMessage]:
+        await anyio.sleep(5.0)
+        return msgs
+
+    slow_runtime = AgentRuntime(
+        target=Agent(name="bot", model=MockModelClient(responses=[[ModelDelta(event_type="delta", text="ok")]])),
+        budget=TurnBudget(timeout_seconds=0.04),
+        compaction_hook=slow_compact,
+    )
+    with pytest.raises(BudgetExceededError, match="Turn timed out"):
+        await slow_runtime.run_turn(TurnRequest(user_message="hi"))
+
+    ended_spans: list[Any] = []
+
+    class TrackingSpanManager:
+        def start_agent_span(self, **_kwargs: Any) -> object:
+            return object()
+
+        def start_tool_span(self, **_kwargs: Any) -> object:
+            return object()
+
+        def use(self, _span: Any) -> Any:
+            return nullcontext()
+
+        def set_usage(self, *_args: Any) -> None:
+            return None
+
+        def end_span(self, span: Any, error: BaseException | None = None) -> None:
+            ended_spans.append((span, error))
+
+    class BlockingModel:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            yield ModelDelta(event_type="delta", text="first")
+            await anyio.sleep(10.0)
+
+    cancel_runtime = AgentRuntime(
+        target=Agent(name="cancel", model=BlockingModel()),
+        span_manager=TrackingSpanManager(),  # type: ignore[arg-type]
+    )
+    async with cancel_runtime.open_stream(TurnRequest(user_message="hi")) as stream:
+        async for frame in stream:
+            if frame.event_type == "delta":
+                break
+    assert len(ended_spans) == 1

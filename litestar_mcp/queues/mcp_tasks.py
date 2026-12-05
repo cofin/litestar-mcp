@@ -1,5 +1,6 @@
 """Distributed MCP task execution on litestar-queues."""
 
+import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import TYPE_CHECKING, Any
 from uuid import UUID
@@ -11,6 +12,7 @@ from litestar.exceptions import ImproperlyConfiguredException
 from litestar_queues.events.context import get_current_task_context
 from litestar_queues.task import task
 
+from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, JSONRPCError
 from litestar_mcp.core.sse import _BROKER_CHANNEL, validate_log_level
 from litestar_mcp.mcp.tasks import ToolTaskCall
 from litestar_mcp.queues.dependencies import TaskDependencyChain
@@ -25,6 +27,7 @@ if TYPE_CHECKING:
 __all__ = ("RUN_TOOL_TASK", "QueueTaskExecutor", "run_mcp_tool_task")
 
 RUN_TOOL_TASK = "litestar_mcp.mcp.run_tool_task"
+_logger = logging.getLogger(__name__)
 
 
 class QueueTaskExecutor:
@@ -137,6 +140,11 @@ class QueueTaskExecutor:
             if job_id is not None:
                 await store.delete_job_id(record.task_id)
 
+    @property
+    def has_principal_loader(self) -> bool:
+        """Return whether a custom ``principal_loader`` callback is configured."""
+        return self._principal_loader is not None
+
     async def load_principal(self, owner_id: str | None) -> Any:
         """Rehydrate user principal from owner_id."""
         if owner_id is None or self._principal_loader is None:
@@ -196,7 +204,21 @@ async def run_mcp_tool_task(call: dict[str, Any], mcp_task_executor: QueueTaskEx
     initial = await store.get(task_id, tool_call.owner_id)
     if initial.is_terminal():
         return {"task_id": task_id, "status": initial.status}
-    user = await mcp_task_executor.load_principal(tool_call.owner_id)
+    try:
+        user = await mcp_task_executor.load_principal(tool_call.owner_id)
+    except Exception:
+        _logger.exception("Failed to load principal for MCP task %s", task_id)
+        await store.fail(
+            task_id,
+            JSONRPCError(code=INTERNAL_ERROR, message="Task principal could not be loaded"),
+        )
+        return {"task_id": task_id, "status": "failed"}
+    if mcp_task_executor.has_principal_loader and tool_call.owner_id is not None and user is None:
+        await store.fail(
+            task_id,
+            JSONRPCError(code=INTERNAL_ERROR, message="Task principal could not be loaded"),
+        )
+        return {"task_id": task_id, "status": "failed"}
     context = get_current_task_context()
     async with anyio.create_task_group() as group:
         if context is not None:

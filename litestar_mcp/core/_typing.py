@@ -1,7 +1,6 @@
 # ruff: noqa: RUF100, PLR0913, A002, DOC201, PLR6301, PLR0917, ARG004, ARG002, ARG001
 """Wrapper around library classes for compatibility when libraries are installed."""
 
-import enum
 from enum import Enum
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
@@ -72,7 +71,7 @@ class StructStub:
     """Placeholder implementation for msgspec Struct."""
 
     __struct_fields__: "ClassVar[tuple[str, ...]]" = ()
-    __slots__ = ()
+    __slots__ = ("__dict__",)
 
     def __init__(self, **kwargs: "Any") -> "None":
         self.__dict__.update(kwargs)
@@ -92,7 +91,7 @@ def convert_stub(  # noqa: PLR0913
     return {}
 
 
-class UnsetTypeStub(enum.Enum):
+class UnsetTypeStub(Enum):
     """Placeholder enum for msgspec UnsetType."""
 
     UNSET = "UNSET"
@@ -124,7 +123,7 @@ class AttrsInstanceStub:
     """Placeholder Implementation for attrs classes"""
 
     __attrs_attrs__: "ClassVar[tuple[Any, ...]]" = ()
-    __slots__ = ()
+    __slots__ = ("__dict__",)
 
     def __init__(self, **kwargs: "Any") -> "None":
         self.__dict__.update(kwargs)

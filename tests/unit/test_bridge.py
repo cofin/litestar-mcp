@@ -959,3 +959,86 @@ async def test_bridge_empty_next_cursor_stops_tool_header_pagination(monkeypatch
         )
     assert exit_code == 0
     assert calls == 1
+
+
+@pytest.mark.anyio
+async def test_bridge_disables_redirects_stops_duplicate_cursors_and_filters_invalid_header_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify bridge defaults follow_redirects=False, breaks duplicate nextCursor loops, and skips invalid x-mcp-header tokens."""
+    seen_follow_redirects: list[bool] = []
+    list_calls = 0
+    captured_call_headers: dict[str, str] = {}
+    real_async_client = httpx2.AsyncClient
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal list_calls
+        body = decode_json(request.content)
+        if body.get("method") == "tools/list":
+            list_calls += 1
+            return httpx2.Response(
+                200,
+                headers={"content-type": "application/json"},
+                content=encode_json(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body["id"],
+                        "result": {
+                            "tools": [
+                                {
+                                    "name": "demo",
+                                    "inputSchema": {
+                                        "type": "object",
+                                        "properties": {
+                                            "ok": {"type": "string", "x-mcp-header": "Tenant"},
+                                            "bad": {"type": "string", "x-mcp-header": "Bad Header\r\nX-Inj: 1"},
+                                        },
+                                    },
+                                }
+                            ],
+                            "nextCursor": "repeat-cursor",
+                        },
+                    }
+                ),
+                request=request,
+            )
+        captured_call_headers.update({k.lower(): v for k, v in request.headers.items()})
+        return httpx2.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=encode_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"content": [{"type": "text", "text": "ok"}], "isError": False},
+                }
+            ),
+            request=request,
+        )
+
+    def capturing_async_client(**kwargs: Any) -> httpx2.AsyncClient:
+        seen_follow_redirects.append(bool(kwargs.get("follow_redirects")))
+        return real_async_client(
+            transport=httpx2.MockTransport(handler),
+            headers=kwargs.get("headers"),
+            timeout=kwargs.get("timeout"),
+            auth=kwargs.get("auth"),
+            follow_redirects=kwargs.get("follow_redirects", False),
+        )
+
+    monkeypatch.setattr("litestar_mcp.mcp.bridge.httpx2.AsyncClient", capturing_async_client)
+    stdout = BridgeBytesSink()
+    with anyio.fail_after(2):
+        exit_code = await run_stdio_streamable_http_bridge(
+            ENDPOINT,
+            stdin=BridgeQueuedBytesSource(
+                _bridge_rpc_line("tools/call", {"name": "demo", "arguments": {"ok": "acme", "bad": "x"}}, msg_id=1),
+            ),
+            stdout=stdout,
+            stderr=io.StringIO(),
+        )
+    assert exit_code == 0
+    assert seen_follow_redirects == [False]
+    assert list_calls == 2
+    assert captured_call_headers.get("mcp-param-tenant") == "acme"
+    assert not any(key.startswith("mcp-param-bad") for key in captured_call_headers)

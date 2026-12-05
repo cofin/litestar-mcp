@@ -11,8 +11,8 @@ except ImportError as exc:
     ) from exc
 
 from litestar_mcp.queues.bridge import (
-    NamedDependency,
     QueuedAgentChatController,
+    QueuedTurnRequest,
     agent_turn_channel,
     emit_agent_frame,
 )
@@ -59,13 +59,13 @@ __all__ = (
     "WATCHDOG_TASK",
     "AgentRegistry",
     "DurableWorkflowEngine",
-    "NamedDependency",
     "NodeRecord",
     "PrincipalSnapshot",
     "QueueTaskExecutor",
     "QueuedAgentChatController",
     "QueuedTurn",
     "QueuedTurnManager",
+    "QueuedTurnRequest",
     "RunStatus",
     "WorkflowRun",
     "WorkflowStore",

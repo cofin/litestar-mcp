@@ -20,6 +20,7 @@ from litestar_mcp.agent.guards import TurnBudget
 from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.runtime import AgentRuntime
 from litestar_mcp.agent.spec import Agent
+from litestar_mcp.agent.streaming import AgentStreamFrame
 from litestar_mcp.core.tools import tool
 
 
@@ -340,3 +341,61 @@ async def test_no_get_turn_stream_route() -> None:
     async with AsyncTestClient(app=app) as client:
         res = await client.get("/agent/turns/turn-123/stream")
         assert res.status_code in {404, 405}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("allow_dynamic", "expected_present"),
+    [
+        (False, False),
+        (True, True),
+    ],
+)
+async def test_chat_controller_dynamic_context_opt_in(allow_dynamic: bool, expected_present: bool) -> None:
+    """AgentChatController drops client dynamic_context unless allow_client_dynamic_context is enabled."""
+    model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="ok")]])
+    agent = Agent(name="bot", instructions="Base rules", model=model)
+    runtime = AgentRuntime(target=agent)
+
+    class _ConfiguredController(AgentChatController):
+        allow_client_dynamic_context = allow_dynamic
+
+    app = Litestar(
+        route_handlers=[_ConfiguredController],
+        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+    )
+
+    async with AsyncTestClient(app=app) as client:
+        res = await client.post(
+            "/agent/turns",
+            json={"message": "hi", "dynamic_context": "OVERRIDE_SYSTEM"},
+        )
+        assert res.status_code == 200
+
+    instruction = model.call_history[0]["system_instruction"] or ""
+    assert ("OVERRIDE_SYSTEM" in instruction) is expected_present
+
+
+@pytest.mark.anyio
+async def test_chat_emits_sanitized_terminal_error_when_producer_raises_without_error_frame() -> None:
+    """AgentChatController.chat emits a generic error event if producer raises before sending one."""
+
+    class _SilentFailRuntime(AgentRuntime):
+        async def produce(self, turn: Any, send: Any = None) -> Any:
+            if send is not None:
+                await send.send(AgentStreamFrame(event_type="session", turn_id="t-err", seq=1))
+            msg = "sensitive backend stack trace"
+            raise RuntimeError(msg)
+
+    runtime = _SilentFailRuntime(target=Agent(name="bot"))
+    app = Litestar(
+        route_handlers=[AgentChatController],
+        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+    )
+
+    async with AsyncTestClient(app=app) as client:
+        res = await client.post("/agent/chat", json={"message": "hi"})
+        assert res.status_code == 200
+        assert "event: error" in res.text
+        assert "Internal agent error" in res.text
+        assert "sensitive backend stack trace" not in res.text

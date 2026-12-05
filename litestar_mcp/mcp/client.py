@@ -11,7 +11,7 @@ from typing_extensions import Self
 
 from litestar_mcp.__metadata__ import __version__
 from litestar_mcp.core.exceptions import LitestarMCPError
-from litestar_mcp.core.schema_builder import iter_mcp_header_fields
+from litestar_mcp.core.schema_builder import _HEADER_TOKEN, iter_mcp_header_fields
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.mcp.routes import (
     HEADER_MISMATCH,
@@ -36,6 +36,7 @@ __all__ = (
 )
 
 _DEFAULT_CLIENT_INFO = {"name": "litestar-mcp-client", "version": __version__}
+_MAX_PAGINATION_PAGES = 1000
 
 
 def prepare_mcp_request(
@@ -91,6 +92,8 @@ def mcp_request_headers(
         arguments = params.get("arguments")
         if method == "tools/call" and isinstance(arguments, Mapping) and isinstance(tool_schema, Mapping):
             for path, header_name, _ in iter_mcp_header_fields(dict(tool_schema)):
+                if not _HEADER_TOKEN.fullmatch(header_name):
+                    continue
                 value: Any = arguments
                 for part in path:
                     if not isinstance(value, Mapping) or part not in value:
@@ -401,21 +404,34 @@ class MCPStreamableHTTPClient:
         if response.status_code >= httpx2.codes.BAD_REQUEST:
             self._raise_for_error_response(response)
 
+    async def _paginate(
+        self,
+        method: "str",
+        item_key: "str",
+        base_params: "Mapping[str, Any] | None" = None,
+    ) -> "list[dict[str, Any]]":
+        """Collect all pages for a cursor-paginated MCP method with cycle and page caps."""
+        collected: list[dict[str, Any]] = []
+        cursor: str | None = None
+        seen_cursors: set[str] = set()
+        for _ in range(_MAX_PAGINATION_PAGES):
+            params: dict[str, Any] = dict(base_params) if base_params is not None else {}
+            if cursor is not None:
+                params["cursor"] = cursor
+            res = await self.request(method, params)
+            items = res.get(item_key, [])
+            if isinstance(items, list):
+                collected.extend(items)
+            next_cursor = res.get("nextCursor")
+            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+                break
+            seen_cursors.add(next_cursor)
+            cursor = next_cursor
+        return collected
+
     async def list_tools(self) -> "list[dict[str, Any]]":
         """List all remote tools, following pagination cursors."""
-        all_tools: list[dict[str, Any]] = []
-        cursor: str | None = None
-        while True:
-            params: dict[str, Any] = {"cursor": cursor} if cursor else {}
-            res = await self.request("tools/list", params)
-            tools = res.get("tools", [])
-            if isinstance(tools, list):
-                all_tools.extend(tools)
-            next_cursor = res.get("nextCursor")
-            if isinstance(next_cursor, str) and next_cursor:
-                cursor = next_cursor
-            else:
-                break
+        all_tools = await self._paginate("tools/list", "tools")
         self._discovered_tools = all_tools
         return all_tools
 
@@ -455,26 +471,12 @@ class MCPStreamableHTTPClient:
         query: "str | None" = None,
     ) -> "list[dict[str, Any]]":
         """List all remote skills matching optional filters, following pagination cursors."""
-        all_skills: list[dict[str, Any]] = []
-        cursor: str | None = None
-        while True:
-            params: dict[str, Any] = {}
-            if tags is not None:
-                params["tags"] = list(tags)
-            if query is not None:
-                params["query"] = query
-            if cursor:
-                params["cursor"] = cursor
-            res = await self.request("skills/list", params)
-            skills = res.get("skills", [])
-            if isinstance(skills, list):
-                all_skills.extend(skills)
-            next_cursor = res.get("nextCursor")
-            if isinstance(next_cursor, str) and next_cursor:
-                cursor = next_cursor
-            else:
-                break
-        return all_skills
+        base_params: dict[str, Any] = {}
+        if tags is not None:
+            base_params["tags"] = list(tags)
+        if query is not None:
+            base_params["query"] = query
+        return await self._paginate("skills/list", "skills", base_params)
 
     async def get_skill(self, uri: "str") -> "dict[str, Any]":
         """Retrieve a remote skill manifest by its ``skill://`` URI."""
@@ -484,22 +486,7 @@ class MCPStreamableHTTPClient:
 
     async def read_skill_directory(self, uri: "str") -> "list[dict[str, Any]]":
         """List files and subdirectories under a ``skill://`` directory URI, following pagination cursors."""
-        all_resources: list[dict[str, Any]] = []
-        cursor: str | None = None
-        while True:
-            params: dict[str, Any] = {"uri": uri}
-            if cursor:
-                params["cursor"] = cursor
-            res = await self.request("resources/directory/read", params)
-            resources = res.get("resources", [])
-            if isinstance(resources, list):
-                all_resources.extend(resources)
-            next_cursor = res.get("nextCursor")
-            if isinstance(next_cursor, str) and next_cursor:
-                cursor = next_cursor
-            else:
-                break
-        return all_resources
+        return await self._paginate("resources/directory/read", "resources", {"uri": uri})
 
     def _get_client(self) -> "httpx2.AsyncClient":
         """Get or create active HTTP client."""

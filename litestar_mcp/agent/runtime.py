@@ -2,7 +2,7 @@
 
 import inspect
 import logging
-import math
+import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
@@ -19,6 +19,7 @@ from litestar_mcp.agent.models import GoogleGenAIClient, ModelClient, ModelDelta
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER, MemorySessionStore, SessionStore
 from litestar_mcp.agent.spec import Agent, AgentGroup, AgentMessage
 from litestar_mcp.agent.streaming import AgentStreamFrame
+from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT
 from litestar_mcp.core.observability import SpanManager
 from litestar_mcp.core.tools import Tool, ToolCall, ToolResult, execute_tool_calls
 
@@ -88,7 +89,7 @@ def _process_delta(
     active_agent: "Agent",
     turn_id: "str",
     turn_text: "list[str]",
-    tool_calls: "list[dict[str, Any]]",
+    tool_calls: "list[ToolCall]",
     token_usage: "dict[str, int]",
 ) -> "AgentStreamFrame | None":
     """Process an incremental model delta and update turn state."""
@@ -108,13 +109,13 @@ def _process_delta(
             agent_name=active_agent.name,
         )
     if delta.event_type == "tool_call" and delta.tool_name:
-        call_info = {
-            "name": delta.tool_name,
-            "call_id": delta.call_id or "",
-            "arguments": delta.arguments or {},
-            "provider_metadata": delta.provider_metadata,
-        }
-        tool_calls.append(call_info)
+        call = ToolCall(
+            name=delta.tool_name,
+            call_id=delta.call_id or "",
+            arguments=delta.arguments or {},
+            provider_metadata=delta.provider_metadata or {},
+        )
+        tool_calls.append(call)
         return AgentStreamFrame(
             turn_id=turn_id,
             event_type="tool_call",
@@ -135,26 +136,26 @@ def _process_delta(
 
 def _check_agent_transfer(
     target: "Agent | AgentGroup",
-    tool_calls: "list[dict[str, Any]]",
+    active_agent: "Agent",
+    tool_calls: "list[ToolCall]",
+    tool_results: "list[ToolResult]",
     turn_id: "str",
 ) -> "tuple[Agent | None, AgentStreamFrame | None]":
-    """Check if any tool calls triggered agent transfer within an AgentGroup."""
-    if isinstance(target, AgentGroup):
-        for call in tool_calls:
-            tc = ToolCall(
-                name=call.get("name", ""),
-                call_id=call.get("call_id", ""),
-                arguments=call.get("arguments", {}),
+    """Check if any successful coordinator tool call triggered an agent transfer."""
+    if not isinstance(target, AgentGroup) or active_agent is not target.coordinator:
+        return None, None
+    for call, result in zip(tool_calls, tool_results, strict=False):
+        if result.is_error:
+            continue
+        new_agent = target.resolve_transfer(call)
+        if new_agent is not None:
+            frame = AgentStreamFrame(
+                turn_id=turn_id,
+                event_type="agent_transfer",
+                agent_name=new_agent.name,
+                payload={"reason": call.arguments.get("reason", "")},
             )
-            new_agent = target.resolve_transfer(tc)
-            if new_agent is not None:
-                frame = AgentStreamFrame(
-                    turn_id=turn_id,
-                    event_type="agent_transfer",
-                    agent_name=new_agent.name,
-                    payload={"reason": tc.arguments.get("reason", "")},
-                )
-                return new_agent, frame
+            return new_agent, frame
     return None, None
 
 
@@ -270,22 +271,13 @@ class AgentRuntime(InitPluginProtocol):
 
     async def _execute_tools(
         self,
-        tool_calls: "list[dict[str, Any]]",
+        calls: "list[ToolCall]",
         tools_map: "dict[str, Tool]",
         context: "Any",
         turn_id: "str",
         active_agent: "Agent",
-    ) -> "tuple[list[dict[str, Any]], list[AgentStreamFrame]]":
+    ) -> "tuple[list[ToolResult], list[AgentStreamFrame]]":
         """Execute tool calls in parallel and build corresponding stream frames."""
-        calls = [
-            ToolCall(
-                name=c["name"],
-                call_id=c.get("call_id") or "",
-                arguments=c.get("arguments") or {},
-                provider_metadata=c.get("provider_metadata") or {},
-            )
-            for c in tool_calls
-        ]
         tool_spans = [
             self.span_manager.start_tool_span(
                 tool_name=call.name,
@@ -299,15 +291,6 @@ class AgentRuntime(InitPluginProtocol):
                 tools_map,
                 context=context,
             )
-            tool_results = [
-                {
-                    "call_id": res.call_id,
-                    "name": res.name,
-                    "content": res.content,
-                    "is_error": res.is_error,
-                }
-                for res in raw_results
-            ]
         finally:
             for s in tool_spans:
                 self.span_manager.end_span(s)
@@ -328,18 +311,26 @@ class AgentRuntime(InitPluginProtocol):
             )
             for res in raw_results
         ]
-        return tool_results, frames
+        return raw_results, frames
 
     async def produce(
         self,
         turn: "TurnRequest",
-        send: "MemoryObjectSendStream[AgentStreamFrame]",
+        send: "MemoryObjectSendStream[AgentStreamFrame] | None" = None,
     ) -> "TurnResponse":
-        """Execute turn loop as a producer coroutine emitting frames to the send stream."""
+        """Execute turn loop as a producer coroutine emitting frames to ``send`` when provided.
+
+        When ``send`` is ``None`` (as in ``run_turn``), frames are discarded without
+        buffering in memory. Session lock acquisition and compaction hooks run under
+        the turn deadline while consumer backpressure remains outside it. Unexpected
+        errors are logged and reported to stream consumers as a generic message.
+        """
         store_owner, sid, tid = await self._resolve_session(turn)
         seq_counter = 0
 
         async def emit(frame: "AgentStreamFrame") -> "None":
+            if send is None:
+                return
             nonlocal seq_counter
             seq_counter += 1
             stamped = msgspec.structs.replace(frame, seq=seq_counter)
@@ -354,6 +345,7 @@ class AgentRuntime(InitPluginProtocol):
             session_id=sid,
             turn_id=tid,
         )
+        span_ended = False
 
         try:
             with self.span_manager.use(span):
@@ -367,29 +359,16 @@ class AgentRuntime(InitPluginProtocol):
                 )
 
                 deadline = anyio.current_time() + self.budget.timeout_seconds
-                async with self.sessions.lock(store_owner, sid):
-                    history = await self.sessions.load(store_owner, sid)
-                    messages: list[AgentMessage] = list(history) if history is not None else []
-                    if turn.user_message:
-                        messages.append(AgentMessage(role="user", content=turn.user_message))
+                active_agent, messages, output_text, token_usage = await self._run_locked_turn(
+                    store_owner=store_owner,
+                    sid=sid,
+                    tid=tid,
+                    turn=turn,
+                    active_agent=active_agent,
+                    deadline=deadline,
+                    emit=emit,
+                )
 
-                    token_usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
-                    accumulated_text: list[str] = []
-
-                    active_agent = await self._execute_turn_loop(
-                        active_agent=active_agent,
-                        messages=messages,
-                        turn=turn,
-                        tid=tid,
-                        deadline=deadline,
-                        emit=emit,
-                        accumulated_text=accumulated_text,
-                        token_usage=token_usage,
-                    )
-
-                    await self.sessions.save(store_owner, sid, messages)
-
-                output_text = "".join(accumulated_text)
                 await emit(
                     AgentStreamFrame(
                         event_type="complete",
@@ -408,6 +387,7 @@ class AgentRuntime(InitPluginProtocol):
                     token_usage.get("completion_tokens", 0),
                 )
                 self.span_manager.end_span(span)
+                span_ended = True
                 return TurnResponse(
                     session_id=sid,
                     turn_id=tid,
@@ -419,30 +399,86 @@ class AgentRuntime(InitPluginProtocol):
         except TimeoutError as exc:
             budget_err = BudgetExceededError(f"Turn timed out after {self.budget.timeout_seconds}s")
             self.span_manager.end_span(span, error=budget_err)
-            seq_counter += 1
-            err_frame = AgentStreamFrame(
-                event_type="error",
-                turn_id=tid,
-                seq=seq_counter,
-                agent_name=active_agent.name,
-                payload={"error": str(budget_err)},
-            )
-            with suppress(anyio.WouldBlock, anyio.BrokenResourceError, anyio.ClosedResourceError):
-                send.send_nowait(err_frame)
+            span_ended = True
+            self._send_error_frame(send, tid, seq_counter + 1, active_agent.name, str(budget_err))
             raise budget_err from exc
-        except Exception as exc:
+        except BudgetExceededError as exc:
             self.span_manager.end_span(span, error=exc)
-            seq_counter += 1
-            err_frame = AgentStreamFrame(
-                event_type="error",
-                turn_id=tid,
-                seq=seq_counter,
-                agent_name=active_agent.name,
-                payload={"error": f"{type(exc).__name__}: {exc}"},
-            )
-            with suppress(anyio.WouldBlock, anyio.BrokenResourceError, anyio.ClosedResourceError):
-                send.send_nowait(err_frame)
+            span_ended = True
+            self._send_error_frame(send, tid, seq_counter + 1, active_agent.name, str(exc))
             raise
+        except Exception as exc:
+            _logger.exception("Unhandled error in agent runtime turn %s", tid)
+            self.span_manager.end_span(span, error=exc)
+            span_ended = True
+            self._send_error_frame(send, tid, seq_counter + 1, active_agent.name, "Internal agent error")
+            raise
+        finally:
+            if not span_ended:
+                self.span_manager.end_span(span)
+
+    async def _run_locked_turn(
+        self,
+        *,
+        store_owner: "str",
+        sid: "str",
+        tid: "str",
+        turn: "TurnRequest",
+        active_agent: "Agent",
+        deadline: "float",
+        emit: "Callable[[AgentStreamFrame], Awaitable[None]]",
+    ) -> "tuple[Agent, list[AgentMessage], str, dict[str, int]]":
+        """Acquire the per-session lock under ``deadline``, run the turn loop, and save history."""
+        lock_cm = self.sessions.lock(store_owner, sid)
+        with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
+            await lock_cm.__aenter__()
+        lock_exc: tuple[Any, Any, Any] = (None, None, None)
+        try:
+            history = await self.sessions.load(store_owner, sid)
+            messages: list[AgentMessage] = list(history) if history is not None else []
+            if turn.user_message:
+                messages.append(AgentMessage(role="user", content=turn.user_message))
+            token_usage: dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0}
+            accumulated_text: list[str] = []
+            final_agent = await self._execute_turn_loop(
+                active_agent=active_agent,
+                messages=messages,
+                turn=turn,
+                tid=tid,
+                deadline=deadline,
+                emit=emit,
+                accumulated_text=accumulated_text,
+                token_usage=token_usage,
+            )
+            await self.sessions.save(store_owner, sid, messages)
+            return final_agent, messages, "".join(accumulated_text), token_usage
+        except BaseException:
+            lock_exc = sys.exc_info()
+            raise
+        finally:
+            with anyio.CancelScope(shield=True):
+                await lock_cm.__aexit__(*lock_exc)
+
+    @staticmethod
+    def _send_error_frame(
+        send: "MemoryObjectSendStream[AgentStreamFrame] | None",
+        turn_id: "str",
+        seq: "int",
+        agent_name: "str",
+        message: "str",
+    ) -> "None":
+        """Best-effort non-blocking send of a terminal error frame when streaming."""
+        if send is None:
+            return
+        err_frame = AgentStreamFrame(
+            event_type="error",
+            turn_id=turn_id,
+            seq=seq,
+            agent_name=agent_name,
+            payload={"error": message},
+        )
+        with suppress(anyio.WouldBlock, anyio.BrokenResourceError, anyio.ClosedResourceError):
+            send.send_nowait(err_frame)
 
     @asynccontextmanager
     async def open_stream(
@@ -477,10 +513,8 @@ class AgentRuntime(InitPluginProtocol):
                 yield frame
 
     async def run_turn(self, turn: "TurnRequest") -> "TurnResponse":
-        """Run turn to completion and return TurnResponse."""
-        send, receive = anyio.create_memory_object_stream[AgentStreamFrame](math.inf)
-        async with send, receive:
-            return await self.produce(turn, send)
+        """Run turn to completion without buffering stream frames and return TurnResponse."""
+        return await self.produce(turn, None)
 
     async def _execute_turn_loop(
         self,
@@ -498,7 +532,8 @@ class AgentRuntime(InitPluginProtocol):
         total_tool_calls = 0
 
         for _ in range(self.budget.max_turns):
-            messages[:] = await self._apply_compaction(messages)
+            with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
+                messages[:] = await self._apply_compaction(messages)
             model_client = self._resolve_model(active_agent)
             active_tools = (
                 self.target.tools_for(active_agent) if isinstance(self.target, AgentGroup) else active_agent.tool_set
@@ -509,14 +544,25 @@ class AgentRuntime(InitPluginProtocol):
                 instructions = f"{turn.dynamic_context}\n\n{instructions}"
 
             turn_text: list[str] = []
-            tool_calls: list[dict[str, Any]] = []
+            tool_calls: list[ToolCall] = []
 
             stream_iter = model_client.stream_turn(
                 system_instruction=instructions,
                 messages=messages,
                 tools=list(tools_map.values()),
             )
-            await self._drain_stream(stream_iter, deadline, active_agent, tid, turn_text, tool_calls, token_usage, emit)
+            await self._drain_stream(
+                stream_iter,
+                deadline,
+                active_agent,
+                tid,
+                turn_text,
+                tool_calls,
+                token_usage,
+                emit,
+                total_tool_calls=total_tool_calls,
+                max_tool_calls=self.budget.max_tool_calls,
+            )
 
             complete_turn_text = "".join(turn_text)
             if complete_turn_text:
@@ -542,20 +588,11 @@ class AgentRuntime(InitPluginProtocol):
                 )
                 raise BudgetExceededError(msg)
 
-            call_objects = [
-                ToolCall(
-                    name=c["name"],
-                    call_id=c.get("call_id") or "",
-                    arguments=c.get("arguments") or {},
-                    provider_metadata=c.get("provider_metadata") or {},
-                )
-                for c in tool_calls
-            ]
             messages.append(
                 AgentMessage(
                     role="assistant",
                     content=complete_turn_text,
-                    tool_calls=call_objects,
+                    tool_calls=tool_calls,
                     agent_name=active_agent.name,
                 )
             )
@@ -567,25 +604,16 @@ class AgentRuntime(InitPluginProtocol):
             for f in result_frames:
                 await emit(f)
 
-            result_objects = [
-                ToolResult(
-                    call_id=r.get("call_id") or "",
-                    name=r.get("name") or "",
-                    content=r.get("content"),
-                    is_error=bool(r.get("is_error", False)),
-                )
-                for r in tool_results
-            ]
             messages.append(
                 AgentMessage(
                     role="tool",
                     content="",
-                    tool_results=result_objects,
+                    tool_results=tool_results,
                     agent_name=active_agent.name,
                 )
             )
 
-            new_agent, transfer_frame = _check_agent_transfer(self.target, tool_calls, tid)
+            new_agent, transfer_frame = _check_agent_transfer(self.target, active_agent, tool_calls, tool_results, tid)
             if new_agent is not None:
                 active_agent = new_agent
             if transfer_frame is not None:
@@ -604,22 +632,28 @@ class AgentRuntime(InitPluginProtocol):
         active_agent: Agent,
         tid: str,
         turn_text: list[str],
-        tool_calls: list[dict[str, Any]],
+        tool_calls: list[ToolCall],
         token_usage: dict[str, int],
         emit: Callable[[AgentStreamFrame], Awaitable[None]],
+        *,
+        total_tool_calls: int,
+        max_tool_calls: int,
     ) -> None:
-        """Drain model delta stream until completion or deadline."""
+        """Drain model delta stream until completion or deadline with bounded cleanup."""
         try:
             while True:
                 delta = await _next_before(stream_iter, deadline)
                 if delta is None:
                     break
                 frame = _process_delta(delta, active_agent, tid, turn_text, tool_calls, token_usage)
-                if frame is not None:
+                if frame is not None and not (
+                    frame.event_type == "tool_call" and total_tool_calls + len(tool_calls) > max_tool_calls
+                ):
                     await emit(frame)
         finally:
             if hasattr(stream_iter, "aclose"):
                 aclose_fn = cast("Any", stream_iter).aclose
-                res = aclose_fn()
-                if inspect.isawaitable(res):
-                    await res
+                with anyio.CancelScope(shield=True), anyio.move_on_after(DEFAULT_STREAM_CLEANUP_TIMEOUT):
+                    res = aclose_fn()
+                    if inspect.isawaitable(res):
+                        await res

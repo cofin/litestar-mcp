@@ -10,8 +10,8 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.service import MCPRequestContext
 
 _logger = logging.getLogger(__name__)
+_MAX_METHOD_REFLECTION_LEN = 128
 
-# Standard JSON-RPC 2.0 error codes
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
@@ -50,14 +50,17 @@ class JSONRPCRequest:
     """Request identifier (absent for notifications)."""
     params: "dict[str, Any]" = field(default_factory=dict)
     """Method parameters."""
+    has_id: "bool | None" = field(default=None, repr=False, compare=False)
+    """Explicit key presence flag set by ``parse_request`` to distinguish omitted vs null ``id``."""
 
     @property
     def is_notification(self) -> "bool":
         """Whether this is a notification (no id field)."""
+        if self.has_id is not None:
+            return not self.has_id
         return self.id is None
 
 
-# Type alias for method handlers
 MethodHandler = Callable[[dict[str, Any], "MCPRequestContext"], Coroutine[Any, Any, dict[str, Any]]]
 
 
@@ -89,6 +92,11 @@ class JSONRPCRouter:
     ) -> "dict[str, Any] | None":
         """Dispatch a JSON-RPC request to the appropriate handler.
 
+        Any uncaught handler exception becomes ``INTERNAL_ERROR``; the message
+        stays in the server log while the wire payload carries only the
+        exception type so connection strings, paths, or other internal details
+        are never disclosed.
+
         Args:
             request: The parsed JSON-RPC request.
             request_context: Context of the current request.
@@ -100,9 +108,10 @@ class JSONRPCRouter:
         if handler is None:
             if request.is_notification:
                 return None
+            reflected_method = request.method[:_MAX_METHOD_REFLECTION_LEN]
             return _error_response(
                 request.id,
-                JSONRPCError(code=METHOD_NOT_FOUND, message=f"Method not found: {request.method}"),
+                JSONRPCError(code=METHOD_NOT_FOUND, message=f"Method not found: {reflected_method}"),
             )
 
         try:
@@ -112,10 +121,6 @@ class JSONRPCRouter:
                 return None
             return _error_response(request.id, exc.error)
         except Exception as exc:
-            # Blanket catch: any uncaught handler exception becomes
-            # INTERNAL_ERROR. The message stays in the server log; the wire
-            # carries only the exception type, since the text can hold
-            # connection strings, paths or other internal detail.
             _logger.exception("JSON-RPC handler %r raised", request.method)
             if request.is_notification:
                 return None
@@ -165,15 +170,17 @@ def parse_request(raw: "Any") -> "JSONRPCRequest":
     if not isinstance(method, str):
         raise JSONRPCErrorException(JSONRPCError(code=INVALID_REQUEST, message="Missing or invalid 'method' field"))
 
+    raw_params = raw.get("params")
+    if "params" in raw and not isinstance(raw_params, dict):
+        raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Request 'params' must be a JSON object"))
+
     return JSONRPCRequest(
         jsonrpc="2.0",
         method=method,
         id=raw.get("id"),
-        params=raw.get("params", {}),
+        params=raw_params if isinstance(raw_params, dict) else {},
+        has_id="id" in raw,
     )
-
-
-# Response helpers
 
 
 def error_response(msg_id: "Any", error: "JSONRPCError") -> "dict[str, Any]":

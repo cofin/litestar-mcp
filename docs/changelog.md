@@ -8,6 +8,49 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.21.0 (2026-12-05)
+
+### Features
+
+- **Add `Host` header allowlisting and per-session subscription caps on `MCPConfig`**
+  Appended `MCPConfig.allowed_hosts` (supporting exact case-insensitive `host`, `host:port`, and `hostname:*` / `[::1]:*` patterns, rejecting unmatched `Host` headers with HTTP `403` across `POST`, `GET`, and `DELETE` endpoints) and `MCPConfig.max_subscriptions_per_session` (default `1024`, enforced in `MCPSessionStore.add_subscription` and `subscriptions/listen` filter arrays) while preserving `MCPConfig` positional field compatibility.
+
+- **Separate trusted dependency resolution in `Tool.execute` and add `context_builder` / `store_ttl_seconds` options**
+  Added keyword-only `resolved_dependencies` to `Tool.execute` so `build_controller_tool_handler` and `build_tool_route_handler` pass Litestar-resolved `NamedDependency` values separately from caller arguments; caller arguments matching injected DI or context parameter names are rejected with `ToolArgumentError`. Added `agent_to_a2a(..., context_builder=...)`, `QueueTaskExecutor.has_principal_loader`, `DurableWorkflowEngine(..., store_ttl_seconds=...)` (defaulting above `run_timeout_seconds + watchdog_interval`), `QueuedTurnRequest`, `cached_mcp_header_fields_for_handler`, `validate_output_schema_arg`, and `handler_tags`.
+
+### Bug Fixes
+
+- **Harden MCP transport, principal snapshots, skills, and schema validation**
+  - Updated `_request_subject` in `litestar_mcp.mcp.routes` to resolve `Principal`-style objects (`account_id`, `subject`, nested `.user`) and `SecurityContext.principal`, skipping empty or whitespace-only identifiers.
+  - Stripped `"__"`-prefixed keys from serialized user mappings in `extract_principal_snapshot` (`litestar_mcp.mcp.tasks`).
+  - Defaulted `_StreamableHTTPBridgeClient` (`litestar_mcp.mcp.bridge`) to `follow_redirects=False`, validated remote `x-mcp-header` names against RFC 9110 tokens across `client.py` and `bridge.py`, added cyclic-cursor detection and page caps to pagination loops (`_paginate` / `_load_tool_headers`), discarded finished subscription IDs, and guarded unhashable stdin request IDs.
+  - Made missing and cross-owner `taskIds` in `subscriptions/listen` return the same HTTP `400` / `-32602` error, made `_make_subscription_authorizer` return `False` for non-string URIs, encoded leading/trailing whitespace in `encode_mcp_header_value`, rejected overlapping base64 sentinels in `decode_mcp_header_value`, and awaited cancelled stream tasks during SSE cleanup.
+  - Rejected YAML aliases (`_NoAliasSafeLoader`), symlinks (via `os.O_NOFOLLOW` bounded reads and root containment checks), and control / `?` / `#` URI characters in `litestar_mcp.mcp.skills`.
+  - Memoized header-free `$defs` targets and bounded depth/visits in `iter_mcp_header_fields`, supported scalar `$ref` `x-mcp-header` targets and JSON Schema 2020-12 list-valued `type` in `validate_mcp_header_schema`, fixed rename collisions in `hoist_definitions`, applied RFC 6901 unescaping consistently, and switched `cached_schema_for_handler` / `cached_output_schema_for_handler` to weak-key caches.
+  - Replaced per-call path regex compilation in `litestar_mcp.mcp.executor` with a single-pass callback (avoiding backslash escapes and second-order placeholder expansion), percent-encoded non-ASCII `raw_path`, omitted `None`-valued optional query parameters, excluded `content-encoding`/`transfer-encoding` from synthetic scopes, and handled non-JSON `Response` exception handlers properly.
+  - Enforced `str` validation on `name` and `taskId` in `MCPHandlerService`, marked `TaskRecord` failed when `executor.submit`/`resume` raises, suppressed `TaskLookupError` on shielded cancellations, enforced `should_include_handler` in `run_task_attempt`, skipped `litestar://openapi` when `openapi_config is None` or excluded, capped `image`/`audio`/`resource` blobs before decoding in `litestar_mcp.mcp.content`, treated `mcp_tool=False`/`None`/`""` as opt-outs in `LitestarMCP`, fixed recursive `$ref` descent and `uniqueItems` scaling in `_validate_json_schema_node`, and switched `MCPSessionStore` IDs to `secrets.token_urlsafe(32)`.
+  - Validated object `params` and explicit `null` `id` presence in `parse_request`, canonical ASCII-digit base64 in `decode_cursor`, non-empty percent-encoded tenant/user keys and `None`/string `roles`/`scopes` handling in `ToolContext`, non-bool finite timeouts in `MCPConfig`/`MCPTaskConfig`/`MCPSkillsConfig`/`TurnBudget`/`validate_stream_cleanup_timeout`, `FromComponent` Dishka dependency keys in `_dishka_dependency_key`, `ForwardRef` unions in `_unwrap_annotated`, `is_attrs_schema` class checks, and PEP 649 annotation reads.
+  - Standardized unexpected internal errors across `execute_tool_calls`, `AgentRuntime.produce`, `prompts_get`, `error_mapping`, and `_get_skill_prompt` to log full details server-side and return sanitized error types on the wire.
+
+- **Fix agent runtime, A2A bridge, and `litestar-queues` execution edge cases**
+  - Fixed `emit_agent_frame` in `litestar_mcp.queues.bridge` to prefer `await channels.wait_published(...)` and handle synchronous `ChannelsPlugin.publish()`.
+  - Scoped `agent_turn_channel` by caller owner across `emit_agent_frame`, `_run_agent_turn_body`, and `QueuedAgentChatController.stream_turn`, generated `turn_id` server-side via typed `QueuedTurnRequest`, pumped subscriber events via `start_stream` so idle pings do not close the stream, and checked terminal frame types before skipping `Last-Event-ID`.
+  - Defaulted `AgentChatController.allow_client_dynamic_context` and `QueuedAgentChatController.allow_client_dynamic_context` to `False` so client-supplied `dynamic_context` is ignored unless explicitly opted in.
+  - Restricted `transfer_to_agent` transitions in `AgentRuntime` to `AgentGroup.coordinator` with a successful `ToolResult`, eliminated the unbounded `math.inf` stream buffer in `AgentRuntime.run_turn`, passed `ToolCall`/`ToolResult` directly without dict round-trips, bounded lock/compaction/`aclose()` waits, closed OpenTelemetry spans in `finally`, and suppressed excess `tool_call` SSE frames past `max_tool_calls`.
+  - Kept unauthenticated A2A tenants under `anonymous:<tenant>` in `_default_owner_resolver`, checked `is_authenticated` on mapping principals, derived `ToolContext` directly from `call_context` in `_BridgeAgentExecutor`, added per-task cancellation scopes, rejected conflicting `params.tenant` vs URL path `{tenant}` in `LitestarA2A`, switched `_HttpJsonTransport` to `a2a.utils.errors.InternalError` and `proto_utils.parse_lenient`, hardened `_validate_card` / `_LitestarUser` / `validate_version`, and prevented `agent_to_mcp` from overwriting guarded `SkillController` routes.
+  - Failed `run_mcp_tool_task` closed when a configured `principal_loader` returns `None` or raises for an authenticated `owner_id`.
+  - Reference-counted per-session locks in `MemorySessionStore` and `LitestarStoreSessionStore` to eliminate leaks and eviction races, percent-encoded `LitestarStoreSessionStore` keys, cached `google.genai.types` inside `GoogleGenAIClient._ensure_client`'s `ImportError` guard, honored distinct `node.agent` targets in `WorkflowEngine.execute_node`, validated `DurableWorkflowEngine` timing bounds, skipped `execute_node` on terminal runs, and switched `WorkflowStore` to `litestar_mcp.core.serialization` and `anyio.create_task_group()`.
+
+### Changed
+
+- **Simplify internal helpers and improve hot-path performance**
+  Deduplicated internal helpers across `app.py`, `plugin.py`, `registry.py`, `routes.py`, `service.py`, `tool_handlers.py`, `cli.py`, `client.py`, `executor.py`, `schema_builder.py`, `core/sse.py`, `core/tools.py`, `utils/__init__.py`, and `agent/bridges/mcp.py`; bounded `_SCHEMA_SERIALIZERS` and `SubscriptionManager._session_log_levels`; added `frozenset` subscription indexes and lock-free `MCPTaskStore` reads; switched `_iter_stdin_lines` to `bytearray`; removed unused `AI_*` constants from `core/observability/semantics.py` and the `NamedDependency` re-export from `litestar_mcp.queues`.
+
+- **Update locked dependencies**
+  Refreshed `uv.lock` dependencies (including `a2a-sdk`, `cryptography`, `google-genai`, `httpx`, `httpx2`, `litestar-queues`, `msgspec`, `opentelemetry-api`, `sqlspec`, `uvicorn`, and `zensical`).
+
+---
+
 ## v0.20.2 (2026-11-23)
 
 ### Bug Fixes

@@ -316,7 +316,7 @@ class MCPTaskStore:
 
         def _cleanup_done_runner(done_task: asyncio.Task[Any]) -> None:
             if self._runners.get(task_id) is done_task:
-                self._runners.pop(task_id, None)
+                self._discard_local_state(task_id)
 
         runner.add_done_callback(_cleanup_done_runner)
 
@@ -352,11 +352,10 @@ class MCPTaskStore:
 
     async def get_dispatch(self, task_id: str) -> ToolTaskCall | None:
         """Retrieve and decode the serializable dispatch envelope."""
-        async with self._lock:
-            record = await self._load(task_id)
-            if record.dispatch is None:
-                return None
-            return msgspec.convert(record.dispatch, ToolTaskCall)
+        record = await self._load(task_id)
+        if record.dispatch is None:
+            return None
+        return msgspec.convert(record.dispatch, ToolTaskCall)
 
     async def peek(self, task_id: str) -> TaskRecord | None:
         """Return the persisted task record without owner filtering, or ``None`` when missing."""
@@ -365,8 +364,7 @@ class MCPTaskStore:
 
     async def get(self, task_id: str, owner_id: str | None) -> TaskRecord:
         """Retrieve a task owned by ``owner_id``."""
-        async with self._lock:
-            return await self._lookup(task_id, owner_id)
+        return await self._lookup(task_id, owner_id)
 
     async def update_status_message(self, task_id: str, status_message: str) -> TaskRecord | None:
         """Update status_message on an active non-terminal task without altering its lifecycle state."""
@@ -412,9 +410,14 @@ class MCPTaskStore:
         cancel_event = self._cancel_events.setdefault(task_id, asyncio.Event())
         input_wait = asyncio.create_task(queue.get())
         cancel_wait = asyncio.create_task(cancel_event.wait())
-        done, pending = await asyncio.wait({input_wait, cancel_wait}, return_when=asyncio.FIRST_COMPLETED)
-        for waiter in pending:
-            waiter.cancel()
+        pending: set[asyncio.Task[Any]] = {input_wait, cancel_wait}
+        try:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for waiter in pending:
+                waiter.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
         if cancel_wait in done:
             raise asyncio.CancelledError
         return input_wait.result()
@@ -462,7 +465,8 @@ class MCPTaskStore:
         record = await self.get(task_id, owner_id)
         if record.is_terminal():
             return
-        self._cancel_events.setdefault(task_id, asyncio.Event()).set()
+        if task_id in self._runners or task_id in self._input_queues or task_id in self._cancel_events:
+            self._cancel_events.setdefault(task_id, asyncio.Event()).set()
         runner = self._runners.get(task_id)
         if runner is not None:
             runner.cancel()
@@ -504,7 +508,11 @@ class MCPTaskStore:
         error: JSONRPCError | None = None,
     ) -> TaskRecord:
         async with self._lock:
-            record = await self._load(task_id)
+            try:
+                record = await self._load(task_id)
+            except TaskLookupError:
+                self._discard_local_state(task_id)
+                raise
             if record.is_terminal():
                 self._discard_local_state(task_id)
                 return record
@@ -777,7 +785,7 @@ def extract_principal_snapshot(
     if inner_user is not None:
         converted_user = _to_json_safe(inner_user)
         if isinstance(converted_user, dict):
-            snapshot.update(converted_user)
+            snapshot.update({k: v for k, v in converted_user.items() if not k.startswith("__")})
         for attr in _PRINCIPAL_ATTR_KEYS:
             if attr not in snapshot:
                 attr_val = getattr(inner_user, attr, None)

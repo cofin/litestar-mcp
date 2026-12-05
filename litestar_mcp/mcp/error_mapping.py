@@ -6,7 +6,7 @@ level* error class defined by the MCP spec, **not** the handler's HTTP status:
 * ``resources/read`` unknown URI -> ``-32602`` Invalid params ("Resource not found").
 * ``resources/read`` handler error (any status) -> ``-32603`` Internal error.
 * ``prompts/get`` unknown name / missing / invalid args -> ``-32602`` Invalid params
-  (raised pre-execution in ``routes.py``).
+  (raised pre-execution in ``service.py``).
 * ``prompts/get`` handler execution error (any status) -> ``-32603`` Internal error.
 * ``tools/call`` handler error -> no JSON-RPC error object; an ``isError=True``
   result envelope per the tools spec.
@@ -73,12 +73,18 @@ def mcp_error_for_skill_file_unreadable(uri: "str") -> "JSONRPCError":
     )
 
 
-def mcp_error_for_resource_read(err: "MCPToolErrorResult | Exception") -> "JSONRPCError":
-    """Map resource read failures to an internal JSON-RPC error."""
+def mcp_error_for_resource_read(
+    err: "MCPToolErrorResult | Exception",
+    *,
+    detail: "str | None" = None,
+) -> "JSONRPCError":
+    """Map resource read failures to an internal JSON-RPC error without leaking raw exception text."""
     if isinstance(err, MCPToolErrorResult):
         data = _tool_error_data(err)
     else:
-        data = {"error": type(err).__name__, "detail": str(err)}
+        data = {"error": type(err).__name__}
+        if detail is not None:
+            data["detail"] = detail
     return JSONRPCError(
         code=INTERNAL_ERROR,
         message="Resource read failed",

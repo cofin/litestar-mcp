@@ -504,3 +504,24 @@ def test_plugin_rejects_mixed_decorator_uri_and_route_opt_template() -> None:
 
     with pytest.raises(ValueError, match="Cannot specify both 'uri' and 'uri_template'"):
         Litestar(route_handlers=[mixed_panel], plugins=[LitestarMCP()])
+
+
+@pytest.mark.parametrize("disabled_value", [False, None, "", "   "])
+def test_plugin_opt_false_none_or_blank_opts_out_of_registration(disabled_value: Any) -> None:
+    """Verify setting mcp_tool/mcp_resource/mcp_prompt to False, None, or blank opts out cleanly."""
+
+    @get(
+        "/disabled",
+        mcp_tool=disabled_value,
+        mcp_resource=disabled_value,
+        mcp_prompt=disabled_value,
+        sync_to_thread=False,
+    )
+    def disabled_handler() -> dict[str, bool]:
+        return {"ok": True}
+
+    plugin = LitestarMCP()
+    Litestar(route_handlers=[disabled_handler], plugins=[plugin])
+    assert plugin.discovered_tools == {}
+    assert plugin.discovered_resources == {}
+    assert plugin.discovered_prompts == {}

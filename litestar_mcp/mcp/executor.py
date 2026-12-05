@@ -25,7 +25,7 @@ from contextlib import AsyncExitStack
 from dataclasses import dataclass, replace
 from time import perf_counter
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from litestar import Litestar, Request
 from litestar._asgi.routing_trie.traversal import parse_path_params
@@ -74,6 +74,10 @@ _logger = logging.getLogger(__name__)
 _NON_JSON_STATUS = 500
 _ERROR_STATUS_FLOOR = 400
 _INTERNAL_DISPATCH_SCOPE_KEY = "litestar_mcp.internal_dispatch"
+_PATH_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::[^}]*)?\}")
+_EXCLUDED_DISPATCH_HEADERS = frozenset(
+    {b"content-encoding", b"content-length", b"content-type", b"host", b"transfer-encoding"}
+)
 
 
 class InternalDispatchOnlyError(PermissionDeniedException):
@@ -779,7 +783,7 @@ def _is_json_media_type(media_type: "str") -> "bool":
 def _is_text_media_type(media_type: "str") -> "bool":
     """Return whether ``media_type`` can be safely exposed as MCP text."""
     base = media_type.split(";", 1)[0].strip().lower()
-    return base.startswith("text/") or base in _TEXT_MEDIA_TYPES or base.endswith("+xml")
+    return base.startswith("text/") or base in _TEXT_MEDIA_TYPES or base.endswith(("+json", "+xml"))
 
 
 async def _dispatch_via_exception_handlers(
@@ -809,8 +813,15 @@ async def _dispatch_via_exception_handlers(
 
     if isinstance(raw, Response):
         status = int(getattr(raw, "status_code", 200))
-        body = raw.content if isinstance(raw.content, bytes) else encode_json(raw.content)
-        media_type = str(getattr(raw, "media_type", "") or "application/json")
+        raw_media_type = getattr(raw, "media_type", None)
+        unwrapped_media_type = getattr(raw_media_type, "value", raw_media_type)
+        media_type = str(unwrapped_media_type or "application/json")
+        if isinstance(raw.content, bytes):
+            body = raw.content
+        elif isinstance(raw.content, str) and not _is_json_media_type(media_type):
+            body = raw.content.encode("utf-8")
+        else:
+            body = encode_json(raw.content)
         return MCPHandlerResponse(content=raw.content, status_code=status, body=body, media_type=media_type)
 
     return MCPHandlerResponse(content=raw, status_code=500, body=encode_json(raw), media_type="application/json")
@@ -902,16 +913,20 @@ def _parser_would_reject(defn: "PathParameterDefinition", raw: "Any") -> "bool":
 
 
 def _substitute_path(template: "str", path_params: "dict[str, Any]") -> "str":
-    """Replace ``{name}`` / ``{name:type}`` placeholders in ``template``.
+    """Replace ``{name}`` / ``{name:type}`` placeholders in ``template`` in a single pass.
 
-    Matches the exact parameter name (with optional ``:type`` suffix) so a
-    param named ``id`` doesn't accidentally rewrite ``{identifier}``.
+    Matches exact parameter names (with optional ``:type`` suffix) through a
+    callback so replacement values containing backslashes or ``{other}``
+    placeholders are inserted verbatim without re-interpretation.
     """
-    result = template
-    for key, value in path_params.items():
-        pattern = re.compile(r"\{" + re.escape(key) + r"(?::[^}]*)?\}")
-        result = pattern.sub(str(value), result)
-    return result
+    if not path_params:
+        return template
+
+    def _replace(match: "re.Match[str]") -> "str":
+        name = match.group(1)
+        return str(path_params[name]) if name in path_params else match.group(0)
+
+    return _PATH_PLACEHOLDER_RE.sub(_replace, template)
 
 
 def _split_tool_args(
@@ -965,7 +980,7 @@ def _split_tool_args(
             body_payload = remaining["data"]
             body_supplied = True
         else:
-            body_payload = {k: v for k, v in remaining.items() if k not in consumed}
+            body_payload = remaining
             body_supplied = bool(body_payload)
     elif raw_tool_args and remaining:
         body_payload = dict(remaining)
@@ -994,7 +1009,8 @@ def _build_dispatch_scope(
     coerced_path_values = _coerce_path_params(path_parameters, path_values)
     path_template = next(iter(handler.paths)) if handler.paths else "/"
     path = _substitute_path(path_template, coerced_path_values)
-    query_string = urlencode(query_values, doseq=True).encode("ascii") if query_values else b""
+    filtered_query = {key: value for key, value in query_values.items() if value is not None}
+    query_string = urlencode(filtered_query, doseq=True).encode("ascii") if filtered_query else b""
 
     scope = blank_http_scope(app)
     if base_scope is not None:
@@ -1012,7 +1028,7 @@ def _build_dispatch_scope(
         headers.extend(
             (key, value)
             for key, value in base_scope.get("headers", ())
-            if key.lower() not in {b"content-length", b"content-type", b"host"}
+            if key.lower() not in _EXCLUDED_DISPATCH_HEADERS
         )
     if body:
         headers.append((b"content-type", b"application/json"))
@@ -1021,7 +1037,7 @@ def _build_dispatch_scope(
         {
             "method": method,
             "path": path,
-            "raw_path": path.encode("ascii"),
+            "raw_path": quote(path, safe="/:@!$&'()*+,;=").encode("ascii"),
             "query_string": query_string,
             "headers": headers,
             "path_params": coerced_path_values,

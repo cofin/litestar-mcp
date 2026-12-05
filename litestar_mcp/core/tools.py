@@ -3,11 +3,11 @@
 import copy
 import functools
 import inspect
+import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
-from types import UnionType
-from typing import Annotated, Any, Union, cast, get_args, get_origin, get_type_hints
+from typing import Any, cast, get_type_hints
 
 import anyio
 import anyio.to_thread
@@ -24,16 +24,22 @@ from litestar_mcp.core.schema_builder import (
     hoist_definitions,
     type_to_json_schema,
     type_to_output_schema,
-    unwrap_root_object_schema,
+    validate_output_schema_arg,
 )
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.utils import strip_docstring_sections
 from litestar_mcp.utils.handler_signature import (
     DIParameterSpec,
+    _capture_class_dependencies,
     _parse_docstring_args,
+    _read_raw_annotations,
+    _unwrap_all_annotated_metadata,
     extract_di_parameter,
     has_dishka_parameters,
 )
+
+_logger = logging.getLogger(__name__)
+_MAX_CONTAINER_DEPTH = 8
 
 __all__ = (
     "DIParameterSpec",
@@ -114,6 +120,7 @@ class Tool:
         "_injected",
         "_output_schema_policy",
         "_raw_schema",
+        "_registered_dependencies",
         "annotations",
         "bound_instance",
         "dependencies",
@@ -138,6 +145,7 @@ class Tool:
     bound_instance: Any | None
     fn: Callable[..., Any]
     dependencies: dict[str, Any]
+    _registered_dependencies: dict[str, Any]
     _di_injected: dict[str, DIParameterSpec]
     _output_schema_policy: dict[str, Any] | bool | None
     _raw_schema: bool
@@ -165,6 +173,7 @@ class Tool:
     ) -> "None":
         self.fn = fn
         self.bound_instance = bound_instance
+        self._registered_dependencies = dict(_enclosing_dependencies or {})
         self.name = str(name or getattr(fn, "__name__", "tool"))
         cleaned_title = title.strip() if isinstance(title, str) else None
         self.title = cleaned_title or None
@@ -265,8 +274,8 @@ class Tool:
 
     def register_dependencies(self, controller_dependencies: "Mapping[str, Any]") -> "None":
         """Merge controller-level dependencies and rebuild the tool schema."""
-        merged = dict(controller_dependencies)
-        merged.update(self.dependencies)
+        self._registered_dependencies.update(controller_dependencies)
+        merged = {**self._registered_dependencies, **self.dependencies}
         if self._raw_schema:
             self.dependencies = merged
             return
@@ -341,13 +350,14 @@ class Tool:
         arguments: "Mapping[str, Any] | None" = None,
         *,
         context: "ToolContext | None" = None,
+        resolved_dependencies: "Mapping[str, Any] | None" = None,
     ) -> "Any":
-        """Validate arguments, inject context and DI parameters, and execute the tool."""
+        """Validate caller arguments, inject trusted context and DI parameters, and execute the tool."""
         raw_args = dict(arguments or {})
-        pre_resolved_di: dict[str, Any] = {}
-        for di_name in self._di_injected:
-            if di_name in raw_args:
-                pre_resolved_di[di_name] = raw_args.pop(di_name)
+        forbidden = [name for name in raw_args if name in self._di_injected or name in self._injected]
+        if forbidden:
+            msg = f"Failed to validate arguments: unexpected injected parameter(s): {', '.join(sorted(forbidden))}"
+            raise ToolArgumentError(msg)
 
         if self._args_model is not None:
             try:
@@ -359,7 +369,10 @@ class Tool:
         else:
             kwargs = raw_args
 
-        kwargs.update(pre_resolved_di)
+        if resolved_dependencies:
+            for di_name, di_val in resolved_dependencies.items():
+                if di_name in self._di_injected:
+                    kwargs[di_name] = di_val
         effective_ctx = context or ToolContext()
         for param_name, injector in self._injected.items():
             kwargs[param_name] = injector(effective_ctx)
@@ -421,18 +434,13 @@ class Tool:
             try:
                 hints = get_type_hints(fn, include_extras=True)
             except (NameError, TypeError, ValueError):
-                raw_annotations = getattr(fn, "__annotations__", None)
-                hints = raw_annotations if isinstance(raw_annotations, dict) else {}
+                hints = _read_raw_annotations(fn)
             ret_hint = hints.get("return", inspect.Signature.empty)
             return type_to_output_schema(ret_hint), True
-        if isinstance(output_schema, Mapping):
-            resolved = unwrap_root_object_schema(dict(output_schema))
-            if resolved.get("type") != "object":
-                msg = "output_schema mapping must resolve to root type 'object'"
-                raise ValueError(msg)
+        resolved = validate_output_schema_arg(output_schema)
+        if isinstance(resolved, dict):
             return resolved, copy.deepcopy(resolved)
-        msg = "output_schema must be a mapping, bool, or None"
-        raise TypeError(msg)
+        return None, resolved
 
     @classmethod
     def _build_tool_schema(
@@ -450,7 +458,7 @@ class Tool:
             msg = f"Tool {getattr(fn, '__qualname__', name)!r} has unresolvable annotations: {exc}"
             raise ImproperlyConfiguredException(msg) from exc
         except (TypeError, ValueError):
-            type_hints = getattr(fn, "__annotations__", {})
+            type_hints = _read_raw_annotations(fn)
 
         sig = inspect.signature(fn)
         doc_param_descriptions = _parse_docstring_args(inspect.getdoc(fn))
@@ -533,20 +541,6 @@ class Tool:
         return args_model
 
 
-def _validate_tool_output_schema_arg(output_schema: "Any") -> "None":
-    """Validate decorator `output_schema` argument eagerly before wrapping the callable."""
-    if output_schema is None or isinstance(output_schema, bool):
-        return
-    if isinstance(output_schema, Mapping):
-        resolved = unwrap_root_object_schema(dict(output_schema))
-        if resolved.get("type") != "object":
-            msg = "output_schema mapping must resolve to root type 'object'"
-            raise ValueError(msg)
-        return
-    msg = "output_schema must be a mapping, bool, or None"
-    raise TypeError(msg)
-
-
 def tool(
     name_or_fn: "Callable[..., Any] | str | None" = None,
     *,
@@ -561,7 +555,7 @@ def tool(
     read_only: "bool | None" = None,
 ) -> "Any":
     """Decorate a callable as an executable tool."""
-    enclosing_deps = _capture_enclosing_class_dependencies()
+    enclosing_deps = _capture_class_dependencies()
     if callable(name_or_fn):
         return Tool(
             name_or_fn,
@@ -577,12 +571,12 @@ def tool(
             _enclosing_dependencies=enclosing_deps,
         )
 
-    _validate_tool_output_schema_arg(output_schema)
+    validate_output_schema_arg(output_schema)
 
     resolved_name = name or (name_or_fn if isinstance(name_or_fn, str) else None)
 
     def decorator(fn: "Callable[..., Any]") -> "Tool":
-        captured = enclosing_deps or _capture_enclosing_class_dependencies()
+        captured = enclosing_deps or _capture_class_dependencies()
         return Tool(
             fn,
             name=resolved_name,
@@ -632,11 +626,19 @@ async def execute_tool_calls(
                 content=output,
                 is_error=False,
             )
-        except Exception as exc:
+        except ToolArgumentError as exc:
             results[idx] = ToolResult(
                 call_id=call.call_id,
                 name=call.name,
                 content={"error": f"{type(exc).__name__}: {exc}"},
+                is_error=True,
+            )
+        except Exception as exc:
+            _logger.exception("Tool %r execution failed", call.name)
+            results[idx] = ToolResult(
+                call_id=call.call_id,
+                name=call.name,
+                content={"error": f"{type(exc).__name__}: Tool execution failed"},
                 is_error=True,
             )
 
@@ -660,37 +662,8 @@ def is_injected_parameter(annotation: "Any") -> "bool":
     return False
 
 
-def _capture_enclosing_class_dependencies() -> "dict[str, Any]":
-    frame = inspect.currentframe()
-    try:
-        caller = frame.f_back if frame is not None else None
-        while caller is not None:
-            deps = caller.f_locals.get("dependencies")
-            if isinstance(deps, Mapping):
-                return dict(deps)
-            caller = caller.f_back
-    finally:
-        del frame
-    return {}
-
-
-def _unwrap_annotated_metadata(annotation: "Any") -> "tuple[Any, list[Any]]":
-    origin = get_origin(annotation)
-    if origin is Annotated:
-        args = get_args(annotation)
-        if not args:
-            return annotation, []
-        inner, nested_metas = _unwrap_annotated_metadata(args[0])
-        return inner, [*nested_metas, *args[1:]]
-    if origin in (Union, UnionType):
-        non_none = [a for a in get_args(annotation) if a is not type(None)]
-        if len(non_none) == 1:
-            return _unwrap_annotated_metadata(non_none[0])
-    return annotation, []
-
-
 def _unwrap_type(annotation: "Any") -> "Any":
-    inner, _ = _unwrap_annotated_metadata(annotation)
+    inner, _ = _unwrap_all_annotated_metadata(annotation)
     return inner
 
 
@@ -846,7 +819,7 @@ def _find_generic_container(ctx: "ToolContext") -> "Any | None":
                 val = getattr(state, attr, None)
                 if val is not None and not hasattr(val, "_mock_return_value"):
                     return val
-    return ctx.container
+    return None
 
 
 async def _try_call_container_method(
@@ -866,7 +839,15 @@ async def _resolve_from_generic_container(
     container: "Any",
     type_hint: "Any",
     exit_stack: "AsyncExitStack",
+    *,
+    _seen: "set[int] | None" = None,
+    _depth: "int" = 0,
 ) -> "tuple[bool, Any]":
+    seen = _seen if _seen is not None else set()
+    container_id = id(container)
+    if _depth >= _MAX_CONTAINER_DEPTH or container_id in seen:
+        return False, None
+    seen.add(container_id)
     for method_name in ("aget", "get", "resolve"):
         method = getattr(container, method_name, None)
         if callable(method):
@@ -877,12 +858,22 @@ async def _resolve_from_generic_container(
     if callable(container):
         try:
             scoped: Any = container()
+            entered: Any = None
+            has_context = False
             if hasattr(scoped, "__aenter__"):
                 entered = await exit_stack.enter_async_context(scoped)
-                return await _resolve_from_generic_container(entered, type_hint, exit_stack)
-            if hasattr(scoped, "__enter__"):
+                has_context = True
+            elif hasattr(scoped, "__enter__"):
                 entered = exit_stack.enter_context(scoped)
-                return await _resolve_from_generic_container(entered, type_hint, exit_stack)
+                has_context = True
+            if has_context:
+                return await _resolve_from_generic_container(
+                    entered,
+                    type_hint,
+                    exit_stack,
+                    _seen=seen,
+                    _depth=_depth + 1,
+                )
         except Exception:
             return False, None
 

@@ -3,9 +3,9 @@
 import copy
 import inspect
 import logging
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from litestar.handlers import BaseRouteHandler  # noqa: TC002
 
@@ -17,6 +17,7 @@ from litestar_mcp.utils import (
     clean_title,
     get_handler_function,
     get_mcp_metadata,
+    handler_tags,
     parse_template,
     render_description,
     should_include_handler,
@@ -39,7 +40,6 @@ __all__ = (
     "PromptRegistration",
     "Registry",
     "ResourceTemplate",
-    "_same_handler",
     "apply_prompt_instructions",
     "evaluate_subscription_authorizer",
     "infer_http_method_annotations",
@@ -357,6 +357,8 @@ def _normalize_prompt_result(result: "Any") -> "list[dict[str, Any]]":
     only its outer ``role`` (e.g. an unwrapped image) is still recognised
     and not mangled into a stringified dict.
     """
+    if isinstance(result, PromptMessage):
+        return [result.to_mcp_dict()]
     if isinstance(result, str):
         return [{"role": "user", "content": {"type": "text", "text": result}}]
     if isinstance(result, dict):
@@ -499,11 +501,7 @@ def should_include_prompt(registration: "PromptRegistration", config: "MCPConfig
     by prompt name, which fn-based prompts have just like everything else.
     """
     if registration.handler is not None:
-        handler_tags = set(cast("Iterable[str]", getattr(registration.handler, "tags", None) or ()))
-        resolve_tags = getattr(registration.handler, "resolve_tags", None)
-        if callable(resolve_tags) and getattr(registration.handler, "ownership_layers", None):
-            handler_tags.update(cast("Iterable[str]", resolve_tags()))
-        return should_include_handler(registration.name, handler_tags, config)
+        return should_include_handler(registration.name, handler_tags(registration.handler), config)
     if config.exclude_operations and registration.name in config.exclude_operations:
         return False
     return not (config.include_operations and registration.name not in config.include_operations)
@@ -594,6 +592,22 @@ class Registry:
         """Get registered resources."""
         return self._resources
 
+    def _register_handler(
+        self,
+        bucket: "dict[str, BaseRouteHandler]",
+        kind_label: "str",
+        name: "str",
+        handler: "BaseRouteHandler",
+    ) -> "None":
+        existing = bucket.get(name)
+        if existing is not None and _same_handler(existing, handler):
+            bucket[name] = handler
+            return
+        if existing is not None:
+            _logger.warning("Overwriting existing %s registration: %s", kind_label, name)
+        bucket[name] = handler
+        self._trigger_change()
+
     def register_tool(self, name: "str", handler: "BaseRouteHandler") -> "None":
         """Register a tool.
 
@@ -601,14 +615,7 @@ class Registry:
             name: The tool name.
             handler: The route handler.
         """
-        existing = self._tools.get(name)
-        if existing is not None and _same_handler(existing, handler):
-            self._tools[name] = handler
-            return
-        if existing is not None:
-            _logger.warning("Overwriting existing tool registration: %s", name)
-        self._tools[name] = handler
-        self._trigger_change()
+        self._register_handler(self._tools, "tool", name, handler)
 
     def register_resource(self, name: "str", handler: "BaseRouteHandler") -> "None":
         """Register a resource.
@@ -617,14 +624,7 @@ class Registry:
             name: The resource name.
             handler: The route handler.
         """
-        existing = self._resources.get(name)
-        if existing is not None and _same_handler(existing, handler):
-            self._resources[name] = handler
-            return
-        if existing is not None:
-            _logger.warning("Overwriting existing resource registration: %s", name)
-        self._resources[name] = handler
-        self._trigger_change()
+        self._register_handler(self._resources, "resource", name, handler)
 
     @property
     def templates(self) -> "dict[str, ResourceTemplate]":
@@ -746,7 +746,7 @@ class Registry:
 
         Storage only — runtime dispatch and the `messages`-passthrough vs.
         normalize-on-return decision live in
-        `litestar_mcp.mcp.routes.handle_prompts_get`. This function captures
+        `litestar_mcp.mcp.service.MCPHandlerService.prompts_get`. This function captures
         the handler reference plus any explicit overrides so the registry can
         render `prompts/list` entries without executing the handler.
 

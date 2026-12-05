@@ -5,6 +5,7 @@ import asyncio
 import base64
 import binascii
 import contextlib
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
@@ -36,12 +37,17 @@ from litestar_mcp.core.jsonrpc import (
     error_response,
     parse_request,
 )
-from litestar_mcp.core.schema_builder import cached_schema_for_handler, iter_mcp_header_fields
+from litestar_mcp.core.schema_builder import cached_mcp_header_fields_for_handler, iter_mcp_header_fields
 from litestar_mcp.core.serialization import from_json, to_json
 from litestar_mcp.core.sse import LOG_LEVEL_SEVERITY, StreamLimitExceeded, log_level_allows
 from litestar_mcp.mcp.config import SUPPORTED_PROTOCOL_VERSIONS, MCPConfig
 from litestar_mcp.mcp.registry import PromptRegistration, Registry, evaluate_subscription_authorizer
-from litestar_mcp.mcp.service import MCPHandlerService, MCPRequestContext, get_session_store
+from litestar_mcp.mcp.service import (
+    MISSING_REQUIRED_CLIENT_CAPABILITY,
+    MCPHandlerService,
+    MCPRequestContext,
+    get_session_store,
+)
 from litestar_mcp.mcp.skills import SkillCatalog  # noqa: TC001
 from litestar_mcp.mcp.tasks import MCPTaskStore  # noqa: TC001
 from litestar_mcp.utils import get_handler_function, get_mcp_metadata
@@ -80,7 +86,6 @@ MCP_NAME_HEADER = "Mcp-Name"
 MCP_OWNER_ID_SCOPE_KEY = "litestar_mcp.owner_id"
 
 HEADER_MISMATCH = -32020
-MISSING_REQUIRED_CLIENT_CAPABILITY = -32021
 UNSUPPORTED_PROTOCOL_VERSION = -32022
 
 MCP_NAME_FIELDS = {
@@ -122,9 +127,10 @@ _MAX_VISIBLE_ASCII = 0x7E
 
 
 def encode_mcp_header_value(value: "str") -> "str":
-    """Encode header value with the MCP ``=?base64?...`` sentinel when non-visible-ASCII or colliding."""
+    """Encode header value with the MCP ``=?base64?...`` sentinel when needed for safe HTTP transport."""
     if (
         value
+        and value == value.strip()
         and all(_MIN_VISIBLE_ASCII <= ord(char) <= _MAX_VISIBLE_ASCII for char in value)
         and not value.startswith(_BASE64_PREFIX)
     ):
@@ -137,6 +143,9 @@ def decode_mcp_header_value(value: "str") -> "str":
     """Decode the MCP Base64 sentinel encoding, returning plain values unchanged."""
     if not (value.startswith(_BASE64_PREFIX) and value.endswith(_BASE64_SUFFIX)):
         return value
+    if len(value) < len(_BASE64_PREFIX) + len(_BASE64_SUFFIX):
+        msg = "Invalid MCP Base64 header value"
+        raise ValueError(msg)
     payload = value[len(_BASE64_PREFIX) : -len(_BASE64_SUFFIX)]
     try:
         return base64.b64decode(payload, validate=True).decode("utf-8")
@@ -156,9 +165,9 @@ class MCPController(Controller):
         registry: "NamedDependency[Registry]",
     ) -> "Response[Any]":
         """Open a server-initiated SSE notification stream for pre-`2026-07-28` MCP clients."""
-        origin_error = _validate_origin(request, config)
-        if origin_error is not None:
-            return origin_error
+        header_error = _validate_host(request, config) or _validate_origin(request, config)
+        if header_error is not None:
+            return header_error
         header_version = _header_protocol_version(request)
         if not config.enable_get_sse or header_version == MCP_PROTOCOL_VERSION:
             return _method_not_allowed()
@@ -234,9 +243,9 @@ class MCPController(Controller):
         registry: "NamedDependency[Registry]",
     ) -> "Response[Any]":
         """Terminate an active `2025-*` MCP session or acknowledge stateless termination."""
-        origin_error = _validate_origin(request, config)
-        if origin_error is not None:
-            return origin_error
+        header_error = _validate_host(request, config) or _validate_origin(request, config)
+        if header_error is not None:
+            return header_error
         header_version = _header_protocol_version(request)
         if header_version is not None and header_version not in SUPPORTED_PROTOCOL_VERSIONS:
             return _unsupported_version_error(None, header_version)
@@ -276,9 +285,9 @@ class MCPController(Controller):
         skill_catalog: "NamedDependency[SkillCatalog | None]" = None,
     ) -> "Response[Any]":
         """Validate and dispatch one MCP JSON-RPC request or notification."""
-        origin_error = _validate_origin(request, config)
-        if origin_error is not None:
-            return origin_error
+        header_error = _validate_host(request, config) or _validate_origin(request, config)
+        if header_error is not None:
+            return header_error
         try:
             raw = from_json(await request.body())
         except (SerializationException, ValueError):
@@ -318,11 +327,16 @@ class MCPController(Controller):
                 status_code=HTTP_400_BAD_REQUEST,
             )
 
-        metadata_error = _request_metadata_error(request, rpc_request, discovered_tools)
+        is_modern_2026 = _is_modern_2026_rpc(request, rpc_request)
+        metadata_error = _request_metadata_error(
+            request,
+            rpc_request,
+            discovered_tools,
+            is_modern_2026=is_modern_2026,
+        )
         if metadata_error is not None:
             return metadata_error
 
-        is_modern_2026 = _is_modern_2026_rpc(request, rpc_request)
         session, session_error = await _resolve_post_session(
             request,
             rpc_request,
@@ -478,6 +492,50 @@ def _request_origin(request: "Request[Any, Any, Any]") -> "str":
     return f"{request.url.scheme}://{request.url.netloc}"
 
 
+def _host_matches_pattern(host: "str", pattern: "str") -> "bool":
+    """Return whether normalized lowercase `host` matches exact `pattern` or `hostname:*`."""
+    if host == pattern:
+        return True
+    if not pattern.endswith(":*"):
+        return False
+    expected_hostname = pattern[:-2]
+    if not expected_hostname:
+        return False
+    is_bracketed_ipv6 = expected_hostname.startswith("[") and expected_hostname.endswith("]")
+    if not is_bracketed_ipv6 and ":" in expected_hostname:
+        return False
+    prefix = f"{expected_hostname}:"
+    if not host.startswith(prefix):
+        return False
+    port = host[len(prefix) :]
+    return bool(port) and port.isascii() and port.isdigit()
+
+
+def _validate_host(request: "Request[Any, Any, Any]", config: "MCPConfig") -> "Response[Any] | None":
+    """Reject missing or disallowed `Host` headers when `config.allowed_hosts` is configured."""
+    if config.allowed_hosts is None:
+        return None
+    raw_host = request.headers.get("host")
+    if raw_host is None:
+        return _error(
+            None,
+            code=INVALID_PARAMS,
+            message="Host not allowed",
+            status_code=HTTP_403_FORBIDDEN,
+        )
+    host = raw_host.strip().lower()
+    if host and not any(ch.isspace() or ord(ch) < _MIN_VISIBLE_ASCII or ord(ch) > _MAX_VISIBLE_ASCII for ch in host):
+        for raw_pattern in config.allowed_hosts:
+            if _host_matches_pattern(host, raw_pattern.strip().lower()):
+                return None
+    return _error(
+        None,
+        code=INVALID_PARAMS,
+        message="Host not allowed",
+        status_code=HTTP_403_FORBIDDEN,
+    )
+
+
 def _validate_origin(request: "Request[Any, Any, Any]", config: "MCPConfig") -> "Response[Any] | None":
     """Reject a present Origin unless it is same-origin or explicitly allowed."""
     origin = request.headers.get("origin")
@@ -499,20 +557,13 @@ def _is_modern_2026_rpc(request: "Request[Any, Any, Any]", rpc_request: "JSONRPC
     params = rpc_request.params if isinstance(rpc_request.params, dict) else {}
     meta = params.get("_meta")
     header_version = _header_protocol_version(request)
-    raw_header_method = request.headers.get(MCP_METHOD_HEADER)
-    raw_header_name = request.headers.get(MCP_NAME_HEADER)
-    header_method = raw_header_method.strip() if raw_header_method is not None else None
-    body_version = meta.get("io.modelcontextprotocol/protocolVersion") if isinstance(meta, dict) else None
-    client_capabilities = meta.get("io.modelcontextprotocol/clientCapabilities") if isinstance(meta, dict) else None
     has_mcp_meta = isinstance(meta, dict) and any(k in _MODERN_2026_META_KEYS for k in meta)
     return (
         rpc_request.method == "server/discover"
         or header_version == MCP_PROTOCOL_VERSION
-        or body_version is not None
-        or client_capabilities is not None
         or has_mcp_meta
-        or header_method is not None
-        or raw_header_name is not None
+        or request.headers.get(MCP_METHOD_HEADER) is not None
+        or request.headers.get(MCP_NAME_HEADER) is not None
         or (header_version is not None and header_version not in SUPPORTED_PROTOCOL_VERSIONS)
     )
 
@@ -521,6 +572,8 @@ def _request_metadata_error(
     request: "Request[Any, Any, Any]",
     rpc_request: "JSONRPCRequest",
     discovered_tools: "dict[str, Any]",
+    *,
+    is_modern_2026: "bool | None" = None,
 ) -> "Response[Any] | None":
     params = rpc_request.params if isinstance(rpc_request.params, dict) else {}
     meta = params.get("_meta")
@@ -532,7 +585,8 @@ def _request_metadata_error(
             status_code=HTTP_400_BAD_REQUEST,
         )
 
-    if not _is_modern_2026_rpc(request, rpc_request):
+    modern = _is_modern_2026_rpc(request, rpc_request) if is_modern_2026 is None else is_modern_2026
+    if not modern:
         return None
 
     header_version = _header_protocol_version(request)
@@ -572,8 +626,6 @@ def _request_metadata_error(
             message="Mcp-Method header does not match request method",
             status_code=HTTP_400_BAD_REQUEST,
         )
-    if body_version not in SUPPORTED_PROTOCOL_VERSIONS:
-        return _unsupported_version_error(rpc_request.id, body_version)
     if rpc_request.method in _MODERN_DISALLOWED_METHODS:
         return _error(
             rpc_request.id,
@@ -631,8 +683,12 @@ def _param_header_error(
     fn = get_handler_function(handler)
     metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
     explicit_schema = metadata.get("input_schema")
-    tool_schema = explicit_schema if isinstance(explicit_schema, dict) else cached_schema_for_handler(handler)
-    for path, custom_name, _property_schema in iter_mcp_header_fields(tool_schema):
+    header_fields = (
+        iter_mcp_header_fields(explicit_schema)
+        if isinstance(explicit_schema, dict)
+        else cached_mcp_header_fields_for_handler(handler)
+    )
+    for path, custom_name, _property_schema in header_fields:
         value: Any = arguments
         present = True
         for part in path:
@@ -661,24 +717,50 @@ def _param_header_error(
     return None
 
 
+def _non_empty_subject(value: "Any") -> "str | None":
+    if value is None or isinstance(value, bool) or callable(value):
+        return None
+    text = value.strip() if isinstance(value, str) else str(value).strip()
+    return text or None
+
+
+def _extract_subject_from_identity(obj: "Any") -> "str | None":
+    if obj is None:
+        return None
+    candidates = [obj]
+    nested = obj.get("user") if isinstance(obj, dict) else getattr(obj, "user", None)
+    if nested is not None and nested is not obj:
+        candidates.append(nested)
+    for candidate in candidates:
+        if isinstance(candidate, dict):
+            for key in ("id", "sub", "account_id", "subject"):
+                subject = _non_empty_subject(candidate.get(key))
+                if subject is not None:
+                    return subject
+        else:
+            for attribute in ("id", "sub", "account_id", "subject"):
+                subject = _non_empty_subject(getattr(candidate, attribute, None))
+                if subject is not None:
+                    return subject
+    return None
+
+
 def _request_subject(request: "Request[Any, Any, Any]") -> "str | None":
     auth = request.scope.get("auth")
     if isinstance(auth, dict):
         sub = auth.get("sub")
-        if isinstance(sub, str) and sub:
-            return sub
-    user = request.scope.get("user")
-    if isinstance(user, dict):
-        for key in ("id", "sub"):
-            value = user.get(key)
-            if value is not None:
-                return str(value)
-    else:
-        for attribute in ("id", "sub"):
-            value = getattr(user, attribute, None)
-            if value is not None:
-                return str(value)
-    return None
+        if isinstance(sub, str) and sub.strip():
+            return sub.strip()
+    elif auth is not None:
+        principal_subject = _extract_subject_from_identity(getattr(auth, "principal", None))
+        if principal_subject is not None:
+            return principal_subject
+    sec_ctx = request.scope.get("litestar_security")
+    if sec_ctx is not None and not isinstance(sec_ctx, dict):
+        ctx_subject = _extract_subject_from_identity(getattr(sec_ctx, "principal", None))
+        if ctx_subject is not None:
+            return ctx_subject
+    return _extract_subject_from_identity(request.scope.get("user"))
 
 
 def _request_owner_id(request: "Request[Any, Any, Any]") -> "str | None":
@@ -761,7 +843,7 @@ def _make_subscription_authorizer(
             return True
         uri = params.get("uri")
         if not isinstance(uri, str):
-            return True
+            return False
         return await evaluate_subscription_authorizer(authorizer, request, uri)
 
     return _authorize
@@ -914,51 +996,29 @@ def _ensure_router(
     skill_catalog: "SkillCatalog | None",
 ) -> "JSONRPCRouter":
     if not hasattr(app.state, "mcp_router"):
-        app.state.mcp_router = _build_cached_router(
-            app,
-            config,
-            discovered_tools,
-            discovered_resources,
-            discovered_prompts,
-            registry,
-            task_store,
-            skill_catalog,
-        )
-    router: JSONRPCRouter = app.state.mcp_router
-    return router
+        built = JSONRPCRouter()
 
+        def service() -> "MCPHandlerService":
+            return MCPHandlerService(
+                config=config,
+                discovered_tools=discovered_tools,
+                discovered_resources=discovered_resources,
+                discovered_prompts=discovered_prompts,
+                app_ref=app,
+                registry=registry,
+                task_store=task_store,
+                skill_catalog=skill_catalog,
+            )
 
-def _build_cached_router(
-    app: "Litestar",
-    config: "MCPConfig",
-    discovered_tools: "dict[str, Any]",
-    discovered_resources: "dict[str, Any]",
-    discovered_prompts: "dict[str, PromptRegistration]",
-    registry: "Registry",
-    task_store: "MCPTaskStore | None",
-    skill_catalog: "SkillCatalog | None",
-) -> "JSONRPCRouter":
-    router = JSONRPCRouter()
-
-    def service() -> "MCPHandlerService":
-        return MCPHandlerService(
-            config=config,
-            discovered_tools=discovered_tools,
-            discovered_resources=discovered_resources,
-            discovered_prompts=discovered_prompts,
-            app_ref=app,
-            registry=registry,
-            task_store=task_store,
+        MCPHandlerService.register_routes(
+            built,
+            service,
+            task_enabled=task_store is not None and config.task_config is not None,
             skill_catalog=skill_catalog,
+            logging_enabled=config.logging,
         )
-
-    MCPHandlerService.register_routes(
-        router,
-        service,
-        task_enabled=task_store is not None and config.task_config is not None,
-        skill_catalog=skill_catalog,
-        logging_enabled=config.logging,
-    )
+        app.state.mcp_router = built
+    router: JSONRPCRouter = app.state.mcp_router
     return router
 
 
@@ -1070,41 +1130,36 @@ def _make_progress_log_reporter(
         payload: dict[str, Any] = {"level": level, "data": data}
         if logger_name is not None:
             payload["logger"] = logger_name
+        manager = registry.subscription_manager if registry.has_subscription_manager else None
         if session is not None:
-            if registry.has_subscription_manager:
-                manager = registry.subscription_manager
-                if manager.channels is not None or manager.has_session_stream(session.session_id):
-                    await manager.publish(
-                        "notifications/message",
-                        payload,
-                        owner_id=owner_id,
-                        session_id=session.session_id,
-                        strict_owner=True,
-                        strict_session=True,
-                    )
-                    return
-                threshold = meta_level or manager.get_session_log_level(
-                    session.session_id,
-                    default=session.log_level or config.default_log_level,
+            if manager is not None and (manager.channels is not None or manager.has_session_stream(session.session_id)):
+                await manager.publish(
+                    "notifications/message",
+                    payload,
+                    owner_id=owner_id,
+                    session_id=session.session_id,
+                    strict_owner=True,
+                    strict_session=True,
                 )
-            else:
-                threshold = meta_level or session.log_level or config.default_log_level
-            if log_level_allows(level, threshold):
-                try:
-                    await sender.send({"jsonrpc": "2.0", "method": "notifications/message", "params": payload})
-                except (anyio.BrokenResourceError, anyio.ClosedResourceError) as exc:
-                    raise asyncio.CancelledError from exc
-            return
-        if registry.has_subscription_manager:
-            await registry.subscription_manager.publish(
-                "notifications/message",
-                payload,
-                owner_id=owner_id,
-                session_id=None,
-                strict_owner=True,
-                strict_session=True,
+                return
+            fallback_level = session.log_level or config.default_log_level
+            threshold = meta_level or (
+                manager.get_session_log_level(session.session_id, default=fallback_level)
+                if manager is not None
+                else fallback_level
             )
-        if log_level_allows(level, meta_level or config.default_log_level):
+        else:
+            if manager is not None:
+                await manager.publish(
+                    "notifications/message",
+                    payload,
+                    owner_id=owner_id,
+                    session_id=None,
+                    strict_owner=True,
+                    strict_session=True,
+                )
+            threshold = meta_level or config.default_log_level
+        if log_level_allows(level, threshold):
             try:
                 await sender.send({"jsonrpc": "2.0", "method": "notifications/message", "params": payload})
             except (anyio.BrokenResourceError, anyio.ClosedResourceError) as exc:
@@ -1127,7 +1182,8 @@ def _progress_response(
     that supplied the token, followed by that request's JSON-RPC response.
     """
     app = request.app
-    preview_context = _build_request_context(request, rpc_request, config=config, registry=registry, session=session)
+    base_context = _build_request_context(request, rpc_request, config=config, registry=registry, session=session)
+    progress_token = _progress_token(rpc_request)
     params = rpc_request.params if isinstance(rpc_request.params, dict) else {}
     raw_meta = params.get("_meta")
     raw_meta_level = raw_meta.get("io.modelcontextprotocol/logLevel") if isinstance(raw_meta, dict) else None
@@ -1145,18 +1201,15 @@ def _progress_response(
             config=config,
             registry=registry,
             session=session,
-            owner_id=preview_context.owner_id,
+            owner_id=base_context.owner_id,
             meta_level=meta_level,
         )
         return await router.dispatch(
             rpc_request,
-            _build_request_context(
-                request,
-                rpc_request,
-                report,
-                config=config,
-                registry=registry,
-                session=session,
+            replace(
+                base_context,
+                progress_token=progress_token,
+                progress_reporter=report,
                 log_reporter=progress_log_reporter,
             ),
         )
@@ -1181,7 +1234,7 @@ def _progress_response(
             await owner.close()
 
     response = ServerSentEvent(event_stream())
-    response.headers[MCP_PROTOCOL_VERSION_HEADER] = preview_context.protocol_version
+    response.headers[MCP_PROTOCOL_VERSION_HEADER] = base_context.protocol_version
     response.headers["X-Accel-Buffering"] = "no"
     return response
 
@@ -1216,9 +1269,8 @@ def _stream_subscription_events(
                 next_message = asyncio.create_task(stream.__anext__())
         finally:
             next_message.cancel()
-            if next_message.done() and not next_message.cancelled():
-                with contextlib.suppress(BaseException):
-                    next_message.exception()
+            with contextlib.suppress(BaseException):
+                await next_message
             with anyio.CancelScope(shield=True):
                 await registry.subscription_manager.disconnect(stream_id)
 
@@ -1236,7 +1288,8 @@ async def _subscription_response(
     *,
     task_store: "MCPTaskStore | None" = None,
 ) -> "Response[Any]":
-    notifications = rpc_request.params.get("notifications")
+    params = rpc_request.params if isinstance(rpc_request.params, dict) else {}
+    notifications = params.get("notifications")
     if not isinstance(notifications, dict):
         return _error(
             rpc_request.id,
@@ -1254,11 +1307,18 @@ async def _subscription_response(
             message="subscriptions/listen taskIds must be a list of non-empty task ID strings",
             status_code=HTTP_400_BAD_REQUEST,
         )
+    if isinstance(raw_tasks, list) and len(raw_tasks) > config.max_subscriptions_per_session:
+        return _error(
+            rpc_request.id,
+            code=INVALID_PARAMS,
+            message=f"subscriptions/listen taskIds exceeds maximum of {config.max_subscriptions_per_session}",
+            status_code=HTTP_400_BAD_REQUEST,
+        )
     owner_id = _request_owner_id(request)
     if task_store is not None and isinstance(raw_tasks, list):
         for task_id in raw_tasks:
             record = await task_store.peek(task_id)
-            if record is not None and record.owner_id != owner_id:
+            if record is None or record.owner_id != owner_id:
                 return _error(
                     rpc_request.id,
                     code=INVALID_PARAMS,
@@ -1273,6 +1333,13 @@ async def _subscription_response(
             rpc_request.id,
             code=INVALID_PARAMS,
             message="subscriptions/listen resourceSubscriptions must be a list of non-empty resource URI strings",
+            status_code=HTTP_400_BAD_REQUEST,
+        )
+    if isinstance(raw_resources, list) and len(raw_resources) > config.max_subscriptions_per_session:
+        return _error(
+            rpc_request.id,
+            code=INVALID_PARAMS,
+            message=f"subscriptions/listen resourceSubscriptions exceeds maximum of {config.max_subscriptions_per_session}",
             status_code=HTTP_400_BAD_REQUEST,
         )
     if config.subscription_authorizer is not None and isinstance(raw_resources, list):

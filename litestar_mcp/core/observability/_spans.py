@@ -81,10 +81,9 @@ class SpanManager:
         """Start a span representing an agent turn with standard GenAI semantic conventions."""
         if not self._enabled:
             return None
-        attrs: dict[str, Any] = {
-            GEN_AI_OPERATION_NAME: action,
-            GEN_AI_AGENT_NAME: agent_name,
-        }
+        attrs: dict[str, Any] = dict(self._resource_attributes)
+        attrs[GEN_AI_OPERATION_NAME] = action
+        attrs[GEN_AI_AGENT_NAME] = agent_name
         if session_id:
             attrs[GEN_AI_CONVERSATION_ID] = session_id
         if turn_id:
@@ -97,7 +96,6 @@ class SpanManager:
             attrs[GEN_AI_PROVIDER_NAME] = provider
         if attributes:
             attrs.update(attributes)
-        attrs.update(self._resource_attributes)
         span_name = f"{action} {agent_name}".strip()
         return self._start_span(span_name, attrs)
 
@@ -111,15 +109,13 @@ class SpanManager:
         """Start a span representing a single tool execution."""
         if not self._enabled:
             return None
-        attrs: dict[str, Any] = {
-            GEN_AI_OPERATION_NAME: "execute_tool",
-            GEN_AI_TOOL_NAME: tool_name,
-        }
+        attrs: dict[str, Any] = dict(self._resource_attributes)
+        attrs[GEN_AI_OPERATION_NAME] = "execute_tool"
+        attrs[GEN_AI_TOOL_NAME] = tool_name
         if call_id:
             attrs[GEN_AI_TOOL_CALL_ID] = call_id
         if attributes:
             attrs.update(attributes)
-        attrs.update(self._resource_attributes)
         span_name = f"execute_tool {tool_name}".strip()
         return self._start_span(span_name, attrs)
 
@@ -145,16 +141,19 @@ class SpanManager:
         """Close a span and record errors when provided."""
         if span is None:
             return
-        with suppress(Exception):
-            if error:
-                if hasattr(span, "record_exception"):
-                    span.record_exception(error)
-                if hasattr(span, "set_attribute"):
-                    span.set_attribute(ERROR_TYPE, type(error).__name__)
-                if self._status_cls and self._status_code_cls and hasattr(span, "set_status"):
-                    status = self._status_cls(self._status_code_cls.ERROR, str(error))
-                    span.set_status(status)
-            span.end()
+        try:
+            with suppress(Exception):
+                if error:
+                    if hasattr(span, "record_exception"):
+                        span.record_exception(error)
+                    if hasattr(span, "set_attribute"):
+                        span.set_attribute(ERROR_TYPE, type(error).__name__)
+                    if self._status_cls and self._status_code_cls and hasattr(span, "set_status"):
+                        status = self._status_cls(self._status_code_cls.ERROR, str(error))
+                        span.set_status(status)
+        finally:
+            with suppress(Exception):
+                span.end()
 
     @contextmanager
     def span(self, name: str, attributes: dict[str, Any] | None = None) -> "Iterator[Any]":

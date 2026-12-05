@@ -4,6 +4,7 @@ import hashlib
 import logging
 import math
 import re
+from collections.abc import Mapping
 from contextlib import aclosing
 from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, cast
@@ -49,7 +50,9 @@ from a2a.utils.errors import (
     UnsupportedOperationError,
     VersionNotSupportedError,
 )
-from google.protobuf.json_format import MessageToDict, Parse, ParseDict, ParseError  # type: ignore[import-untyped]
+from a2a.utils.errors import InternalError as RestInternalError
+from a2a.utils.errors import InvalidParamsError as A2AInvalidParamsError
+from google.protobuf.json_format import MessageToDict, ParseDict, ParseError  # type: ignore[import-untyped]
 from litestar import Litestar, MediaType, Request, Response, Router, delete, get, post, route
 from litestar.exceptions import HTTPException, SerializationException
 from litestar.params import FromPath  # noqa: TC002
@@ -93,7 +96,7 @@ class _LitestarUser(User):
     def is_authenticated(self) -> "bool":
         flag = (
             self.value.get("is_authenticated")
-            if isinstance(self.value, dict)
+            if isinstance(self.value, Mapping)
             else getattr(self.value, "is_authenticated", None)
         )
         if isinstance(flag, bool):
@@ -103,9 +106,11 @@ class _LitestarUser(User):
     @property
     def user_name(self) -> "str":
         for name in ("id", "sub", "username"):
-            value = self.value.get(name) if isinstance(self.value, dict) else getattr(self.value, name, None)
+            value = self.value.get(name) if isinstance(self.value, Mapping) else getattr(self.value, name, None)
             if value is not None:
-                return str(value)
+                text = str(value).strip()
+                if text:
+                    return text
         return ""
 
 
@@ -145,7 +150,9 @@ def _validate_card(card: "AgentCard", path: "str") -> "None":
             constants.TransportProtocol.HTTP_JSON.value,
         }:
             url = urlparse(interface.url)
-            if url.scheme and url.netloc and url.path.rstrip("/").endswith(route_path):
+            url_path = url.path.rstrip("/")
+            path_matches = url_path == "" if route_path == "" else url_path.endswith(route_path)
+            if url.scheme.lower() in {"http", "https"} and url.netloc and path_matches:
                 matched = True
     if not matched:
         msg = (
@@ -193,6 +200,12 @@ class _JsonRpcTransport:
         self.handler = handler
         self.config = config
         self.agent_card = agent_card
+        self._advertised_extensions: frozenset[str] = frozenset(
+            extension.uri for extension in agent_card.capabilities.extensions
+        )
+        self._required_extensions: frozenset[str] = frozenset(
+            extension.uri for extension in agent_card.capabilities.extensions if extension.required
+        )
 
     @staticmethod
     def _resolve_tenant(
@@ -201,14 +214,24 @@ class _JsonRpcTransport:
         *,
         tenant_header: "str | None" = "X-A2A-Tenant",
     ) -> "str":
-        """Resolve A2A tenant from explicit parameter, URL path parameter, or request header."""
+        """Resolve A2A tenant from URL path parameter, explicit parameter, or request header.
+
+        Raises ``InvalidParamsError`` when both the URL path ``{tenant}`` and an
+        explicit ``params.tenant`` are supplied with different values.
+        """
+        path_tenant = ""
+        path_params = getattr(request, "path_params", None)
+        if isinstance(path_params, Mapping):
+            raw_path_tenant = path_params.get("tenant")
+            if isinstance(raw_path_tenant, str) and raw_path_tenant:
+                path_tenant = raw_path_tenant
+        if path_tenant:
+            if explicit_tenant and explicit_tenant != path_tenant:
+                msg = "Request tenant parameter does not match URL path tenant"
+                raise A2AInvalidParamsError(message=msg)
+            return path_tenant
         if explicit_tenant:
             return explicit_tenant
-        path_params = getattr(request, "path_params", None)
-        if isinstance(path_params, dict):
-            path_tenant = path_params.get("tenant")
-            if isinstance(path_tenant, str) and path_tenant:
-                return path_tenant
         if tenant_header:
             header_tenant = request.headers.get(tenant_header, "").strip()
             if header_tenant:
@@ -224,8 +247,7 @@ class _JsonRpcTransport:
             msg = "Activated extension URI is not safe for a response header"
             raise ValueError(msg)
         requested = get_requested_extensions(_header_values(request, HTTP_EXTENSION_HEADER))
-        advertised = {extension.uri for extension in self.agent_card.capabilities.extensions}
-        if not activated <= requested & advertised:
+        if not activated <= requested & self._advertised_extensions:
             msg = "Activated extensions must be requested and advertised"
             raise ValueError(msg)
         return {HTTP_EXTENSION_HEADER: ", ".join(sorted(activated))} if activated else {}
@@ -242,8 +264,7 @@ class _JsonRpcTransport:
         context.state["method"] = method
         context.state["request_id"] = request_id
         requested = set(context.requested_extensions)
-        required = {extension.uri for extension in self.agent_card.capabilities.extensions if extension.required}
-        if not required <= requested:
+        if not self._required_extensions <= requested:
             raise ExtensionSupportRequiredError
         if self.config.context_builder is not None:
             result = self.config.context_builder(request, context)
@@ -284,13 +305,31 @@ class _JsonRpcTransport:
 
     @staticmethod
     def validate_version(request: "Request[Any, Any, Any]") -> "None":
-        actual = request.headers.get(constants.VERSION_HEADER, "").strip(" \t")
-        if not actual:
+        getall = getattr(request.headers, "getall", None)
+        if callable(getall):
+            raw_values = (
+                list(cast("Any", getall(constants.VERSION_HEADER)))
+                if constants.VERSION_HEADER in request.headers
+                else []
+            )
+        else:
+            single = request.headers.get(constants.VERSION_HEADER)
+            raw_values = [single] if single is not None else []
+        values = [item.strip(" \t") for item in raw_values if item.strip(" \t")]
+        if not values:
             raise VersionNotSupportedError(
                 message=f"The {constants.VERSION_HEADER} header is required. Expected version '1.0'."
             )
+        if len(set(values)) > 1:
+            raise VersionNotSupportedError(
+                message=f"Conflicting {constants.VERSION_HEADER} headers are not supported. Expected version '1.0'."
+            )
+        actual = values[0]
         if not _is_version_1_0(actual):
-            raise VersionNotSupportedError(message=f"A2A version '{actual}' is not supported. Expected version '1.0'.")
+            reflected = actual[:64]
+            raise VersionNotSupportedError(
+                message=f"A2A version '{reflected}' is not supported. Expected version '1.0'."
+            )
 
     async def _read_envelope(  # noqa: PLR0911
         self, request: "Request[Any, Any, Any]"
@@ -484,7 +523,7 @@ class _HttpJsonTransport:
             headers = self._rpc.extension_headers(request, context) if context is not None else {}
         except ValueError:
             logger.exception("Invalid A2A extension activation")
-            return self._error_response(request, InternalError(), None)
+            return self._error_response(request, RestInternalError(), None)
         return Response(content=payload, media_type=constants.A2A_JSON_MEDIA_TYPE, headers=headers)
 
     def _error_response(
@@ -508,10 +547,13 @@ class _HttpJsonTransport:
         request: "Request[Any, Any, Any]",
         method: "str",
         params: "Any",
+        *,
+        version_validated: "bool" = False,
     ) -> "Response[Any]":
         context: ServerCallContext | None = None
         try:
-            self._rpc.validate_version(request)
+            if not version_validated:
+                self._rpc.validate_version(request)
             context = await self._rpc.build_context(request, params, method, None)
             result = await self._rpc.dispatch(method, params, context)
             return self._json_response(request, result or {}, context)
@@ -521,7 +563,7 @@ class _HttpJsonTransport:
             raise
         except Exception:
             logger.exception("Unhandled A2A HTTP+JSON error")
-            return self._error_response(request, InternalError(), context)
+            return self._error_response(request, RestInternalError(), context)
 
     async def _stream(
         self,
@@ -568,7 +610,10 @@ class _HttpJsonTransport:
                 yield ServerSentEventMessage(data=_sse_data(self._rest_error_payload(exc)), event="error")
             except Exception:
                 logger.exception("Unhandled A2A HTTP+JSON SSE stream error")
-                yield ServerSentEventMessage(data=_sse_data(self._rest_error_payload(InternalError())), event="error")
+                yield ServerSentEventMessage(
+                    data=_sse_data(self._rest_error_payload(RestInternalError())),
+                    event="error",
+                )
             finally:
                 await owner.close()
 
@@ -580,10 +625,10 @@ class _HttpJsonTransport:
             params = SendMessageRequest()
             raw_body = await request.body()
             if raw_body:
-                Parse(raw_body, params, ignore_unknown_fields=True)
+                proto_utils.parse_lenient(raw_body, params)
         except (A2AError, ParseError) as exc:
             return self._error_response(request, exc, None)
-        return await self._run_unary(request, "SendMessage", params)
+        return await self._run_unary(request, "SendMessage", params, version_validated=True)
 
     async def send_message_stream(self, request: "Request[Any, Any, Any]") -> "Response[Any] | ServerSentEvent":
         context: ServerCallContext | None = None
@@ -592,7 +637,7 @@ class _HttpJsonTransport:
             params = SendMessageRequest()
             raw_body = await request.body()
             if raw_body:
-                Parse(raw_body, params, ignore_unknown_fields=True)
+                proto_utils.parse_lenient(raw_body, params)
             context = await self._rpc.build_context(request, params, "SendStreamingMessage", None)
             return await self._stream(request, "SendStreamingMessage", params, context)
         except (A2AError, ParseError) as exc:
@@ -601,22 +646,31 @@ class _HttpJsonTransport:
             raise
         except Exception:
             logger.exception("Unhandled A2A HTTP+JSON stream setup error")
-            return self._error_response(request, InternalError(), context)
+            return self._error_response(request, RestInternalError(), context)
 
     async def _handle_task_get(
         self,
         request: "Request[Any, Any, Any]",
         task_segment: "str",
     ) -> "Response[Any] | ServerSentEvent":
-        self._rpc.validate_version(request)
-        if task_segment.endswith(":subscribe"):
-            sub_params = SubscribeToTaskRequest(id=task_segment.removesuffix(":subscribe"))
-            context = await self._rpc.build_context(request, sub_params, "SubscribeToTask", None)
-            return await self._stream(request, "SubscribeToTask", sub_params, context)
-        get_params = GetTaskRequest()
-        proto_utils.parse_params(self._query_params(request), get_params)
-        get_params.id = task_segment
-        return await self._run_unary(request, "GetTask", get_params)
+        context: ServerCallContext | None = None
+        try:
+            self._rpc.validate_version(request)
+            if task_segment.endswith(":subscribe"):
+                sub_params = SubscribeToTaskRequest(id=task_segment.removesuffix(":subscribe"))
+                context = await self._rpc.build_context(request, sub_params, "SubscribeToTask", None)
+                return await self._stream(request, "SubscribeToTask", sub_params, context)
+            get_params = GetTaskRequest()
+            proto_utils.parse_params(self._query_params(request), get_params)
+            get_params.id = task_segment
+        except (A2AError, ParseError) as exc:
+            return self._error_response(request, exc, context)
+        except HTTPException:
+            raise
+        except Exception:
+            logger.exception("Unhandled A2A HTTP+JSON task route error")
+            return self._error_response(request, RestInternalError(), context)
+        return await self._run_unary(request, "GetTask", get_params, version_validated=True)
 
     async def handle_task_segment(
         self,
@@ -633,16 +687,16 @@ class _HttpJsonTransport:
                 cancel_params = CancelTaskRequest()
                 raw_body = await request.body()
                 if raw_body:
-                    Parse(raw_body, cancel_params, ignore_unknown_fields=True)
+                    proto_utils.parse_lenient(raw_body, cancel_params)
                 cancel_params.id = task_segment.removesuffix(":cancel")
-                return await self._run_unary(request, "CancelTask", cancel_params)
+                return await self._run_unary(request, "CancelTask", cancel_params, version_validated=True)
 
             if task_segment.endswith(":subscribe"):
                 self._rpc.validate_version(request)
                 post_sub_params = SubscribeToTaskRequest()
                 raw_body = await request.body()
                 if raw_body:
-                    Parse(raw_body, post_sub_params, ignore_unknown_fields=True)
+                    proto_utils.parse_lenient(raw_body, post_sub_params)
                 post_sub_params.id = task_segment.removesuffix(":subscribe")
                 context = await self._rpc.build_context(request, post_sub_params, "SubscribeToTask", None)
                 return await self._stream(request, "SubscribeToTask", post_sub_params, context)
@@ -654,7 +708,7 @@ class _HttpJsonTransport:
             raise
         except Exception:
             logger.exception("Unhandled A2A HTTP+JSON task route error")
-            return self._error_response(request, InternalError(), context)
+            return self._error_response(request, RestInternalError(), context)
 
     async def list_tasks(self, request: "Request[Any, Any, Any]") -> "Response[Any]":
         try:
@@ -663,7 +717,7 @@ class _HttpJsonTransport:
             proto_utils.parse_params(self._query_params(request), params)
         except (A2AError, ParseError) as exc:
             return self._error_response(request, exc, None)
-        return await self._run_unary(request, "ListTasks", params)
+        return await self._run_unary(request, "ListTasks", params, version_validated=True)
 
     async def create_push_config(self, request: "Request[Any, Any, Any]", task_id: "str") -> "Response[Any]":
         try:
@@ -671,11 +725,11 @@ class _HttpJsonTransport:
             params = TaskPushNotificationConfig()
             raw_body = await request.body()
             if raw_body:
-                Parse(raw_body, params, ignore_unknown_fields=True)
+                proto_utils.parse_lenient(raw_body, params)
             params.task_id = task_id
         except (A2AError, ParseError) as exc:
             return self._error_response(request, exc, None)
-        return await self._run_unary(request, "CreateTaskPushNotificationConfig", params)
+        return await self._run_unary(request, "CreateTaskPushNotificationConfig", params, version_validated=True)
 
     async def list_push_configs(self, request: "Request[Any, Any, Any]", task_id: "str") -> "Response[Any]":
         try:
@@ -685,7 +739,7 @@ class _HttpJsonTransport:
             params.task_id = task_id
         except (A2AError, ParseError) as exc:
             return self._error_response(request, exc, None)
-        return await self._run_unary(request, "ListTaskPushNotificationConfigs", params)
+        return await self._run_unary(request, "ListTaskPushNotificationConfigs", params, version_validated=True)
 
     async def get_push_config(
         self,

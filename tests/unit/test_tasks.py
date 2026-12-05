@@ -27,7 +27,12 @@ from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.mcp.routes import MCP_OWNER_ID_SCOPE_KEY
 from litestar_mcp.mcp.service import TASKS_EXTENSION
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
-from litestar_mcp.mcp.tasks import MCPTaskStore, TaskLookupError, ToolTaskCall
+from litestar_mcp.mcp.tasks import (
+    MCPTaskStore,
+    TaskLookupError,
+    ToolTaskCall,
+    extract_principal_snapshot,
+)
 from litestar_mcp.utils import mcp_tool
 from tests.unit.conftest import mcp_envelope, mcp_post
 
@@ -684,3 +689,23 @@ async def test_subscriptions_listen_rejects_anonymous_subscription_to_owned_task
         anon_sub = await client.post("/mcp", json=sub_body, headers=sub_headers)
         assert anon_sub.status_code == 400
         assert anon_sub.json()["error"]["code"] == -32602
+
+        missing_body, missing_headers = mcp_envelope(
+            "subscriptions/listen",
+            {"notifications": {"taskIds": ["nonexistent-task-id"]}},
+        )
+        missing_sub = await client.post("/mcp", json=missing_body, headers=missing_headers)
+        assert missing_sub.status_code == anon_sub.status_code
+        assert missing_sub.json()["error"] == anon_sub.json()["error"]
+
+
+@pytest.mark.parametrize(
+    "injected_key",
+    ["__litestar_security__", "__user_type__", "__auth__", "__custom__"],
+)
+def test_extract_principal_snapshot_strips_reserved_dunder_keys(injected_key: str) -> None:
+    """Verify untrusted dict user claims cannot inject reserved double-underscore snapshot keys."""
+    snapshot = extract_principal_snapshot({"id": "user-1", injected_key: {"roles": ["admin"]}})
+    assert snapshot is not None
+    assert snapshot["id"] == "user-1"
+    assert injected_key not in snapshot

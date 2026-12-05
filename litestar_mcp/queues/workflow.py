@@ -1,5 +1,6 @@
 """Durable workflow execution engine and tasks for litestar-queues."""
 
+import math
 import time
 from collections.abc import Callable, Iterable, Mapping
 from typing import TYPE_CHECKING, Any
@@ -111,6 +112,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
         queue: str = "workflow",
         watchdog_interval: float | None = 30.0,
         run_timeout_seconds: float = 86_400.0,
+        store_ttl_seconds: int | None = None,
     ) -> None:
         """Initialize DurableWorkflowEngine.
 
@@ -123,10 +125,37 @@ class DurableWorkflowEngine(InitPluginProtocol):
             runtime_factory: Optional callable mapping Agent to AgentRuntime.
             queue: Target queue name for workflow tasks.
             watchdog_interval: Optional delay in seconds between watchdog checks.
+                Must be positive and finite when provided.
             run_timeout_seconds: Maximum total duration before timing out a run.
+                Must be positive and finite.
+            store_ttl_seconds: Optional explicit TTL in seconds for stored run and
+                node records. Defaults to at least 86,400 seconds and covers
+                ``run_timeout_seconds`` plus watchdog headroom.
         """
+        if isinstance(run_timeout_seconds, bool) or not math.isfinite(run_timeout_seconds) or run_timeout_seconds <= 0:
+            msg = "run_timeout_seconds must be positive and finite"
+            raise ValueError(msg)
+        if watchdog_interval is not None and (
+            isinstance(watchdog_interval, bool) or not math.isfinite(watchdog_interval) or watchdog_interval <= 0
+        ):
+            msg = "watchdog_interval must be positive and finite"
+            raise ValueError(msg)
+        if store_ttl_seconds is not None:
+            if isinstance(store_ttl_seconds, bool) or not isinstance(store_ttl_seconds, int) or store_ttl_seconds <= 0:
+                msg = "store_ttl_seconds must be a positive integer"
+                raise ValueError(msg)
+            resolved_ttl = store_ttl_seconds
+        else:
+            resolved_ttl = max(
+                86_400,
+                math.ceil(run_timeout_seconds) + max(3600, math.ceil((watchdog_interval or 0) * 4)),
+            )
+
         self.registry = WorkflowRegistry(workflows)
-        self._store: WorkflowStore | None = WorkflowStore(store) if store is not None else None
+        self.store_ttl_seconds = resolved_ttl
+        self._store: WorkflowStore | None = (
+            WorkflowStore(store, ttl_seconds=resolved_ttl) if store is not None else None
+        )
         self.runtime_factory = runtime_factory
         self._queue = queue
         self.watchdog_interval = watchdog_interval
@@ -154,7 +183,10 @@ class DurableWorkflowEngine(InitPluginProtocol):
             owner="DurableWorkflowEngine",
         )
         if self._store is None:
-            self._store = WorkflowStore(resolve_app_store(app_config, WORKFLOW_STORE_NAME))
+            self._store = WorkflowStore(
+                resolve_app_store(app_config, WORKFLOW_STORE_NAME),
+                ttl_seconds=self.store_ttl_seconds,
+            )
         app_config.dependencies.setdefault("workflow_engine", Provide(self._provide_engine, sync_to_thread=False))
         app_config.on_startup.append(self._capture_app)
         app_config.signature_namespace.setdefault("DurableWorkflowEngine", DurableWorkflowEngine)
@@ -296,7 +328,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
             return
 
         run = await self.store.get_run(run_id)
-        if run is None:
+        if run is None or run.status in ("completed", "failed"):
             return
 
         wf = self.registry.get(run.workflow)

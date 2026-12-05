@@ -1,6 +1,7 @@
 """In-process concurrent DAG execution engine for multi-agent workflows."""
 
 import inspect
+import math
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -120,6 +121,10 @@ class DynamicWorkflow:
             if node.name in self.nodes:
                 msg = f"Node '{node.name}' already exists in workflow '{self.name}'"
                 raise ValueError(msg)
+            if node.agent is None and node.handler is None:
+                msg = f"Node '{node.name}' requires either an agent or a handler"
+                raise ValueError(msg)
+            _validate_node_timeout(node.timeout_seconds, node.name)
             self.nodes[node.name] = node
             return self
 
@@ -130,6 +135,7 @@ class DynamicWorkflow:
         if agent is None and handler is None:
             msg = f"Node '{name}' requires either an agent or a handler"
             raise ValueError(msg)
+        _validate_node_timeout(timeout_seconds, name)
 
         resolved_deps = tuple(depends_on if depends_on is not None else (dependencies or ()))
         node = WorkflowNode(
@@ -249,9 +255,23 @@ class WorkflowEngine:
             return None
 
         default_rt = self.default_runtime
-        runtime_factory: Callable[[Agent], AgentRuntime] | None = (
-            (lambda _agent: default_rt) if default_rt is not None else None
-        )
+        runtime_factory: Callable[[Agent], AgentRuntime] | None = None
+        if default_rt is not None:
+
+            def _resolve_runtime(agent: Agent) -> AgentRuntime:
+                if agent is default_rt.target:
+                    return default_rt
+                return AgentRuntime(
+                    target=agent,
+                    default_model=default_rt.default_model,
+                    budget=default_rt.budget,
+                    sessions=default_rt.sessions,
+                    span_manager=default_rt.span_manager,
+                    compaction_hook=default_rt.compaction_hook,
+                    stream_buffer=default_rt.stream_buffer,
+                )
+
+            runtime_factory = _resolve_runtime
         with anyio.fail_after(node.timeout_seconds):
             return await run_workflow_node(node, ctx, runtime_factory=runtime_factory)
 
@@ -285,8 +305,6 @@ class WorkflowEngine:
             unresolved = set(workflow.nodes.keys()) - {n for n, deg in in_degrees.items() if deg == 0}
             msg = f"Workflow stalled: circular or unresolved dependencies in {unresolved}"
             raise RuntimeError(msg)
-
-    _validate_dependencies = validate_dependencies
 
     async def execute_run(
         self,
@@ -342,8 +360,6 @@ class WorkflowEngine:
                         raise
 
                 for _ in range(len(workflow.nodes)):
-                    if len(completed) + 1 > len(workflow.nodes):
-                        break
                     try:
                         with anyio.fail_after(3600.0):
                             next_node = await receive_channel.receive()
@@ -363,6 +379,15 @@ class WorkflowEngine:
         """Execute the workflow to completion and return the final state dictionary."""
         ctx = await self.execute_run(workflow, initial_state=initial_state)
         return ctx.state
+
+
+def _validate_node_timeout(timeout_seconds: float | None, name: str) -> None:
+    """Validate that an optional workflow node timeout is finite and strictly positive."""
+    if timeout_seconds is None:
+        return
+    if isinstance(timeout_seconds, bool) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        msg = f"Node '{name}' timeout_seconds must be positive and finite"
+        raise ValueError(msg)
 
 
 __all__ = (

@@ -738,3 +738,52 @@ async def test_mcp_client_read_skill_directory(
             with pytest.raises(MCPClientError) as exc_info:
                 await client.read_skill_directory(uri)
             assert exc_info.value.code == expected_code
+
+
+def test_mcp_request_headers_skips_invalid_header_tokens() -> None:
+    """Verify mcp_request_headers ignores x-mcp-header names that are not valid HTTP header tokens."""
+    schema = {
+        "type": "object",
+        "properties": {
+            "tenant": {"type": "string", "x-mcp-header": "Tenant"},
+            "bad": {"type": "string", "x-mcp-header": "Invalid Name\r\nX-Evil: 1"},
+        },
+    }
+    headers = mcp_request_headers(
+        {
+            "jsonrpc": "2.0",
+            "id": "1",
+            "method": "tools/call",
+            "params": {"name": "op", "arguments": {"tenant": "a", "bad": "b"}},
+        },
+        tool_schema=schema,
+    )
+    assert headers["Mcp-Param-Tenant"] == "a"
+    assert all("Invalid" not in key for key in headers)
+
+
+@pytest.mark.anyio
+async def test_mcp_client_paginate_terminates_on_duplicate_cursor() -> None:
+    """Verify MCPStreamableHTTPClient._paginate stops cleanly when a server repeats a cursor."""
+    calls = 0
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        body = from_json(request.content)
+        return httpx2.Response(
+            200,
+            headers={"content-type": "application/json"},
+            json={
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {"tools": [{"name": f"tool_{calls}"}], "nextCursor": "same-cursor"},
+            },
+            request=request,
+        )
+
+    async with MCPStreamableHTTPClient("http://testserver/mcp", transport=httpx2.MockTransport(_handler)) as client:
+        tools = await client.list_tools()
+
+    assert calls == 2
+    assert [t["name"] for t in tools] == ["tool_1", "tool_2"]

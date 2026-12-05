@@ -963,7 +963,8 @@ class TestPromptErrorMapping:
             assert "error" in data
             assert data["error"]["code"] == -32603
             assert data["error"]["message"] == "Prompt execution failed"
-            assert "kaboom" in data["error"]["data"]["detail"]
+            assert "detail" not in data["error"]["data"]
+            assert "kaboom" not in str(data["error"])
             assert data["error"]["data"]["error"] == "RuntimeError"
 
     def test_handler_4xx_maps_to_internal_error(self) -> "None":

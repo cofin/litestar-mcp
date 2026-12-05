@@ -7,9 +7,9 @@ import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 
 from anyio.abc import ByteSendStream
 from anyio.to_thread import run_sync as run_sync_in_worker_thread
@@ -27,6 +27,7 @@ from litestar_mcp.mcp.executor import NotCallableInCLIContextError, execute_tool
 from litestar_mcp.mcp.service import MCPHandlerService
 from litestar_mcp.utils import (
     get_handler_function,
+    handler_tags,
     render_description,
     should_include_handler,
     validate_tool_descriptions,
@@ -54,6 +55,9 @@ __all__ = (
     "list_tools",
     "mcp_group",
 )
+
+_EntryT = TypeVar("_EntryT")
+_BEARER_CMD_TIMEOUT_SECONDS = 30.0
 
 
 def get_mcp_plugin(app: "Litestar") -> "LitestarMCP":
@@ -91,7 +95,9 @@ class ToolExecutor(click.MultiCommand):  # type: ignore[valid-type,misc,unused-i
         """List the names of all discovered tools and resources."""
         try:
             plugin = _get_ctx_plugin(ctx)
-            all_commands = set(_filtered_tools(plugin).keys()) | set(_filtered_resources(plugin).keys())
+            all_commands = set(_filter_entries(plugin.discovered_tools, plugin).keys()) | set(
+                _filter_entries(plugin.discovered_resources, plugin).keys()
+            )
             return sorted(all_commands)
         except RuntimeError:
             return []
@@ -103,8 +109,8 @@ class ToolExecutor(click.MultiCommand):  # type: ignore[valid-type,misc,unused-i
         except RuntimeError:
             return None
 
-        tools = _filtered_tools(plugin)
-        resources = _filtered_resources(plugin)
+        tools = _filter_entries(plugin.discovered_tools, plugin)
+        resources = _filter_entries(plugin.discovered_resources, plugin)
         handler = tools.get(cmd_name) or resources.get(cmd_name)
         if not handler:
             return None
@@ -175,7 +181,7 @@ def list_tools(app: "Litestar") -> "None":
     """List all available MCP tools."""
     plugin = get_mcp_plugin(app)
     console = Console()
-    tools = _filtered_tools(plugin)
+    tools = _filter_entries(plugin.discovered_tools, plugin)
 
     if not tools:  # pragma: no cover
         console.print("[yellow]No MCP tools discovered.[/yellow]")
@@ -202,8 +208,8 @@ def list_resources(app: "Litestar") -> "None":
     """List all available MCP resources."""
     plugin = get_mcp_plugin(app)
     console = Console()
-    resources = _filtered_resources(plugin)
-    templates = _filtered_resource_templates(plugin)
+    resources = _filter_entries(plugin.discovered_resources, plugin)
+    templates = _filter_entries(plugin.registry.templates, plugin, get_handler=lambda entry: entry.handler)
     combined: dict[str, tuple[Any, str | None]] = {name: (handler, None) for name, handler in resources.items()}
     for name, template_entry in templates.items():
         combined.setdefault(name, (template_entry.handler, template_entry.template))
@@ -480,36 +486,20 @@ def _get_ctx_app(ctx: "click.Context") -> "Litestar":
     return env.app
 
 
-def _handler_tags(handler: "Any") -> "set[str]":
-    raw_tags = getattr(handler, "tags", None) or ()
-    tags = {str(tag) for tag in raw_tags}
-    resolve_tags = getattr(handler, "resolve_tags", None)
-    if callable(resolve_tags) and getattr(handler, "ownership_layers", None):
-        tags.update(str(tag) for tag in cast("Iterable[Any]", resolve_tags()))
-    return tags
-
-
-def _filtered_tools(plugin: "LitestarMCP") -> "dict[str, Any]":
-    return {
-        name: handler
-        for name, handler in plugin.discovered_tools.items()
-        if should_include_handler(name, _handler_tags(handler), plugin.config)
-    }
-
-
-def _filtered_resources(plugin: "LitestarMCP") -> "dict[str, Any]":
-    return {
-        name: handler
-        for name, handler in plugin.discovered_resources.items()
-        if should_include_handler(name, _handler_tags(handler), plugin.config)
-    }
-
-
-def _filtered_resource_templates(plugin: "LitestarMCP") -> "dict[str, Any]":
+def _filter_entries(
+    entries: "Mapping[str, _EntryT]",
+    plugin: "LitestarMCP",
+    *,
+    get_handler: "Callable[[_EntryT], Any] | None" = None,
+) -> "dict[str, _EntryT]":
     return {
         name: entry
-        for name, entry in plugin.registry.templates.items()
-        if should_include_handler(name, _handler_tags(entry.handler), plugin.config)
+        for name, entry in entries.items()
+        if should_include_handler(
+            name,
+            handler_tags(get_handler(entry) if get_handler is not None else entry),
+            plugin.config,
+        )
     }
 
 
@@ -637,28 +627,48 @@ def _token_provider_from_env(variable_name: str) -> Callable[[], str]:
         if value is None:
             msg = f"Environment variable {variable_name!r} is not set."
             raise click.ClickException(msg)
-        return value
+        cleaned = value.strip()
+        if "\r" in cleaned or "\n" in cleaned:
+            msg = f"Environment variable {variable_name!r} must not contain newline characters."
+            raise click.ClickException(msg)
+        return cleaned
 
     return provide_token
 
 
 def _token_provider_from_cmd(command: str) -> Callable[[], str]:
     args = shlex.split(command)
+    if not args:
+        msg = "--bearer-cmd cannot be empty."
+        raise click.BadParameter(msg)
 
     def provide_token() -> str:
-        completed = subprocess.run(args, check=True, capture_output=True, text=True)  # noqa: S603
-        return completed.stdout.strip()
+        completed = subprocess.run(  # noqa: S603
+            args,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=_BEARER_CMD_TIMEOUT_SECONDS,
+        )
+        cleaned = completed.stdout.strip()
+        if "\r" in cleaned or "\n" in cleaned:
+            msg = "--bearer-cmd output must not contain newline characters."
+            raise click.ClickException(msg)
+        return cleaned
 
     return provide_token
 
 
 def _resolve_token_provider(bearer_env: "str | None", bearer_cmd: "str | None") -> "TokenProvider | None":
-    if bearer_env and bearer_cmd:
+    if bearer_env is not None and bearer_cmd is not None:
         msg = "--bearer-env and --bearer-cmd are mutually exclusive."
         raise click.UsageError(msg)
-    if bearer_env:
+    if bearer_env is not None:
+        if not bearer_env.strip():
+            msg = "--bearer-env cannot be empty."
+            raise click.BadParameter(msg)
         return _token_provider_from_env(bearer_env)
-    if bearer_cmd:
+    if bearer_cmd is not None:
         return _token_provider_from_cmd(bearer_cmd)
     return None
 

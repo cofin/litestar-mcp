@@ -36,7 +36,7 @@ _logger = logging.getLogger(__name__)
 
 def validate_stream_cleanup_timeout(timeout: "float") -> None:
     """Validate that a stream cleanup timeout is positive and finite."""
-    if not math.isfinite(timeout) or timeout <= 0:
+    if isinstance(timeout, bool) or not math.isfinite(timeout) or timeout <= 0:
         msg = "stream_cleanup_timeout must be positive and finite"
         raise ValueError(msg)
 
@@ -51,6 +51,7 @@ class StreamOwner(Generic[_T, _R]):
         self._deadline: float | None = None
         self._timed_out = False
         self._result_observed = False
+        self._exception_logged = False
 
     def start(self, producer: "Callable[[MemoryObjectSendStream[_T]], Awaitable[_R]]") -> None:
         """Launch the background producer task writing into the bounded channel."""
@@ -71,7 +72,13 @@ class StreamOwner(Generic[_T, _R]):
         return await asyncio.shield(self._task)
 
     def _retrieve_exception(self, task: "asyncio.Task[_R]") -> None:
-        if not task.cancelled() and (error := task.exception()) is not None and not self._result_observed:
+        if (
+            not self._exception_logged
+            and not task.cancelled()
+            and (error := task.exception()) is not None
+            and not self._result_observed
+        ):
+            self._exception_logged = True
             _logger.error("Stream producer failed during cleanup", exc_info=error)
 
     async def close(self) -> None:
@@ -135,7 +142,10 @@ class StreamCleanupMiddleware(ASGIMiddleware):
                         if state.cleanups:
                             with anyio.CancelScope(shield=True):
                                 for cleanup in reversed(state.cleanups):
-                                    await cleanup()
+                                    try:
+                                        await cleanup()
+                                    except Exception:
+                                        _logger.exception("Stream cleanup callback failed")
                     finally:
                         scope_dict.pop(_STREAM_STATE_KEY, None)
 
@@ -156,6 +166,9 @@ def start_stream(
 ) -> "StreamOwner[_T, _R]":
     """Create and register a stream owner on the active ASGI request scope."""
     state = cast("_StreamState", cast("dict[str, Any]", scope)[_STREAM_STATE_KEY])
+    previous = state.owner
+    if previous is not None:
+        state.cleanups.append(previous.close)
     owner: StreamOwner[_T, _R] = StreamOwner(capacity, cleanup_timeout)
     state.owner = owner
     owner.start(producer)
