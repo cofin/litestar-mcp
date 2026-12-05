@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
     import httpx2
 
-    from litestar_mcp.agent.spec import AgentMessage
+    from litestar_mcp.agent.spec import AgentMessage, ProviderReplay
     from litestar_mcp.core.tools import Tool
 
 ModelEventType = Literal["delta", "thought", "tool_call", "usage"]
@@ -51,6 +51,18 @@ class ModelDelta:
     """Provider-specific metadata such as call identifiers and thought signatures."""
     thought_tokens: "int | None" = None
     """Reasoning token count reported in a `usage` event."""
+    cached_input_tokens: "int | None" = None
+    """Cached input token count reported in a `usage` event."""
+    cache_write_input_tokens: "int | None" = None
+    """Cache-creation input token count reported in a `usage` event."""
+    response_model: "str | None" = None
+    """Model identifier resolved by the provider in a `usage` event."""
+    finish_reason: "str | None" = None
+    """Terminal stop or finish reason reported by the provider in a `usage` event."""
+    cost_usd: "float | None" = None
+    """Request cost in USD reported by the provider in a `usage` event."""
+    provider_replay: "ProviderReplay | None" = None
+    """Optional opaque wire state for replay to the originating provider endpoint."""
 
 
 @runtime_checkable
