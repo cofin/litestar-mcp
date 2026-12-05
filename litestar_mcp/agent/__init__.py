@@ -47,6 +47,54 @@ if TYPE_CHECKING:
     from litestar_mcp.agent.models import (
         ModelDelta as ModelDelta,
     )
+    from litestar_mcp.agent.providers._http import (
+        ProviderDialect as ProviderDialect,
+    )
+    from litestar_mcp.agent.providers._http import (
+        ProviderHTTPError as ProviderHTTPError,
+    )
+    from litestar_mcp.agent.providers._http import (
+        ProviderStreamError as ProviderStreamError,
+    )
+    from litestar_mcp.agent.providers._http import (
+        ProviderTransport as ProviderTransport,
+    )
+    from litestar_mcp.agent.providers.anthropic import (
+        AnthropicOutputConfig as AnthropicOutputConfig,
+    )
+    from litestar_mcp.agent.providers.anthropic import (
+        AnthropicProvider as AnthropicProvider,
+    )
+    from litestar_mcp.agent.providers.anthropic import (
+        AnthropicThinking as AnthropicThinking,
+    )
+    from litestar_mcp.agent.providers.bedrock import (
+        AwsCredentials as AwsCredentials,
+    )
+    from litestar_mcp.agent.providers.bedrock import (
+        BedrockProvider as BedrockProvider,
+    )
+    from litestar_mcp.agent.providers.chat import (
+        ChatProfile as ChatProfile,
+    )
+    from litestar_mcp.agent.providers.chat import (
+        OpenAICompatibleProvider as OpenAICompatibleProvider,
+    )
+    from litestar_mcp.agent.providers.chat import (
+        OpenRouterProvider as OpenRouterProvider,
+    )
+    from litestar_mcp.agent.providers.ollama import (
+        OllamaProvider as OllamaProvider,
+    )
+    from litestar_mcp.agent.providers.responses import (
+        AzureOpenAIProvider as AzureOpenAIProvider,
+    )
+    from litestar_mcp.agent.providers.responses import (
+        OpenAIProvider as OpenAIProvider,
+    )
+    from litestar_mcp.agent.providers.responses import (
+        OpenAIReasoning as OpenAIReasoning,
+    )
     from litestar_mcp.agent.runtime import (
         AgentRuntime as AgentRuntime,
     )
@@ -76,6 +124,9 @@ if TYPE_CHECKING:
     )
     from litestar_mcp.agent.spec import (
         AgentMessage as AgentMessage,
+    )
+    from litestar_mcp.agent.spec import (
+        ProviderReplay as ProviderReplay,
     )
     from litestar_mcp.agent.streaming import (
         AgentStreamFrame as AgentStreamFrame,
@@ -107,7 +158,14 @@ __all__ = (
     "AgentMessage",
     "AgentRuntime",
     "AgentStreamFrame",
+    "AnthropicOutputConfig",
+    "AnthropicProvider",
+    "AnthropicThinking",
+    "AwsCredentials",
+    "AzureOpenAIProvider",
+    "BedrockProvider",
     "BudgetExceededError",
+    "ChatProfile",
     "ChatRequest",
     "DynamicWorkflow",
     "GoogleGenAIClient",
@@ -116,6 +174,16 @@ __all__ = (
     "MockModelClient",
     "ModelClient",
     "ModelDelta",
+    "OllamaProvider",
+    "OpenAICompatibleProvider",
+    "OpenAIProvider",
+    "OpenAIReasoning",
+    "OpenRouterProvider",
+    "ProviderDialect",
+    "ProviderHTTPError",
+    "ProviderReplay",
+    "ProviderStreamError",
+    "ProviderTransport",
     "SessionHistory",
     "SessionNotFoundError",
     "SessionStore",
@@ -140,6 +208,23 @@ _MODULE_MAP: dict[str, str] = {
     "Agent": "litestar_mcp.agent.spec",
     "AgentGroup": "litestar_mcp.agent.spec",
     "AgentMessage": "litestar_mcp.agent.spec",
+    "ProviderReplay": "litestar_mcp.agent.spec",
+    "AnthropicOutputConfig": "litestar_mcp.agent.providers.anthropic",
+    "AnthropicProvider": "litestar_mcp.agent.providers.anthropic",
+    "AnthropicThinking": "litestar_mcp.agent.providers.anthropic",
+    "AwsCredentials": "litestar_mcp.agent.providers.bedrock",
+    "AzureOpenAIProvider": "litestar_mcp.agent.providers.responses",
+    "BedrockProvider": "litestar_mcp.agent.providers.bedrock",
+    "ChatProfile": "litestar_mcp.agent.providers.chat",
+    "OllamaProvider": "litestar_mcp.agent.providers.ollama",
+    "OpenAICompatibleProvider": "litestar_mcp.agent.providers.chat",
+    "OpenAIProvider": "litestar_mcp.agent.providers.responses",
+    "OpenAIReasoning": "litestar_mcp.agent.providers.responses",
+    "OpenRouterProvider": "litestar_mcp.agent.providers.chat",
+    "ProviderDialect": "litestar_mcp.agent.providers._http",
+    "ProviderHTTPError": "litestar_mcp.agent.providers._http",
+    "ProviderStreamError": "litestar_mcp.agent.providers._http",
+    "ProviderTransport": "litestar_mcp.agent.providers._http",
     "AgentRuntime": "litestar_mcp.agent.runtime",
     "TurnRequest": "litestar_mcp.agent.runtime",
     "TurnResponse": "litestar_mcp.agent.runtime",

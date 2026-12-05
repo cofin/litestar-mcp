@@ -17,7 +17,7 @@ from litestar.plugins import InitPluginProtocol
 from litestar_mcp.agent.guards import BudgetExceededError, TurnBudget
 from litestar_mcp.agent.models import GoogleGenAIClient, ModelClient, ModelDelta
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER, MemorySessionStore, SessionStore
-from litestar_mcp.agent.spec import Agent, AgentGroup, AgentMessage
+from litestar_mcp.agent.spec import Agent, AgentGroup, AgentMessage, ProviderReplay
 from litestar_mcp.agent.streaming import AgentStreamFrame
 from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT
 from litestar_mcp.core.observability import SpanManager
@@ -131,6 +131,12 @@ def _process_delta(
             token_usage["completion_tokens"] = token_usage.get("completion_tokens", 0) + delta.completion_tokens
         if delta.thought_tokens is not None:
             token_usage["thought_tokens"] = token_usage.get("thought_tokens", 0) + delta.thought_tokens
+        if delta.cached_input_tokens is not None:
+            token_usage["cached_input_tokens"] = token_usage.get("cached_input_tokens", 0) + delta.cached_input_tokens
+        if delta.cache_write_input_tokens is not None:
+            token_usage["cache_write_input_tokens"] = (
+                token_usage.get("cache_write_input_tokens", 0) + delta.cache_write_input_tokens
+            )
     return None
 
 
@@ -551,7 +557,7 @@ class AgentRuntime(InitPluginProtocol):
                 messages=messages,
                 tools=list(tools_map.values()),
             )
-            await self._drain_stream(
+            turn_replay = await self._drain_stream(
                 stream_iter,
                 deadline,
                 active_agent,
@@ -574,6 +580,7 @@ class AgentRuntime(InitPluginProtocol):
                         role="assistant",
                         content=complete_turn_text,
                         agent_name=active_agent.name,
+                        provider_replay=turn_replay,
                     )
                 )
                 completed_naturally = True
@@ -594,6 +601,7 @@ class AgentRuntime(InitPluginProtocol):
                     content=complete_turn_text,
                     tool_calls=tool_calls,
                     agent_name=active_agent.name,
+                    provider_replay=turn_replay,
                 )
             )
 
@@ -638,18 +646,22 @@ class AgentRuntime(InitPluginProtocol):
         *,
         total_tool_calls: int,
         max_tool_calls: int,
-    ) -> None:
+    ) -> "ProviderReplay | None":
         """Drain model delta stream until completion or deadline with bounded cleanup."""
+        turn_replay: ProviderReplay | None = None
         try:
             while True:
                 delta = await _next_before(stream_iter, deadline)
                 if delta is None:
                     break
+                if delta.event_type == "usage" and delta.provider_replay is not None:
+                    turn_replay = delta.provider_replay
                 frame = _process_delta(delta, active_agent, tid, turn_text, tool_calls, token_usage)
                 if frame is not None and not (
                     frame.event_type == "tool_call" and total_tool_calls + len(tool_calls) > max_tool_calls
                 ):
                     await emit(frame)
+            return turn_replay
         finally:
             if hasattr(stream_iter, "aclose"):
                 aclose_fn = cast("Any", stream_iter).aclose

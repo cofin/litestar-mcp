@@ -14,9 +14,20 @@ if TYPE_CHECKING:
     from litestar_mcp.agent.models import ModelClient
     from litestar_mcp.mcp.skill_controller import SkillController
 
-__all__ = ("TRANSFER_TOOL_NAME", "Agent", "AgentGroup", "AgentMessage")
+__all__ = ("TRANSFER_TOOL_NAME", "Agent", "AgentGroup", "AgentMessage", "ProviderReplay")
 
 TRANSFER_TOOL_NAME = "transfer_to_agent"
+
+
+class ProviderReplay(msgspec.Struct, frozen=True, kw_only=True):
+    """Opaque response state scoped to the originating provider endpoint and model."""
+
+    provider_key: "str"
+    """Endpoint-scoped provider replay identifier."""
+    model: "str"
+    """Model identifier that emitted the recorded state."""
+    state: "dict[str, Any]"
+    """JSON-serializable provider wire state replayed on subsequent turns."""
 
 
 class AgentMessage(msgspec.Struct, kw_only=True):
@@ -32,6 +43,8 @@ class AgentMessage(msgspec.Struct, kw_only=True):
     """Tool execution results returned in a `tool` role message."""
     agent_name: "str | None" = None
     """Optional name of the agent that produced or handled this message."""
+    provider_replay: "ProviderReplay | None" = None
+    """Optional opaque wire state for replay to the originating provider endpoint."""
 
 
 @dataclass(slots=True)

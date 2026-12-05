@@ -16,6 +16,8 @@ For guides and patterns, see [Agent Runtime & Turn Budgets](../agents/runtime-an
 
 ::: litestar_mcp.agent.spec.AgentMessage
 
+::: litestar_mcp.agent.spec.ProviderReplay
+
 ## Agent Runtime & Turn Budgets
 
 ::: litestar_mcp.agent.runtime.AgentRuntime
@@ -63,6 +65,36 @@ For guides and patterns, see [Agent Runtime & Turn Budgets](../agents/runtime-an
 ::: litestar_mcp.agent.streaming.AgentStreamFrame
 
 ::: litestar_mcp.agent.streaming.iter_agent_stream
+
+## Model Providers
+
+::: litestar_mcp.agent.providers.anthropic.AnthropicProvider
+
+::: litestar_mcp.agent.providers.anthropic.AnthropicThinking
+
+::: litestar_mcp.agent.providers.anthropic.AnthropicOutputConfig
+
+::: litestar_mcp.agent.providers.responses.OpenAIProvider
+
+::: litestar_mcp.agent.providers.responses.AzureOpenAIProvider
+
+::: litestar_mcp.agent.providers.responses.OpenAIReasoning
+
+::: litestar_mcp.agent.providers.chat.OpenAICompatibleProvider
+
+::: litestar_mcp.agent.providers.chat.OpenRouterProvider
+
+::: litestar_mcp.agent.providers.ollama.OllamaProvider
+
+::: litestar_mcp.agent.providers.bedrock.BedrockProvider
+
+::: litestar_mcp.agent.providers.bedrock.AwsCredentials
+
+::: litestar_mcp.agent.providers._http.ProviderTransport
+
+::: litestar_mcp.agent.providers._http.ProviderHTTPError
+
+::: litestar_mcp.agent.providers._http.ProviderStreamError
 
 ## DAG Workflows
 
