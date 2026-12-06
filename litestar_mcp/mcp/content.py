@@ -41,9 +41,11 @@ class MCPInputRequiredResult:
         return result
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, kw_only=True)
 class _ConfirmationRequired(MCPInputRequiredResult):
     """Server-only marker for a specific action's confirmation."""
+
+    __slots__ = ("confirmation_id",)
 
     confirmation_id: str
 
