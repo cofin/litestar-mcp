@@ -3,7 +3,9 @@
 # --8<-- [start:example]
 from litestar import post
 
-from litestar_mcp import MCPInputRequiredResult, get_mcp_request_context, mcp_tool
+from litestar_mcp import MCPConfig, MCPInputRequiredResult, MCPRequestStateConfig, confirm_tool_call, mcp_tool
+
+mcp_config = MCPConfig(tasks=True, tool_request_state=MCPRequestStateConfig())
 
 
 @mcp_tool(
@@ -12,17 +14,8 @@ from litestar_mcp import MCPInputRequiredResult, get_mcp_request_context, mcp_to
 )
 @post("/reports")
 async def publish_report() -> MCPInputRequiredResult | dict[str, str]:
-    context = get_mcp_request_context()
-    if not context.input_responses:
-        return MCPInputRequiredResult(
-            input_requests={
-                "approval": {
-                    "method": "elicitation/create",
-                    "params": {"message": "Publish this report?"},
-                }
-            },
-            request_state="integrity-protected-state",
-        )
+    if challenge := confirm_tool_call("Publish this report?", confirmation_id="publish-report"):
+        return challenge
     return {"status": "published"}
 
 

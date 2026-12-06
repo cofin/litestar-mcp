@@ -16,7 +16,7 @@ Enable the extension by setting `MCPConfig(tasks=True)` or passing an explicit `
 --8<-- "docs/examples/snippets/configuration_tasks.py:example"
 ```
 
-When `tasks` is enabled (or auto-enabled because `litestar-queues` `QueuePlugin` is registered on the application), `LitestarMCP` advertises `"extensions": {"io.modelcontextprotocol/tasks": {}}` inside `server/discover` and `initialize` capabilities.
+When tasks are enabled, `LitestarMCP` advertises `"extensions": {"io.modelcontextprotocol/tasks": {}}` in `server/discover` and `initialize`. A registered `QueuePlugin` enables tasks automatically when it has no scoped `task_dependency_provider`. If the queue uses a provider, choose `MCPTaskConfig(executor="in_process")` to enable process-local tasks or supply a compatible custom executor. See [Apps with a scoped task dependency provider](distributed-task-queues.md#apps-with-a-scoped-task-dependency-provider).
 
 ### MCPTaskConfig Reference
 
@@ -27,7 +27,7 @@ When `tasks` is enabled (or auto-enabled because `litestar-queues` `QueuePlugin`
 | `max_ttl_ms` | `int` | `3_600_000` | Maximum time-to-live in milliseconds (1 hour) used to clamp client-requested `ttlMs` values. Must be `>= default_ttl_ms`. |
 | `poll_interval_ms` | `int` | `1_000` | Suggested polling cadence in milliseconds advertised as `pollIntervalMs` on serialized `TaskRecord` payloads. Must be positive. |
 | `status_callback` | `Callable[[TaskRecord], Awaitable[None]] or None` | `None` | Optional async callback invoked on every task state transition (`working`, `input_required`, `completed`, `failed`, `cancelled`) before `LitestarMCP` publishes a `notifications/tasks` event. |
-| `executor` | `MCPTaskExecutor or Literal["in_process"] or bool or None` | `None` | Pluggable task runner executing task-augmented tool calls outside the creating HTTP request. `None` auto-wires `QueueTaskExecutor` when `QueuePlugin` is present, or falls back to the built-in in-process task runner in `MCPHandlerService` and `MCPTaskStore`. Pass `"in_process"` or `False` to force in-process execution even when `QueuePlugin` is installed. |
+| `executor` | `MCPTaskExecutor or Literal["in_process"] or bool or None` | `None` | Runner for task-augmented tool calls outside the creating request. `None` selects `QueueTaskExecutor` with a compatible `QueuePlugin` and the built-in in-process runner on apps without `QueuePlugin`. Pass `"in_process"` or `False` to select in-process execution explicitly. |
 
 ---
 
@@ -97,14 +97,14 @@ When a running background task returns `MCPInputRequiredResult(input_requests={.
 
 ### Pre-Task Synchronous Input
 
-Some tools need to complete an initial elicitation or approval round *before* allocating a background `TaskRecord` or enqueuing a job. Set `task_input_before_start=True` on `@mcp_tool` (or `mcp_task_input_before_start=True` in route `opt`):
+Some tools need to complete an initial elicitation or approval round before allocating a background `TaskRecord` or enqueuing a job. Enable `MCPConfig.tool_request_state` and set `task_input_before_start=True` on `@mcp_tool`. Configure application authentication so the tool is called by an identified principal.
 
 ```python title="docs/examples/snippets/tool_task_input_before_start.py"
 --8<-- "docs/examples/snippets/tool_task_input_before_start.py:example"
 ```
 
-1. **Initial `tools/call`**: Because `context.input_responses` is `None`, `MCPHandlerService` runs the handler synchronously inside the initial HTTP request. Returning `MCPInputRequiredResult` sends `{"resultType": "input_required", "inputRequests": {...}, "requestState": "..."}` directly to the caller without creating a task record.
-2. **Follow-up `tools/call`**: When the client re-invokes `tools/call` with `_meta` / `inputResponses` and `requestState` populated, `context.input_responses` is non-empty. `MCPHandlerService` creates the durable `TaskRecord`, forwards `input_responses` and `request_state` into the task execution context, and returns `{"resultType": "task", "taskId": "...", "status": "working", ...}`.
+1. **Initial `tools/call`**. The service runs the handler inline to obtain its challenge. Returning `MCPInputRequiredResult` sends the protected handle to the caller before creating a task record.
+2. **Follow-up `tools/call`**. The client echoes the state handle and supplies the requested responses. The service verifies and consumes the handle before creating the task. It passes the decoded application state and validated responses to the worker. A state-only continuation can also advance when the server issues a challenge without input requests.
 
 ---
 

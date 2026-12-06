@@ -219,6 +219,7 @@ slotscheck:                                         ## Run slotscheck
 	@echo "${OK} Slots check passed ✨"
 
 .PHONY: lint
+lint: UV_RUN_PY310 := $(UV_RUN_PY310) --all-extras
 lint: ruff-check ruff-format type-check slotscheck  ## Run all linting checks
 
 .PHONY: check-all

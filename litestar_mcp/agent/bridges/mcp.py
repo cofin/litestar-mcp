@@ -29,6 +29,7 @@ from litestar_mcp.mcp.registry import (
     resolve_tool_annotations,
     resolve_tool_output_schema,
 )
+from litestar_mcp.mcp.service import _validate_tool_arguments
 from litestar_mcp.mcp.skill_controller import SkillController
 from litestar_mcp.utils import (
     clean_icons,
@@ -39,6 +40,7 @@ from litestar_mcp.utils import (
     render_description,
     should_include_handler,
 )
+from litestar_mcp.utils.handler_signature import get_typed_tool_parameters
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -404,6 +406,8 @@ def _make_local_call(
     """Build an async delegate executing an app-bound route tool through `execute_tool`."""
 
     async def _local_call(**kwargs: Any) -> Any:
+        if get_typed_tool_parameters(handler) is not None and (errors := _validate_tool_arguments(handler, kwargs)):
+            raise MCPToolErrorResult({"error": "Invalid tool arguments", "errors": errors}, status_code=400)
         request = _build_execution_request(app, current_tool_context())
         result = await execute_tool(
             handler,

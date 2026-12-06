@@ -10,6 +10,8 @@ For architectural guides, see [MCP Tasks & Human-in-the-Loop](../queues/mcp-task
 
 ## MCP Tasks Store & Executor Protocol
 
+An in-process task retains the original `tools/call` metadata snapshot through `tasks/update` and resume. External executors receive the selected protocol fields in `ToolTaskCall`, including the progress token and log level. The worker sees `get_mcp_request_context().meta is None`. Validate request metadata during inline execution when an application needs it before starting durable work.
+
 ::: litestar_mcp.mcp.tasks.MCPTaskExecutor
 
 ::: litestar_mcp.mcp.tasks.MCPTaskRuntime

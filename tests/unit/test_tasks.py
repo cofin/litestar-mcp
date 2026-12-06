@@ -46,7 +46,10 @@ def _rpc(
 ) -> dict[str, Any]:
     request_params = dict(params or {})
     if tasks_capable:
-        request_params["_meta"] = {"io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}}}
+        request_params["_meta"] = {
+            **request_params.get("_meta", {}),
+            "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}},
+        }
     return cast("dict[str, Any]", mcp_post(client, method, request_params).json())
 
 
@@ -77,7 +80,10 @@ def _make_task_app(task_config: MCPTaskConfig | None = None) -> Litestar:
                 input_requests={"approval": {"method": "elicitation/create", "params": {"message": "Approve?"}}},
                 request_state="signed-or-encrypted-opaque-state",
             )
-        return {"answer": str(context.input_responses["approval"])}
+        return {
+            "answer": str(context.input_responses["approval"]),
+            "meta_value": str((context.meta or {}).get("example.org/value")),
+        }
 
     return Litestar(
         route_handlers=[optional_task, required_task, forbidden_task, input_task],
@@ -178,19 +184,23 @@ def test_forbidden_tool_remains_synchronous_for_capable_client() -> None:
     assert result["resultType"] == "complete"
 
 
-def test_tasks_update_resumes_input_required_task() -> None:
+def test_tasks_update_resumes_input_required_task_with_original_request_meta() -> None:
     with TestClient(app=_make_task_app()) as client:
         created = _rpc(
             client,
             "tools/call",
-            {"name": "input_task", "arguments": {}},
+            {"name": "input_task", "arguments": {}, "_meta": {"example.org/value": "original"}},
             tasks_capable=True,
         )["result"]
         waiting = _wait_for_status(client, created["taskId"], "input_required")
         updated = _rpc(
             client,
             "tasks/update",
-            {"taskId": created["taskId"], "inputResponses": {"approval": True, "unknown": "ignored"}},
+            {
+                "taskId": created["taskId"],
+                "inputResponses": {"approval": True, "unknown": "ignored"},
+                "_meta": {"example.org/value": "replacement"},
+            },
             tasks_capable=True,
         )
         completed = _wait_for_status(client, created["taskId"], "completed")
@@ -198,6 +208,7 @@ def test_tasks_update_resumes_input_required_task() -> None:
     assert "requestState" not in waiting
     assert updated["result"]["resultType"] == "complete"
     assert completed["result"]["resultType"] == "complete"
+    assert completed["result"]["structuredContent"] == {"answer": "True", "meta_value": "original"}
 
 
 def test_tasks_cancel_is_empty_cooperative_acknowledgement() -> None:

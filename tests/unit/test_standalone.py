@@ -1,16 +1,18 @@
 import inspect
 import json
-from typing import TYPE_CHECKING, Annotated, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
+import msgspec
 import pytest
 from litestar import Litestar, Response, get
 from litestar.datastructures import ResponseHeader
 from litestar.di import Provide
 from litestar.openapi.datastructures import ResponseSpec
+from litestar.params import QueryParameter
 from litestar.plugins import InitPluginProtocol
 from litestar.testing import TestClient
 
-from litestar_mcp import MCP, MCPStdioContext
+from litestar_mcp import MCP, MCPStdioContext, tool
 from litestar_mcp.mcp.config import UI_EXTENSION, UI_MIME_TYPE, MCPConfig
 from litestar_mcp.mcp.content import MCPBlobResource, MCPInputRequiredResult, MCPResourceLink, MCPToolResult
 from litestar_mcp.mcp.plugin import LitestarMCP
@@ -19,6 +21,131 @@ from tests.unit.conftest import mcp_post
 
 if TYPE_CHECKING:
     from litestar.config.app import AppConfig
+
+
+class _TypedToolItem(msgspec.Struct):
+    name: str
+    count: int
+
+
+def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> None:
+    plugin = LitestarMCP()
+    calls: list[bool] = []
+
+    @tool
+    async def arrange(
+        items: Annotated[list[_TypedToolItem], QueryParameter(name="lineItems")],
+        data: dict[str, _TypedToolItem],
+        request: str,
+        label: str | None = "default",
+        enabled: bool = True,
+        limit: Annotated[int, QueryParameter(ge=1)] = 10,
+        *,
+        style: Annotated[Literal["plain", "fancy"], QueryParameter(default="plain")],
+        empty_tags: Annotated[list[str], QueryParameter(max_items=0)] = [],  # noqa: B006
+        version: Annotated[str, QueryParameter(const=True)] = "v1",
+    ) -> dict[str, Any]:
+        calls.append(True)
+        return {
+            "counts": [item.count for item in items[:limit]],
+            "lookup": data["key"].name,
+            "request": request,
+            "label": label,
+            "enabled": enabled,
+            "style": style,
+            "empty_tags": empty_tags,
+            "version": version,
+        }
+
+    plugin.register_tool(arrange)
+    arguments = {
+        "lineItems": [{"name": "chosen", "count": 2}],
+        "items": [{"name": "legacy", "count": 9}],
+        "data": {"key": {"name": "nested", "count": 3}},
+        "request": "caller value",
+    }
+    with TestClient(app=Litestar(plugins=[plugin])) as client:
+        entry = _rpc(client, "tools/list")["result"]["tools"][0]
+        assert set(entry["inputSchema"]["properties"]) == {
+            "lineItems",
+            "data",
+            "request",
+            "label",
+            "enabled",
+            "limit",
+            "style",
+            "empty_tags",
+            "version",
+        }
+        assert "style" not in entry["inputSchema"]["required"]
+        assert entry["inputSchema"]["properties"]["lineItems"]["type"] == "array"
+
+        direct = client.post("/mcp/internal/tools/arrange", json=arguments)
+        assert direct.status_code == 403
+        assert not calls
+
+        result = _rpc(client, "tools/call", {"name": "arrange", "arguments": arguments})["result"]
+        assert json.loads(result["content"][0]["text"]) == {
+            "counts": [2],
+            "lookup": "nested",
+            "request": "caller value",
+            "label": "default",
+            "enabled": True,
+            "style": "plain",
+            "empty_tags": [],
+            "version": "v1",
+        }
+        omitted_alias = {key: value for key, value in arguments.items() if key != "lineItems"}
+        omitted_alias["_mcp_param_data"] = omitted_alias.pop("data")
+        result = _rpc(
+            client,
+            "tools/call",
+            {"name": "arrange", "arguments": {**omitted_alias, "label": None, "enabled": False}},
+        )["result"]
+        assert json.loads(result["content"][0]["text"]) == {
+            "counts": [9],
+            "lookup": "nested",
+            "request": "caller value",
+            "label": None,
+            "enabled": False,
+            "style": "plain",
+            "empty_tags": [],
+            "version": "v1",
+        }
+        bad = _rpc(
+            client,
+            "tools/call",
+            {"name": "arrange", "arguments": {**arguments, "lineItems": [{"name": "bad", "count": []}]}},
+        )["result"]
+        assert bad["isError"] is True
+        assert json.loads(bad["content"][0]["text"]) == {
+            "error": "Invalid tool arguments",
+            "errors": [{"path": "/arguments/lineItems/0/count", "message": "Expected `int`, got `array`"}],
+        }
+        constrained = _rpc(client, "tools/call", {"name": "arrange", "arguments": {**arguments, "limit": 0}})["result"]
+        assert constrained["isError"] is True
+        assert json.loads(constrained["content"][0]["text"])["errors"][0]["path"] == "/arguments/limit"
+        max_zero = _rpc(client, "tools/call", {"name": "arrange", "arguments": {**arguments, "empty_tags": ["a"]}})[
+            "result"
+        ]
+        assert max_zero["isError"] is True
+        assert json.loads(max_zero["content"][0]["text"])["errors"] == [
+            {"path": "/arguments/empty_tags", "message": "Length must be <= 0"}
+        ]
+        bad_const = _rpc(client, "tools/call", {"name": "arrange", "arguments": {**arguments, "version": "v2"}})[
+            "result"
+        ]
+        assert bad_const["isError"] is True
+        assert json.loads(bad_const["content"][0]["text"])["errors"] == [
+            {"path": "/arguments/version", "message": "Value must equal 'v1'"}
+        ]
+        invalid_request = {"name": "arrange", "arguments": {**arguments, "style": "private"}}
+        invalid_style = _rpc(client, "tools/call", invalid_request)["result"]
+        assert json.loads(invalid_style["content"][0]["text"]) == {
+            "error": "Invalid tool arguments",
+            "errors": [{"path": "/arguments/style", "message": "Value does not match the declared type"}],
+        }
+        assert len(calls) == 2
 
 
 def _rpc(

@@ -4,7 +4,7 @@ title: Plugin & Configuration API
 
 # Plugin & Configuration API
 
-API reference for the `LitestarMCP` plugin, the standalone `MCP` application wrapper, `MCPConfig` (including `auto_output_schema`, `filter_app_only_tools`, `ui_mime_types`, `enable_get_sse`, `session_ttl_seconds`, `logging`, `default_log_level`, and `subscription_authorizer`) and its nested configuration dataclasses (`MCPOptKeys`, `MCPTaskConfig`, `MCPSkillsConfig` with `expose_as_prompts` and `list_changed`), protocol and session constants (`SUPPORTED_PROTOCOL_VERSIONS`, `UI_EXTENSION`, `UI_MIME_TYPE`, `MCP_SESSION_ID_HEADER`, `SESSION_STORE_NAME`), tool-call lifecycle hook protocols, the Streamable HTTP `MCPController`, `MCPHandlerService`, `MCPSession`, and `MCPSessionStore`. For the discovery `Registry`, see [Primitives, Controllers & Skills API](primitives-and-skills.md).
+API reference for the `LitestarMCP` plugin, the standalone `MCP` application wrapper, `MCPConfig` (including `auto_output_schema`, `filter_app_only_tools`, `ui_mime_types`, `enable_get_sse`, `session_ttl_seconds`, `logging`, `default_log_level`, `subscription_authorizer`, and `tool_request_state`) and its nested configuration models (`MCPOptKeys`, `MCPTaskConfig`, `MCPSkillsConfig` with `expose_as_prompts` and `list_changed`, `MCPRequestStateConfig`, `MCPRequestStateStore`, `RequestStateRecord`, `RedisRequestStateStore`, and `confirm_tool_call`), protocol and session constants (`SUPPORTED_PROTOCOL_VERSIONS`, `UI_EXTENSION`, `UI_MIME_TYPE`, `MCP_SESSION_ID_HEADER`, `SESSION_STORE_NAME`), tool-call lifecycle hook protocols, the Streamable HTTP `MCPController`, `MCPHandlerService`, `MCPSession`, and `MCPSessionStore`. For the discovery `Registry`, see [Primitives, Controllers & Skills API](primitives-and-skills.md).
 
 For architectural guidance and configuration examples, see [Configuration & Route Filtering](../learn/configuration.md) and [Standalone MCP Applications](../getting-started/standalone.md).
 
@@ -23,6 +23,16 @@ For architectural guidance and configuration examples, see [Configuration & Rout
 ::: litestar_mcp.mcp.config.MCPTaskConfig
 
 ::: litestar_mcp.mcp.config.MCPSkillsConfig
+
+::: litestar_mcp.mcp.request_state.MCPRequestStateConfig
+
+::: litestar_mcp.mcp.request_state.MCPRequestStateStore
+
+::: litestar_mcp.mcp.request_state.RequestStateRecord
+
+::: litestar_mcp.mcp.request_state.RedisRequestStateStore
+
+::: litestar_mcp.mcp.service.confirm_tool_call
 
 ## Tool-Call Lifecycle Hooks
 

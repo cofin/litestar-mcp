@@ -11,6 +11,7 @@ import logging
 import math
 import re
 import secrets
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -31,7 +32,7 @@ from litestar_mcp.core.jsonrpc import (
     JSONRPCError,
     JSONRPCErrorException,
 )
-from litestar_mcp.core.schema_builder import cached_schema_for_handler
+from litestar_mcp.core.schema_builder import _apply_annotation_metas, cached_schema_for_handler
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.sse import LOG_LEVEL_SEVERITY, log_level_allows, validate_log_level
 from litestar_mcp.mcp.config import SUPPORTED_PROTOCOL_VERSIONS, UI_EXTENSION, UI_MIME_TYPE
@@ -40,6 +41,7 @@ from litestar_mcp.mcp.content import (
     MCPInputRequiredResult,
     MCPResourceLink,
     MCPToolResult,
+    _ConfirmationRequired,
     enforce_blob_size,
     is_content_block,
     normalize_content_blocks,
@@ -74,6 +76,7 @@ from litestar_mcp.mcp.registry import (
     resolve_tool_output_schema,
     should_include_prompt,
 )
+from litestar_mcp.mcp.request_state import RequestStateManager, RequestStateRecord, _invalid_continuation
 from litestar_mcp.mcp.skills import SKILL_URI_PREFIX, SkillIntegrityError, filter_skills, parse_skill_uri
 from litestar_mcp.mcp.tasks import (
     MCPTaskStore,
@@ -97,6 +100,7 @@ from litestar_mcp.utils import (
 from litestar_mcp.utils.handler_signature import (
     _unwrap_annotated,
     get_advertised_handler_parameters,
+    get_typed_tool_parameters,
     resolve_tool_argument_aliases,
 )
 
@@ -121,6 +125,7 @@ __all__ = (
     "MCPRequestContext",
     "MCPSession",
     "MCPSessionStore",
+    "confirm_tool_call",
     "get_mcp_request_context",
     "get_session_store",
     "resolve_session_store",
@@ -375,7 +380,7 @@ class MCPRequestContext:
     input_responses: "dict[str, Any] | None" = None
     """Multi-round-trip input responses supplied by the client for an interactive tool call."""
     request_state: "str | None" = None
-    """Opaque round-tripped state token accompanying `input_responses`."""
+    """Application state for a verified tool continuation, or raw round-tripped state without protection."""
     progress_token: "str | int | None" = None
     """Optional progress correlation token extracted from request `_meta.progressToken`."""
     progress_reporter: "Callable[[dict[str, Any]], Awaitable[None]] | None" = None
@@ -390,6 +395,10 @@ class MCPRequestContext:
     """Optional async callback used to emit `notifications/message` entries for this execution."""
     log_level_resolver: "Callable[[], Awaitable[str | None]] | Callable[[], str | None] | None" = None
     """Optional resolver returning the latest live RFC 5424 severity threshold for long-running executions."""
+    meta: "Mapping[str, Any] | None" = None
+    """Read-only snapshot of client-supplied `tools/call` metadata for the current request."""
+    _confirmation_available: bool = False
+    _confirmed_action: str | None = None
 
     def __post_init__(self) -> "None":
         if self.ui_capabilities is None and isinstance(self.client_capabilities, Mapping):
@@ -451,6 +460,47 @@ def get_mcp_request_context(default: "Any" = _MISSING) -> "Any":
         return default
     msg = "No MCP request is currently executing"
     raise RuntimeError(msg)
+
+
+def confirm_tool_call(message: str, *, confirmation_id: str) -> MCPInputRequiredResult | None:
+    """Request explicit approval for one action before performing its side effects."""
+    if not confirmation_id.strip():
+        msg = "confirmation_id must identify an action"
+        raise ValueError(msg)
+    context = get_mcp_request_context()
+    if context._confirmed_action == confirmation_id:  # noqa: SLF001
+        return None
+    if context._confirmed_action is not None:  # noqa: SLF001
+        raise _invalid_continuation()
+    if not context._confirmation_available:  # noqa: SLF001
+        msg = "Tool confirmation requires protected inline tool state or an approved pre-start round"
+        raise RuntimeError(msg)
+    elicitation = (context.client_capabilities or {}).get("elicitation")
+    if not isinstance(elicitation, Mapping) or (elicitation and not isinstance(elicitation.get("form"), Mapping)):
+        raise JSONRPCErrorException(
+            JSONRPCError(
+                code=MISSING_REQUIRED_CLIENT_CAPABILITY,
+                message="Tool confirmation requires elicitation",
+                data={"requiredCapabilities": {"elicitation": {"form": {}}}},
+            )
+        )
+    return _ConfirmationRequired(
+        confirmation_id=confirmation_id,
+        input_requests={
+            "confirmation": {
+                "method": "elicitation/create",
+                "params": {
+                    "mode": "form",
+                    "message": message,
+                    "requestedSchema": {
+                        "type": "object",
+                        "properties": {"confirm": {"type": "boolean"}},
+                        "required": ["confirm"],
+                    },
+                },
+            },
+        },
+    )
 
 
 def _paginate_list(items: "list[_T]", params: "dict[str, Any]", page_size: "int") -> "tuple[list[_T], str | None]":
@@ -693,12 +743,16 @@ def _build_tool_result(
 
 
 def _to_pointer(name: "str", msgspec_path: "str") -> "str":
-    """Turn ``name`` + ``$.age.limit`` into ``/arguments/age/limit`` JSON Pointer."""
-    suffix = msgspec_path.removeprefix("$").lstrip(".")
+    """Turn ``name`` + ``$.age.limit`` into ``/arguments/age/limit``.
+
+    Stop before msgspec's ``[...]`` placeholder, which omits the actual
+    dictionary key, so the pointer targets the containing object.
+    """
+    suffix = msgspec_path.removeprefix("$").partition("[...]")[0]
+    suffix = re.sub(r"\[(\d+)\]", r".\1", suffix)
     parts = ["arguments", name]
-    if suffix:
-        parts.extend(p for p in suffix.split(".") if p and p != name)
-    return "/" + "/".join(parts)
+    parts.extend(part for part in suffix.split(".") if part)
+    return "/" + "/".join(part.replace("~", "~0").replace("/", "~1") for part in parts)
 
 
 def _split_msgspec_error(exc: "Exception") -> "tuple[str, str]":
@@ -991,6 +1045,46 @@ def _validate_json_schema_node(
                 )
 
 
+def _validate_typed_tool_constraints(
+    value: "Any",
+    annotation: "Any",
+    *,
+    default: "Any" = inspect.Parameter.empty,
+    pointer: "str",
+    errors: "list[dict[str, str]]",
+) -> "None":
+    _, metas = _unwrap_annotated(annotation)
+    if not metas:
+        return
+    if (
+        any(getattr(meta, "const", False) for meta in metas)
+        and default is not inspect.Parameter.empty
+        and value != default
+    ):
+        errors.append({"path": pointer, "message": f"Value must equal {default!r}"})
+        return
+    constraints: dict[str, Any] = {}
+    _apply_annotation_metas(constraints, metas)
+    if isinstance(value, str):
+        _validate_string_constraints(value, constraints, pointer=pointer, errors=errors)
+    elif _is_json_number(value):
+        _validate_number_constraints(value, constraints, pointer=pointer, errors=errors)
+    elif isinstance(value, (list, tuple, set, frozenset, dict, bytes)):
+        minimum = constraints.get("minLength")
+        maximum = constraints.get("maxLength")
+        for meta in metas:
+            min_items = getattr(meta, "min_items", None)
+            if min_items is not None:
+                minimum = min_items
+            max_items = getattr(meta, "max_items", None)
+            if max_items is not None:
+                maximum = max_items
+        if isinstance(minimum, int) and not isinstance(minimum, bool) and len(value) < minimum:
+            errors.append({"path": pointer, "message": f"Length must be >= {minimum}"})
+        if isinstance(maximum, int) and not isinstance(maximum, bool) and len(value) > maximum:
+            errors.append({"path": pointer, "message": f"Length must be <= {maximum}"})
+
+
 def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, Any]") -> "list[dict[str, str]]":
     """Validate ``tool_args`` against the handler's Litestar signature or raw `input_schema`.
 
@@ -1022,6 +1116,36 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
         return []
 
     advertised_params = get_advertised_handler_parameters(handler)
+    if get_typed_tool_parameters(handler) is not None:
+        resolved_args, consumed, _ = resolve_tool_argument_aliases(tool_args, advertised_params, typed_tool=True)
+        typed_errors = [
+            {"path": "/arguments", "message": f"Unexpected argument: {name}"} for name in tool_args.keys() - consumed
+        ]
+        for parameter in advertised_params:
+            wire_name = parameter.wire_name
+            if wire_name in resolved_args:
+                try:
+                    converted = msgspec.convert(resolved_args[wire_name], parameter.annotation, strict=False)
+                except msgspec.ValidationError as exc:
+                    reason, path = _split_msgspec_error(exc)
+                    if not reason.startswith(("Expected ", "Object missing required field ")):
+                        reason = "Value does not match the declared type"
+                    typed_errors.append({"path": _to_pointer(wire_name, path), "message": reason})
+                except TypeError:
+                    continue
+                else:
+                    _validate_typed_tool_constraints(
+                        converted,
+                        parameter.annotation,
+                        default=parameter.default,
+                        pointer=_to_pointer(wire_name, ""),
+                        errors=typed_errors,
+                    )
+            elif parameter.required:
+                typed_errors.append({"path": _to_pointer(wire_name, ""), "message": "Missing required argument"})
+        unique_errors = list({(entry["path"], entry["message"]): entry for entry in typed_errors}.values())
+        return sorted(unique_errors, key=lambda entry: (entry["path"], entry["message"]))
+
     resolved_args, consumed, _ = resolve_tool_argument_aliases(tool_args, advertised_params)
     normalized_args = {key: value for key, value in tool_args.items() if key not in consumed}
     normalized_args.update(
@@ -1123,6 +1247,15 @@ class MCPHandlerService:
         self.task_store = task_store
         self.task_config = config.task_config
         self.skill_catalog = skill_catalog
+        self.request_state: RequestStateManager | None = None
+        if config.tool_request_state is not None:
+            manager = getattr(app_ref.state, "mcp_tool_request_state", None)
+            if manager is None:
+                manager = RequestStateManager(config.tool_request_state)
+                app_ref.state.mcp_tool_request_state = manager
+            elif not isinstance(manager, RequestStateManager) or manager.config != config.tool_request_state:
+                manager = RequestStateManager(config.tool_request_state)
+            self.request_state = manager
 
     @staticmethod
     def register_routes(
@@ -1184,6 +1317,8 @@ class MCPHandlerService:
         handler: "BaseRouteHandler",
         tool_args: "dict[str, Any]",
         context: "MCPRequestContext",
+        *,
+        seal_state: bool = False,
     ) -> "dict[str, Any]":
         fn = get_handler_function(handler)
         metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
@@ -1198,6 +1333,9 @@ class MCPHandlerService:
                 output_schema=output_schema,
             )
 
+        state_manager = self.request_state if seal_state else None
+        binding = state_manager.bind(context, tool_name, tool_args) if state_manager is not None else None
+        context._confirmation_available = state_manager is not None  # noqa: SLF001
         try:
             token = _request_context.set(context)
             try:
@@ -1228,6 +1366,16 @@ class MCPHandlerService:
                 output_schema=output_schema,
             )
 
+        if state_manager is not None and isinstance(result, MCPInputRequiredResult):
+            return await state_manager.issue(
+                RequestStateRecord(
+                    expires_at=time.time() + state_manager.config.ttl_seconds,
+                    state=result.request_state,
+                    requests=copy.deepcopy(result.input_requests or {}),
+                    confirmation_id=result.confirmation_id if isinstance(result, _ConfirmationRequired) else None,
+                ),
+                binding,
+            )
         return _build_tool_result(
             result,
             is_error=False,
@@ -1272,6 +1420,7 @@ class MCPHandlerService:
                     return
                 context.input_responses = await self.task_store.wait_for_input(record.task_id)
                 context.request_state = result.get("requestState")
+                context._confirmed_action = None  # noqa: SLF001
                 if self.config.logging and context.session_id is not None:
                     context.log_level = await self._resolve_resumed_task_log_level(
                         context.session_id,
@@ -1403,6 +1552,7 @@ class MCPHandlerService:
             client_info=call.client_info,
             input_responses=call.input_responses,
             request_state=call.request_state,
+            _confirmed_action=call.confirmed_action if self.request_state is not None and call.attempt == 1 else None,
             progress_token=call.progress_token,
             progress_reporter=(
                 self._make_task_progress_reporter(call.task_id, call.session_id, owner_id=call.owner_id)
@@ -1640,14 +1790,18 @@ class MCPHandlerService:
 
     async def tools_call(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Invoke a registered MCP tool synchronously or promote it to a background task."""
+        state_manager = self.request_state
+        protected_retry = state_manager is not None and ("requestState" in params or "inputResponses" in params)
         tool_name = params.get("name")
         if not isinstance(tool_name, str) or not tool_name:
+            if protected_retry:
+                raise _invalid_continuation()
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
 
         handler = self.discovered_tools.get(tool_name)
-        if handler is None:
-            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
-        if not should_include_handler(tool_name, handler_tags(handler), self.config):
+        if handler is None or not should_include_handler(tool_name, handler_tags(handler), self.config):
+            if protected_retry:
+                raise _invalid_continuation()
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
 
         fn = get_handler_function(handler)
@@ -1680,6 +1834,8 @@ class MCPHandlerService:
                 )
         tool_args = params.get("arguments", {})
         if not isinstance(tool_args, dict):
+            if protected_retry:
+                raise _invalid_continuation()
             return _build_tool_result(
                 {"error": "Tool arguments must be an object"},
                 is_error=True,
@@ -1699,18 +1855,35 @@ class MCPHandlerService:
                     data={"requiredCapabilities": {"extensions": {TASKS_EXTENSION: {}}}},
                 )
             )
+        is_continuation = context.input_responses is not None
+        if state_manager is not None:
+            is_continuation = protected_retry
+            if is_continuation:
+                responses = params.get("inputResponses")
+                if "inputResponses" in params and not isinstance(responses, dict):
+                    raise _invalid_continuation()
+                binding = state_manager.bind(context, tool_name, tool_args)
+                redeemed = await state_manager.redeem(params.get("requestState"), binding, responses)
+                if redeemed.requests:
+                    return await state_manager.issue(redeemed, binding)
+                context = replace(
+                    context,
+                    request_state=redeemed.state,
+                    input_responses=redeemed.responses or None,
+                    _confirmed_action=redeemed.confirmation_id,
+                )
         if (
             task_support not in {"optional", "required"}
             or task_store is None
             or self.task_config is None
             or not task_capable
         ):
-            return await self._execute_tool_call(tool_name, handler, tool_args, context)
+            return await self._execute_tool_call(tool_name, handler, tool_args, context, seal_state=True)
         task_input_before_start = metadata.get("task_input_before_start") or handler_opt.get(
             self.config.opt_keys.task_input_before_start
         )
-        if task_input_before_start and context.input_responses is None:
-            return await self._execute_tool_call(tool_name, handler, tool_args, context)
+        if task_input_before_start and not is_continuation:
+            return await self._execute_tool_call(tool_name, handler, tool_args, context, seal_state=True)
 
         route_queue = self._resolve_tool_queue(handler, metadata)
         force_in_process = route_queue in (False, "in_process")
@@ -1739,6 +1912,7 @@ class MCPHandlerService:
                 client_info=context.client_info,
                 input_responses=context.input_responses,
                 request_state=context.request_state,
+                confirmed_action=context._confirmed_action,  # noqa: SLF001
                 progress_token=context.progress_token,
                 session_id=context.session_id,
                 log_level=context.log_level,
@@ -2404,6 +2578,7 @@ class MCPHandlerService:
                         dispatch,
                         input_responses=merged_responses,
                         request_state=record.request_state,
+                        confirmed_action=None,
                         attempt=dispatch.attempt + 1,
                         log_level=refreshed_log_level,
                     )

@@ -6,6 +6,7 @@ import base64
 import binascii
 import contextlib
 from dataclasses import replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
@@ -234,7 +235,6 @@ class MCPController(Controller):
         "/",
         name="mcp_delete",
         status_code=HTTP_200_OK,
-        opt={"exclude_from_csrf": True},
     )
     async def terminate_session(
         self,
@@ -909,6 +909,36 @@ def _resolve_request_logging(
     return resolved_level, _default_log_reporter
 
 
+def _freeze_request_meta(value: "Any") -> "Any":
+    if not isinstance(value, (dict, list)):
+        return value
+    root: dict[str, Any] = {"v": value}
+    stack: list[tuple[Any, Any, Any, bool]] = [(root, "v", value, False)]
+    while stack:
+        parent, key, current, visited = stack.pop()
+        if isinstance(current, dict):
+            if visited:
+                parent[key] = MappingProxyType(current)
+            else:
+                copied: dict[Any, Any] = {}
+                stack.append((parent, key, copied, True))
+                for child_key, item in current.items():
+                    if isinstance(item, (dict, list)):
+                        stack.append((copied, child_key, item, False))
+                    else:
+                        copied[child_key] = item
+        elif isinstance(current, list):
+            if visited:
+                parent[key] = tuple(current)
+            else:
+                copied_list = list(current)
+                stack.append((parent, key, copied_list, True))
+                for idx, item in enumerate(current):
+                    if isinstance(item, (dict, list)):
+                        stack.append((copied_list, idx, item, False))
+    return root["v"]
+
+
 def _build_request_context(
     request: "Request[Any, Any, Any]",
     rpc_request: "JSONRPCRequest",
@@ -982,6 +1012,7 @@ def _build_request_context(
         session_id=session.session_id if session is not None else None,
         log_level=resolved_log_level,
         log_reporter=resolved_log_reporter,
+        meta=_freeze_request_meta(meta) if isinstance(raw_meta, dict) and rpc_request.method == "tools/call" else None,
     )
 
 

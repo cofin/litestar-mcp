@@ -3,26 +3,27 @@
 import copy
 import inspect
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Annotated, Any, get_type_hints
+from typing import TYPE_CHECKING, Any, get_type_hints
 
 from litestar import Request
-from litestar.constants import RESERVED_KWARGS
 from litestar.di import NamedDependency
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.handlers import HTTPRouteHandler, post
-from litestar.params import QueryParameter
 
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.core.tools import Tool
 from litestar_mcp.mcp.executor import require_internal_dispatch
 from litestar_mcp.utils import set_mcp_metadata
+from litestar_mcp.utils.handler_signature import advertise_parameter
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from litestar.di import Provide
     from litestar.types import Guard
+
+    from litestar_mcp.utils.handler_signature import AdvertisedHandlerParameter
 
 __all__ = (
     "build_controller_tool_handler",
@@ -34,8 +35,8 @@ def _build_tool_endpoint_signature(
     tool: Tool,
     *,
     is_controller: bool,
-) -> tuple[inspect.Signature, dict[str, Any], dict[str, str]]:
-    """Build inspect.Signature, __annotations__, and reserved-kwarg alias map for a tool route handler."""
+) -> tuple[inspect.Signature, dict[str, Any], tuple["AdvertisedHandlerParameter", ...], dict[str, Any]]:
+    """Build the native route signature and describe function inputs for the JSON body."""
     try:
         hints = get_type_hints(tool.fn, include_extras=True)
     except Exception as exc:
@@ -45,8 +46,12 @@ def _build_tool_endpoint_signature(
     raw_sig = inspect.signature(tool.fn)
     params: list[inspect.Parameter] = []
     annotations: dict[str, Any] = {}
-    renamed_params: dict[str, str] = {}
+    tool_parameters: list[AdvertisedHandlerParameter] = []
+    metadata_defaults: dict[str, Any] = {}
+    wire_names: set[str] = set()
     di_params = tool.di_parameters
+    stripped_parameters = tool.stripped_parameters
+    raw_props = tool.parameters.get("properties")
 
     if is_controller:
         params.append(
@@ -59,9 +64,7 @@ def _build_tool_endpoint_signature(
         annotations["self"] = Any
 
     for pname, param in raw_sig.parameters.items():
-        if pname == "self":
-            continue
-        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
+        if pname == "self" or param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD):
             continue
 
         di_spec = di_params.get(pname)
@@ -71,7 +74,7 @@ def _build_tool_endpoint_signature(
                 params.append(
                     inspect.Parameter(
                         name=pname,
-                        kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
+                        kind=inspect.Parameter.KEYWORD_ONLY,
                         default=di_spec.default,
                         annotation=litestar_ann,
                     )
@@ -79,34 +82,24 @@ def _build_tool_endpoint_signature(
                 annotations[pname] = litestar_ann
             continue
 
-        if tool.has_raw_schema or pname in tool.stripped_parameters:
+        if tool.has_raw_schema or pname in stripped_parameters:
             continue
 
         ann = hints.get(pname, param.annotation)
         if ann is inspect.Parameter.empty:
             ann = Any
 
-        raw_props = tool.parameters.get("properties")
         prop_meta = raw_props.get(pname) if isinstance(raw_props, Mapping) else None
         raw_desc = prop_meta.get("description") if isinstance(prop_meta, Mapping) else None
         param_desc = raw_desc if isinstance(raw_desc, str) and raw_desc else None
-        query_spec = QueryParameter(name=pname, description=param_desc)
-
-        endpoint_name = pname
-        if pname in RESERVED_KWARGS:
-            endpoint_name = f"_mcp_param_{pname}"
-            renamed_params[endpoint_name] = pname
-        endpoint_ann: Any = Annotated[ann, query_spec]
-
-        params.append(
-            inspect.Parameter(
-                name=endpoint_name,
-                kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                default=param.default,
-                annotation=endpoint_ann,
-            )
-        )
-        annotations[endpoint_name] = endpoint_ann
+        advertised = advertise_parameter(param.replace(annotation=ann), description=param_desc)
+        if advertised.wire_name in wire_names:
+            msg = f"Wire-name collision in tool {tool.name!r}: {advertised.wire_name!r}"
+            raise ValueError(msg)
+        wire_names.add(advertised.wire_name)
+        tool_parameters.append(advertised)
+        if param.default is inspect.Parameter.empty and not advertised.required:
+            metadata_defaults[pname] = advertised.default
 
     params.append(
         inspect.Parameter(
@@ -118,18 +111,16 @@ def _build_tool_endpoint_signature(
     annotations["request"] = Request
 
     ret_ann = hints.get("return", Any)
-    if ret_ann is inspect.Parameter.empty:
-        ret_ann = Any
     annotations["return"] = ret_ann
 
     sig = inspect.Signature(parameters=params, return_annotation=ret_ann)
-    return sig, annotations, renamed_params
+    return sig, annotations, tuple(tool_parameters), metadata_defaults
 
 
-async def _merge_raw_body_args(tool: Tool, req: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
-    """Decode raw JSON body arguments for `Tool.from_schema` endpoints and merge endpoint kwargs."""
-    merged: dict[str, Any] = {}
-    if tool.has_raw_schema and req is not None:
+async def _merge_body_args(req: Any, kwargs: dict[str, Any], metadata_defaults: dict[str, Any]) -> dict[str, Any]:
+    """Decode the synthesized endpoint's JSON body and merge endpoint kwargs."""
+    merged = copy.deepcopy(metadata_defaults) if metadata_defaults else {}
+    if req is not None:
         raw_body = await req.body()
         if raw_body:
             decoded = decode_json(raw_body)
@@ -139,7 +130,10 @@ async def _merge_raw_body_args(tool: Tool, req: Any, kwargs: dict[str, Any]) -> 
     return merged
 
 
-def _build_tool_metadata_and_opt(tool: Tool) -> tuple[dict[str, Any], dict[str, Any]]:
+def _build_tool_metadata_and_opt(
+    tool: Tool,
+    tool_parameters: tuple["AdvertisedHandlerParameter", ...],
+) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build `(metadata, route_opt)` dictionaries preserving explicit tool schemas and descriptors."""
     metadata: dict[str, Any] = {
         "type": "tool",
@@ -166,6 +160,8 @@ def _build_tool_metadata_and_opt(tool: Tool) -> tuple[dict[str, Any], dict[str, 
     }
     if tool.has_raw_schema:
         route_opt["_mcp_raw_tool_args"] = True
+    else:
+        route_opt["_mcp_typed_tool_parameters"] = tool_parameters
     if tool.annotations:
         route_opt["mcp_annotations"] = copy.deepcopy(dict(tool.annotations))
     return metadata, route_opt
@@ -177,15 +173,12 @@ async def _invoke_tool_endpoint(
     kwargs: dict[str, Any],
     *,
     litestar_di_names: frozenset[str],
-    renamed_params: dict[str, str],
+    metadata_defaults: dict[str, Any],
 ) -> Any:
     """Separate Litestar-resolved dependencies from user arguments and execute `tool`."""
     req = kwargs.pop("request", None)
     resolved_deps = {pname: kwargs.pop(pname) for pname in litestar_di_names if pname in kwargs}
-    for endpoint_name, original_name in renamed_params.items():
-        if endpoint_name in kwargs:
-            kwargs[original_name] = kwargs.pop(endpoint_name)
-    call_args = await _merge_raw_body_args(tool, req, kwargs)
+    call_args = await _merge_body_args(req, kwargs, metadata_defaults)
     ctx = ToolContext.from_connection(req) if req is not None else None
     target = tool.__get__(self_obj, type(self_obj)) if self_obj is not None else tool
     return await target.execute(call_args, context=ctx, resolved_dependencies=resolved_deps or None)
@@ -200,7 +193,9 @@ def _register_tool_endpoint(
     dependencies: "dict[str, Any] | None",
 ) -> HTTPRouteHandler:
     """Build, annotate, attach metadata to, and register an internal POST tool handler."""
-    sig, annotations, renamed_params = _build_tool_endpoint_signature(tool, is_controller=is_controller)
+    sig, annotations, tool_parameters, metadata_defaults = _build_tool_endpoint_signature(
+        tool, is_controller=is_controller
+    )
     litestar_di_names = frozenset(pname for pname, spec in tool.di_parameters.items() if spec.source_kind == "litestar")
 
     if is_controller:
@@ -211,7 +206,7 @@ def _register_tool_endpoint(
                 self,
                 kwargs,
                 litestar_di_names=litestar_di_names,
-                renamed_params=renamed_params,
+                metadata_defaults=metadata_defaults,
             )
 
         endpoint: Any = _endpoint
@@ -223,7 +218,7 @@ def _register_tool_endpoint(
                 None,
                 kwargs,
                 litestar_di_names=litestar_di_names,
-                renamed_params=renamed_params,
+                metadata_defaults=metadata_defaults,
             )
 
         endpoint = _standalone_endpoint
@@ -234,7 +229,7 @@ def _register_tool_endpoint(
     endpoint.__annotations__ = annotations
     setattr(endpoint, "__signature__", sig)
 
-    metadata, route_opt = _build_tool_metadata_and_opt(tool)
+    metadata, route_opt = _build_tool_metadata_and_opt(tool, tool_parameters)
     set_mcp_metadata(endpoint, metadata)
 
     return post(
@@ -267,6 +262,7 @@ def build_tool_route_handler(
 ) -> HTTPRouteHandler:
     """Return a standalone POST <base_path>/internal/tools/<name> handler for a tool."""
     if dependencies:
+        tool = copy.copy(tool)
         tool.register_dependencies(dependencies)
     clean_base = base_path.rstrip("/")
     merged_deps: dict[str, Any] = dict(tool.dependencies)

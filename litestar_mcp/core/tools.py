@@ -274,7 +274,7 @@ class Tool:
 
     def register_dependencies(self, controller_dependencies: "Mapping[str, Any]") -> "None":
         """Merge controller-level dependencies and rebuild the tool schema."""
-        self._registered_dependencies.update(controller_dependencies)
+        self._registered_dependencies = {**self._registered_dependencies, **controller_dependencies}
         merged = {**self._registered_dependencies, **self.dependencies}
         if self._raw_schema:
             self.dependencies = merged
@@ -402,9 +402,10 @@ class Tool:
                 _current_tool_context.reset(token)
 
         result_cls = type(result)
-        if (
-            getattr(result_cls, "__module__", None) == "litestar_mcp.mcp.content"
-            and getattr(result_cls, "__name__", None) in _MCP_CONTENT_RESULT_NAMES
+        if any(
+            getattr(base, "__module__", None) == "litestar_mcp.mcp.content"
+            and getattr(base, "__name__", None) in _MCP_CONTENT_RESULT_NAMES
+            for base in result_cls.__mro__
         ):
             return result
         if (

@@ -29,7 +29,7 @@ The plugin follows a direct compilation pipeline:
 - **Opt-In Capabilities & Extensions**:
   - `io.modelcontextprotocol/ui` (`UI_EXTENSION`): Advertised with `mimeTypes` (defaulting to `UI_MIME_TYPE = "text/html;profile=mcp-app"` when UI resources are registered or `MCPConfig.ui_mime_types` is configured) for `SEP-1865` MCP Apps.
   - `logging` (`capabilities.logging`): Advertised when `MCPConfig.logging=True` (`MCPConfig.default_log_level = "info"`), enabling `logging/setLevel` and RFC 5424 `notifications/message` delivery via `await MCPRequestContext.log(...)`.
-  - `io.modelcontextprotocol/tasks`: Advertised when `MCPConfig.tasks` is enabled (or auto-wired with `litestar-queues` `QueuePlugin`), forwarding `progress_token`, `session_id`, and `log_level` across background runs.
+  - `io.modelcontextprotocol/tasks`: Advertised when MCP Tasks are enabled, including when a `QueuePlugin` without a scoped task dependency provider enables them automatically. Background runs forward `progress_token`, `session_id`, and `log_level`.
   - `io.modelcontextprotocol/skills`: Advertised with `{"directoryRead": true, "listChanged": true}` (reflecting `directory_read` and `list_changed`) when `MCPConfig.skills` is configured.
 
 ## Core Guides in This Section

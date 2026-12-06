@@ -8,6 +8,21 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.22.0 (2026-12-06)
+
+### Features
+
+- **Protect interactive tool state.** `MCPConfig.tool_request_state` enables expiring, single-use continuation handles bound to the caller, tool, and arguments. Use `confirm_tool_call()` to collect explicit approval and `RedisRequestStateStore` to share state across workers. [#138](https://github.com/cofin/litestar-mcp/issues/138)
+- **Expose read-only MCP request metadata.** Tools can read client-supplied `params._meta` through `MCPRequestContext.meta`. Inline calls and in-process tasks retain the snapshot. [#137](https://github.com/cofin/litestar-mcp/issues/137)
+
+### Bug Fixes
+
+- **Preserve structured tool inputs.** Synthesized function tools accept nested JSON values while retaining Litestar dependency injection, parameter aliases, defaults, and validation. [#134](https://github.com/cofin/litestar-mcp/issues/134)
+- **Preserve scoped queue dependencies.** A queue dependency provider keeps control of its worker lifecycle. Implicit MCP task auto-wiring is disabled for that configuration, and explicit queue conflicts report supported alternatives. [#135](https://github.com/cofin/litestar-mcp/issues/135)
+- **Apply the application's CSRF policy.** MCP and A2A routes inherit Litestar's CSRF settings. Applications that need an exemption can set the configured CSRF key in their route options. [#136](https://github.com/cofin/litestar-mcp/issues/136)
+
+---
+
 ## v0.21.0 (2026-12-05)
 
 ### Features

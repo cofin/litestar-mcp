@@ -6,7 +6,7 @@ Tools are executable operations exposed via `tools/list` and `tools/call`. Any L
 
 When a client invokes `tools/call`, `MCPHandlerService` does not call the underlying Python function in isolation. Instead, `execute_tool` synthesizes an internal ASGI HTTP scope targeted at the route handler and runs the full Litestar handler lifecycle:
 
-1. **Argument Validation**: `_validate_tool_arguments` validates incoming `params.arguments` against the handler's `parsed_fn_signature` and `msgspec` type converters before dispatch.
+1. **Argument Validation**: Incoming `params.arguments` are checked against the tool's declared inputs before dispatch.
 2. **`before_tool_call` Hook**: If configured on `MCPConfig`, `before_tool_call` runs with `(tool_name, arguments, request)`.
 3. **Guards**: Route-, controller-, router-, and app-level Litestar `guards` execute against the synthesized `Request` (preserving `request.user`, `request.auth`, headers, and `litestar-security` `SecurityContext`).
 4. **Dependency Injection**: Litestar `Provide` and `Dependency(skip_validation=True)` dependencies, `Request`, `State`, Dishka `Scope.REQUEST` (`FromDishka[T]`) dependencies, and `ToolContext` bindings resolve cleanly.
@@ -14,12 +14,52 @@ When a client invokes `tools/call`, `MCPHandlerService` does not call the underl
 
 ## JSON Schema 2020-12 Synthesis
 
-`generate_schema_for_handler` (cached via `cached_schema_for_handler`) introspects the route handler's `parsed_fn_signature` and builds a JSON Schema 2020-12 (`"https://json-schema.org/draft/2020-12/schema"`) `inputSchema`:
+`generate_schema_for_handler` builds a JSON Schema 2020-12 (`"https://json-schema.org/draft/2020-12/schema"`) `inputSchema` from the tool's declared inputs and any inputs required by its dependency providers. The schema is cached per route.
 
 - **Scalar & Path/Query Parameters**: Path, query, and scalar arguments become top-level `properties` in `inputSchema`. Parameters without default values are listed in `required`.
 - **`Annotated[T, Parameter(...)]` Constraints**: Litestar `Parameter` metadata (`title`, `description`, `gt`, `ge`, `lt`, `le`, `min_length`, `max_length`, `pattern`, `examples`) and custom `mcp_header` (`x-mcp-header`) extensions are unwrapped and emitted directly on the property schema.
-- **Structured Body Models (`data`)**: Handlers declaring a `data` parameter typed as a `msgspec.Struct`, `@dataclass`, `TypedDict` (both `typing.TypedDict` and `typing_extensions.TypedDict`, synthesized via `typed_dict_to_json_schema` honoring `Required`, `NotRequired`, and `total=False`), `pydantic.BaseModel`, or `attrs` class have their model fields expanded into `inputSchema`. Callers can pass structured fields either nested under `"data"` or flattened at the top level of `arguments`.
+- **Structured Route Bodies (`data`)**: Litestar routes declaring a `data` body typed as a `msgspec.Struct`, `@dataclass`, `TypedDict` (both `typing.TypedDict` and `typing_extensions.TypedDict`, synthesized via `typed_dict_to_json_schema` honoring `Required`, `NotRequired`, and `total=False`), `pydantic.BaseModel`, or `attrs` class have their model fields expanded into `inputSchema`. Callers can pass structured fields either nested under `"data"` or flattened at the top level of `arguments`.
 - **DI Exclusion**: `generate_schema_for_handler` strips Litestar internal DI parameters (`Provide`, `Dependency(skip_validation=True)`, `Request`, `State`, `ToolContext`, and Dishka `FromDishka[T]`) while keeping user-facing query, path, header (`x-mcp-header`), and body parameters in `inputSchema`.
+
+### Structured Inputs for Function Tools
+
+Register a typed function with `LitestarMCP.register_tool` to accept JSON objects, arrays, and scalars as named arguments.
+
+```python
+import msgspec
+from litestar import Litestar
+
+from litestar_mcp import LitestarMCP, tool
+
+
+class LineItem(msgspec.Struct):
+    quantity: int
+
+
+@tool
+async def total_quantity(items: list[LineItem], label: str | None = "order") -> dict[str, object]:
+    return {"quantity": sum(item.quantity for item in items), "label": label}
+
+
+plugin = LitestarMCP()
+plugin.register_tool(total_quantity)
+app = Litestar(plugins=[plugin])
+```
+
+Call `total_quantity` with `"arguments": {"items": [{"quantity": 2}], "label": null}` to return a quantity of `2` and a null label. Omitting `label` uses the function default of `"order"`. Litestar resolves native dependencies during the same call.
+
+### Reading Request Metadata
+
+Inside a tool invoked through HTTP or stdio, `get_mcp_request_context().meta` exposes the client-supplied `params._meta` for that call. It is `None` when the client omits the field and an empty mapping when the client sends an empty object. The snapshot exposes JSON objects as read-only mappings and arrays as tuples.
+
+```python
+from litestar_mcp import get_mcp_request_context
+
+metadata = get_mcp_request_context().meta
+locale = metadata.get("example.org/locale") if metadata is not None else None
+```
+
+Validate custom values before using them as application inputs. Use the authenticated Litestar request for caller identity and authorization.
 
 ## Tool Annotations & Automatic HTTP Verb Inference
 
@@ -156,8 +196,10 @@ For task-capable tools (`task_support="optional"` or `"required"`) that must col
 --8<-- "docs/examples/snippets/tool_task_input_before_start.py:example"
 ```
 
-1. On the initial `tools/call` (where `context.input_responses` is `None`), the handler executes synchronously and returns `MCPInputRequiredResult` (`resultType: "input_required"`) without allocating a task record.
-2. When the client retries `tools/call` supplying `params.inputResponses` and `params.requestState`, `MCPHandlerService` creates the background `TaskRecord` and dispatches execution with the supplied responses bound to `get_mcp_request_context().input_responses`.
+1. On the initial `tools/call`, the handler runs inline. Returning `MCPInputRequiredResult` sends the challenge before a task record is allocated.
+2. With `tool_request_state` enabled, the retry must redeem the issued handle before the service creates a task. The worker receives the decoded state and any validated input responses through `get_mcp_request_context()`.
+
+See [Protect interactive tool state](../security/authorization-and-scopes.md#protect-interactive-tool-state) for authentication, storage, and confirmation configuration.
 
 ## Binary and Mixed Content Results
 

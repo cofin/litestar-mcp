@@ -31,14 +31,16 @@ Configure mount paths, transport bindings, route security options, caching, and 
 | `path` | `str` | `"/a2a"` | Base mount path for A2A JSON-RPC and `HTTP+JSON` routes. Must start with `/`; trailing slashes are normalized. |
 | `agent_card_path` | `str` | `"/.well-known/agent-card.json"` | Public route serving the serialized `AgentCard`. Must start with `/`. |
 | `guards` | `Sequence[Guard]` | `()` | Litestar route guards applied to JSON-RPC and `HTTP+JSON` execution routes (the public agent card route is unguarded by `A2AConfig.guards`). |
-| `route_opt` | `dict[str, Any]` | `{}` | Extra Litestar `opt` entries merged into JSON-RPC and `HTTP+JSON` routes alongside `{"exclude_from_csrf": True}`. |
-| `agent_card_route_opt` | `dict[str, Any]` | `{}` | Extra Litestar `opt` entries merged into the agent card route alongside `{"exclude_from_auth": True, "exclude_from_csrf": True}`. |
+| `route_opt` | `dict[str, Any]` | `{}` | Extra Litestar `opt` entries applied to JSON-RPC and `HTTP+JSON` routes. |
+| `agent_card_route_opt` | `dict[str, Any]` | `{}` | Extra Litestar `opt` entries for the agent card route. A caller-supplied `exclude_from_auth` overrides the public-auth default. |
 | `tenant_header` | `str or None` | `"X-A2A-Tenant"` | Fallback HTTP header inspected when neither the request payload nor `/{tenant:str}` URL path specifies a tenant. |
 | `enable_http_json` | `bool` | `True` | Mount native A2A 1.0 `HTTP+JSON` REST routes alongside the JSON-RPC 2.0 endpoint. |
 | `context_builder` | `Callable or None` | `None` | Optional `(request, context) -> ServerCallContext or Awaitable[ServerCallContext]` callback that authorizes and returns the authoritative `ServerCallContext`. |
 | `include_in_schema` | `bool` | `False` | Whether to include A2A transport and card routes in the application's OpenAPI schema. |
 | `agent_card_max_age` | `int` | `300` | `Cache-Control: public, max-age=<seconds>` header value on `/.well-known/agent-card.json`. Must be `>= 0`. |
 | `stream_cleanup_timeout` | `float` | `5.0` | Positive finite timeout (in seconds) bounding cooperative SSE producer cleanup after a stream response closes. |
+
+Litestar applies the application's CSRF policy to A2A routes. With native CSRF enabled, cookie-session clients must send the configured CSRF token on unsafe methods. The agent card continues to be served with GET. When a plain Litestar application serves an A2A transport that cannot authenticate with ambient session cookies, set `A2AConfig(route_opt={csrf_config.exclude_from_csrf_key: True})` to exempt its JSON-RPC and `HTTP+JSON` routes. Apps using `SecurityPlugin` can select their authentication mechanisms through `A2AConfig(auth=...)`. See [CSRF on protocol routes](../security/litestar-security.md#csrf-on-protocol-routes).
 
 ---
 

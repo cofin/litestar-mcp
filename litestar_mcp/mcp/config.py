@@ -11,6 +11,7 @@ from litestar.stores.base import Store  # noqa: TC002
 
 from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT, validate_stream_cleanup_timeout
 from litestar_mcp.core.sse import LOG_LEVEL_SEVERITY, MCP_LOG_LEVELS, MCPLogLevel, validate_log_level
+from litestar_mcp.mcp.request_state import MCPRequestStateConfig
 from litestar_mcp.mcp.skills import SkillSource
 from litestar_mcp.mcp.tasks import MCPTaskExecutor  # noqa: TC001
 
@@ -25,6 +26,7 @@ __all__ = (
     "MCPConfig",
     "MCPLogLevel",
     "MCPOptKeys",
+    "MCPRequestStateConfig",
     "MCPSkillsConfig",
     "MCPTaskConfig",
     "normalize_task_config",
@@ -186,10 +188,10 @@ class MCPTaskConfig:
     """Optional coroutine invoked with every task status transition."""
     if TYPE_CHECKING:
         executor: "MCPTaskExecutor | Literal['in_process'] | bool | None" = None
-        """Optional `MCPTaskExecutor` that runs task-augmented tool calls outside the creating request (`None` auto-wires `QueueTaskExecutor` when `QueuePlugin` is registered, or pass `"in_process"` / `False` to force in-process background tasks)."""
+        """Executor for task-augmented tool calls. `None` selects `QueueTaskExecutor` with a `QueuePlugin` that has no scoped dependency provider. Pass `"in_process"` or `False` to use the built-in runner."""
     else:
         executor: "MCPTaskExecutor | None" = None
-        """Optional `MCPTaskExecutor` that runs task-augmented tool calls outside the creating request (`None` auto-wires `QueueTaskExecutor` when `QueuePlugin` is registered, or pass `"in_process"` / `False` to force in-process background tasks)."""
+        """Executor for task-augmented tool calls. `None` selects `QueueTaskExecutor` with a `QueuePlugin` that has no scoped dependency provider. Pass `"in_process"` or `False` to use the built-in runner."""
 
     def __post_init__(self) -> "None":
         if isinstance(self.default_ttl_ms, bool) or self.default_ttl_ms < 0:
@@ -319,7 +321,7 @@ class MCPConfig:
     max_blob_bytes: "int | None" = 25 * 1024 * 1024
     """Maximum raw byte length for base64-embedded MCP blobs (`None` disables the cap)."""
     route_opt: "dict[str, Any] | None" = None
-    """Optional route `opt` mapping applied to the mounted MCP router and merged into the JSON-RPC handler's `opt`."""
+    """Optional Litestar `opt` entries inherited by the MCP router's POST, GET, and DELETE routes."""
     prompt_controllers: "Sequence[type[Any] | Any]" = ()
     """Optional sequence of `PromptController` classes or instances to register on startup."""
     skill_controllers: "Sequence[type[Any] | Any]" = ()
@@ -354,6 +356,8 @@ class MCPConfig:
     """Optional allowlist of lowercase `Host` header entries (`host`, `host:port`, or `hostname:*` including bracketed IPv6 `[::1]:*`) enforced on MCP endpoints for DNS rebinding protection."""
     max_subscriptions_per_session: "int" = 1024
     """Maximum number of resource subscriptions stored per session and filter entries accepted per `subscriptions/listen` request."""
+    tool_request_state: "MCPRequestStateConfig | None" = None
+    """Protect inline tool continuations with expiring, single-use server state when configured."""
 
     def __post_init__(self) -> "None":
         validate_stream_cleanup_timeout(self.stream_cleanup_timeout)

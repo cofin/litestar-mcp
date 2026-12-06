@@ -6,7 +6,8 @@ import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Any, cast
+from typing import Any, Literal, cast
+from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import anyio
@@ -26,7 +27,7 @@ pytest.importorskip("litestar_queues")
 
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, inject, setup_dishka
-from litestar_queues import QueueConfig, QueuePlugin, QueueService
+from litestar_queues import QueueConfig, QueuePlugin, QueueService, task
 from litestar_queues.config import WorkerConfig
 from litestar_queues.worker import Worker
 
@@ -35,7 +36,9 @@ from litestar_mcp import (
     MCPConfig,
     MCPInputRequiredResult,
     MCPTaskConfig,
+    SkillController,
     get_mcp_request_context,
+    tool,
 )
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.core.serialization import from_json
@@ -44,6 +47,7 @@ from litestar_mcp.mcp.plugin import TASK_STORE_NAME
 from litestar_mcp.mcp.service import SESSION_STORE_NAME, TASKS_EXTENSION
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 from litestar_mcp.mcp.tasks import (
+    MCPTaskExecutor,
     ToolTaskCall,
     _FallbackAuthorizationSnapshot,
     _FallbackCredentialRestrictions,
@@ -241,6 +245,46 @@ async def test_queue_executor_worker_path_local() -> None:
         status_result = await _mcp_post(client, "tasks/get", {"taskId": task_id})
         assert status_result["result"]["status"] == "completed"
         assert json.loads(status_result["result"]["result"]["content"][0]["text"]) == {"echo": "worker-path"}
+
+
+@pytest.mark.anyio
+async def test_worker_typed_tool_json_with_progress_but_without_request_meta() -> None:
+    class WorkerTools(SkillController):
+        opt = {"mcp_task_support": "optional"}
+
+        @tool
+        async def collect(self, data: list[dict[str, int]]) -> dict[str, Any]:
+            context = get_mcp_request_context()
+            return {
+                "total": sum(item["count"] for item in data),
+                "meta": context.meta,
+                "progress_token": context.progress_token,
+            }
+
+    executor = QueueTaskExecutor()
+    app, _ = _make_queued_app(executor=executor, execution_backend="local", extra_handlers=[WorkerTools])
+    async with AsyncTestClient(app) as client:
+        start = await _mcp_post_sse_or_json(
+            client,
+            "tools/call",
+            {
+                "name": "collect",
+                "arguments": {"data": [{"count": 2}, {"count": 5}]},
+                "_meta": {"example.org/value": "local", "progressToken": "queued"},
+            },
+        )
+        task_id = start["result"]["taskId"]
+        queue_plugin = app.plugins.get(QueuePlugin)
+        worker = Worker(queue_plugin.config.get_service(app.state), queue_plugin.config.worker)
+        try:
+            await worker.run_once()
+        finally:
+            await worker.stop()
+        status_result = await _mcp_post(client, "tasks/get", {"taskId": task_id})
+
+    result = status_result["result"]
+    assert result["status"] == "completed"
+    assert result["result"]["structuredContent"] == {"total": 7, "meta": None, "progress_token": "queued"}
 
 
 @pytest.mark.anyio
@@ -790,8 +834,15 @@ class _RequestTraceProvider(Provider):
 
 
 @pytest.mark.anyio
-async def test_zero_config_auto_wires_queue_task_executor() -> None:
+@pytest.mark.parametrize("with_resolver", [False, True])
+async def test_zero_config_auto_wires_queue_task_executor(with_resolver: bool) -> None:
     """Registering QueuePlugin and LitestarMCP() auto-enables tasks and auto-wires QueueTaskExecutor."""
+
+    resolver_calls: list[str] = []
+
+    async def user_resolver(*_args: object) -> dict[str, object]:
+        resolver_calls.append("resolve")
+        return {}
 
     @get("/auto-echo")
     @mcp_tool(name="auto_echo", task=True)
@@ -803,6 +854,7 @@ async def test_zero_config_auto_wires_queue_task_executor() -> None:
             queue_backend="memory",
             execution_backend="immediate",
             worker=WorkerConfig(placement="external"),
+            task_dependency_resolver=user_resolver if with_resolver else None,
         )
     )
     mcp_plugin = LitestarMCP()
@@ -823,6 +875,146 @@ async def test_zero_config_auto_wires_queue_task_executor() -> None:
         status_result = await _mcp_post(client, "tasks/get", {"taskId": task_id})
         assert status_result["result"]["status"] == "completed"
         assert json.loads(status_result["result"]["result"]["content"][0]["text"]) == {"echo": "auto-wired"}
+
+    assert resolver_calls == (["resolve"] if with_resolver else [])
+
+
+@pytest.fixture
+def scoped_queue() -> tuple[QueuePlugin, list[str]]:
+    lifecycle: list[str] = []
+
+    @contextlib.asynccontextmanager
+    async def dependency_provider(task: object, record: object, context: object) -> AsyncIterator[dict[str, object]]:
+        del task, record, context
+        lifecycle.append("enter")
+        try:
+            yield {"value": "from the app's queue provider"}
+        finally:
+            lifecycle.append("exit")
+
+    return QueuePlugin(
+        QueueConfig(
+            queue_backend="memory",
+            execution_backend="immediate",
+            worker=WorkerConfig(placement="external"),
+            task_dependency_provider=dependency_provider,
+        )
+    ), lifecycle
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mcp_first", [False, True])
+async def test_queue_provider_preserves_startup_and_queue_scope(
+    scoped_queue: tuple[QueuePlugin, list[str]],
+    caplog: pytest.LogCaptureFixture,
+    mcp_first: bool,
+) -> None:
+    @task(f"mcp_queue_provider_probe_{mcp_first}")
+    async def queue_probe(value: str) -> str:
+        lifecycle.append("run")
+        return value
+
+    @get("/hello", mcp_tool="hello")
+    async def hello() -> dict[str, str]:
+        return {"message": "hello"}
+
+    queue_plugin, lifecycle = scoped_queue
+    provider = queue_plugin.config.task_dependency_provider
+    mcp_plugin = LitestarMCP()
+    plugins = [mcp_plugin, queue_plugin] if mcp_first else [queue_plugin, mcp_plugin]
+    app = Litestar(plugins=plugins, route_handlers=[hello])
+
+    assert mcp_plugin.config.task_config is None
+    assert mcp_plugin.task_store is None
+    assert queue_plugin.config.task_dependency_provider is provider
+    assert queue_plugin.config.task_dependency_resolver is None
+    warnings = [record.getMessage() for record in caplog.records if record.name == "litestar_mcp.mcp.plugin"]
+    assert len(warnings) == 1
+    assert "task_dependency_provider" in warnings[0]
+    assert 'MCPTaskConfig(executor="in_process")' in warnings[0]
+
+    async with AsyncTestClient(app) as client:
+        capabilities = (await _mcp_post(client, "server/discover"))["result"]["capabilities"]
+        assert TASKS_EXTENSION not in capabilities.get("extensions", {})
+        result = await _mcp_post(client, "tools/call", {"name": "hello"})
+        assert json.loads(result["result"]["content"][0]["text"]) == {"message": "hello"}
+        job = await queue_plugin.get_service().enqueue(queue_probe)
+        assert (await job.wait(timeout=1)).result == "from the app's queue provider"
+
+    assert lifecycle == ["enter", "run", "exit"]
+
+
+@pytest.mark.parametrize("mode", ["true", "default", "queue"])
+def test_queue_provider_rejects_explicit_queue_modes(scoped_queue: tuple[QueuePlugin, list[str]], mode: str) -> None:
+    queue_plugin, _ = scoped_queue
+    tasks: bool | MCPTaskConfig = True
+    if mode == "default":
+        tasks = MCPTaskConfig()
+    elif mode == "queue":
+        tasks = MCPTaskConfig(executor=QueueTaskExecutor())
+
+    with pytest.raises(ImproperlyConfiguredException) as exc_info:
+        Litestar(plugins=[queue_plugin, LitestarMCP(MCPConfig(tasks=tasks))])
+
+    assert "task_dependency_provider" in str(exc_info.value)
+    assert "tasks=False" in str(exc_info.value)
+    assert 'MCPTaskConfig(executor="in_process")' in str(exc_info.value)
+    assert queue_plugin.config.task_dependency_resolver is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("mode", [False, "in_process"])
+async def test_queue_provider_allows_explicit_in_process_tasks(
+    scoped_queue: tuple[QueuePlugin, list[str]], mode: Literal[False, "in_process"]
+) -> None:
+    @get("/delayed")
+    @mcp_tool(name="delayed", task=True)
+    async def delayed() -> dict[str, str]:
+        return {"mode": "in process"}
+
+    queue_plugin, lifecycle = scoped_queue
+    mcp_plugin = LitestarMCP(MCPConfig(tasks=MCPTaskConfig(executor=mode)))
+    app = Litestar(route_handlers=[delayed], plugins=[queue_plugin, mcp_plugin])
+
+    async with AsyncTestClient(app) as client:
+        capabilities = (await _mcp_post(client, "server/discover"))["result"]["capabilities"]
+        assert TASKS_EXTENSION in capabilities["extensions"]
+        result = (await _mcp_post(client, "tools/call", {"name": "delayed"}))["result"]
+        assert result["resultType"] == "task"
+        with anyio.fail_after(2):
+            while True:
+                info = (await _mcp_post(client, "tasks/get", {"taskId": result["taskId"]}))["result"]
+                if info["status"] == "completed":
+                    break
+                await anyio.sleep(0.01)
+        assert json.loads(info["result"]["content"][0]["text"]) == {"mode": "in process"}
+
+    assert lifecycle == []
+    assert queue_plugin.config.task_dependency_resolver is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("custom_executor", [False, True])
+async def test_queue_provider_honors_explicit_disable_and_custom_executor(
+    scoped_queue: tuple[QueuePlugin, list[str]], caplog: pytest.LogCaptureFixture, custom_executor: bool
+) -> None:
+    queue_plugin, lifecycle = scoped_queue
+    provider = queue_plugin.config.task_dependency_provider
+    executor = Mock(spec=MCPTaskExecutor)
+    tasks = MCPTaskConfig(executor=executor) if custom_executor else False
+    app = Litestar(plugins=[queue_plugin, LitestarMCP(MCPConfig(tasks=tasks))])
+
+    async with AsyncTestClient(app) as client:
+        capabilities = (await _mcp_post(client, "server/discover"))["result"]["capabilities"]
+        assert (TASKS_EXTENSION in capabilities.get("extensions", {})) is custom_executor
+
+    if custom_executor:
+        executor.configure.assert_called_once()
+        executor.bind.assert_called_once()
+    assert lifecycle == []
+    assert queue_plugin.config.task_dependency_provider is provider
+    assert queue_plugin.config.task_dependency_resolver is None
+    assert not any(record.name == "litestar_mcp.mcp.plugin" for record in caplog.records)
 
 
 @pytest.mark.anyio

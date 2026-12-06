@@ -32,6 +32,7 @@ from litestar_mcp.mcp.config import (
     BeforeToolCallHook,
     MCPConfig,
     MCPOptKeys,
+    MCPRequestStateConfig,
     MCPSkillsConfig,
     MCPTaskConfig,
 )
@@ -44,8 +45,9 @@ from litestar_mcp.mcp.content import (
 )
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.mcp.prompt_controller import PromptController, prompt
+from litestar_mcp.mcp.request_state import MCPRequestStateStore, RedisRequestStateStore, RequestStateRecord
 from litestar_mcp.mcp.routes import MCPController
-from litestar_mcp.mcp.service import MCPRequestContext, get_mcp_request_context
+from litestar_mcp.mcp.service import MCPRequestContext, confirm_tool_call, get_mcp_request_context
 from litestar_mcp.mcp.skill_controller import SkillController
 from litestar_mcp.mcp.skills import (
     FilesystemSkillSource,
@@ -78,6 +80,8 @@ __all__ = (
     "MCPInputRequiredResult",
     "MCPOptKeys",
     "MCPRequestContext",
+    "MCPRequestStateConfig",
+    "MCPRequestStateStore",
     "MCPResourceLink",
     "MCPSkillsConfig",
     "MCPStdioContext",
@@ -86,6 +90,8 @@ __all__ = (
     "MissingDependencyError",
     "PromptController",
     "PromptMessage",
+    "RedisRequestStateStore",
+    "RequestStateRecord",
     "Skill",
     "SkillCatalog",
     "SkillController",
@@ -94,6 +100,7 @@ __all__ = (
     "SkillSource",
     "Tool",
     "__version__",
+    "confirm_tool_call",
     "get_mcp_request_context",
     "mcp_prompt",
     "mcp_resource",

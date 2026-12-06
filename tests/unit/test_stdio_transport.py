@@ -13,7 +13,7 @@ from litestar import Litestar, Request, get, post
 from litestar.events import listener
 from litestar.params import JSONBody  # noqa: TC002
 
-from litestar_mcp import LitestarMCP, get_mcp_request_context
+from litestar_mcp import LitestarMCP, get_mcp_request_context, tool
 from litestar_mcp.mcp.bridge import run_stdio_streamable_http_bridge
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport, _app_lifespan, run_stdio_async
 from tests.conftest import BridgeBytesSink, BridgeQueuedBytesSource
@@ -584,15 +584,32 @@ async def test_transport_round_trips_a_litestar_app() -> None:
 
 
 @pytest.mark.anyio
-async def test_bridge_runs_over_injected_transport_with_client_info() -> None:
-    @get("/whoami", mcp_tool="whoami", sync_to_thread=False)
-    def whoami() -> "dict[str, Any]":
-        return {"client_info": get_mcp_request_context().client_info}
+async def test_stdio_typed_tool_json_and_request_meta() -> None:
+    plugin = LitestarMCP()
 
-    app = Litestar(route_handlers=[whoami], plugins=[LitestarMCP()])
+    @tool
+    async def whoami(values: list[dict[str, int]]) -> "dict[str, Any]":
+        context = get_mcp_request_context()
+        assert context.meta is not None
+        entries = context.meta["example.org/entries"]
+        assert isinstance(entries, tuple)
+        with pytest.raises(TypeError):
+            entries[0]["key"] = "changed"
+        return {"client_info": context.client_info, "value": values[0]["value"], "key": entries[0]["key"]}
+
+    plugin.register_tool(whoami)
+    app = Litestar(plugins=[plugin])
     stdin = BridgeQueuedBytesSource(
         _rpc_line("server/discover", msg_id=1),
-        _rpc_line("tools/call", {"name": "whoami", "arguments": {}}, msg_id=2),
+        _rpc_line(
+            "tools/call",
+            {
+                "name": "whoami",
+                "arguments": {"values": [{"value": 2}]},
+                "_meta": {"example.org/entries": [{"key": "original"}]},
+            },
+            msg_id=2,
+        ),
     )
     stdout = BridgeBytesSink()
 
@@ -608,7 +625,7 @@ async def test_bridge_runs_over_injected_transport_with_client_info() -> None:
     messages = {message["id"]: message for message in (json.loads(line) for line in stdout.buffer.splitlines())}
     assert "result" in messages[1]
     payload = json.loads(messages[2]["result"]["content"][0]["text"])
-    assert payload == {"client_info": {"name": "unit-test", "version": "0"}}
+    assert payload == {"client_info": {"name": "unit-test", "version": "0"}, "value": 2, "key": "original"}
 
 
 @pytest.mark.anyio
