@@ -721,7 +721,8 @@ async def test_version_check_rejects_malformed_compatible_major_version() -> Non
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("explicit_exemption", [False, True])
-async def test_a2a_routes_follow_app_csrf_policy(explicit_exemption: bool) -> None:
+@pytest.mark.parametrize("binding", ["jsonrpc", "http_json"])
+async def test_a2a_routes_follow_app_csrf_policy(explicit_exemption: bool, binding: str) -> None:
     @post("/protected")
     async def protected() -> None: ...
 
@@ -736,11 +737,10 @@ async def test_a2a_routes_follow_app_csrf_policy(explicit_exemption: bool) -> No
         plugins=[LitestarA2A(make_card(), handler, A2AConfig(route_opt=route_opt))],
     )
     rpc_payload = send_payload()
-    sends = {"/a2a": rpc_payload, "/a2a/message:send": rpc_payload["params"]}
-    for path in sends:
-        assert bool(app.route_handler_method_map[path]["POST"].opt.get(csrf_config.exclude_from_csrf_key)) is (
-            explicit_exemption
-        )
+    path, payload = ("/a2a", rpc_payload) if binding == "jsonrpc" else ("/a2a/message:send", rpc_payload["params"])
+    assert bool(app.route_handler_method_map[path]["POST"].opt.get(csrf_config.exclude_from_csrf_key)) is (
+        explicit_exemption
+    )
 
     async with AsyncTestClient(app=app) as client:
         card = await client.get("/.well-known/agent-card.json")
@@ -749,23 +749,21 @@ async def test_a2a_routes_follow_app_csrf_policy(explicit_exemption: bool) -> No
         assert (await client.post("/protected")).status_code == 403
         version_header = {"A2A-Version": "1.0"}
         if not explicit_exemption:
-            for path, payload in sends.items():
-                missing = await client.post(path, headers=version_header, json=payload)
-                mismatched = await client.post(
-                    path, headers={**version_header, csrf_config.header_name: "invalid"}, json=payload
-                )
-                assert missing.status_code == mismatched.status_code == 403
+            missing = await client.post(path, headers=version_header, json=payload)
+            mismatched = await client.post(
+                path, headers={**version_header, csrf_config.header_name: "invalid"}, json=payload
+            )
+            assert missing.status_code == mismatched.status_code == 403
             assert handler.contexts == []
 
         allowed_headers = dict(version_header)
         if not explicit_exemption:
             allowed_headers[csrf_config.header_name] = client.cookies[csrf_config.cookie_name]
-        for path, payload in sends.items():
-            response = await client.post(path, headers=allowed_headers, json=payload)
-            assert response.status_code == 200
-            assert "reply" in response.text
+        response = await client.post(path, headers=allowed_headers, json=payload)
+        assert response.status_code == 200
+        assert "reply" in response.text
 
-    assert len(handler.contexts) == 2
+    assert len(handler.contexts) == 1
 
 
 @pytest.mark.anyio

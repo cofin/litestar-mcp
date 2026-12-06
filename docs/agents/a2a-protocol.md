@@ -40,7 +40,7 @@ Configure mount paths, transport bindings, route security options, caching, and 
 | `agent_card_max_age` | `int` | `300` | `Cache-Control: public, max-age=<seconds>` header value on `/.well-known/agent-card.json`. Must be `>= 0`. |
 | `stream_cleanup_timeout` | `float` | `5.0` | Positive finite timeout (in seconds) bounding cooperative SSE producer cleanup after a stream response closes. |
 
-Litestar applies the application's CSRF policy to A2A routes. With native CSRF enabled, cookie-session clients must send the configured CSRF token on unsafe methods. The agent card continues to be served with GET. If a plain Litestar app previously relied on an automatic exemption for a transport that cannot authenticate with ambient session cookies, set `A2AConfig(route_opt={csrf_config.exclude_from_csrf_key: True})` to exempt its JSON-RPC and `HTTP+JSON` routes. Apps using `SecurityPlugin` can select their authentication mechanisms through `A2AConfig(auth=...)`. See [CSRF on protocol routes](../security/litestar-security.md#csrf-on-protocol-routes).
+Litestar applies the application's CSRF policy to A2A routes. With native CSRF enabled, cookie-session clients must send the configured CSRF token on unsafe methods. The agent card continues to be served with GET. When a plain Litestar application serves an A2A transport that cannot authenticate with ambient session cookies, set `A2AConfig(route_opt={csrf_config.exclude_from_csrf_key: True})` to exempt its JSON-RPC and `HTTP+JSON` routes. Apps using `SecurityPlugin` can select their authentication mechanisms through `A2AConfig(auth=...)`. See [CSRF on protocol routes](../security/litestar-security.md#csrf-on-protocol-routes).
 
 ---
 

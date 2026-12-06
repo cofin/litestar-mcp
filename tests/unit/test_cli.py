@@ -99,9 +99,11 @@ def test_typed_tool_json_cli_preserves_omitted_values_and_explicit_null(cli_runn
         capacity: NamedDependency[int],
         limit: Annotated[int, QueryParameter(name="size", ge=1)],
         label: str | None = "default",
+        enabled: bool = True,
+        flag: bool | None = None,
     ) -> dict[str, Any]:
         assert capacity == limit
-        return {"values": [item["key"] for item in data[:limit]], "label": label}
+        return {"values": [item["key"] for item in data[:limit]], "label": label, "enabled": enabled, "flag": flag}
 
     plugin.register_tool(labels, dependencies={"capacity": Provide(capacity)})
     app = Litestar(plugins=[plugin])
@@ -110,11 +112,15 @@ def test_typed_tool_json_cli_preserves_omitted_values_and_explicit_null(cli_runn
     args = ["run", "labels", "--_mcp_param_data", '[{"key":"value"}]']
     result = cli_runner.invoke(mcp_group, [*args, "--provider_limit", "1"], obj=env)
     assert result.exit_code == 0, result.output
-    assert from_json(result.output) == {"values": ["value"], "label": "default"}
+    assert from_json(result.output) == {"values": ["value"], "label": "default", "enabled": True, "flag": None}
 
-    result = cli_runner.invoke(mcp_group, [*args, "--limit", "1", "--label", "null"], obj=env)
+    result = cli_runner.invoke(
+        mcp_group,
+        [*args, "--limit", "1", "--label", "null", "--enabled", "false", "--flag", "true"],
+        obj=env,
+    )
     assert result.exit_code == 0, result.output
-    assert from_json(result.output) == {"values": ["value"], "label": None}
+    assert from_json(result.output) == {"values": ["value"], "label": None, "enabled": False, "flag": True}
 
     result = cli_runner.invoke(mcp_group, [*args, "--limit", "0"], obj=env)
     assert result.exit_code == 1

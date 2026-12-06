@@ -910,11 +910,33 @@ def _resolve_request_logging(
 
 
 def _freeze_request_meta(value: "Any") -> "Any":
-    if isinstance(value, dict):
-        return MappingProxyType({key: _freeze_request_meta(item) for key, item in value.items()})
-    if isinstance(value, list):
-        return tuple(_freeze_request_meta(item) for item in value)
-    return value
+    if not isinstance(value, (dict, list)):
+        return value
+    root: dict[str, Any] = {"v": value}
+    stack: list[tuple[Any, Any, Any, bool]] = [(root, "v", value, False)]
+    while stack:
+        parent, key, current, visited = stack.pop()
+        if isinstance(current, dict):
+            if visited:
+                parent[key] = MappingProxyType(current)
+            else:
+                copied: dict[Any, Any] = {}
+                stack.append((parent, key, copied, True))
+                for child_key, item in current.items():
+                    if isinstance(item, (dict, list)):
+                        stack.append((copied, child_key, item, False))
+                    else:
+                        copied[child_key] = item
+        elif isinstance(current, list):
+            if visited:
+                parent[key] = tuple(current)
+            else:
+                copied_list = list(current)
+                stack.append((parent, key, copied_list, True))
+                for idx, item in enumerate(current):
+                    if isinstance(item, (dict, list)):
+                        stack.append((copied_list, idx, item, False))
+    return root["v"]
 
 
 def _build_request_context(

@@ -168,19 +168,29 @@ def test_request_meta_is_frozen_and_separate_from_mutable_protocol_fields() -> N
             },
         )
         assert from_json(response.json()["result"]["content"][0]["text"]) == {"meta": "original"}
-        for fields, expected in (({}, None), ({"_meta": {}}, {})):
-            response = client.post(
-                "/mcp",
-                headers={"Accept": "application/json, text/event-stream"},
-                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect", **fields}},
-            )
-            assert from_json(response.json()["result"]["content"][0]["text"]) == {"meta": expected}
         response = client.post(
             "/mcp",
             headers={"Accept": "application/json, text/event-stream"},
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect", "_meta": None}},
         )
         assert response.json()["error"]["code"] == INVALID_PARAMS
+
+
+@pytest.mark.parametrize(("fields", "expected"), [({}, None), ({"_meta": {}}, {})])
+def test_request_meta_handles_absent_and_empty_objects(fields: dict[str, Any], expected: dict[str, Any] | None) -> None:
+    @get("/inspect", mcp_tool="inspect", sync_to_thread=False)
+    def inspect_meta() -> dict[str, Any]:
+        context = get_mcp_request_context()
+        return {"meta": None if context.meta is None else dict(context.meta)}
+
+    app = Litestar(route_handlers=[inspect_meta], plugins=[LitestarMCP()])
+    with TestClient(app=app) as client:
+        response = client.post(
+            "/mcp",
+            headers={"Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect", **fields}},
+        )
+        assert from_json(response.json()["result"]["content"][0]["text"]) == {"meta": expected}
 
 
 @pytest.mark.asyncio

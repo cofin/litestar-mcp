@@ -619,8 +619,16 @@ def _parse_cli_kwargs(
                 continue
             value = kwargs.pop(param.python_name)
             annotation, _ = _unwrap_annotated(param.annotation)
-            nullable = annotation is type(None) or type(None) in get_args(annotation)
-            function_args[param.wire_name] = None if value == "null" and nullable else value
+            union_args = get_args(annotation)
+            nullable = annotation is type(None) or type(None) in union_args
+            accepts_bool = annotation is bool or bool in union_args
+            if value == "null" and nullable:
+                parsed_value: Any = None
+            elif accepts_bool and value in ("true", "false"):
+                parsed_value = value == "true"
+            else:
+                parsed_value = value
+            function_args[param.wire_name] = parsed_value
         kwargs.update(function_args)
 
     parsed_kwargs: dict[str, Any] = {}

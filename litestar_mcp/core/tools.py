@@ -402,9 +402,10 @@ class Tool:
                 _current_tool_context.reset(token)
 
         result_cls = type(result)
-        if (
-            getattr(result_cls, "__module__", None) == "litestar_mcp.mcp.content"
-            and getattr(result_cls, "__name__", None) in _MCP_CONTENT_RESULT_NAMES
+        if any(
+            getattr(base, "__module__", None) == "litestar_mcp.mcp.content"
+            and getattr(base, "__name__", None) in _MCP_CONTENT_RESULT_NAMES
+            for base in result_cls.__mro__
         ):
             return result
         if (

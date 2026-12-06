@@ -7,6 +7,7 @@ import math
 import re
 import secrets
 import time
+from collections.abc import Callable  # noqa: TC003
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -53,10 +54,6 @@ class MCPRequestStateStore(Protocol):
         ...
 
 
-class _OwnerKey(Protocol):
-    def __call__(self, context: "MCPRequestContext", /) -> str | None: ...
-
-
 @dataclass(frozen=True, slots=True, kw_only=True)
 class MCPRequestStateConfig:
     """Opt-in protection for interactive `tools/call` over HTTP and stdio."""
@@ -69,8 +66,12 @@ class MCPRequestStateConfig:
     """Stable signing key for a shared store."""
     namespace: str = ""
     """Application identifier isolating shared storage and handles."""
-    owner_key: "_OwnerKey | None" = None
-    """Derive a trusted caller key from the request context when configured."""
+    if TYPE_CHECKING:
+        owner_key: "Callable[[MCPRequestContext], str | None] | None" = None
+        """Derive a trusted caller key from the request context when configured."""
+    else:
+        owner_key: "Callable[..., str | None] | None" = None
+        """Derive a trusted caller key from the request context when configured."""
     max_pending: int = 1024
     """Maximum number of pending handles in the default memory store."""
 
@@ -99,7 +100,9 @@ class _MemoryRequestStateStore:
         async with self._lock:
             if len(self._records) >= self._capacity:
                 now = time.time()
-                self._records = {key: value for key, value in self._records.items() if value.expires_at > now}
+                self._records = {
+                    existing_key: value for existing_key, value in self._records.items() if value.expires_at > now
+                }
             if key in self._records or len(self._records) >= self._capacity:
                 msg = "Cannot allocate request state"
                 raise RuntimeError(msg)
@@ -141,64 +144,6 @@ class RedisRequestStateStore:
 
 def _invalid_continuation() -> JSONRPCErrorException:
     return JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Invalid tool continuation"))
-
-
-def _valid_sampling_block(block: Any) -> bool:
-    if not isinstance(block, dict):
-        return False
-    match block.get("type"):
-        case "text":
-            return isinstance(block.get("text"), str)
-        case "image" | "audio":
-            return isinstance(block.get("data"), str) and isinstance(block.get("mimeType"), str)
-        case "tool_use":
-            return (
-                isinstance(block.get("id"), str)
-                and isinstance(block.get("name"), str)
-                and isinstance(block.get("input"), dict)
-            )
-        case "tool_result":
-            children = block.get("content")
-            return (
-                isinstance(block.get("toolUseId"), str)
-                and isinstance(children, list)
-                and all(is_content_block(child) for child in children)
-                and isinstance(block.get("isError", False), bool)
-            )
-        case _:
-            return False
-
-
-def _validate_input_response(method: Any, response: Any) -> None:
-    if not isinstance(response, dict) or not isinstance(response.get("_meta", {}), dict):
-        raise _invalid_continuation()
-    match method:
-        case "elicitation/create":
-            valid = response.get("action") in ("accept", "decline", "cancel") and isinstance(
-                response.get("content", {}), dict
-            )
-        case "roots/list":
-            roots = response.get("roots")
-            valid = isinstance(roots, list) and all(
-                isinstance(root, dict)
-                and isinstance(root.get("uri"), str)
-                and root["uri"].startswith("file://")
-                and isinstance(root.get("name", ""), str)
-                for root in roots
-            )
-        case "sampling/createMessage":
-            content = response.get("content")
-            blocks = content if isinstance(content, list) else [content]
-            valid = (
-                response.get("role") in ("user", "assistant")
-                and isinstance(response.get("model"), str)
-                and isinstance(response.get("stopReason", ""), str)
-                and all(_valid_sampling_block(block) for block in blocks)
-            )
-        case _:
-            valid = False
-    if not valid:
-        raise _invalid_continuation()
 
 
 class RequestStateManager:
@@ -265,7 +210,7 @@ class RequestStateManager:
         outstanding = {}
         for key, request in record.requests.items():
             if responses is not None and key in responses:
-                _validate_input_response(request.get("method"), responses[key])
+                self._validate_input_response(request.get("method"), responses[key])
                 accepted[key] = responses[key]
             else:
                 outstanding[key] = request
@@ -278,3 +223,62 @@ class RequestStateManager:
             ):
                 raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Tool confirmation required"))
         return msgspec.structs.replace(record, requests=outstanding, responses=accepted)
+
+    @staticmethod
+    def _valid_sampling_block(block: Any) -> bool:
+        if not isinstance(block, dict):
+            return False
+        match block.get("type"):
+            case "text":
+                return isinstance(block.get("text"), str)
+            case "image" | "audio":
+                return isinstance(block.get("data"), str) and isinstance(block.get("mimeType"), str)
+            case "tool_use":
+                return (
+                    isinstance(block.get("id"), str)
+                    and isinstance(block.get("name"), str)
+                    and isinstance(block.get("input"), dict)
+                )
+            case "tool_result":
+                children = block.get("content")
+                return (
+                    isinstance(block.get("toolUseId"), str)
+                    and isinstance(children, list)
+                    and all(is_content_block(child) for child in children)
+                    and isinstance(block.get("isError", False), bool)
+                )
+            case _:
+                return False
+
+    @classmethod
+    def _validate_input_response(cls, method: Any, response: Any) -> None:
+        if not isinstance(response, dict) or not isinstance(response.get("_meta", {}), dict):
+            raise _invalid_continuation()
+        match method:
+            case "elicitation/create":
+                valid = response.get("action") in ("accept", "decline", "cancel") and isinstance(
+                    response.get("content", {}), dict
+                )
+            case "roots/list":
+                roots = response.get("roots")
+                valid = isinstance(roots, list) and all(
+                    isinstance(root, dict)
+                    and isinstance(root.get("uri"), str)
+                    and root["uri"].startswith("file://")
+                    and isinstance(root.get("name", ""), str)
+                    for root in roots
+                )
+            case "sampling/createMessage":
+                content = response.get("content")
+                blocks = content if isinstance(content, list) else [content]
+                valid = (
+                    bool(blocks)
+                    and response.get("role") in ("user", "assistant")
+                    and isinstance(response.get("model"), str)
+                    and isinstance(response.get("stopReason", ""), str)
+                    and all(cls._valid_sampling_block(block) for block in blocks)
+                )
+            case _:
+                valid = False
+        if not valid:
+            raise _invalid_continuation()

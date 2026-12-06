@@ -470,15 +470,19 @@ def confirm_tool_call(message: str, *, confirmation_id: str) -> MCPInputRequired
     context = get_mcp_request_context()
     if context._confirmed_action == confirmation_id:  # noqa: SLF001
         return None
+    if context._confirmed_action is not None:  # noqa: SLF001
+        raise _invalid_continuation()
     if not context._confirmation_available:  # noqa: SLF001
         msg = "Tool confirmation requires protected inline tool state or an approved pre-start round"
         raise RuntimeError(msg)
-    if context._confirmed_action is not None:  # noqa: SLF001
-        raise _invalid_continuation()
     elicitation = (context.client_capabilities or {}).get("elicitation")
     if not isinstance(elicitation, Mapping) or (elicitation and not isinstance(elicitation.get("form"), Mapping)):
         raise JSONRPCErrorException(
-            JSONRPCError(code=MISSING_REQUIRED_CLIENT_CAPABILITY, message="Tool confirmation requires elicitation")
+            JSONRPCError(
+                code=MISSING_REQUIRED_CLIENT_CAPABILITY,
+                message="Tool confirmation requires elicitation",
+                data={"requiredCapabilities": {"elicitation": {"form": {}}}},
+            )
         )
     return _ConfirmationRequired(
         confirmation_id=confirmation_id,
@@ -739,8 +743,11 @@ def _build_tool_result(
 
 
 def _to_pointer(name: "str", msgspec_path: "str") -> "str":
-    """Turn ``name`` + ``$.age.limit`` into ``/arguments/age/limit`` JSON Pointer."""
-    # msgspec omits the actual dictionary key. Point at the containing object in that case.
+    """Turn ``name`` + ``$.age.limit`` into ``/arguments/age/limit``.
+
+    Stop before msgspec's ``[...]`` placeholder, which omits the actual
+    dictionary key, so the pointer targets the containing object.
+    """
     suffix = msgspec_path.removeprefix("$").partition("[...]")[0]
     suffix = re.sub(r"\[(\d+)\]", r".\1", suffix)
     parts = ["arguments", name]
@@ -1039,10 +1046,22 @@ def _validate_json_schema_node(
 
 
 def _validate_typed_tool_constraints(
-    value: "Any", annotation: "Any", *, pointer: "str", errors: "list[dict[str, str]]"
+    value: "Any",
+    annotation: "Any",
+    *,
+    default: "Any" = inspect.Parameter.empty,
+    pointer: "str",
+    errors: "list[dict[str, str]]",
 ) -> "None":
     _, metas = _unwrap_annotated(annotation)
     if not metas:
+        return
+    if (
+        any(getattr(meta, "const", False) for meta in metas)
+        and default is not inspect.Parameter.empty
+        and value != default
+    ):
+        errors.append({"path": pointer, "message": f"Value must equal {default!r}"})
         return
     constraints: dict[str, Any] = {}
     _apply_annotation_metas(constraints, metas)
@@ -1054,11 +1073,15 @@ def _validate_typed_tool_constraints(
         minimum = constraints.get("minLength")
         maximum = constraints.get("maxLength")
         for meta in metas:
-            minimum = getattr(meta, "min_items", None) or minimum
-            maximum = getattr(meta, "max_items", None) or maximum
-        if isinstance(minimum, int) and len(value) < minimum:
+            min_items = getattr(meta, "min_items", None)
+            if min_items is not None:
+                minimum = min_items
+            max_items = getattr(meta, "max_items", None)
+            if max_items is not None:
+                maximum = max_items
+        if isinstance(minimum, int) and not isinstance(minimum, bool) and len(value) < minimum:
             errors.append({"path": pointer, "message": f"Length must be >= {minimum}"})
-        if isinstance(maximum, int) and len(value) > maximum:
+        if isinstance(maximum, int) and not isinstance(maximum, bool) and len(value) > maximum:
             errors.append({"path": pointer, "message": f"Length must be <= {maximum}"})
 
 
@@ -1112,11 +1135,16 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
                     continue
                 else:
                     _validate_typed_tool_constraints(
-                        converted, parameter.annotation, pointer=_to_pointer(wire_name, ""), errors=typed_errors
+                        converted,
+                        parameter.annotation,
+                        default=parameter.default,
+                        pointer=_to_pointer(wire_name, ""),
+                        errors=typed_errors,
                     )
             elif parameter.required:
                 typed_errors.append({"path": _to_pointer(wire_name, ""), "message": "Missing required argument"})
-        return sorted(typed_errors, key=lambda entry: (entry["path"], entry["message"]))
+        unique_errors = list({(entry["path"], entry["message"]): entry for entry in typed_errors}.values())
+        return sorted(unique_errors, key=lambda entry: (entry["path"], entry["message"]))
 
     resolved_args, consumed, _ = resolve_tool_argument_aliases(tool_args, advertised_params)
     normalized_args = {key: value for key, value in tool_args.items() if key not in consumed}
@@ -1225,6 +1253,8 @@ class MCPHandlerService:
             if manager is None:
                 manager = RequestStateManager(config.tool_request_state)
                 app_ref.state.mcp_tool_request_state = manager
+            elif not isinstance(manager, RequestStateManager) or manager.config != config.tool_request_state:
+                manager = RequestStateManager(config.tool_request_state)
             self.request_state = manager
 
     @staticmethod

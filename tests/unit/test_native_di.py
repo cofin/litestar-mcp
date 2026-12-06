@@ -109,6 +109,11 @@ def test_typed_tool_json_feeds_overlapping_provider_fields_per_registration() ->
         assert schema["required"].count("lang") == 1
         denied = _call_tool(client, "localize", {**inputs, "prefix": "one", "translation": "injected"})
         assert denied["result"]["isError"] is True
+        missing = _call_tool(client, "localize", {"values": [{"message": "hello"}], "prefix": "one"})["result"]
+        assert missing["isError"] is True
+        assert msgspec.json.decode(missing["content"][0]["text"])["errors"] == [
+            {"path": "/arguments/lang", "message": "Missing required argument"}
+        ]
         assert lifecycle == []
         result = _call_tool(client, "localize", {**inputs, "prefix": "one"})["result"]
         assert result["structuredContent"] == {"result": ["en", "hello", "one/en"]}

@@ -42,6 +42,8 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
         limit: Annotated[int, QueryParameter(ge=1)] = 10,
         *,
         style: Annotated[Literal["plain", "fancy"], QueryParameter(default="plain")],
+        empty_tags: Annotated[list[str], QueryParameter(max_items=0)] = [],  # noqa: B006
+        version: Annotated[str, QueryParameter(const=True)] = "v1",
     ) -> dict[str, Any]:
         calls.append(True)
         return {
@@ -51,6 +53,8 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
             "label": label,
             "enabled": enabled,
             "style": style,
+            "empty_tags": empty_tags,
+            "version": version,
         }
 
     plugin.register_tool(arrange)
@@ -70,6 +74,8 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
             "enabled",
             "limit",
             "style",
+            "empty_tags",
+            "version",
         }
         assert "style" not in entry["inputSchema"]["required"]
         assert entry["inputSchema"]["properties"]["lineItems"]["type"] == "array"
@@ -86,6 +92,8 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
             "label": "default",
             "enabled": True,
             "style": "plain",
+            "empty_tags": [],
+            "version": "v1",
         }
         omitted_alias = {key: value for key, value in arguments.items() if key != "lineItems"}
         omitted_alias["_mcp_param_data"] = omitted_alias.pop("data")
@@ -101,6 +109,8 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
             "label": None,
             "enabled": False,
             "style": "plain",
+            "empty_tags": [],
+            "version": "v1",
         }
         bad = _rpc(
             client,
@@ -115,6 +125,20 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
         constrained = _rpc(client, "tools/call", {"name": "arrange", "arguments": {**arguments, "limit": 0}})["result"]
         assert constrained["isError"] is True
         assert json.loads(constrained["content"][0]["text"])["errors"][0]["path"] == "/arguments/limit"
+        max_zero = _rpc(client, "tools/call", {"name": "arrange", "arguments": {**arguments, "empty_tags": ["a"]}})[
+            "result"
+        ]
+        assert max_zero["isError"] is True
+        assert json.loads(max_zero["content"][0]["text"])["errors"] == [
+            {"path": "/arguments/empty_tags", "message": "Length must be <= 0"}
+        ]
+        bad_const = _rpc(client, "tools/call", {"name": "arrange", "arguments": {**arguments, "version": "v2"}})[
+            "result"
+        ]
+        assert bad_const["isError"] is True
+        assert json.loads(bad_const["content"][0]["text"])["errors"] == [
+            {"path": "/arguments/version", "message": "Value must equal 'v1'"}
+        ]
         invalid_request = {"name": "arrange", "arguments": {**arguments, "style": "private"}}
         invalid_style = _rpc(client, "tools/call", invalid_request)["result"]
         assert json.loads(invalid_style["content"][0]["text"]) == {

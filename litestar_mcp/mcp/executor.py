@@ -36,6 +36,7 @@ from litestar.serialization import get_serializer
 from litestar.types.empty import Empty
 from litestar.utils.sync import ensure_async_callable
 
+from litestar_mcp.core.jsonrpc import JSONRPCErrorException
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.content import (
     _STRUCTURED_CONTENT_UNSET,
@@ -512,6 +513,8 @@ async def _run_handler_pipeline(
                 dispatch_request,
                 explicit_response_media_type=isinstance(raw_result, Response) and raw_result.media_type is not None,
             )
+        except JSONRPCErrorException:
+            raise
         except Exception as exc:
             await _run_after_exception_hooks(app, dispatch_request, exc)
             handled = await _dispatch_via_exception_handlers(handler, dispatch_request, exc)
