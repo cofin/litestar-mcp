@@ -21,9 +21,9 @@ _STRUCTURED_CONTENT_UNSET = object()
 class MCPInputRequiredResult:
     """Typed MCP multi-round-trip input request result.
 
-    ``request_state`` crosses an untrusted client boundary. Applications MUST
-    authenticate and integrity-protect it (for example with AEAD or an HMAC)
-    before placing authorization-sensitive state in this field.
+    With ``MCPConfig.tool_request_state``, inline tool continuations keep
+    application state on the server. Otherwise this value crosses an untrusted
+    client boundary and the application must protect it.
     """
 
     input_requests: "dict[str, dict[str, Any]] | None" = None
@@ -39,6 +39,13 @@ class MCPInputRequiredResult:
         if self.request_state is not None:
             result["requestState"] = self.request_state
         return result
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class _ConfirmationRequired(MCPInputRequiredResult):
+    """Server-only marker for a specific action's confirmation."""
+
+    confirmation_id: str
 
 
 @dataclass(frozen=True, slots=True)

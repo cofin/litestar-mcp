@@ -6,6 +6,7 @@ import base64
 import binascii
 import contextlib
 from dataclasses import replace
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
@@ -234,7 +235,6 @@ class MCPController(Controller):
         "/",
         name="mcp_delete",
         status_code=HTTP_200_OK,
-        opt={"exclude_from_csrf": True},
     )
     async def terminate_session(
         self,
@@ -909,6 +909,14 @@ def _resolve_request_logging(
     return resolved_level, _default_log_reporter
 
 
+def _freeze_request_meta(value: "Any") -> "Any":
+    if isinstance(value, dict):
+        return MappingProxyType({key: _freeze_request_meta(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_freeze_request_meta(item) for item in value)
+    return value
+
+
 def _build_request_context(
     request: "Request[Any, Any, Any]",
     rpc_request: "JSONRPCRequest",
@@ -982,6 +990,7 @@ def _build_request_context(
         session_id=session.session_id if session is not None else None,
         log_level=resolved_log_level,
         log_reporter=resolved_log_reporter,
+        meta=_freeze_request_meta(meta) if isinstance(raw_meta, dict) and rpc_request.method == "tools/call" else None,
     )
 
 

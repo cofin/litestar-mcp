@@ -78,6 +78,10 @@ class QueueTaskExecutor:
             app_config,
             self.resolve_task_dependencies,
             owner="QueueTaskExecutor",
+            provider_conflict_message=(
+                "QueueTaskExecutor requires a QueuePlugin without task_dependency_provider. "
+                'Set tasks=False to disable MCP tasks or tasks=MCPTaskConfig(executor="in_process") to run them in process.'
+            ),
         )
 
     def bind(self, runtime: "MCPTaskRuntime") -> None:

@@ -274,7 +274,7 @@ class Tool:
 
     def register_dependencies(self, controller_dependencies: "Mapping[str, Any]") -> "None":
         """Merge controller-level dependencies and rebuild the tool schema."""
-        self._registered_dependencies.update(controller_dependencies)
+        self._registered_dependencies = {**self._registered_dependencies, **controller_dependencies}
         merged = {**self._registered_dependencies, **self.dependencies}
         if self._raw_schema:
             self.dependencies = merged

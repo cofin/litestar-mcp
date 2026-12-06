@@ -13,8 +13,10 @@ from click import Context, Group
 from click.testing import CliRunner
 from litestar import Controller, Litestar, Router, get, post
 from litestar.cli._utils import LitestarEnv
+from litestar.di import NamedDependency, Provide
+from litestar.params import QueryParameter
 
-from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill, mcp_prompt, mcp_resource
+from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill, mcp_prompt, mcp_resource, tool
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.mcp.cli import ToolExecutor, list_resources, list_tools, mcp_group
 from litestar_mcp.utils import validate_tool_descriptions
@@ -83,6 +85,43 @@ def test_mcp_group_help_command(cli_runner: CliRunner) -> None:
     assert "run" in result.output
     assert "bridge" in result.output
     assert "stdio" in result.output
+
+
+def test_typed_tool_json_cli_preserves_omitted_values_and_explicit_null(cli_runner: CliRunner) -> None:
+    plugin = LitestarMCP()
+
+    async def capacity(provider_limit: Annotated[int, QueryParameter(name="size")]) -> int:
+        return provider_limit
+
+    @tool
+    async def labels(
+        data: list[dict[str, str]],
+        capacity: NamedDependency[int],
+        limit: Annotated[int, QueryParameter(name="size", ge=1)],
+        label: str | None = "default",
+    ) -> dict[str, Any]:
+        assert capacity == limit
+        return {"values": [item["key"] for item in data[:limit]], "label": label}
+
+    plugin.register_tool(labels, dependencies={"capacity": Provide(capacity)})
+    app = Litestar(plugins=[plugin])
+    env = LitestarEnv(app_path="tests.unit.test_cli:app", app=app, cwd=Path.cwd(), host=None, port=None)
+
+    args = ["run", "labels", "--_mcp_param_data", '[{"key":"value"}]']
+    result = cli_runner.invoke(mcp_group, [*args, "--provider_limit", "1"], obj=env)
+    assert result.exit_code == 0, result.output
+    assert from_json(result.output) == {"values": ["value"], "label": "default"}
+
+    result = cli_runner.invoke(mcp_group, [*args, "--limit", "1", "--label", "null"], obj=env)
+    assert result.exit_code == 0, result.output
+    assert from_json(result.output) == {"values": ["value"], "label": None}
+
+    result = cli_runner.invoke(mcp_group, [*args, "--limit", "0"], obj=env)
+    assert result.exit_code == 1
+    assert from_json(result.output) == {
+        "error": "Invalid tool arguments",
+        "errors": [{"path": "/arguments/size", "message": "Must be >= 1"}],
+    }
 
 
 def test_mcp_stdio_passes_app_and_options(

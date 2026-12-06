@@ -104,7 +104,7 @@ Pass `tasks=True` or an `MCPTaskConfig` instance to enable the `io.modelcontextp
 --8<-- "docs/examples/snippets/configuration_tasks.py:example"
 ```
 
-When `litestar-queues` `QueuePlugin` is registered on the same `Litestar` application, `LitestarMCP` automatically enables MCP Tasks and wires `QueueTaskExecutor` with zero configuration. Install the optional `queues` extra to distribute background MCP Tasks across `litestar-queues` workers:
+When `QueuePlugin` is registered on the same application and has no scoped task dependency provider, `LitestarMCP` enables MCP Tasks and selects `QueueTaskExecutor` by default. Install the optional `queues` extra to distribute background tasks across `litestar-queues` workers. See [distributed queue setup](../queues/distributed-task-queues.md#apps-with-a-scoped-task-dependency-provider).
 
 === "uv"
 

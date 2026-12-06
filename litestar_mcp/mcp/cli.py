@@ -9,12 +9,14 @@ import subprocess
 import sys
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 
 from anyio.abc import ByteSendStream
 from anyio.to_thread import run_sync as run_sync_in_worker_thread
+from click.core import ParameterSource
 from click.exceptions import Exit as ClickExit
 from litestar.cli._utils import LitestarGroup
+from litestar.constants import RESERVED_KWARGS
 from litestar.exceptions import SerializationException
 from rich.console import Console
 from rich.json import JSON
@@ -24,7 +26,7 @@ from litestar_mcp.mcp import bridge as bridge_transport
 from litestar_mcp.mcp import stdio as stdio_transport
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME
 from litestar_mcp.mcp.executor import NotCallableInCLIContextError, execute_tool
-from litestar_mcp.mcp.service import MCPHandlerService
+from litestar_mcp.mcp.service import MCPHandlerService, _validate_tool_arguments
 from litestar_mcp.utils import (
     get_handler_function,
     handler_tags,
@@ -32,7 +34,12 @@ from litestar_mcp.utils import (
     should_include_handler,
     validate_tool_descriptions,
 )
-from litestar_mcp.utils.handler_signature import iter_dependency_input_parameters
+from litestar_mcp.utils.handler_signature import (
+    _unwrap_annotated,
+    advertise_parameter,
+    get_typed_tool_parameters,
+    iter_dependency_input_parameters,
+)
 
 try:
     import rich_click as click
@@ -42,9 +49,11 @@ except ImportError:  # pragma: no cover
 if TYPE_CHECKING:
     from litestar import Litestar
     from litestar.cli._utils import LitestarEnv
+    from litestar.handlers import BaseRouteHandler
 
     from litestar_mcp.mcp.bridge import TokenProvider
     from litestar_mcp.mcp.plugin import LitestarMCP
+    from litestar_mcp.utils.handler_signature import AdvertisedHandlerParameter
 
 __all__ = (
     "ToolExecutor",
@@ -116,26 +125,24 @@ class ToolExecutor(click.MultiCommand):  # type: ignore[valid-type,misc,unused-i
             return None
         kind: Literal["tool", "resource"] = "tool" if cmd_name in tools else "resource"
         fn = get_handler_function(handler)
-        sig = inspect.signature(fn)
 
-        di_params: set[str] = set()
-        with contextlib.suppress(Exception):
-            di_params = set(handler.resolve_dependencies().keys())
-
-        params: list[click.Option] = []
-        seen: set[str] = set()
-        for param in sig.parameters.values():
-            if param.name in di_params:
-                continue
-            _append_cli_option(params, seen, param.name, param)
-        for name, param in iter_dependency_input_parameters(handler):
-            _append_cli_option(params, seen, name, param)
+        typed_parameters = get_typed_tool_parameters(handler)
+        params = _build_cli_options(handler, fn, typed_parameters)
 
         @click.pass_context
         def callback(ctx: "click.Context", /, **kwargs: "Any") -> "None":
             """The actual command callback that executes the tool."""
             app = _get_ctx_app(ctx)
-            parsed_kwargs: dict[str, Any] = _parse_cli_kwargs(kwargs)
+            if typed_parameters is not None:
+                kwargs = {
+                    key: value
+                    for key, value in kwargs.items()
+                    if ctx.get_parameter_source(key) != ParameterSource.DEFAULT
+                }
+            parsed_kwargs = _parse_cli_kwargs(kwargs, typed_parameters)
+            if typed_parameters is not None and (errors := _validate_tool_arguments(handler, parsed_kwargs)):
+                _display_result(self._console, {"error": "Invalid tool arguments", "errors": errors})
+                ctx.exit(1)
 
             try:
                 result = asyncio.run(execute_tool(handler, app, parsed_kwargs))
@@ -523,11 +530,55 @@ def _get_ctx_env(ctx: "click.Context") -> "LitestarEnv | None":
     return cast("LitestarEnv", obj)
 
 
+def _build_cli_options(
+    handler: "BaseRouteHandler",
+    fn: "Callable[..., Any]",
+    typed_parameters: "tuple[AdvertisedHandlerParameter, ...] | None",
+) -> "list[click.Option]":
+    options: list[click.Option] = []
+    seen: set[str] = set()
+    typed_options_by_wire: dict[str, click.Option] = {}
+    if typed_parameters is None:
+        di_params: set[str] = set()
+        with contextlib.suppress(Exception):
+            di_params = set(handler.resolve_dependencies())
+        for param in inspect.signature(fn).parameters.values():
+            if param.name not in di_params:
+                _append_cli_option(options, seen, param.name, param)
+    else:
+        for parameter in typed_parameters:
+            name = parameter.python_name
+            param = inspect.Parameter(
+                name, inspect.Parameter.KEYWORD_ONLY, default=parameter.default, annotation=parameter.annotation
+            )
+            _append_cli_option(options, seen, name, param, typed=True)
+            typed_options_by_wire[parameter.wire_name] = options[-1]
+
+    for name, param in iter_dependency_input_parameters(handler):
+        provider_parameter = advertise_parameter(param) if typed_parameters is not None else None
+        overlapping = (
+            typed_options_by_wire.get(provider_parameter.wire_name) if provider_parameter is not None else None
+        )
+        if overlapping is None:
+            if provider_parameter is not None:
+                param = param.replace(default=provider_parameter.default)
+            _append_cli_option(options, seen, name, param)
+        else:
+            if name not in seen:
+                overlapping.opts.append(f"--{name}")
+                seen.add(name)
+            if provider_parameter is not None and provider_parameter.required:
+                overlapping.required = True
+    return options
+
+
 def _append_cli_option(
     params: "list[click.Option]",
     seen: "set[str]",
     name: "str",
     param: "inspect.Parameter",
+    *,
+    typed: "bool" = False,
 ) -> "None":
     """Append a ``click.Option`` derived from a handler/provider parameter."""
     if name in seen:
@@ -546,14 +597,32 @@ def _append_cli_option(
         "help": help_text,
         "required": param.default is inspect.Parameter.empty,
     }
-    if annotation is bool and param.default is not inspect.Parameter.empty:
+    if not typed and annotation is bool and param.default is not inspect.Parameter.empty:
         option_kwargs["is_flag"] = True
         option_kwargs["default"] = param.default
         option_kwargs.pop("required", None)
-    params.append(click.Option([f"--{name}"], **option_kwargs))  # pyright: ignore
+    declarations = [f"--{name}"]
+    if typed and name in RESERVED_KWARGS:
+        declarations.append(f"--_mcp_param_{name}")
+    params.append(click.Option(declarations, **option_kwargs))  # pyright: ignore
 
 
-def _parse_cli_kwargs(kwargs: "dict[str, Any]") -> "dict[str, Any]":  # pragma: no cover
+def _parse_cli_kwargs(
+    kwargs: "dict[str, Any]",
+    typed_parameters: "tuple[AdvertisedHandlerParameter, ...] | None" = None,
+) -> "dict[str, Any]":  # pragma: no cover
+    if typed_parameters is not None:
+        kwargs = dict(kwargs)
+        function_args: dict[str, Any] = {}
+        for param in typed_parameters:
+            if param.python_name not in kwargs:
+                continue
+            value = kwargs.pop(param.python_name)
+            annotation, _ = _unwrap_annotated(param.annotation)
+            nullable = annotation is type(None) or type(None) in get_args(annotation)
+            function_args[param.wire_name] = None if value == "null" and nullable else value
+        kwargs.update(function_args)
+
     parsed_kwargs: dict[str, Any] = {}
     for key, value in kwargs.items():
         if value is None:

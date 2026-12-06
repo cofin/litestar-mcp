@@ -55,6 +55,12 @@ When your application configures multiple mechanisms (such as cookie sessions fo
 
 `LitestarMCP` sets `router_opt["auth"] = config.auth` on the `/mcp` router (`A2AConfig(auth=...)` applies the same contract to `/a2a`). Use `MCPConfig(route_opt=...)` whenever you need to attach additional custom Litestar route `opt` keys alongside `auth`.
 
+### CSRF on protocol routes
+
+Litestar applies the application's CSRF policy to MCP POST and DELETE and to unsafe A2A requests. Clients using cookie sessions send the application's CSRF token with those requests, including when terminating a legacy MCP session. Apps upgrading from versions that exempted MCP DELETE or A2A routes by default should check their client configuration.
+
+With `SecurityPlugin`, choose the supported authentication mechanisms in `MCPConfig(auth=...)` or `A2AConfig(auth=...)` and let the plugin compile the CSRF policy. For example, choose `required("api-key")` for machine clients when browser sessions are also configured. With plain Litestar CSRF, transports that cannot authenticate with ambient session cookies can opt out explicitly by passing `route_opt={csrf_config.exclude_from_csrf_key: True}` to the relevant protocol config.
+
 ---
 
 ## Reading Principal and SecurityContext in Tools and Guards

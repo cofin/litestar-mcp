@@ -15,11 +15,13 @@ title: Tasks, Queues & Workflows
 
 | Capability | Single-Process (Base Package) | Distributed (`litestar-mcp[queues]`) | Shared State & Coordination |
 | :--- | :--- | :--- | :--- |
-| **MCP Tasks (`io.modelcontextprotocol/tasks`)** | Built-in in-process runner (`MCPTaskConfig(executor="in_process")` or default `executor=None` without `QueuePlugin`; process-local `asyncio.Task` runners in `MCPHandlerService` and `MCPTaskStore`) | `QueueTaskExecutor` (auto-wired when `QueuePlugin` is registered; dispatches `litestar_mcp.mcp.run_tool_task`) | `MCPTaskStore` backed by the `"litestar_mcp_tasks"` Litestar `Store` + `mcp-task:{id}:job` tracking |
+| **MCP Tasks (`io.modelcontextprotocol/tasks`)** | Built-in in-process runner (`MCPTaskConfig(executor="in_process")` or the default executor on apps without `QueuePlugin`) | `QueueTaskExecutor` with a `QueuePlugin` that has no scoped task dependency provider | `MCPTaskStore` backed by the `"litestar_mcp_tasks"` Litestar `Store` + `mcp-task:{id}:job` tracking |
 | **Principal & DI Context** | Clones the active HTTP `Request` scope in-memory (stripping request-scoped Dishka containers for fresh resolution) | Captures `PrincipalSnapshot` (`user`, `auth`, `litestar-security` `SecurityContext`) and rehydrates `Provide` + Dishka `Scope.REQUEST` in workers | `ToolTaskCall` persisted in `TaskRecord.dispatch` (`dispatchInternal`) |
 | **Cooperative Cancellation & `input_required` Resume** | Local `asyncio.Event` / `asyncio.Queue` signalling within the originating process | Cross-replica `QueueService.cancel_task(include_running=True)` and stateless `executor.resume(call)` re-enqueueing on `tasks/update` | Shared `Store` record + `litestar-queues` durable cancellation signal |
 | **DAG Workflows (`DynamicWorkflow`)** | `WorkflowEngine` (topological wave execution via in-process AnyIO `TaskGroup` and memory streams) | `DurableWorkflowEngine` (plugin injecting `workflow_engine`, scheduling `advance_workflow`, `execute_workflow_node`, and `watch_workflow`) | `WorkflowStore` backed by `"litestar_mcp_workflows"` with single-writer run and write-once node keys |
 | **Agent Turn Execution & SSE Streaming** | `AgentChatController` (`POST /agent/chat` and `POST /agent/turns` running inline inside the HTTP request) | `QueuedAgentChatController` + `QueuedTurnManager` (`POST /agent/turns` returns `202 Accepted`; workers run `litestar_mcp.agent.run_turn`) | `LitestarStoreSessionStore` + `ChannelsPlugin` history replay and live `AgentStreamFrame` fan-out |
+
+For an app with a scoped `QueueConfig.task_dependency_provider`, choose `MCPTaskConfig(executor="in_process")` to enable MCP Tasks or `MCPConfig(tasks=False)` to leave them disabled. See [distributed queue setup](distributed-task-queues.md#apps-with-a-scoped-task-dependency-provider).
 
 ---
 

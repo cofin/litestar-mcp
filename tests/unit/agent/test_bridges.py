@@ -3,7 +3,7 @@
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import anyio
 import httpx2
@@ -14,6 +14,7 @@ from dishka.integrations.litestar import FromDishka, inject, setup_dishka
 from litestar import Litestar, Request, Router, get, post
 from litestar.di import Provide
 from litestar.exceptions import PermissionDeniedException
+from litestar.params import QueryParameter
 from litestar.testing import TestClient
 
 from litestar_mcp import (
@@ -150,6 +151,24 @@ async def test_discover_mcp_tools() -> None:
     assert len(tools) >= 1
     tool_names = [t.name for t in tools]
     assert "ping" in tool_names
+
+
+@pytest.mark.anyio
+async def test_app_bound_bridge_typed_tool_json_validates_advertised_constraints() -> None:
+    plugin = LitestarMCP()
+
+    @tool
+    async def summarize(items: list[_BridgeItem], limit: Annotated[int, QueryParameter(ge=1)] = 10) -> list[str]:
+        return [item.item_id for item in items[:limit]]
+
+    plugin.register_tool(summarize)
+    app = Litestar(plugins=[plugin])
+    assert app.plugins.get(LitestarMCP) is plugin
+    (bridged,) = mcp_to_tools(plugin)
+    assert await bridged.execute({"items": [{"itemId": "first"}]}) == ["first"]
+    with pytest.raises(MCPToolErrorResult) as raised:
+        await bridged.execute({"items": [{"itemId": "first"}], "limit": 0})
+    assert raised.value.content["errors"][0]["path"] == "/arguments/limit"
 
 
 @pytest.mark.skipif(not _HAS_A2A, reason="a2a extra not installed")

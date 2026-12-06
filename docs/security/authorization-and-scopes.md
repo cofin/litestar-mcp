@@ -42,6 +42,10 @@ The `scopes` parameter on `@mcp_tool(scopes=["report:read"])` (or `mcp_annotatio
 
 ---
 
+## Client-Supplied Request Metadata
+
+`get_mcp_request_context().meta` provides a read-only view of client input from `tools/call`. Treat these values as untrusted. Resolve principal, tenant, and permissions from authenticated Litestar request state and enforce access through guards or dependencies.
+
 ## Task Owner Transport Isolation vs Domain Object Ownership
 
 ### Transport-Level Task Isolation
@@ -64,88 +68,21 @@ Always validate domain object ownership against `request.user` / `request.auth` 
 
 ---
 
-## Cryptographic Protection for Multi-Round Request State
+## Protect interactive tool state
 
-Tools, resources, and prompts can pause execution to request interactive user confirmation or additional parameters by returning `MCPInputRequiredResult(input_requests=..., request_state=...)`.
+Enable `MCPConfig(tool_request_state=MCPRequestStateConfig())` when an authenticated tool uses `MCPInputRequiredResult` to request more input. The client receives an opaque handle. The server stores the state and matches it to the authenticated owner, tool name, and original arguments. A successful retry consumes the handle before execution or task admission. Tool handlers read the decoded state and validated response envelopes from `get_mcp_request_context()` and validate application-specific values themselves.
 
-When the client supplies the requested answers—either by retrying the request with `params.inputResponses` and `params.requestState` or by calling `tasks/update` on an `input_required` task—the handler reads `get_mcp_request_context().input_responses` and `get_mcp_request_context().request_state`.
+Use `confirm_tool_call(message, confirmation_id="action-name")` inside a guarded tool before its side effects. Return the result when the helper issues a challenge. The helper returns `None` after the client accepts with a boolean `true`. Give the action a stable identifier and update that identifier when the action changes. Use one confirmation gate per call. Client acceptance is an interaction signal. The application's authentication and domain authorization remain responsible for approving the operation.
 
-!!! danger "`requestState` Is Untrusted Wire Input"
-    Even though `MCPTaskStore` persists an internal copy of `request_state` on `TaskRecord`, synchronous multi-round-trip requests (`task_input_before_start=True` or non-task `MCPInputRequiredResult` flows) receive `params.requestState` directly from the remote client on retry. Treat `requestState` as attacker-controlled wire input.
-
-Follow four rules whenever `requestState` carries security-relevant context across rounds:
-
-1. **Authenticate or Encrypt with AEAD / HMAC**: Sign or encrypt the state payload with a server-held secret key (for example, using `hmac.new(secret, payload, hashlib.sha256)` or AES-GCM / ChaCha20-Poly1305 AEAD).
-2. **Bind to the Authenticated Principal**: Include the server-validated `owner_id` (or `request.user.sub`) inside the signed payload and verify on resume that it matches the current request's authenticated principal.
-3. **Bind to the Tool Name & Original Arguments**: Include the tool name and a canonical hash of the original arguments so a valid state token from one tool invocation cannot be replayed against a different tool or mutated target ID.
-4. **Enforce an Expiration Timestamp**: Embed an `exp` timestamp and reject expired state tokens with `PermissionDeniedException`. Never trust `clientInfo` (`get_mcp_request_context().client_info`) as an authorization identity.
-
-```python
-import base64
-import hashlib
-import hmac
-import time
-from typing import Any
-
-from litestar.exceptions import PermissionDeniedException
-from litestar.serialization import decode_json, encode_json
-
-
-def seal_request_state(
-    *,
-    secret: bytes,
-    owner_id: str,
-    tool_name: str,
-    target_id: str,
-    ttl_seconds: int = 300,
-) -> str:
-    """Create an HMAC-authenticated requestState token bound to principal and target."""
-    envelope = {
-        "owner_id": owner_id,
-        "tool": tool_name,
-        "target_id": target_id,
-        "exp": int(time.time()) + ttl_seconds,
-    }
-    raw = encode_json(envelope)
-    sig = hmac.new(secret, raw, hashlib.sha256).digest()
-    token = base64.urlsafe_b64encode(raw).decode("ascii")
-    mac = base64.urlsafe_b64encode(sig).decode("ascii")
-    return f"{token}.{mac}"
-
-
-def unseal_request_state(
-    token_str: str,
-    *,
-    secret: bytes,
-    expected_owner_id: str,
-    expected_tool_name: str,
-    expected_target_id: str,
-) -> dict[str, Any]:
-    """Verify an HMAC-authenticated requestState token or raise PermissionDeniedException."""
-    try:
-        b64_payload, b64_mac = token_str.split(".", 1)
-        raw = base64.urlsafe_b64decode(b64_payload.encode("ascii"))
-        actual_sig = base64.urlsafe_b64decode(b64_mac.encode("ascii"))
-    except ValueError as exc:
-        msg = "Malformed requestState token"
-        raise PermissionDeniedException(msg) from exc
-
-    expected_sig = hmac.new(secret, raw, hashlib.sha256).digest()
-    if not hmac.compare_digest(actual_sig, expected_sig):
-        msg = "Invalid requestState signature"
-        raise PermissionDeniedException(msg)
-
-    payload: dict[str, Any] = decode_json(raw)
-    if (
-        payload.get("owner_id") != expected_owner_id
-        or payload.get("tool") != expected_tool_name
-        or payload.get("target_id") != expected_target_id
-        or int(payload.get("exp", 0)) < int(time.time())
-    ):
-        msg = "Expired or mismatched requestState context"
-        raise PermissionDeniedException(msg)
-    return payload
+```python title="Pre-start tool confirmation"
+--8<-- "docs/examples/snippets/tool_task_input_before_start.py:example"
 ```
+
+The built-in memory store expires handles after five minutes by default and caps the number of pending handles per app. Use `RedisRequestStateStore` with an application-managed async Redis 6.2+ client when workers share state. Configure every worker with the same namespace and a stable secret of at least 32 bytes from your secret manager. Changing the key or namespace invalidates outstanding handles. When subject identifiers overlap across issuers or tenants, supply an `owner_key` that derives a composite identity from the authenticated request. For stdio, supply a trusted `MCPStdioContext.owner_id`.
+
+A failed operation after redemption requires a fresh round. If a task broker redelivers an admitted attempt, the tool's side effects still need the application's normal idempotency controls.
+
+Prompt and resource continuations, plus tool continuations with protection disabled, expose raw client state. Protect any application state used for authorization with integrity, caller and request binding, expiry, and atomic redemption where required. A task already waiting for `tasks/update` resumes with server-owned task data under the task owner's identity.
 
 ---
 

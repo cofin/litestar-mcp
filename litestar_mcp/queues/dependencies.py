@@ -44,7 +44,14 @@ class TaskDependencyChain:
         return merged
 
     @classmethod
-    def attach(cls, app_config: "AppConfig", resolver: TaskDependencyResolver, *, owner: str) -> QueuePlugin:
+    def attach(
+        cls,
+        app_config: "AppConfig",
+        resolver: TaskDependencyResolver,
+        *,
+        owner: str,
+        provider_conflict_message: str | None = None,
+    ) -> QueuePlugin:
         """Add ``resolver`` to the ``QueuePlugin`` registered on ``app_config``.
 
         The queue reads ``task_dependency_resolver`` on every attempt, so the
@@ -56,6 +63,7 @@ class TaskDependencyChain:
             app_config: Application configuration being initialized.
             resolver: Resolver supplying the integration's task keyword arguments.
             owner: Integration name used in configuration error messages.
+            provider_conflict_message: Integration-specific guidance for applications using a provider.
 
         Returns:
             The application's ``QueuePlugin``.
@@ -71,7 +79,7 @@ class TaskDependencyChain:
             raise ImproperlyConfiguredException(msg)
         config = queue_plugin.config
         if config.task_dependency_provider is not None:
-            msg = (
+            msg = provider_conflict_message or (
                 f"{owner} supplies task dependencies through QueueConfig.task_dependency_resolver, "
                 "which litestar-queues does not allow together with task_dependency_provider; "
                 "yield the provider's values from a task_dependency_resolver instead"

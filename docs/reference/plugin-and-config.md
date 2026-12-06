@@ -24,6 +24,14 @@ For architectural guidance and configuration examples, see [Configuration & Rout
 
 ::: litestar_mcp.mcp.config.MCPSkillsConfig
 
+::: litestar_mcp.mcp.request_state.MCPRequestStateConfig
+
+::: litestar_mcp.mcp.request_state.MCPRequestStateStore
+
+::: litestar_mcp.mcp.request_state.RedisRequestStateStore
+
+::: litestar_mcp.mcp.service.confirm_tool_call
+
 ## Tool-Call Lifecycle Hooks
 
 ::: litestar_mcp.mcp.config.BeforeToolCallHook

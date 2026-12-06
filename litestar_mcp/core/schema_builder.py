@@ -34,6 +34,7 @@ from litestar_mcp.utils.handler_signature import (
     _read_raw_annotations,
     _unwrap_annotated,
     get_advertised_handler_parameters,
+    get_typed_tool_parameters,
 )
 
 if TYPE_CHECKING:
@@ -510,6 +511,7 @@ def generate_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str, Any]"
         fn = handler
 
     advertised_params = get_advertised_handler_parameters(handler)
+    typed_tool = get_typed_tool_parameters(handler) is not None
 
     properties: dict[str, Any] = {}
     required: list[str] = []
@@ -521,9 +523,12 @@ def generate_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str, Any]"
             prop_schema["const"] = param.default
         if param.description and "description" not in prop_schema:
             prop_schema["description"] = param.description
-        properties[param.wire_name] = prop_schema
+        if typed_tool:
+            properties.setdefault(param.wire_name, prop_schema)
+        else:
+            properties[param.wire_name] = prop_schema
 
-        if param.required:
+        if param.required and param.wire_name not in required:
             required.append(param.wire_name)
 
     schema: dict[str, Any] = {

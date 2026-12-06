@@ -4,7 +4,7 @@ title: Distributed Task Queues
 
 # Distributed Task Queues (`QueueTaskExecutor`)
 
-When `litestar-mcp[queues]` is installed and `litestar-queues` `QueuePlugin` is registered on your `Litestar` application, `LitestarMCP` automatically distributes background MCP Tasks across `litestar-queues` workers via `QueueTaskExecutor`.
+With `litestar-mcp[queues]` installed, `LitestarMCP` can distribute background MCP Tasks across `litestar-queues` workers via `QueueTaskExecutor`. Automatic setup requires a `QueuePlugin` without a scoped task dependency provider.
 
 --8<-- "tools/docs/includes/diagram-mcp-tasks-and-queues.html"
 
@@ -12,7 +12,7 @@ When `litestar-mcp[queues]` is installed and `litestar-queues` `QueuePlugin` is 
 
 ## Zero-Config Auto-Enabling
 
-Registering `QueuePlugin` and `LitestarMCP` on the same `Litestar` application is all that is required:
+Register `QueuePlugin` and `LitestarMCP` on the same `Litestar` application to enable distributed MCP Tasks with the default queue configuration.
 
 ```python title="docs/examples/snippets/mcp_tasks_queue.py"
 --8<-- "docs/examples/snippets/mcp_tasks_queue.py:example"
@@ -20,10 +20,16 @@ Registering `QueuePlugin` and `LitestarMCP` on the same `Litestar` application i
 
 During `on_app_init`, `LitestarMCP._configure_task_runtime()` inspects `app_config.plugins`:
 
-1. If a `QueuePlugin` is present and `MCPConfig.tasks` is not explicitly `False`, `LitestarMCP` enables `MCPTaskConfig` automatically.
-2. When `MCPTaskConfig.executor` is `None`, `LitestarMCP` instantiates `QueueTaskExecutor()` and calls `executor.configure(app_config)`, which attaches `QueueTaskExecutor.resolve_task_dependencies` to `QueuePlugin` through `TaskDependencyChain`.
+1. With a compatible `QueuePlugin` and `MCPConfig.tasks=None`, `LitestarMCP` enables `MCPTaskConfig` automatically. Set `MCPConfig(tasks=False)` to disable the Tasks extension explicitly.
+2. Queue execution attaches `QueueTaskExecutor.resolve_task_dependencies` to `QueuePlugin` through `TaskDependencyChain`, preserving any resolver already configured by the application.
 3. If `MCPTaskConfig.store` is `None`, `MCPTaskStore` binds to the `"litestar_mcp_tasks"` store entry in the application's `StoreRegistry` (`Litestar(stores=...)`).
 4. On application startup (`on_startup`), `LitestarMCP` binds `MCPTaskRuntime(app=app, task_store=self._task_store, run_attempt=service.run_task_attempt)` onto `QueueTaskExecutor`.
+
+### Apps with a scoped task dependency provider
+
+If `QueueConfig.task_dependency_provider` is configured, the queue continues to manage the provider's per-attempt lifecycle. With `MCPConfig.tasks=None`, MCP logs one warning at application initialization and leaves the Tasks extension off. Ordinary tool calls remain available.
+
+`tasks=True`, `tasks=MCPTaskConfig()` and an explicit `QueueTaskExecutor` raise a configuration error on these apps. Set `MCPConfig(tasks=False)` to disable task execution explicitly or `MCPConfig(tasks=MCPTaskConfig(executor="in_process"))` to enable process-local tasks. A custom executor can supply its own compatible execution path.
 
 ---
 

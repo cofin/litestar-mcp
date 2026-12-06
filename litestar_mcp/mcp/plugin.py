@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from litestar.config.app import AppConfig
     from litestar.routes import BaseRoute
     from litestar.types import Guard
+    from litestar_queues import QueuePlugin
 
     from litestar_mcp.core.tools import Tool
 
@@ -384,15 +385,34 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         return self._task_store
 
     def _configure_task_runtime(self, app_config: "AppConfig") -> "None":
-        """Auto-enable queue task execution when ``QueuePlugin`` is present and configure the task store."""
-        if _has_queue_plugin(app_config) and self._config.tasks is not False:
-            if self._config.tasks is None or self._config.tasks is True:
-                self._config.tasks = MCPTaskConfig()
-            auto_task_config = self._config.task_config
-            if auto_task_config is not None:
-                self._ensure_task_store(auto_task_config)
-                if auto_task_config.executor is None and not getattr(auto_task_config, "_disable_auto_executor", False):
-                    auto_task_config.executor = _create_default_queue_task_executor()
+        """Select compatible task execution and configure the task store."""
+        queue_plugin = _find_queue_plugin(app_config) if self._config.tasks is not False else None
+        if queue_plugin is not None:
+            task_config = self._config.task_config
+            auto_wire = task_config is None or (
+                task_config.executor is None and not getattr(task_config, "_disable_auto_executor", False)
+            )
+            if queue_plugin.config.task_dependency_provider is not None and auto_wire:
+                if self._config.tasks is None:
+                    _logger.warning(
+                        "MCP tasks are disabled because QueuePlugin uses task_dependency_provider. "
+                        'Set tasks=MCPTaskConfig(executor="in_process") to enable process-local tasks.'
+                    )
+                    return
+                msg = (
+                    "QueueTaskExecutor requires a QueuePlugin without task_dependency_provider. "
+                    'Set tasks=False to disable MCP tasks or tasks=MCPTaskConfig(executor="in_process") '
+                    "to run them in process."
+                )
+                raise ImproperlyConfiguredException(msg)
+
+            task_config = task_config or MCPTaskConfig()
+            self._config.tasks = task_config
+            self._ensure_task_store(task_config)
+            if auto_wire:
+                from litestar_mcp.queues.mcp_tasks import QueueTaskExecutor
+
+                task_config.executor = QueueTaskExecutor()
 
         task_config = self._config.task_config
         if self._task_store is None or task_config is None:
@@ -750,17 +770,14 @@ def _is_handler_registered(dyn_handler: "Any", route_handlers: "Sequence[Any]") 
     return False
 
 
-def _has_queue_plugin(app_config: "AppConfig") -> "bool":
-    """Return whether a ``litestar-queues`` ``QueuePlugin`` is registered on ``app_config``."""
-    for plugin in app_config.plugins:
-        cls = plugin if isinstance(plugin, type) else type(plugin)
-        if cls.__name__ == "QueuePlugin" and cls.__module__.startswith("litestar_queues"):
-            return True
-    return False
+def _find_queue_plugin(app_config: "AppConfig") -> "QueuePlugin | None":
+    """Find the queue plugin without loading MCP's optional queue integrations."""
+    if any(
+        cls.__name__ == "QueuePlugin" and cls.__module__.startswith("litestar_queues")
+        for plugin in app_config.plugins
+        for cls in type(plugin).__mro__
+    ):
+        from litestar_queues import QueuePlugin
 
-
-def _create_default_queue_task_executor() -> "Any":
-    """Instantiate the default ``QueueTaskExecutor`` lazily when ``QueuePlugin`` is present."""
-    from litestar_mcp.queues.mcp_tasks import QueueTaskExecutor
-
-    return QueueTaskExecutor()
+        return next((plugin for plugin in app_config.plugins if isinstance(plugin, QueuePlugin)), None)
+    return None

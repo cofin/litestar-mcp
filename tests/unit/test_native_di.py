@@ -20,16 +20,17 @@ pass.
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator  # noqa: TC003
-from typing import TYPE_CHECKING, Any
+from collections.abc import AsyncIterator
+from typing import TYPE_CHECKING, Annotated, Any
 
 import msgspec
 import pytest
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, inject, setup_dishka
 from litestar import Controller, Litestar, Response, delete, get, post
-from litestar.di import Provide
+from litestar.di import NamedDependency, Provide
 from litestar.exceptions import NotAuthorizedException
+from litestar.params import QueryParameter
 from litestar.status_codes import (
     HTTP_200_OK,
     HTTP_422_UNPROCESSABLE_ENTITY,
@@ -37,7 +38,7 @@ from litestar.status_codes import (
 )
 from litestar.testing import TestClient
 
-from litestar_mcp import LitestarMCP
+from litestar_mcp import LitestarMCP, tool
 from litestar_mcp.mcp.executor import MCPToolErrorResult, execute_tool
 from tests.unit.conftest import get_handler_from_app, mcp_post
 
@@ -72,6 +73,52 @@ class NoteInput(msgspec.Struct):
 
 class UpdateInput(msgspec.Struct):
     body: "str"
+
+
+def test_typed_tool_json_feeds_overlapping_provider_fields_per_registration() -> None:
+    lifecycle: list[str] = []
+
+    async def first(locale: Annotated[str, QueryParameter(name="lang")], prefix: str) -> AsyncIterator[str]:
+        lifecycle.append("entered")
+        try:
+            yield f"{prefix}/{locale}"
+        finally:
+            lifecycle.append("closed")
+
+    async def second(suffix: str) -> str:
+        return suffix
+
+    @tool
+    async def localize(
+        language: Annotated[str, QueryParameter(name="lang")],
+        values: list[dict[str, str]],
+        translation: NamedDependency[str],
+    ) -> dict[str, Any]:
+        return {"result": [language, values[0]["message"], translation]}
+
+    first_plugin, second_plugin = LitestarMCP(), LitestarMCP()
+    first_plugin.register_tool(localize, dependencies={"translation": Provide(first)})
+    first_app = Litestar(plugins=[first_plugin])
+    second_plugin.register_tool(localize, dependencies={"translation": Provide(second)})
+    second_app = Litestar(plugins=[second_plugin])
+    inputs = {"lang": "en", "values": [{"message": "hello"}]}
+
+    with TestClient(app=first_app) as client:
+        schema = _rpc(client, "tools/list")["result"]["tools"][0]["inputSchema"]
+        assert set(schema["properties"]) == {"lang", "values", "prefix"}
+        assert schema["required"].count("lang") == 1
+        denied = _call_tool(client, "localize", {**inputs, "prefix": "one", "translation": "injected"})
+        assert denied["result"]["isError"] is True
+        assert lifecycle == []
+        result = _call_tool(client, "localize", {**inputs, "prefix": "one"})["result"]
+        assert result["structuredContent"] == {"result": ["en", "hello", "one/en"]}
+
+    assert lifecycle == ["entered", "closed"]
+    with TestClient(app=second_app) as client:
+        schema = _rpc(client, "tools/list")["result"]["tools"][0]["inputSchema"]
+        assert set(schema["properties"]) == {"lang", "values", "suffix"}
+        result = _call_tool(client, "localize", {**inputs, "suffix": "two"})["result"]
+        assert result["structuredContent"] == {"result": ["en", "hello", "two"]}
 
 
 # --- Data / signature-model path -------------------------------------------

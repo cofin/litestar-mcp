@@ -45,7 +45,11 @@ from litestar_mcp.mcp.content import (
     MCPToolResult,
     is_content_block,
 )
-from litestar_mcp.utils.handler_signature import get_advertised_handler_parameters, resolve_tool_argument_aliases
+from litestar_mcp.utils.handler_signature import (
+    get_advertised_handler_parameters,
+    get_typed_tool_parameters,
+    resolve_tool_argument_aliases,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -949,8 +953,10 @@ def _split_tool_args(
     silently losing the argument. The wire name wins when both are supplied.
     """
     advertised_params = get_advertised_handler_parameters(handler, path_parameters=path_parameters)
-    resolved_args, consumed, legacy_python_aliases = resolve_tool_argument_aliases(tool_args, advertised_params)
-    has_data = "data" in handler.parsed_fn_signature.parameters
+    typed_parameters = get_typed_tool_parameters(handler)
+    resolved_args, consumed, legacy_python_aliases = resolve_tool_argument_aliases(
+        tool_args, advertised_params, typed_tool=typed_parameters is not None
+    )
 
     path_values = {k: tool_args[k] for k in path_parameters if k in tool_args}
     consumed.update(path_values)
@@ -963,6 +969,19 @@ def _split_tool_args(
             wire_name,
             wire_name,
         )
+    if typed_parameters is not None:
+        typed_body = {
+            param.python_name: resolved_args[param.wire_name]
+            for param in typed_parameters
+            if param.wire_name in resolved_args
+        }
+        provider_query = {
+            param.wire_name: resolved_args[param.wire_name]
+            for param in advertised_params[len(typed_parameters) :]
+            if param.wire_name in resolved_args
+        }
+        return path_values, provider_query, encode_json(typed_body, serializer=handler.default_serializer)
+
     query_payload: dict[str, Any] = {}
     for wire_name, value in resolved_args.items():
         if wire_name in path_parameters and wire_name not in path_values:
@@ -975,7 +994,7 @@ def _split_tool_args(
     body_payload: Any = None
     body_supplied = False
     raw_tool_args = bool((getattr(handler, "opt", None) or {}).get("_mcp_raw_tool_args"))
-    if has_data:
+    if "data" in handler.parsed_fn_signature.parameters:
         if "data" in remaining:
             body_payload = remaining["data"]
             body_supplied = True

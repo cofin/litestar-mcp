@@ -129,6 +129,8 @@ class ToolTaskCall(msgspec.Struct, kw_only=True):
     """Optional originating MCP session identifier for scoped task SSE notifications."""
     log_level: str | None = None
     """Optional RFC 5424 severity threshold captured when the task was created."""
+    confirmed_action: str | None = None
+    """Server-verified confirmation identifier for the admitted initial attempt."""
 
 
 @dataclass

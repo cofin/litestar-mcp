@@ -34,7 +34,7 @@ from a2a.types import (
 from a2a.utils.errors import TaskNotFoundError
 from anyio.lowlevel import checkpoint
 from google.protobuf.json_format import MessageToDict  # type: ignore[import-untyped]
-from litestar import Litestar, Request, get
+from litestar import Litestar, Request, get, post
 from litestar.config.csrf import CSRFConfig
 from litestar.connection import ASGIConnection
 from litestar.datastructures import Headers
@@ -720,14 +720,52 @@ async def test_version_check_rejects_malformed_compatible_major_version() -> Non
 
 
 @pytest.mark.anyio
-async def test_rpc_route_is_exempt_from_csrf() -> None:
-    app = Litestar(csrf_config=CSRFConfig(secret="s" * 32), plugins=[LitestarA2A(make_card(), StubHandler())])
+@pytest.mark.parametrize("explicit_exemption", [False, True])
+async def test_a2a_routes_follow_app_csrf_policy(explicit_exemption: bool) -> None:
+    @post("/protected")
+    async def protected() -> None: ...
+
+    csrf_config = CSRFConfig(secret="s" * 32)
+    if explicit_exemption:
+        csrf_config.exclude_from_csrf_key = "transport_csrf_exempt"
+    route_opt = {csrf_config.exclude_from_csrf_key: True} if explicit_exemption else {}
+    handler = StubHandler()
+    app = Litestar(
+        route_handlers=[protected],
+        csrf_config=csrf_config,
+        plugins=[LitestarA2A(make_card(), handler, A2AConfig(route_opt=route_opt))],
+    )
+    rpc_payload = send_payload()
+    sends = {"/a2a": rpc_payload, "/a2a/message:send": rpc_payload["params"]}
+    for path in sends:
+        assert bool(app.route_handler_method_map[path]["POST"].opt.get(csrf_config.exclude_from_csrf_key)) is (
+            explicit_exemption
+        )
 
     async with AsyncTestClient(app=app) as client:
-        response = await client.post("/a2a", headers={"A2A-Version": "1.0"}, json=send_payload())
+        card = await client.get("/.well-known/agent-card.json")
+        assert card.status_code == 200
+        assert card.json() == MessageToDict(make_card())
+        assert (await client.post("/protected")).status_code == 403
+        version_header = {"A2A-Version": "1.0"}
+        if not explicit_exemption:
+            for path, payload in sends.items():
+                missing = await client.post(path, headers=version_header, json=payload)
+                mismatched = await client.post(
+                    path, headers={**version_header, csrf_config.header_name: "invalid"}, json=payload
+                )
+                assert missing.status_code == mismatched.status_code == 403
+            assert handler.contexts == []
 
-    assert response.status_code == 200
-    assert "result" in response.json()
+        allowed_headers = dict(version_header)
+        if not explicit_exemption:
+            allowed_headers[csrf_config.header_name] = client.cookies[csrf_config.cookie_name]
+        for path, payload in sends.items():
+            response = await client.post(path, headers=allowed_headers, json=payload)
+            assert response.status_code == 200
+            assert "reply" in response.text
+
+    assert len(handler.contexts) == 2
 
 
 @pytest.mark.anyio
@@ -750,7 +788,7 @@ def test_route_opt_is_merged_onto_rpc_route() -> None:
     handler = app.route_handler_method_map["/a2a"]["POST"]
 
     assert handler.opt["custom"] == "value"
-    assert handler.opt["exclude_from_csrf"] is True
+    assert "exclude_from_csrf" not in handler.opt
 
 
 @pytest.mark.anyio
@@ -1239,7 +1277,7 @@ def test_agent_card_route_opt_is_merged_onto_card_route() -> None:
     assert handler.opt["auth"] == "public_policy"
     assert handler.opt["custom_flag"] is True
     assert handler.opt["exclude_from_auth"] is True
-    assert handler.opt["exclude_from_csrf"] is True
+    assert "exclude_from_csrf" not in handler.opt
 
 
 def test_validate_card_accepts_http_json_and_normalizes_underscore_spelling() -> None:

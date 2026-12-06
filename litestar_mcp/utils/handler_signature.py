@@ -37,9 +37,11 @@ if TYPE_CHECKING:
 __all__ = (
     "AdvertisedHandlerParameter",
     "DIParameterSpec",
+    "advertise_parameter",
     "extract_advertised_handler_arguments",
     "extract_di_parameter",
     "get_advertised_handler_parameters",
+    "get_typed_tool_parameters",
     "has_dishka_parameters",
     "iter_dependency_input_parameters",
     "normalize_synthesized_handler_signature",
@@ -231,6 +233,8 @@ class AdvertisedHandlerParameter:
 def resolve_tool_argument_aliases(
     tool_args: "Mapping[str, Any]",
     parameters: "Iterable[AdvertisedHandlerParameter]",
+    *,
+    typed_tool: "bool" = False,
 ) -> "tuple[dict[str, Any], set[str], dict[str, str]]":
     """Resolve advertised scalar arguments to wire names.
 
@@ -242,11 +246,18 @@ def resolve_tool_argument_aliases(
     consumed: set[str] = set()
     legacy_aliases: dict[str, str] = {}
     parameters = tuple(parameters)
-    wire_names = {parameter.wire_name for parameter in parameters if parameter.python_name != "data"}
+    wire_names = {parameter.wire_name for parameter in parameters if typed_tool or parameter.python_name != "data"}
+    declared_names = wire_names | {parameter.python_name for parameter in parameters} if typed_tool else wire_names
 
     for parameter in parameters:
-        if parameter.python_name == "data":
+        if not typed_tool and parameter.python_name == "data":
             continue
+        if typed_tool and parameter.python_name in RESERVED_KWARGS:
+            endpoint_name = f"_mcp_param_{parameter.python_name}"
+            if endpoint_name not in declared_names and endpoint_name in tool_args:
+                resolved[parameter.wire_name] = tool_args[endpoint_name]
+                consumed.add(endpoint_name)
+                legacy_aliases[endpoint_name] = parameter.wire_name
         if (
             parameter.python_name != parameter.wire_name
             and parameter.python_name not in wire_names
@@ -428,12 +439,51 @@ def _path_parameter_names(path_parameters: "Mapping[str, Any] | Iterable[str] | 
     return frozenset(path_parameters)
 
 
+def advertise_parameter(
+    param: "inspect.Parameter",
+    *,
+    description: "str | None" = None,
+) -> "AdvertisedHandlerParameter":
+    """Describe a typed tool or dependency provider parameter."""
+    default = param.default
+    if default is inspect.Parameter.empty:
+        _, metas = _unwrap_annotated(param.annotation)
+        default = next((meta.default for meta in metas if meta.default is not Empty), default)
+    return AdvertisedHandlerParameter(
+        python_name=param.name,
+        wire_name=_wire_name_for(param.name, param),
+        annotation=param.annotation,
+        required=default is inspect.Parameter.empty,
+        default=default,
+        description=description,
+    )
+
+
+def get_typed_tool_parameters(handler: "BaseRouteHandler") -> "tuple[AdvertisedHandlerParameter, ...] | None":
+    """Return the callable parameters registered for a synthesized typed tool."""
+    opt = getattr(handler, "opt", None) or {}
+    return cast("tuple[AdvertisedHandlerParameter, ...] | None", opt.get("_mcp_typed_tool_parameters"))
+
+
 def get_advertised_handler_parameters(
     handler: "BaseRouteHandler",
     *,
     path_parameters: "Mapping[str, Any] | Iterable[str] | None" = None,
 ) -> "list[AdvertisedHandlerParameter]":
     """Return handler parameters that MCP callers can supply."""
+    path_param_names = _path_parameter_names(path_parameters)
+    typed_parameters = get_typed_tool_parameters(handler)
+    if typed_parameters is not None:
+        provider_parameters = [
+            advertise_parameter(param)
+            for _, param in iter_dependency_input_parameters(handler, path_param_names=path_param_names)
+        ]
+        aliases: dict[str, str] = {}
+        handler_name = getattr(get_handler_function(handler), "__name__", "<handler>")
+        for provider_parameter in provider_parameters:
+            _record_alias(aliases, provider_parameter.python_name, provider_parameter.wire_name, handler_name)
+        return [*typed_parameters, *provider_parameters]
+
     try:
         parsed_parameters = handler.parsed_fn_signature.parameters
     except Exception:  # noqa: BLE001
@@ -443,7 +493,6 @@ def get_advertised_handler_parameters(
     with contextlib.suppress(AttributeError, TypeError):
         di_params = set(handler.resolve_dependencies().keys())
 
-    path_param_names = _path_parameter_names(path_parameters)
     skipped_names = _ADVERTISED_RESERVED_KWARGS | di_params | set(path_param_names)
     dep_input_params = iter_dependency_input_parameters(handler, path_param_names=path_param_names)
     handler_aliases = {

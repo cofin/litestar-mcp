@@ -6,7 +6,8 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import httpx2
 import pytest
-from litestar import Litestar, get
+from litestar import Litestar, get, post
+from litestar.config.csrf import CSRFConfig
 from litestar.enums import ScopeType
 from litestar.exceptions import PermissionDeniedException
 from litestar.middleware import ASGIMiddleware
@@ -129,6 +130,87 @@ def test_server_discover_is_stateless_and_self_describing() -> None:
     assert result["ttlMs"] == 0
     assert result["cacheScope"] == "private"
     assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"]
+
+
+def test_request_meta_is_frozen_and_separate_from_mutable_protocol_fields() -> None:
+    @get("/inspect", mcp_tool="inspect", sync_to_thread=False)
+    def inspect_meta() -> dict[str, Any]:
+        context = get_mcp_request_context()
+        if context.meta is None:
+            return {"meta": None}
+        if not context.meta:
+            return {"meta": {}}
+        with pytest.raises(TypeError):
+            context.meta["new"] = True  # type: ignore[index]
+        nested = context.meta["example.org/options"]
+        with pytest.raises(TypeError):
+            nested["entries"][0]["value"] = "changed"
+        assert isinstance(nested["entries"], tuple)
+        assert context.client_info is not None
+        context.client_info["extra"]["roles"].append("added")
+        assert context.meta["io.modelcontextprotocol/clientInfo"]["extra"]["roles"] == ("reader",)
+        return {"meta": nested["entries"][0]["value"]}
+
+    app = Litestar(route_handlers=[inspect_meta], plugins=[LitestarMCP()])
+    with TestClient(app=app) as client:
+        entry = _request(client, "tools/list").json()["result"]["tools"][0]
+        assert entry["inputSchema"]["properties"] == {}
+
+        response = _request(
+            client,
+            "tools/call",
+            params={
+                "name": "inspect",
+                "_meta": {
+                    "example.org/options": {"entries": [{"value": "original"}]},
+                    "io.modelcontextprotocol/clientInfo": {"name": "test", "extra": {"roles": ["reader"]}},
+                },
+            },
+        )
+        assert from_json(response.json()["result"]["content"][0]["text"]) == {"meta": "original"}
+        for fields, expected in (({}, None), ({"_meta": {}}, {})):
+            response = client.post(
+                "/mcp",
+                headers={"Accept": "application/json, text/event-stream"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect", **fields}},
+            )
+            assert from_json(response.json()["result"]["content"][0]["text"]) == {"meta": expected}
+        response = client.post(
+            "/mcp",
+            headers={"Accept": "application/json, text/event-stream"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "inspect", "_meta": None}},
+        )
+        assert response.json()["error"]["code"] == INVALID_PARAMS
+
+
+@pytest.mark.asyncio
+async def test_request_meta_is_isolated_between_concurrent_calls() -> None:
+    entered = 0
+    all_entered = asyncio.Event()
+
+    @get("/read-meta", mcp_tool="read_meta")
+    async def read_meta() -> str:
+        nonlocal entered
+        metadata = get_mcp_request_context().meta
+        assert metadata is not None
+        entered += 1
+        if entered == 2:
+            all_entered.set()
+        await asyncio.wait_for(all_entered.wait(), timeout=2)
+        assert metadata is get_mcp_request_context().meta
+        return str(metadata["example.org/entries"][0]["value"])
+
+    app = Litestar(route_handlers=[read_meta], plugins=[LitestarMCP()])
+    async with httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client:
+        requests = [
+            mcp_envelope("tools/call", {"name": "read_meta", "_meta": {"example.org/entries": [{"value": value}]}})
+            for value in ("first", "second")
+        ]
+        responses = await asyncio.gather(
+            *(client.post("/mcp", json=body, headers=headers) for body, headers in requests)
+        )
+
+    assert [response.json()["result"]["content"][0]["text"] for response in responses] == ["first", "second"]
 
 
 def test_tools_list_has_cache_hints_result_metadata_and_sorted_tools() -> None:
@@ -560,7 +642,7 @@ def test_client_notification_header_version_and_session_validation(
         assert resp.json()["error"]["code"] == -32022
 
 
-def test_progress_response_threads_2025_11_25_session_context() -> None:
+def test_progress_response_threads_2025_11_25_session_context_and_request_meta() -> None:
     @get("/ctx", mcp_tool="ctx_tool")
     async def ctx_tool() -> dict[str, Any]:
         ctx = get_mcp_request_context()
@@ -570,6 +652,7 @@ def test_progress_response_threads_2025_11_25_session_context() -> None:
             "version": ctx.protocol_version,
             "client_id": ctx.client_id,
             "caps": ctx.client_capabilities,
+            "progress_token": ctx.meta.get("progressToken") if ctx.meta is not None else None,
         }
 
     app = Litestar(route_handlers=[ctx_tool], plugins=[LitestarMCP()])
@@ -618,6 +701,7 @@ def test_progress_response_threads_2025_11_25_session_context() -> None:
         "version": "2025-11-25",
         "client_id": "progress-client",
         "caps": {"roots": {"listChanged": True}},
+        "progress_token": "p1",
     }
 
 
@@ -1555,3 +1639,55 @@ async def test_aborted_sse_response_runs_stream_cleanup_and_releases_slot() -> N
             client.stream("GET", "/mcp", headers={"Accept": "text/event-stream"}) as followup,
         ):
             assert followup.status_code == 200
+
+
+@pytest.mark.parametrize("explicit_exemption", [False, True])
+def test_mcp_session_lifecycle_follows_app_csrf_policy(explicit_exemption: bool) -> None:
+    @get("/csrf-token")
+    async def csrf_token() -> None: ...
+
+    @post("/protected")
+    async def protected() -> None: ...
+
+    csrf_config = CSRFConfig(secret="s" * 32)
+    if explicit_exemption:
+        csrf_config.exclude_from_csrf_key = "transport_csrf_exempt"
+    route_opt = {csrf_config.exclude_from_csrf_key: True} if explicit_exemption else None
+    app = Litestar(
+        route_handlers=[csrf_token, protected],
+        csrf_config=csrf_config,
+        plugins=[LitestarMCP(MCPConfig(route_opt=route_opt))],
+    )
+    for method in ("POST", "DELETE"):
+        handler = app.route_handler_method_map["/mcp"][method]
+        assert bool(handler.opt.get(csrf_config.exclude_from_csrf_key)) is explicit_exemption
+
+    version = "2025-11-25"
+    initialize = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": version, "capabilities": {}, "clientInfo": {"name": "test", "version": "1"}},
+    }
+    with TestClient(app=app) as client:
+        assert client.get("/csrf-token").status_code == 200
+        csrf_header = {csrf_config.header_name: client.cookies[csrf_config.cookie_name]}
+        assert client.post("/protected").status_code == 403
+        if not explicit_exemption:
+            assert client.post("/mcp", json=initialize).status_code == 403
+            assert client.post("/mcp", json=initialize, headers={csrf_config.header_name: "invalid"}).status_code == 403
+
+        allowed_header = {} if explicit_exemption else csrf_header
+        response = client.post("/mcp", json=initialize, headers=allowed_header)
+        assert response.status_code == 200
+        session_headers = {"Mcp-Session-Id": response.headers["mcp-session-id"], "MCP-Protocol-Version": version}
+        if not explicit_exemption:
+            assert client.delete("/mcp", headers=session_headers).status_code == 403
+            assert (
+                client.delete("/mcp", headers={**session_headers, csrf_config.header_name: "invalid"}).status_code
+                == 403
+            )
+            tools = {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}
+            assert client.post("/mcp", json=tools, headers={**session_headers, **csrf_header}).status_code == 200
+
+        assert client.delete("/mcp", headers={**session_headers, **allowed_header}).status_code == 204
