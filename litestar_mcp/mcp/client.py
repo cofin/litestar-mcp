@@ -51,8 +51,14 @@ def prepare_mcp_request(
     prepared = dict(message)
     if protocol_version != MCP_PROTOCOL_VERSION:
         return prepared
-    params = dict(prepared.get("params") or {})
-    meta = dict(params.get("_meta") or {})
+    raw_params = prepared.get("params")
+    if "params" in prepared and not isinstance(raw_params, Mapping):
+        return prepared
+    params = dict(raw_params) if isinstance(raw_params, Mapping) else {}
+    raw_meta = params.get("_meta")
+    if "_meta" in params and not isinstance(raw_meta, Mapping):
+        return prepared
+    meta = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
     meta.setdefault("io.modelcontextprotocol/protocolVersion", protocol_version)
     default_capabilities = dict(capabilities) if capabilities is not None else {}
     meta.setdefault("io.modelcontextprotocol/clientCapabilities", default_capabilities)

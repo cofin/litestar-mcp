@@ -30,7 +30,7 @@ from litestar_mcp import (
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp import request_state
-from litestar_mcp.mcp.service import MISSING_REQUIRED_CLIENT_CAPABILITY, TASKS_EXTENSION
+from litestar_mcp.mcp.service import MISSING_REQUIRED_CLIENT_CAPABILITY, TASKS_EXTENSION, MCPHandlerService
 from litestar_mcp.mcp.stdio import run_stdio_async
 from tests.unit.conftest import mcp_post, mcp_post_async
 
@@ -717,3 +717,56 @@ async def test_request_state_over_stdio_transport() -> None:
         second = (await read_msg())["result"]
         assert second["structuredContent"] == {"state": "stdio-secret"}
         await in_send.aclose()
+
+
+def test_request_state_manager_isolated_per_config_and_updated_on_change() -> None:
+    app = Litestar()
+    cfg_a = MCPConfig(tool_request_state=MCPRequestStateConfig())
+    cfg_b = MCPConfig(tool_request_state=MCPRequestStateConfig())
+
+    svc_a1 = MCPHandlerService(cfg_a, {}, {}, {}, app, None)
+    svc_a2 = MCPHandlerService(cfg_a, {}, {}, {}, app, None)
+    svc_b = MCPHandlerService(cfg_b, {}, {}, {}, app, None)
+
+    assert svc_a1.request_state is not None
+    assert svc_a1.request_state is svc_a2.request_state
+    assert svc_b.request_state is not None
+    assert svc_a1.request_state is not svc_b.request_state
+
+    cfg_a.tool_request_state = MCPRequestStateConfig(ttl_seconds=60)
+    svc_a3 = MCPHandlerService(cfg_a, {}, {}, {}, app, None)
+    svc_a4 = MCPHandlerService(cfg_a, {}, {}, {}, app, None)
+    assert svc_a3.request_state is not svc_a1.request_state
+    assert svc_a3.request_state is svc_a4.request_state
+
+
+@pytest.mark.parametrize(
+    ("first_args", "second_args", "should_match"),
+    [
+        ({"amount": 10.0}, {"amount": 10}, True),
+        ({"amount": -0.0}, {"amount": 0}, True),
+        ({"nested": [{"v": 2.0}]}, {"nested": [{"v": 2}]}, True),
+        ({"flag": True}, {"flag": 1}, False),
+        ({"flag": False}, {"flag": 0}, False),
+        ({"amount": 10.5}, {"amount": 10}, False),
+    ],
+)
+def test_request_state_bind_normalizes_json_numbers(
+    first_args: dict[str, Any],
+    second_args: dict[str, Any],
+    should_match: bool,
+) -> None:
+    manager = request_state.RequestStateManager(MCPRequestStateConfig())
+    ctx = SimpleNamespace(owner_id="alice")
+    binding_a = manager.bind(cast("Any", ctx), "pay", first_args)
+    binding_b = manager.bind(cast("Any", ctx), "pay", second_args)
+    assert binding_a is not None
+    assert binding_b is not None
+    assert (binding_a == binding_b) is should_match
+
+
+@pytest.mark.parametrize("bad_float", [float("nan"), float("inf"), float("-inf")])
+def test_request_state_bind_rejects_non_finite_floats(bad_float: float) -> None:
+    manager = request_state.RequestStateManager(MCPRequestStateConfig())
+    ctx = SimpleNamespace(owner_id="alice")
+    assert manager.bind(cast("Any", ctx), "pay", {"amount": bad_float}) is None

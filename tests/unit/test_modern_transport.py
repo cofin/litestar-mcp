@@ -5,22 +5,24 @@ import contextlib
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import httpx2
+import msgspec
 import pytest
 from litestar import Litestar, get, post
 from litestar.config.csrf import CSRFConfig
 from litestar.enums import ScopeType
 from litestar.exceptions import PermissionDeniedException
 from litestar.middleware import ASGIMiddleware
-from litestar.params import Parameter
+from litestar.params import Parameter, QueryParameter
 from litestar.stores.memory import MemoryStore
 from litestar.stores.registry import StoreRegistry
 from litestar.testing import AsyncTestClient, TestClient
 
-from litestar_mcp import SUPPORTED_PROTOCOL_VERSIONS, LitestarMCP, MCPConfig, MCPToolResult
+from litestar_mcp import SUPPORTED_PROTOCOL_VERSIONS, LitestarMCP, MCPConfig, MCPToolResult, tool
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCErrorException
 from litestar_mcp.core.serialization import from_json
-from litestar_mcp.mcp.client import MCPStreamableHTTPClient
+from litestar_mcp.mcp.client import MCPStreamableHTTPClient, prepare_mcp_request
 from litestar_mcp.mcp.routes import (
+    HEADER_MISMATCH,
     MCP_METHOD_HEADER,
     MCP_PROTOCOL_VERSION,
     MCP_PROTOCOL_VERSION_HEADER,
@@ -1701,3 +1703,99 @@ def test_mcp_session_lifecycle_follows_app_csrf_policy(explicit_exemption: bool)
             assert client.post("/mcp", json=tools, headers={**session_headers, **csrf_header}).status_code == 200
 
         assert client.delete("/mcp", headers={**session_headers, **allowed_header}).status_code == 204
+
+
+@pytest.mark.parametrize(
+    "bad_message",
+    [
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": "invalid"},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "t", "_meta": "bad"}},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "t", "_meta": [1, 2]}},
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "t", "_meta": None}},
+    ],
+)
+def test_prepare_mcp_request_preserves_malformed_params_and_meta(bad_message: dict[str, Any]) -> None:
+    assert prepare_mcp_request(bad_message) == bad_message
+
+
+def test_legacy_non_object_meta_echoes_client_protocol_version() -> None:
+    app = Litestar(plugins=[LitestarMCP()])
+    with TestClient(app=app) as client:
+        response = client.post(
+            "/mcp",
+            headers={MCP_PROTOCOL_VERSION_HEADER: "2025-11-25"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {"_meta": "bad"}},
+        )
+    assert response.status_code == 400
+    assert response.headers[MCP_PROTOCOL_VERSION_HEADER] == "2025-11-25"
+    assert response.json()["error"]["code"] == INVALID_PARAMS
+
+
+@pytest.mark.parametrize(
+    ("arguments", "header_name", "expected_value"),
+    [
+        ({"_mcp_param_state": "secret", "tenantId": "acme"}, "Mcp-Param-State", "secret"),
+        ({"state": "secret", "tenant": "acme"}, "Mcp-Param-Tenant-Id", "acme"),
+    ],
+)
+def test_param_header_enforced_across_typed_tool_aliases(
+    arguments: dict[str, Any],
+    header_name: str,
+    expected_value: str,
+) -> None:
+    @tool("aliased_header_tool", description="Tool requiring Mcp-Param headers")
+    async def aliased_header_tool(
+        state: Annotated[str, Parameter(schema_extra={"x-mcp-header": "State"})],
+        tenant: Annotated[str, QueryParameter(name="tenantId", schema_extra={"x-mcp-header": "Tenant-Id"})],
+    ) -> dict[str, str]:
+        return {"state": state, "tenant": tenant}
+
+    plugin = LitestarMCP()
+    plugin.register_tool(aliased_header_tool)
+    app = Litestar(plugins=[plugin])
+    body, headers = mcp_envelope("tools/call", {"name": "aliased_header_tool", "arguments": arguments})
+    other_headers = {"Mcp-Param-State": "secret", "Mcp-Param-Tenant-Id": "acme"}
+    missing_headers = {**headers, **{k: v for k, v in other_headers.items() if k != header_name}}
+    with TestClient(app=app) as client:
+        missing = client.post("/mcp", headers=missing_headers, json=body)
+        assert missing.status_code == 400
+        assert missing.json()["error"]["code"] == HEADER_MISMATCH
+
+        matched = client.post("/mcp", headers={**missing_headers, header_name: expected_value}, json=body)
+        assert matched.status_code == 200
+        assert matched.json()["result"]["isError"] is False
+
+
+def test_param_header_enforced_for_flattened_data_body() -> None:
+    class _ScopedPayload(msgspec.Struct):
+        account: Annotated[str, msgspec.Meta(extra_json_schema={"x-mcp-header": "Account"})]
+
+    @post("/scoped", mcp_tool="scoped_op")
+    async def scoped_op(data: _ScopedPayload) -> dict[str, str]:
+        return {"account": data.account}
+
+    app = Litestar(route_handlers=[scoped_op], plugins=[LitestarMCP()])
+    body, headers = mcp_envelope("tools/call", {"name": "scoped_op", "arguments": {"account": "acct-1"}})
+    with TestClient(app=app) as client:
+        missing = client.post("/mcp", headers=headers, json=body)
+        assert missing.status_code == 400
+        assert missing.json()["error"]["code"] == HEADER_MISMATCH
+
+        matched = client.post("/mcp", headers={**headers, "Mcp-Param-Account": "acct-1"}, json=body)
+        assert matched.status_code == 200
+        assert matched.json()["result"]["structuredContent"] == {"account": "acct-1"}
+
+
+@pytest.mark.parametrize(("default_val", "submitted"), [(1, True), (0, False)])
+def test_typed_tool_const_constraint_distinguishes_bool_from_int(default_val: int, submitted: bool) -> None:
+    @tool("const_check", description="Check const constraint")
+    async def const_check(version: Annotated[Any, Parameter(const=True)] = default_val) -> dict[str, Any]:
+        return {"version": version}
+
+    plugin = LitestarMCP()
+    plugin.register_tool(const_check)
+    app = Litestar(plugins=[plugin])
+    body, headers = mcp_envelope("tools/call", {"name": "const_check", "arguments": {"version": submitted}})
+    with TestClient(app=app) as client:
+        res = client.post("/mcp", headers=headers, json=body).json()["result"]
+    assert res["isError"] is True

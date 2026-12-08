@@ -79,6 +79,8 @@ def test_tool_context_owner_key_isolation_and_items() -> None:
     assert ToolContext(user="").owner_key() is None
     assert ToolContext(user="   ").owner_key() is None
     assert ToolContext(user={"id": ""}).owner_key() is None
+    assert ToolContext(user={"id": True}).owner_key() is None
+    assert ToolContext(user={"id": False, "user_id": "u-9"}).owner_key() == "default:u-9"
     assert ToolContext(user={"id": "   ", "sub": "alice"}).owner_key() == "default:alice"
     assert ToolContext(tenant_id="a:b", user="c").owner_key() != ToolContext(tenant_id="a", user="b:c").owner_key()
 

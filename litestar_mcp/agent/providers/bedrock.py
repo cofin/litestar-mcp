@@ -112,7 +112,7 @@ class BedrockProvider:
         base = (endpoint_url or f"https://bedrock-runtime.{self.region}.amazonaws.com").rstrip("/")
         self.url = f"{base}/model/{quote(model, safe='')}/converse-stream"
         scope = replay_scope if replay_scope is not None else (secrets.token_hex(8) if client is not None else "")
-        self.replay_key = f"{self.provider_name}:{region or ''}:{endpoint_url or ''}:{scope}"
+        self.replay_key = f"{self.provider_name}:{self.region or ''}:{base}:{scope}"
         self._api_key = api_key
         self._credentials_provider = credentials_provider
         self._static = (
@@ -189,11 +189,15 @@ class BedrockProvider:
             msg = "Bedrock requires a region"
             raise ValueError(msg)
         bearer = self._api_key
+        if bearer is not None:
+            if not bearer:
+                msg = "Bedrock API key cannot be empty"
+                raise ValueError(msg)
+            return {"Authorization": f"Bearer {bearer}"}, None
         if (
-            bearer is None
-            and self._credentials_provider is None
+            self._credentials_provider is None
             and self._static is None
-            and _is_trusted_aws_endpoint(self.endpoint_url)
+            and _is_trusted_aws_endpoint(self.endpoint_url, self.region)
         ):
             bearer = os.getenv("AWS_BEARER_TOKEN_BEDROCK")
         if bearer:
@@ -216,6 +220,8 @@ class BedrockProvider:
             return await supplied if isawaitable(supplied) else supplied
         if self._static is not None:
             return self._static
+        if not _is_trusted_aws_endpoint(self.endpoint_url, self.region):
+            return None
         access_key = os.getenv("AWS_ACCESS_KEY_ID")
         secret_key = os.getenv("AWS_SECRET_ACCESS_KEY")
         if access_key and secret_key:
@@ -258,16 +264,7 @@ class BedrockProvider:
                 content = list(cached)
             elif role == "tool":
                 role = "user"
-                content = [
-                    {
-                        "toolResult": {
-                            "toolUseId": res.call_id,
-                            "content": [{"json": {"error": res.error} if res.is_error else res.content}],
-                        }
-                    }
-                    for res in message.tool_results
-                    if res.call_id
-                ]
+                content = [_bedrock_tool_result_block(res) for res in message.tool_results]
                 if not content:
                     continue
             else:
@@ -305,6 +302,7 @@ class _BedrockBlock:
         "finished",
         "has_reasoning",
         "has_redacted",
+        "has_started",
         "reasoning",
         "redacted",
         "signature",
@@ -321,12 +319,13 @@ class _BedrockBlock:
         self.has_redacted = False
         self.signature: str | None = None
         self.tool: dict[str, Any] | None = None
+        self.has_started = False
         self.finished = False
 
     def build(self) -> "tuple[dict[str, Any], ProviderToolCall | None]":
         if self.tool is not None:
             raw_args = "".join(self.arguments)
-            parsed = decode_json_object(raw_args, "Bedrock returned an invalid tool call")
+            parsed = decode_json_object(raw_args, "Bedrock returned an invalid tool call") if raw_args else {}
             call_id = self.tool.get("toolUseId")
             name = self.tool.get("name")
             if not isinstance(call_id, str) or not call_id or not isinstance(name, str) or not name:
@@ -399,10 +398,15 @@ class _BedrockDialectState:
             )
         content: list[dict[str, Any]] = []
         tool_calls: list[ProviderToolCall] = []
+        seen_ids: set[str] = set()
         for block in ordered:
             part, call = block.build()
             content.append(part)
             if call is not None:
+                if call.call_id in seen_ids:
+                    msg = "Bedrock returned duplicate tool call IDs"
+                    raise ProviderStreamError(msg)
+                seen_ids.add(call.call_id)
                 tool_calls.append(call)
         if (self._stop_reason == "tool_use") != bool(tool_calls):
             msg = "Bedrock tool calls did not match the terminal stop reason"
@@ -445,6 +449,10 @@ class _BedrockDialectState:
             raise ProviderStreamError(msg)
 
         if name == "contentBlockStart":
+            if block.has_started:
+                msg = "Bedrock sent a duplicate contentBlockStart for the same index"
+                raise ProviderStreamError(msg)
+            block.has_started = True
             start = parsed.get("start")
             tool_use = start.get("toolUse") if isinstance(start, dict) else None
             block.tool = dict(tool_use) if isinstance(tool_use, dict) else None
@@ -478,8 +486,8 @@ class _BedrockDialectState:
                 block.reasoning.append(r_text)
                 block.has_reasoning = True
             sig = reasoning.get("signature")
-            if isinstance(sig, str):
-                block.signature = sig
+            if isinstance(sig, str) and sig:
+                block.signature = (block.signature or "") + sig
             redacted = reasoning.get("redactedContent")
             if isinstance(redacted, str):
                 try:
@@ -507,11 +515,40 @@ def _extract_usage(raw_usage: "Any") -> "ProviderUsage | None":
     )
 
 
-def _is_trusted_aws_endpoint(endpoint_url: "str | None") -> "bool":
+def _bedrock_tool_result_block(res: "Any") -> "dict[str, Any]":
+    if not res.call_id:
+        msg = "Bedrock tool output requires a call ID"
+        raise ValueError(msg)
+    if res.is_error:
+        return {
+            "toolResult": {
+                "toolUseId": res.call_id,
+                "status": "error",
+                "content": [{"json": {"error": res.error}}],
+            }
+        }
+    if isinstance(res.content, dict):
+        body: dict[str, Any] = {"json": res.content}
+    elif isinstance(res.content, str) and res.content:
+        body = {"text": res.content}
+    else:
+        body = {"json": {"result": res.content}}
+    return {"toolResult": {"toolUseId": res.call_id, "content": [body]}}
+
+
+def _is_trusted_aws_endpoint(endpoint_url: "str | None", region: "str | None") -> "bool":
     if endpoint_url is None:
         return True
+    if not region:
+        return False
     parsed = urlsplit(endpoint_url)
-    return parsed.scheme == "https" and (parsed.hostname or "").endswith(".amazonaws.com")
+    hostname = (parsed.hostname or "").lower()
+    region_lower = region.lower()
+    allowed = {
+        f"bedrock-runtime.{region_lower}.amazonaws.com",
+        f"bedrock-runtime-fips.{region_lower}.amazonaws.com",
+    }
+    return parsed.scheme == "https" and hostname in allowed
 
 
 async def _default_chain_credentials(session: "Any") -> "AwsCredentials | None":

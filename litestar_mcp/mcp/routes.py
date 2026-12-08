@@ -52,6 +52,11 @@ from litestar_mcp.mcp.service import (
 from litestar_mcp.mcp.skills import SkillCatalog  # noqa: TC001
 from litestar_mcp.mcp.tasks import MCPTaskStore  # noqa: TC001
 from litestar_mcp.utils import get_handler_function, get_mcp_metadata
+from litestar_mcp.utils.handler_signature import (
+    get_advertised_handler_parameters,
+    get_typed_tool_parameters,
+    resolve_tool_argument_aliases,
+)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable
@@ -583,6 +588,7 @@ def _request_metadata_error(
             code=INVALID_PARAMS,
             message="Missing or invalid params._meta",
             status_code=HTTP_400_BAD_REQUEST,
+            protocol_version=_supported_header_version(_header_protocol_version(request)) or MCP_PROTOCOL_VERSION,
         )
 
     modern = _is_modern_2026_rpc(request, rpc_request) if is_modern_2026 is None else is_modern_2026
@@ -688,8 +694,28 @@ def _param_header_error(
         if isinstance(explicit_schema, dict)
         else cached_mcp_header_fields_for_handler(handler)
     )
+    if not header_fields:
+        return None
+    normalized_arguments: dict[str, Any] = dict(arguments)
+    if not (getattr(handler, "opt", None) or {}).get("_mcp_raw_tool_args"):
+        is_typed_tool = get_typed_tool_parameters(handler) is not None
+        advertised_params = get_advertised_handler_parameters(handler)
+        resolved_args, consumed, _ = resolve_tool_argument_aliases(
+            arguments,
+            advertised_params,
+            typed_tool=is_typed_tool,
+        )
+        normalized_arguments = {key: value for key, value in arguments.items() if key not in consumed}
+        normalized_arguments.update(resolved_args)
+        if not is_typed_tool and "data" not in normalized_arguments:
+            parsed_params = getattr(getattr(handler, "parsed_fn_signature", None), "parameters", None)
+            if isinstance(parsed_params, dict) and "data" in parsed_params:
+                scalar_names = {param.wire_name for param in advertised_params if param.python_name != "data"}
+                flattened_data = {key: value for key, value in normalized_arguments.items() if key not in scalar_names}
+                if flattened_data:
+                    normalized_arguments["data"] = flattened_data
     for path, custom_name, _property_schema in header_fields:
-        value: Any = arguments
+        value: Any = normalized_arguments
         present = True
         for part in path:
             if not isinstance(value, dict) or part not in value:

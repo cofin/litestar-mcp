@@ -16,6 +16,7 @@ import pytest
 from litestar import Controller, Litestar, Request, get
 from litestar.channels import ChannelsPlugin
 from litestar.channels.backends.memory import MemoryChannelsBackend
+from litestar.config.app import AppConfig
 from litestar.connection import ASGIConnection
 from litestar.di import Provide
 from litestar.exceptions import ImproperlyConfiguredException
@@ -55,6 +56,7 @@ from litestar_mcp.mcp.tasks import (
     _FallbackSecurityContext,
 )
 from litestar_mcp.queues import QueueTaskExecutor
+from litestar_mcp.queues.dependencies import TaskDependencyChain
 from litestar_mcp.utils import mcp_tool
 from tests.unit.conftest import mcp_envelope
 
@@ -2019,3 +2021,38 @@ async def test_worker_fails_closed_when_principal_loader_returns_none_or_raises(
         assert status["result"]["error"]["code"] == INTERNAL_ERROR
         assert status["result"]["error"]["message"] == "Task principal could not be loaded"
     assert invoked is False
+
+
+@pytest.mark.parametrize("bad_executor", [True, "queue", "in-process", ""])
+def test_mcp_task_config_rejects_invalid_executor_values(bad_executor: Any) -> None:
+    with pytest.raises(ValueError, match="executor must be None"):
+        MCPTaskConfig(executor=bad_executor)
+
+
+def test_task_dependency_chain_flattens_and_deduplicates_nested_resolvers() -> None:
+    async def r1(_task: Any, _record: Any, _ctx: Any) -> dict[str, object]:
+        return {"a": 1}
+
+    async def r2(_task: Any, _record: Any, _ctx: Any) -> dict[str, object]:
+        return {"b": 2}
+
+    async def r3(_task: Any, _record: Any, _ctx: Any) -> dict[str, object]:
+        return {"c": 3}
+
+    queue_plugin = QueuePlugin(
+        QueueConfig(
+            queue_backend="memory",
+            execution_backend="immediate",
+            worker=WorkerConfig(placement="external"),
+        )
+    )
+    app_config = AppConfig(plugins=[queue_plugin])
+    TaskDependencyChain.attach(app_config, r1, owner="one")
+    TaskDependencyChain.attach(app_config, r2, owner="two")
+    TaskDependencyChain.attach(app_config, r3, owner="three")
+    TaskDependencyChain.attach(app_config, r1, owner="one-again")
+    TaskDependencyChain.attach(app_config, r2, owner="two-again")
+
+    chain = queue_plugin.config.task_dependency_resolver
+    assert isinstance(chain, TaskDependencyChain)
+    assert chain.resolvers == (r1, r2, r3)

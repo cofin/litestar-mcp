@@ -15,6 +15,7 @@ from litestar.testing import TestClient
 from litestar_mcp import MCP, MCPStdioContext, tool
 from litestar_mcp.mcp.config import UI_EXTENSION, UI_MIME_TYPE, MCPConfig
 from litestar_mcp.mcp.content import MCPBlobResource, MCPInputRequiredResult, MCPResourceLink, MCPToolResult
+from litestar_mcp.mcp.executor import execute_tool
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.utils.handler_signature import normalize_synthesized_handler_signature
 from tests.unit.conftest import mcp_post
@@ -1268,3 +1269,88 @@ def test_standalone_resource_and_prompt_support_data_params_distinct_uris_and_ty
     assert blobs_call["isError"] is False
     assert blobs_call["content"][0]["type"] == "resource"
     assert "blob" in blobs_call["content"][0]["resource"]
+
+
+def test_standalone_mcp_tool_preserves_nested_json_nulls_empty_lists_and_reserved_names() -> None:
+    mcp = MCP(name="nested-standalone")
+
+    @mcp.tool(name="plan", sync_to_thread=False)
+    def plan(
+        items: list[_TypedToolItem],
+        mapping: dict[str, int],
+        state: str,
+        request: str,
+        label: str | None = "default",
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "types": [type(item).__name__ for item in items],
+            "total": sum(item.count for item in items),
+            "mapping": mapping,
+            "state": state,
+            "request": request,
+            "label": label,
+            "tags": tags,
+        }
+
+    with TestClient(app=mcp.app) as client:
+        ok = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "plan",
+                "arguments": {
+                    "items": [{"name": "a", "count": 2}, {"name": "b", "count": 3}],
+                    "mapping": {"x": 7},
+                    "state": "active",
+                    "request": "req-1",
+                    "label": None,
+                    "tags": [],
+                },
+            },
+        )["result"]
+        bad = _rpc(
+            client,
+            "tools/call",
+            {
+                "name": "plan",
+                "arguments": {
+                    "items": [{"name": "a", "count": "bad"}],
+                    "mapping": {"x": 1},
+                    "state": "active",
+                    "request": "req-1",
+                },
+            },
+        )["result"]
+
+    assert ok["isError"] is False
+    assert ok["structuredContent"] == {
+        "types": ["_TypedToolItem", "_TypedToolItem"],
+        "total": 5,
+        "mapping": {"x": 7},
+        "state": "active",
+        "request": "req-1",
+        "label": None,
+        "tags": [],
+    }
+    assert bad["isError"] is True
+    bad_payload = json.loads(bad["content"][0]["text"])
+    assert bad_payload["error"] == "Invalid tool arguments"
+    assert "/mcp/internal/tools" not in bad["content"][0]["text"]
+    assert bad_payload["errors"][0]["path"] == "/arguments/items/0/count"
+
+
+@pytest.mark.asyncio
+async def test_direct_execute_tool_rejects_unknown_keys_for_typed_tools() -> None:
+    plugin = LitestarMCP()
+
+    @tool("strict_add", description="Add one")
+    async def strict_add(value: int) -> dict[str, int]:
+        return {"value": value + 1}
+
+    plugin.register_tool(strict_add)
+    app = Litestar(plugins=[plugin])
+    handler = plugin.registry.tools["strict_add"]
+
+    with pytest.raises(Exception, match=r"unexpected|unknown|Validation|extra"):
+        await execute_tool(handler, app, {"value": 1, "extra_key": "nope"})

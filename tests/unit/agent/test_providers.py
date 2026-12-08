@@ -27,7 +27,8 @@ from litestar_mcp.agent.providers import (
     WireHistoryMemo,
 )
 from litestar_mcp.agent.providers._eventstream import EventStreamDecoder, EventStreamFrameError
-from litestar_mcp.agent.providers._sigv4 import SigV4Credentials, sign_sigv4_headers
+from litestar_mcp.agent.providers._http import ProviderTransport
+from litestar_mcp.agent.providers._sigv4 import SigV4Credentials, _percent_decode, sign_sigv4_headers
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.sessions import LitestarStoreSessionStore
 from litestar_mcp.agent.spec import Agent, AgentMessage, ProviderReplay
@@ -1190,3 +1191,302 @@ def test_provider_replay_struct_round_trip() -> None:
     )
     decoded = decode_json(encode_json(msg), target_type=AgentMessage)
     assert decoded == msg
+
+
+def test_eventstream_decoder_raises_frame_error_after_valid_frame_in_same_chunk() -> None:
+    valid = _bedrock_event("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "ok"}})
+    corrupt = bytearray(valid)
+    corrupt[8] ^= 0xFF
+    decoder = EventStreamDecoder(1_048_576)
+    with pytest.raises(EventStreamFrameError):
+        decoder.feed(valid + bytes(corrupt))
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("%%20", b"% "),
+        ("%+a", b"%+a"),
+        ("% 1", b"% 1"),
+        ("%2F%20", b"/ "),
+    ],
+)
+def test_sigv4_percent_decode_edge_cases(raw: str, expected: bytes) -> None:
+    assert _percent_decode(raw) == expected
+
+
+@pytest.mark.anyio
+async def test_provider_transport_streaming_timeout_and_sigv4_header_precedence() -> None:
+    transport = ProviderTransport()
+    try:
+        client = transport._ensure_client()
+        assert client.timeout.read == 300.0
+    finally:
+        await transport.aclose()
+
+    custom = ProviderTransport(timeout=httpx2.Timeout(connect=2.0, read=45.0, write=10.0, pool=2.0))
+    try:
+        assert custom._ensure_client().timeout.read == 45.0
+    finally:
+        await custom.aclose()
+
+    creds = SigV4Credentials(
+        service="bedrock",
+        region="us-east-1",
+        access_key_id="AKID",
+        secret_access_key="SECRET",
+    )
+    merged = ProviderTransport._prepare_headers(
+        "https://bedrock-runtime.us-east-1.amazonaws.com/model/m/converse-stream",
+        {"Content-Type": "text/plain", "X-Custom": "ok"},
+        b"{}",
+        "bedrock_eventstream",
+        creds,
+    )
+    assert merged["content-type"] == "application/json"
+    assert "Content-Type" not in merged
+    assert merged["X-Custom"] == "ok"
+
+
+@pytest.mark.anyio
+async def test_anthropic_zero_arg_tool_null_usage_and_stream_guards() -> None:
+    payload = _sse_bytes(
+        [
+            (
+                "message_start",
+                '{"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":100,"output_tokens":1}}}',
+            ),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"ping","input":{}}}',
+            ),
+            (
+                "content_block_delta",
+                '{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":""}}',
+            ),
+            ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+            (
+                "message_delta",
+                '{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":null,"output_tokens":43}}',
+            ),
+            ("message_stop", '{"type":"message_stop"}'),
+        ]
+    )
+    sse_headers = {"content-type": "text/event-stream"}
+    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=payload)) as http_client:
+        provider = AnthropicProvider("claude-x", api_key="k", client=http_client)
+        deltas = await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
+
+    usage = next(d for d in deltas if d.event_type == "usage")
+    assert usage.prompt_tokens == 100
+    assert usage.completion_tokens == 43
+    calls = [d for d in deltas if d.event_type == "tool_call"]
+    assert len(calls) == 1
+    assert calls[0].arguments == {}
+
+    dup_payload = _sse_bytes(
+        [
+            ("message_start", '{"type":"message_start","message":{"model":"claude-x"}}'),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"ping","input":{}}}',
+            ),
+            ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_1","name":"ping","input":{}}}',
+            ),
+            ("content_block_stop", '{"type":"content_block_stop","index":1}'),
+            ("message_delta", '{"type":"message_delta","delta":{"stop_reason":"tool_use"}}'),
+            ("message_stop", '{"type":"message_stop"}'),
+        ]
+    )
+    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=dup_payload)) as http_client:
+        provider = AnthropicProvider("claude-x", api_key="k", client=http_client)
+        with pytest.raises(ProviderStreamError, match="duplicate tool call IDs"):
+            await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
+
+    bad_kind = _sse_bytes(
+        [
+            ("message_start", '{"type":"message_start","message":{"model":"claude-x"}}'),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"ping","input":{}}}',
+            ),
+            (
+                "content_block_delta",
+                '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"wrong"}}',
+            ),
+        ]
+    )
+    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=bad_kind)) as http_client:
+        provider = AnthropicProvider("claude-x", api_key="k", client=http_client)
+        with pytest.raises(ProviderStreamError, match="non-text block"):
+            await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("content", "is_error", "expected"),
+    [
+        ({"temp": 18}, False, {"toolUseId": "t1", "content": [{"json": {"temp": 18}}]}),
+        ("pong", False, {"toolUseId": "t1", "content": [{"text": "pong"}]}),
+        ("", False, {"toolUseId": "t1", "content": [{"json": {"result": ""}}]}),
+        ([1, 2], False, {"toolUseId": "t1", "content": [{"json": {"result": [1, 2]}}]}),
+        (42, False, {"toolUseId": "t1", "content": [{"json": {"result": 42}}]}),
+        (None, False, {"toolUseId": "t1", "content": [{"json": {"result": None}}]}),
+        ("boom", True, {"toolUseId": "t1", "status": "error", "content": [{"json": {"error": "boom"}}]}),
+    ],
+)
+async def test_bedrock_tool_result_transcript_shapes(
+    content: Any,
+    is_error: bool,
+    expected: dict[str, Any],
+) -> None:
+    provider = BedrockProvider("m", region="us-east-1", api_key="tok")
+    messages = [
+        AgentMessage(
+            role="tool",
+            tool_results=[ToolResult(call_id="t1", name="fn", content=content, is_error=is_error)],
+        )
+    ]
+    transcript = provider._transcript(messages)
+    assert transcript[0]["content"][0]["toolResult"] == expected
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "untrusted_url",
+    [
+        "https://evil.example.com",
+        "https://attacker.execute-api.us-east-1.amazonaws.com",
+        "https://bedrock-runtime.eu-west-1.amazonaws.com",
+        "http://bedrock-runtime.us-east-1.amazonaws.com",
+    ],
+)
+async def test_bedrock_blocks_ambient_credentials_for_untrusted_endpoints(
+    monkeypatch: pytest.MonkeyPatch,
+    untrusted_url: str,
+) -> None:
+    monkeypatch.setenv("AWS_BEARER_TOKEN_BEDROCK", "env-bearer")
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "AKIAENV")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "SECRETENV")
+    monkeypatch.setenv("AWS_SESSION_TOKEN", "TOKENV")
+    provider = BedrockProvider("m", region="us-east-1", endpoint_url=untrusted_url)
+    with pytest.raises(ValueError, match="AWS credentials"):
+        await provider._auth()
+
+
+@pytest.mark.anyio
+async def test_bedrock_zero_arg_tool_replay_key_and_stream_guards(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AWS_REGION", "us-east-1")
+    from_env = BedrockProvider("m", api_key="tok")
+    explicit = BedrockProvider("m", region="us-east-1", api_key="tok")
+    with_slash = BedrockProvider(
+        "m",
+        region="us-east-1",
+        endpoint_url="https://bedrock-runtime.us-east-1.amazonaws.com/",
+        api_key="tok",
+    )
+    assert from_env.replay_key == explicit.replay_key == with_slash.replay_key
+
+    empty_key = BedrockProvider("m", region="us-east-1", api_key="")
+    with pytest.raises(ValueError, match="empty"):
+        await empty_key._auth()
+
+    with pytest.raises(ValueError, match="call ID"):
+        explicit._transcript([AgentMessage(role="tool", tool_results=[ToolResult(call_id="", name="fn", content={})])])
+
+    zero_arg = b"".join(
+        [
+            _bedrock_event(
+                "contentBlockStart", {"contentBlockIndex": 0, "start": {"toolUse": {"toolUseId": "t1", "name": "ping"}}}
+            ),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
+            _bedrock_event(
+                "contentBlockDelta",
+                {"contentBlockIndex": 1, "delta": {"reasoningContent": {"text": "r", "signature": "sig"}}},
+            ),
+            _bedrock_event(
+                "contentBlockDelta", {"contentBlockIndex": 1, "delta": {"reasoningContent": {"signature": ""}}}
+            ),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 1}),
+            _bedrock_event("messageStop", {"stopReason": "tool_use"}),
+        ]
+    )
+    async with _mock_client(lambda _: httpx2.Response(200, content=zero_arg)) as http_client:
+        provider = BedrockProvider("m", region="us-east-1", api_key="tok", client=http_client)
+        deltas = await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
+    assert [d.arguments for d in deltas if d.event_type == "tool_call"] == [{}]
+
+    dup_tool = b"".join(
+        [
+            _bedrock_event(
+                "contentBlockStart", {"contentBlockIndex": 0, "start": {"toolUse": {"toolUseId": "t1", "name": "ping"}}}
+            ),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
+            _bedrock_event(
+                "contentBlockStart", {"contentBlockIndex": 1, "start": {"toolUse": {"toolUseId": "t1", "name": "ping"}}}
+            ),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 1}),
+            _bedrock_event("messageStop", {"stopReason": "tool_use"}),
+        ]
+    )
+    async with _mock_client(lambda _: httpx2.Response(200, content=dup_tool)) as http_client:
+        provider = BedrockProvider("m", region="us-east-1", api_key="tok", client=http_client)
+        with pytest.raises(ProviderStreamError, match="duplicate tool call IDs"):
+            await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
+
+
+@pytest.mark.anyio
+async def test_chat_refusal_parts_and_responses_duplicate_call_id() -> None:
+    chat_sse = _sse_bytes(
+        [
+            (
+                None,
+                '{"choices":[{"delta":{"content":[{"type":"refusal","refusal":"Cannot comply"},{"type":"text","text":""}]}}],"usage":{"prompt_tokens":10,"completion_tokens":2}}',
+            ),
+            (
+                None,
+                '{"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":null,"completion_tokens":5}}',
+            ),
+            (None, "[DONE]"),
+        ]
+    )
+    sse_headers = {"content-type": "text/event-stream"}
+    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=chat_sse)) as http_client:
+        provider = OpenAICompatibleProvider("gpt-4o", api_key="k", client=http_client)
+        deltas = await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["Cannot comply"]
+    usage = next(d for d in deltas if d.event_type == "usage")
+    assert usage.prompt_tokens == 10
+    assert usage.completion_tokens == 5
+
+    dup_resp = _sse_bytes(
+        [
+            (
+                "response.completed",
+                '{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"c1","name":"ping","arguments":"{}"},{"type":"function_call","call_id":"c1","name":"ping","arguments":"{}"}]}}',
+            )
+        ]
+    )
+    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=dup_resp)) as http_client:
+        resp_provider = OpenAIProvider("gpt-4.1", api_key="k", client=http_client)
+        with pytest.raises(ProviderStreamError, match="duplicate tool call IDs"):
+            await _collect(resp_provider.stream_turn(system_instruction=None, messages=[], tools=[]))
+
+    empty_confirmed = _sse_bytes(
+        [
+            ("response.output_text.delta", '{"type":"response.output_text.delta","delta":"hello"}'),
+            (
+                "response.completed",
+                '{"type":"response.completed","response":{"status":"completed","output":[]}}',
+            ),
+        ]
+    )
+    async with _mock_client(
+        lambda _: httpx2.Response(200, headers=sse_headers, content=empty_confirmed)
+    ) as http_client:
+        resp_provider_empty = OpenAIProvider("gpt-4.1", api_key="k", client=http_client)
+        with pytest.raises(ProviderStreamError, match="terminal text differs"):
+            await _collect(resp_provider_empty.stream_turn(system_instruction=None, messages=[], tools=[]))

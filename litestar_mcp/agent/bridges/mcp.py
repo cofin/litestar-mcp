@@ -406,7 +406,10 @@ def _make_local_call(
     """Build an async delegate executing an app-bound route tool through `execute_tool`."""
 
     async def _local_call(**kwargs: Any) -> Any:
-        if get_typed_tool_parameters(handler) is not None and (errors := _validate_tool_arguments(handler, kwargs)):
+        is_synthesized_json_tool = get_typed_tool_parameters(handler) is not None or bool(
+            (getattr(handler, "opt", None) or {}).get("_mcp_raw_tool_args")
+        )
+        if is_synthesized_json_tool and (errors := _validate_tool_arguments(handler, kwargs)):
             raise MCPToolErrorResult({"error": "Invalid tool arguments", "errors": errors}, status_code=400)
         request = _build_execution_request(app, current_tool_context())
         result = await execute_tool(

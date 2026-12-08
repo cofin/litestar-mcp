@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 import msgspec
 
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
+from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.content import is_content_block
 
 if TYPE_CHECKING:
@@ -21,10 +22,36 @@ if TYPE_CHECKING:
 
     from litestar_mcp.mcp.service import MCPRequestContext
 
+__all__ = (
+    "MCPRequestStateConfig",
+    "MCPRequestStateStore",
+    "RedisRequestStateStore",
+    "RequestStateManager",
+    "RequestStateRecord",
+)
+
 _TOKEN_PATTERN = re.compile(r"1\.([0-9a-f]{32})\.([0-9a-f]{64})")
 _TOKEN_LENGTH = 99
 _MIN_SECRET_BYTES = 32
 _CANONICAL_ENCODER = msgspec.json.Encoder(order="deterministic")
+
+
+def _normalize_canonical_json(value: Any) -> Any:
+    """Normalize JSON numbers for canonical hashing and reject non-finite floats."""
+    if isinstance(value, bool) or value is None or isinstance(value, (str, int)):
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            msg = "Non-finite float in request arguments"
+            raise ValueError(msg)
+        return int(value) if value.is_integer() else value
+    if isinstance(value, dict):
+        return {key: _normalize_canonical_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_normalize_canonical_json(item) for item in value]
+    if isinstance(value, tuple):
+        return [_normalize_canonical_json(item) for item in value]
+    return value
 
 
 class RequestStateRecord(msgspec.Struct, frozen=True, kw_only=True):
@@ -129,7 +156,7 @@ class RedisRequestStateStore:
 
     async def issue(self, key: str, record: RequestStateRecord, ttl_seconds: int) -> None:
         """Store a record once with Redis-managed expiration."""
-        if not await self._client.set(key, msgspec.json.encode(record), ex=ttl_seconds, nx=True):
+        if not await self._client.set(key, encode_json(record), ex=ttl_seconds, nx=True):
             msg = "Cannot allocate request state"
             raise RuntimeError(msg)
 
@@ -138,7 +165,7 @@ class RedisRequestStateStore:
         encoded = await self._client.getdel(key)
         if encoded is None:
             return None
-        record = msgspec.json.decode(encoded, type=RequestStateRecord)
+        record = decode_json(encoded, target_type=RequestStateRecord)
         return record if record.expires_at > time.time() else None
 
 
@@ -163,8 +190,13 @@ class RequestStateManager:
         owner = self.config.owner_key(context) if self.config.owner_key is not None else context.owner_id
         if not isinstance(owner, str) or not owner.strip():
             return None
-        args_hash = hashlib.sha256(_CANONICAL_ENCODER.encode(arguments)).hexdigest()
-        return msgspec.json.encode((self.config.namespace, owner, "tools/call", tool_name, args_hash))
+        try:
+            normalized = _normalize_canonical_json(arguments)
+            encoded_args = _CANONICAL_ENCODER.encode(normalized)
+        except (TypeError, ValueError, msgspec.EncodeError):
+            return None
+        args_hash = hashlib.sha256(encoded_args).hexdigest()
+        return encode_json((self.config.namespace, owner, "tools/call", tool_name, args_hash))
 
     def _tag(self, nonce: str, binding: bytes) -> str:
         return hmac.digest(self._key, b"1." + nonce.encode("ascii") + b"." + binding, "sha256").hex()
