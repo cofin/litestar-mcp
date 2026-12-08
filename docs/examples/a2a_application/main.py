@@ -62,9 +62,11 @@ from a2a.types import (
 from a2a.utils.errors import InvalidParamsError, TaskNotFoundError, UnsupportedOperationError
 from a2a.utils.proto_utils import validate_proto_required_fields
 from litestar import Litestar, Request
-from litestar.connection import ASGIConnection
+from litestar.datastructures import Headers
+from litestar.enums import ScopeType
 from litestar.exceptions import NotAuthorizedException, PermissionDeniedException
-from litestar.middleware import AbstractAuthenticationMiddleware, AuthenticationResult, DefineMiddleware
+from litestar.middleware import ASGIMiddleware
+from litestar.types import ASGIApp, Receive, Scope, Send
 
 from litestar_mcp.a2a import A2AConfig, LitestarA2A
 
@@ -89,15 +91,21 @@ class Principal:
         return workspace
 
 
-class DemoAuthentication(AbstractAuthenticationMiddleware):
-    async def authenticate_request(self, connection: "ASGIConnection[Any, Any, Any, Any]") -> AuthenticationResult:
-        credentials = {"Bearer demo-alice": Principal("alice"), "Bearer demo-bob": Principal("bob")}
-        principal = credentials.get(connection.headers.get("authorization", ""))
-        if principal is None:
-            raise NotAuthorizedException(
-                detail="Valid demonstration credentials required", headers={"WWW-Authenticate": "Bearer"}
-            )
-        return AuthenticationResult(user=principal, auth=None)
+class DemoAuthentication(ASGIMiddleware):
+    scopes = (ScopeType.HTTP,)
+    exclude_opt_key = "exclude_from_auth"
+
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
+        if scope["type"] == ScopeType.HTTP and scope["method"] != "OPTIONS":
+            credentials = {"Bearer demo-alice": Principal("alice"), "Bearer demo-bob": Principal("bob")}
+            principal = credentials.get(Headers.from_scope(scope).get("authorization", ""))
+            if principal is None:
+                raise NotAuthorizedException(
+                    detail="Valid demonstration credentials required", headers={"WWW-Authenticate": "Bearer"}
+                )
+            scope["user"] = principal
+            scope["auth"] = None
+        await next_app(scope, receive, send)
 
 
 async def authorize_context(request: "Request[Principal, Any, Any]", context: ServerCallContext) -> ServerCallContext:
@@ -262,7 +270,7 @@ def create_app(
         extended_agent_card=card,
     )
     return Litestar(
-        middleware=[DefineMiddleware(DemoAuthentication)],
+        middleware=[DemoAuthentication()],
         plugins=[LitestarA2A(card, handler, A2AConfig(context_builder=authorize_context))],
     )
 

@@ -10,7 +10,9 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from litestar import Controller, Litestar, get
+from litestar.enums import ScopeType
 from litestar.exceptions import PermissionDeniedException
+from litestar.middleware import ASGIMiddleware
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
@@ -18,6 +20,7 @@ from litestar_mcp import LitestarMCP, MCPConfig
 if TYPE_CHECKING:
     from litestar.connection import ASGIConnection
     from litestar.handlers.base import BaseRouteHandler
+    from litestar.types import ASGIApp, Receive, Scope, Send
 
 pytestmark = pytest.mark.integration
 
@@ -87,6 +90,22 @@ def test_mcp_tool_rejects_unauthenticated_via_guard() -> "None":
     assert "Insufficient scope" not in payload
 
 
+class _StubAuth(ASGIMiddleware):
+    """Stamp fixed user and auth claims onto non-excluded HTTP requests."""
+
+    scopes = (ScopeType.HTTP,)
+    exclude_path_pattern = (r"^/\.well-known",)
+
+    def __init__(self, *, user: "str", auth: "dict[str, Any]") -> "None":
+        self._user = user
+        self._auth = auth
+
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> "None":
+        scope["user"] = self._user
+        scope["auth"] = dict(self._auth)
+        await next_app(scope, receive, send)
+
+
 def test_mcp_tool_custom_claim_guard_rejects_wrong_domain() -> "None":
     """Custom claim-based guard rejects disallowed caller on MCP identically to HTTP."""
 
@@ -98,33 +117,16 @@ def test_mcp_tool_custom_claim_guard_rejects_wrong_domain() -> "None":
         def x(self) -> "dict[str, str]":
             return {"ok": "yes"}
 
-    # Build an inline auth middleware that stamps a disallowed caller onto the scope.
-    from litestar.middleware import (
-        AbstractAuthenticationMiddleware,
-        AuthenticationResult,
-        DefineMiddleware,
-    )
-
-    class _StubAuth(AbstractAuthenticationMiddleware):
-        async def authenticate_request(
-            self,
-            connection: "ASGIConnection[Any, Any, Any, Any]",
-        ) -> "AuthenticationResult":
-            return AuthenticationResult(user="bob", auth={"email": "bob@blocked.test"})
-
     app = Litestar(
         route_handlers=[DomainGatedController],
         plugins=[LitestarMCP(MCPConfig())],
-        middleware=[DefineMiddleware(_StubAuth, exclude=["/mcp", "/.well-known"])],
+        middleware=[_StubAuth(user="bob", auth={"email": "bob@blocked.test"})],
     )
-    # The MCP dispatch path synthesises a request that routes to the
-    # GuardedController's /domain/x endpoint.
     with TestClient(app=app) as client:
         resp = _rpc(client, "tools/call", {"name": "domain_tool", "arguments": {}})
 
     assert resp["result"]["isError"] is True
-    payload = str(resp["result"])
-    assert "Domain not allowed" in payload or "Invalid auth payload" in payload or "auth" in payload.lower()
+    assert _DOMAIN_DENIED in str(resp["result"])
 
 
 def test_mcp_tool_custom_claim_guard_accepts_allowed_domain() -> "None":
@@ -138,23 +140,10 @@ def test_mcp_tool_custom_claim_guard_accepts_allowed_domain() -> "None":
         def x(self) -> "dict[str, str]":
             return {"ok": "yes"}
 
-    from litestar.middleware import (
-        AbstractAuthenticationMiddleware,
-        AuthenticationResult,
-        DefineMiddleware,
-    )
-
-    class _StubAuth(AbstractAuthenticationMiddleware):
-        async def authenticate_request(
-            self,
-            connection: "ASGIConnection[Any, Any, Any, Any]",
-        ) -> "AuthenticationResult":
-            return AuthenticationResult(user="alice", auth={"email": "alice@allowed.test"})
-
     app = Litestar(
         route_handlers=[DomainGatedController],
         plugins=[LitestarMCP(MCPConfig())],
-        middleware=[DefineMiddleware(_StubAuth, exclude=["/.well-known"])],
+        middleware=[_StubAuth(user="alice", auth={"email": "alice@allowed.test"})],
     )
     with TestClient(app=app) as client:
         resp = _rpc(client, "tools/call", {"name": "domain_tool", "arguments": {}})

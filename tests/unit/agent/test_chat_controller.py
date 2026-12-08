@@ -6,14 +6,16 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import pytest
 from litestar import Litestar
+from litestar.datastructures import Headers
 from litestar.di import Provide
+from litestar.enums import ScopeType
 from litestar.exceptions import ImproperlyConfiguredException, PermissionDeniedException
-from litestar.middleware import AbstractAuthenticationMiddleware, AuthenticationResult
+from litestar.middleware import ASGIMiddleware
 from litestar.openapi.config import OpenAPIConfig
 from litestar.testing import AsyncTestClient
 
 if TYPE_CHECKING:
-    from litestar.connection import ASGIConnection
+    from litestar.types import ASGIApp, Receive, Scope, Send
 
 from litestar_mcp.agent.controller import AgentChatController
 from litestar_mcp.agent.guards import TurnBudget
@@ -24,15 +26,21 @@ from litestar_mcp.agent.streaming import AgentStreamFrame
 from litestar_mcp.core.tools import tool
 
 
-class HeaderAuthMiddleware(AbstractAuthenticationMiddleware):
+class HeaderAuthMiddleware(ASGIMiddleware):
     """Authentication middleware setting connection.user from X-User header."""
 
-    async def authenticate_request(self, connection: "ASGIConnection[Any, Any, Any, Any]") -> "AuthenticationResult":
+    scopes = (ScopeType.HTTP,)
+
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
         """Authenticate request if X-User header is present, else unauthenticated."""
-        user_id = connection.headers.get("X-User")
+        user_id = Headers.from_scope(scope).get("X-User")
         if user_id:
-            return AuthenticationResult(user={"id": user_id}, auth=user_id)
-        return AuthenticationResult(user=None, auth=None)
+            scope["user"] = {"id": user_id}
+            scope["auth"] = user_id
+        else:
+            scope["user"] = None
+            scope["auth"] = None
+        await next_app(scope, receive, send)
 
 
 class CustomMoney:
@@ -190,7 +198,7 @@ async def test_session_history_is_owner_scoped() -> None:
 
     app = Litestar(
         route_handlers=[AgentChatController],
-        middleware=[HeaderAuthMiddleware],
+        middleware=[HeaderAuthMiddleware()],
         dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
     )
 

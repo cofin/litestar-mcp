@@ -4,7 +4,7 @@ title: Authentication Middleware, JWT & Google IAP
 
 # Authentication Middleware, JWT & Google IAP
 
-Authentication for the `/mcp` endpoint is a native **Litestar middleware** concern. Whatever authentication middleware your application installs—a custom `AbstractAuthenticationMiddleware`, Litestar's `OAuth2PasswordBearerAuth`, `litestar-security`, or an identity-proxy JWT assertion validator—executes before any route handler. When `MCPHandlerService` dispatches a tool, resource, or route-bound prompt through the internal ASGI pipeline, the target handler inherits `request.user` and `request.auth` identically to a direct HTTP request.
+Authentication for the `/mcp` endpoint is a native **Litestar middleware** concern. Whatever authentication middleware your application installs—a custom `ASGIMiddleware`, Litestar's `OAuth2PasswordBearerAuth`, `litestar-security`, or an identity-proxy JWT assertion validator—executes before any route handler. When `MCPHandlerService` dispatches a tool, resource, or route-bound prompt through the internal ASGI pipeline, the target handler inherits `request.user` and `request.auth` identically to a direct HTTP request.
 
 `litestar-mcp` ships no proprietary token validator, JWKS cache, or OAuth discovery route of its own so your HTTP API and MCP surface never diverge.
 
@@ -12,7 +12,7 @@ Authentication for the `/mcp` endpoint is a native **Litestar middleware** conce
 
 ## Bring Your Own Litestar Middleware
 
-Subclass `litestar.middleware.AbstractAuthenticationMiddleware` and register it with `DefineMiddleware` on your `Litestar` application. The middleware inspects the inbound `ASGIConnection` (headers, cookies, or client certificates) and returns an `AuthenticationResult(user=..., auth=...)`:
+Subclass `litestar.middleware.ASGIMiddleware` and register an instance directly in `middleware=[...]` on your `Litestar` application. The middleware inspects the inbound ASGI `scope` (headers via `Headers.from_scope(scope)`, cookies, or client certificates) and populates `scope["user"]` and `scope["auth"]`:
 
 ```python title="docs/examples/snippets/auth_middleware.py"
 --8<-- "docs/examples/snippets/auth_middleware.py:example"
@@ -20,7 +20,7 @@ Subclass `litestar.middleware.AbstractAuthenticationMiddleware` and register it 
 
 When a client sends `POST /mcp` with `X-API-Key: let-me-in`:
 
-1. `ApiKeyAuthenticationMiddleware.authenticate_request` validates the header on the `/mcp` request and populates `scope["user"]` and `scope["auth"]`.
+1. `ApiKeyAuthenticationMiddleware.handle` validates the header on the `/mcp` request and populates `scope["user"]` and `scope["auth"]`.
 2. During `tools/call` for `whoami`, `execute_tool` synthesizes an internal ASGI scope that copies `request.user`, `request.auth`, and request headers from the parent `/mcp` request.
 3. The `whoami` handler reads `request.user` (`"demo-user"`) and `request.auth["roles"]` (`["reader"]`) without any MCP-specific branching.
 
@@ -59,7 +59,7 @@ Configure `OAuth2PasswordBearerAuth` with your `retrieve_user_handler`, `token_s
 === "OAuth2 Backend Setup (docs/examples/notes/shared/auth.py)"
 
     ```python title="docs/examples/notes/shared/auth.py"
-    --8<-- "docs/examples/notes/shared/auth.py:117:135"
+    --8<-- "docs/examples/notes/shared/auth.py:119:137"
     ```
 
 === "Litestar App Wiring (docs/examples/notes/sqlspec/jwt_auth.py)"
@@ -69,7 +69,7 @@ Configure `OAuth2PasswordBearerAuth` with your `retrieve_user_handler`, `token_s
     ```
 
 !!! tip "Excluding Public Discovery Paths"
-    Pass `exclude=["^/.well-known/", "^/healthz"]` to `OAuth2PasswordBearerAuth` (or your custom `AbstractAuthenticationMiddleware`) when your application serves unauthenticated health checks, RFC 9728 `/.well-known/oauth-protected-resource` documents, or public A2A `/.well-known/agent-card.json` metadata alongside protected `/mcp` endpoints.
+    Pass `exclude=["^/.well-known/", "^/healthz"]` to `OAuth2PasswordBearerAuth` (or set `exclude_path_pattern=("^/\\.well-known/", "^/healthz")` and `exclude_opt_key="exclude_from_auth"` on your custom `ASGIMiddleware`) when your application serves unauthenticated health checks, RFC 9728 `/.well-known/oauth-protected-resource` documents, or public A2A `/.well-known/agent-card.json` metadata alongside protected `/mcp` endpoints.
 
 ---
 
@@ -82,7 +82,7 @@ To authenticate MCP and REST calls behind Google IAP, verify the `x-goog-iap-jwt
 === "IAP Middleware Implementation (docs/examples/notes/shared/auth.py)"
 
     ```python title="docs/examples/notes/shared/auth.py"
-    --8<-- "docs/examples/notes/shared/auth.py:231:263"
+    --8<-- "docs/examples/notes/shared/auth.py:233:271"
     ```
 
 === "Google IAP Application Wiring (docs/examples/notes/sqlspec/google_iap.py)"

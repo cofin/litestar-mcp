@@ -8,6 +8,8 @@ Related integration coverage lives in
 ``tests/integration/test_guard_inheritance_mcp.py``.
 """
 
+from enum import Enum
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,6 +18,7 @@ from litestar.testing import AsyncTestClient
 
 from litestar_mcp import MCP, LitestarMCP, MCPConfig
 from litestar_mcp.core.tools import tool
+from litestar_mcp.mcp.registry import infer_http_method_annotations, resolve_tool_annotations
 from litestar_mcp.utils import mcp_tool
 from tests.unit.conftest import mcp_post_async
 
@@ -186,3 +189,86 @@ async def test_disable_http_method_annotation_inference() -> "None":
         resp = await _rpc(client, "tools/list")
         tool_entry = next(t for t in resp["result"]["tools"] if t["name"] == "list_items")
         assert "annotations" not in tool_entry
+
+
+class _QueryMethod(Enum):
+    QUERY = "QUERY"
+    GET = "GET"
+
+
+@pytest.mark.parametrize(
+    ("handler", "expected"),
+    [
+        (
+            SimpleNamespace(http_methods={"QUERY"}),
+            {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        ),
+        (
+            SimpleNamespace(http_method="query"),
+            {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        ),
+        (
+            SimpleNamespace(http_methods={_QueryMethod.QUERY}),
+            {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        ),
+        (
+            SimpleNamespace(http_methods={"GET", "QUERY"}),
+            {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        ),
+        (
+            SimpleNamespace(http_methods={_QueryMethod.GET, "HEAD", _QueryMethod.QUERY}),
+            {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        ),
+        (
+            SimpleNamespace(http_methods={"POST", "QUERY"}),
+            {},
+        ),
+    ],
+    ids=[
+        "query-string-set",
+        "query-single-lowercase",
+        "query-enum-value",
+        "get-and-query",
+        "get-head-query",
+        "mixed-post-and-query",
+    ],
+)
+def test_infer_http_method_annotations_query(handler: "Any", expected: "dict[str, Any]") -> "None":
+    """HTTP QUERY handlers infer read-only, non-destructive, idempotent annotations."""
+    assert infer_http_method_annotations(handler) == expected
+
+
+@pytest.mark.parametrize(
+    ("opt", "metadata", "infer", "expected"),
+    [
+        (
+            {},
+            {},
+            True,
+            {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
+        ),
+        (
+            {},
+            {},
+            False,
+            {},
+        ),
+        (
+            {"mcp_read_only": False, "mcp_annotations": {"openWorldHint": False}},
+            {},
+            True,
+            {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        ),
+    ],
+    ids=["default-inferred", "inference-disabled", "explicit-overrides"],
+)
+def test_resolve_tool_annotations_query_handler(
+    opt: "dict[str, Any]",
+    metadata: "dict[str, Any]",
+    infer: "bool",
+    expected: "dict[str, Any]",
+) -> "None":
+    """``resolve_tool_annotations`` merges inferred HTTP QUERY defaults with config and opt overrides."""
+    handler: Any = SimpleNamespace(http_methods={"QUERY"}, opt=opt)
+    config = MCPConfig(infer_http_method_annotations=infer)
+    assert resolve_tool_annotations(handler, metadata, config) == expected

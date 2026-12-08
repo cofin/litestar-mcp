@@ -1,7 +1,7 @@
 """Google IAP-authenticated SQLSpec reference notes example (BYO middleware pattern).
 
 Installs ``IAPAuthenticationMiddleware`` from ``shared.auth``, a plain Litestar
-``AbstractAuthenticationMiddleware`` that reads the ``x-goog-iap-jwt-assertion``
+``ASGIMiddleware`` that reads the ``x-goog-iap-jwt-assertion``
 header, verifies the ES256 assertion against Google's JWKS, and populates
 ``request.user`` / ``request.auth`` for HTTP and MCP tool handlers alike.
 """

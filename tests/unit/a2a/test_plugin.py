@@ -38,9 +38,10 @@ from litestar import Litestar, Request, get, post
 from litestar.config.csrf import CSRFConfig
 from litestar.connection import ASGIConnection
 from litestar.datastructures import Headers
+from litestar.enums import ScopeType
 from litestar.exceptions import ImproperlyConfiguredException, NotAuthorizedException, PermissionDeniedException
 from litestar.handlers import BaseRouteHandler
-from litestar.middleware import AbstractAuthenticationMiddleware, AuthenticationResult, DefineMiddleware
+from litestar.middleware import ASGIMiddleware
 from litestar.plugins import InitPluginProtocol
 from litestar.testing import AsyncTestClient
 
@@ -50,6 +51,7 @@ from litestar_mcp.a2a.plugin import _JsonRpcTransport, _LitestarUser
 
 if TYPE_CHECKING:
     from litestar.config.app import AppConfig
+    from litestar.types import ASGIApp, Receive, Scope, Send
 
 
 def make_card(path: str = "/a2a") -> AgentCard:
@@ -656,16 +658,25 @@ class _AnonymousPrincipal:
     is_authenticated = False
 
 
-class _PrincipalMiddleware(AbstractAuthenticationMiddleware):
-    async def authenticate_request(self, connection: ASGIConnection[Any, Any, Any, Any]) -> AuthenticationResult:
-        return AuthenticationResult(user=_AnonymousPrincipal(), auth=None)
+class _StaticPrincipalMiddleware(ASGIMiddleware):
+    scopes = (ScopeType.HTTP,)
+    exclude_opt_key = "exclude_from_auth"
+
+    def __init__(self, user: Any, auth: Any = None) -> None:
+        self._user = user
+        self._auth = auth
+
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
+        scope["user"] = dict(self._user) if isinstance(self._user, dict) else self._user
+        scope["auth"] = self._auth
+        await next_app(scope, receive, send)
 
 
 @pytest.mark.anyio
 async def test_anonymous_principal_on_scope_is_not_authenticated() -> None:
     handler = StubHandler()
     app = Litestar(
-        middleware=[DefineMiddleware(_PrincipalMiddleware)],
+        middleware=[_StaticPrincipalMiddleware(_AnonymousPrincipal())],
         plugins=[LitestarA2A(make_card(), handler)],
     )
 
@@ -676,16 +687,11 @@ async def test_anonymous_principal_on_scope_is_not_authenticated() -> None:
     assert handler.contexts[0].user.is_authenticated is False
 
 
-class _MappingPrincipalMiddleware(AbstractAuthenticationMiddleware):
-    async def authenticate_request(self, connection: ASGIConnection[Any, Any, Any, Any]) -> AuthenticationResult:
-        return AuthenticationResult(user={"id": None, "is_authenticated": False}, auth=None)
-
-
 @pytest.mark.anyio
 async def test_anonymous_mapping_principal_on_scope_is_not_authenticated() -> None:
     handler = StubHandler()
     app = Litestar(
-        middleware=[DefineMiddleware(_MappingPrincipalMiddleware)],
+        middleware=[_StaticPrincipalMiddleware({"id": None, "is_authenticated": False})],
         plugins=[LitestarA2A(make_card(), handler)],
     )
 
@@ -1064,16 +1070,11 @@ async def test_missing_required_extension_never_invokes_context_builder() -> Non
     assert handler.contexts == []
 
 
-class _EmailOnlyPrincipalMiddleware(AbstractAuthenticationMiddleware):
-    async def authenticate_request(self, connection: ASGIConnection[Any, Any, Any, Any]) -> AuthenticationResult:
-        return AuthenticationResult(user={"email": "a@example.com", "is_authenticated": True}, auth=None)
-
-
 @pytest.mark.anyio
 async def test_authenticated_principal_without_owner_key_fails_closed() -> None:
     handler = StubHandler()
     app = Litestar(
-        middleware=[DefineMiddleware(_EmailOnlyPrincipalMiddleware)],
+        middleware=[_StaticPrincipalMiddleware({"email": "a@example.com", "is_authenticated": True})],
         plugins=[LitestarA2A(make_card(), handler)],
     )
 
@@ -1103,7 +1104,7 @@ async def test_context_builder_can_supply_the_owner_for_such_a_principal() -> No
 
     handler = StubHandler()
     app = Litestar(
-        middleware=[DefineMiddleware(_EmailOnlyPrincipalMiddleware)],
+        middleware=[_StaticPrincipalMiddleware({"email": "a@example.com", "is_authenticated": True})],
         plugins=[LitestarA2A(make_card(), handler, A2AConfig(context_builder=set_user))],
     )
 
@@ -1124,7 +1125,7 @@ def test_display_name_is_not_an_owner_key() -> None:
 async def test_default_context_exposes_litestar_request_state() -> None:
     handler = StubHandler()
     app = Litestar(
-        middleware=[DefineMiddleware(_MappingPrincipalMiddleware)],
+        middleware=[_StaticPrincipalMiddleware({"id": None, "is_authenticated": False})],
         plugins=[LitestarA2A(make_card(), handler)],
     )
 

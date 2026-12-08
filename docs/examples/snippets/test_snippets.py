@@ -16,7 +16,7 @@ from litestar import Litestar
 from litestar.testing import AsyncTestClient
 
 import docs.examples.snippets as snippets_pkg
-from docs.examples.snippets import mcp_apps_and_structured, skills_prompts_and_catalog
+from docs.examples.snippets import auth_middleware, mcp_apps_and_structured, skills_prompts_and_catalog
 from litestar_mcp import MCPConfig
 from litestar_mcp.mcp.routes import MCP_NAME_FIELDS
 
@@ -114,24 +114,28 @@ async def _post_mcp(
     client: AsyncTestClient[Any],
     method: str,
     params: dict[str, Any] | None = None,
+    *,
+    headers: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     resolved_params = dict(params or {})
     meta = dict(resolved_params.get("_meta") or {})
     meta.setdefault("io.modelcontextprotocol/protocolVersion", "2026-07-28")
     meta.setdefault("io.modelcontextprotocol/clientCapabilities", {})
     resolved_params["_meta"] = meta
-    headers = {
+    request_headers = {
         "Accept": "application/json",
         "MCP-Protocol-Version": "2026-07-28",
         "Mcp-Method": method,
     }
     name_field = MCP_NAME_FIELDS.get(method)
     if name_field is not None and isinstance(resolved_params.get(name_field), str):
-        headers["Mcp-Name"] = resolved_params[name_field]
+        request_headers["Mcp-Name"] = resolved_params[name_field]
+    if headers:
+        request_headers.update(headers)
     response = await client.post(
         "/mcp",
         json={"jsonrpc": "2.0", "id": 1, "method": method, "params": resolved_params},
-        headers=headers,
+        headers=request_headers,
     )
     assert response.status_code == 200
     return response.json()["result"]
@@ -212,3 +216,43 @@ async def test_skills_prompts_and_catalog_snippet(tmp_path: Path) -> None:
                 }
             ]
         }
+
+
+@pytest.mark.anyio
+async def test_auth_middleware_snippet_enforces_api_key_and_propagates_user() -> None:
+    """Exercise ApiKeyAuthenticationMiddleware (ASGIMiddleware) on missing, invalid, and valid API keys."""
+    async with AsyncTestClient(auth_middleware.app) as client:
+        unauth_headers = {
+            "Accept": "application/json",
+            "MCP-Protocol-Version": "2026-07-28",
+            "Mcp-Method": "tools/list",
+        }
+        payload = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {},
+                }
+            },
+        }
+        missing = await client.post("/mcp", json=payload, headers=unauth_headers)
+        assert missing.status_code == 401
+
+        invalid = await client.post(
+            "/mcp",
+            json=payload,
+            headers={**unauth_headers, "X-API-Key": "wrong-key"},
+        )
+        assert invalid.status_code == 401
+
+        call_result = await _post_mcp(
+            client,
+            "tools/call",
+            {"name": "whoami", "arguments": {}},
+            headers={"X-API-Key": "let-me-in"},
+        )
+        assert call_result["isError"] is False
+        assert call_result["structuredContent"] == {"user": "demo-user", "roles": ["reader"]}

@@ -8,6 +8,18 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.22.2 (2026-12-08)
+
+### Features
+
+- **Infer read-only tool annotations for HTTP `QUERY` handlers.** `infer_http_method_annotations()` now maps RFC 10008 `QUERY` routes (including combined `GET`/`HEAD`/`QUERY` handlers) to `readOnlyHint: True`, `destructiveHint: False`, and `idempotentHint: True` while leaving mixed safe/unsafe method sets uninferred. ([#144](https://github.com/cofin/litestar-mcp/issues/144))
+
+### Documentation
+
+- **Migrate authentication middleware examples and guides to `ASGIMiddleware`.** Updated `docs/security/authentication.md`, `docs/security/index.md`, `docs/learn/tools.md`, `docs/agents/multi-tenancy.md`, `docs/examples/snippets/auth_middleware.py` (`ApiKeyAuthenticationMiddleware`), `docs/examples/a2a_application/main.py` (`DemoAuthentication`), and `docs/examples/notes/shared/auth.py` (`IAPAuthenticationMiddleware`, `build_iap_auth_middleware`) from `DefineMiddleware(AbstractAuthenticationMiddleware)` to `litestar.middleware.ASGIMiddleware` for compatibility across Litestar 2.15+ and Litestar 3. ([#144](https://github.com/cofin/litestar-mcp/issues/144))
+
+---
+
 ## v0.22.1 (2026-12-08)
 
 ### Bug Fixes
