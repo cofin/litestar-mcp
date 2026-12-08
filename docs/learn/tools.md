@@ -69,7 +69,7 @@ When `MCPConfig.infer_http_method_annotations` is `True` (the default), `litesta
 
 | HTTP Method | Inferred `readOnlyHint` | Inferred `destructiveHint` | Inferred `idempotentHint` |
 | :--- | :--- | :--- | :--- |
-| `GET`, `HEAD` | `True` | `False` | `True` |
+| `GET`, `HEAD`, `QUERY` | `True` | `False` | `True` |
 | `PUT` | `False` | *(omitted)* | `True` |
 | `DELETE` | `False` | `True` | `True` |
 | `POST`, `PATCH` | `False` | *(omitted)* | *(omitted)* |

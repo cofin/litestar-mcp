@@ -10,10 +10,12 @@ import jwt
 import msgspec
 from litestar import Controller, post
 from litestar.connection import ASGIConnection
+from litestar.datastructures import Headers
+from litestar.enums import ScopeType
 from litestar.exceptions import NotAuthorizedException
-from litestar.middleware import AbstractAuthenticationMiddleware, AuthenticationResult, DefineMiddleware
+from litestar.middleware import ASGIMiddleware
 from litestar.security.jwt import OAuth2PasswordBearerAuth, Token
-from litestar.types import ASGIApp
+from litestar.types import ASGIApp, Receive, Scope, Send
 
 DEFAULT_ISSUER: "Final" = "http://localhost:8000/auth"
 DEFAULT_AUDIENCE: "Final" = "http://localhost:8000/api"
@@ -228,35 +230,42 @@ def build_iap_token_validator(
     return _validate
 
 
-class IAPAuthenticationMiddleware(AbstractAuthenticationMiddleware):
+class IAPAuthenticationMiddleware(ASGIMiddleware):
     """Validate the Google IAP assertion header and populate ``request.user`` / ``request.auth``."""
+
+    scopes = (ScopeType.HTTP,)
+    exclude_opt_key = "exclude_from_auth"
 
     def __init__(
         self,
-        app: "ASGIApp",
         *,
         audience: "str",
         issuer: "str" = DEFAULT_IAP_ISSUER,
         jwks_url: "str" = DEFAULT_IAP_JWKS_URL,
-        **kwargs: "Any",
+        exclude_path_pattern: "str | tuple[str, ...] | None" = None,
+        exclude_opt_key: "str | None" = "exclude_from_auth",
     ) -> "None":
-        super().__init__(app, **kwargs)
+        self.exclude_path_pattern = exclude_path_pattern
+        self.exclude_opt_key = exclude_opt_key
         self._validate = build_iap_token_validator(audience=audience, issuer=issuer, jwks_url=jwks_url)
 
-    async def authenticate_request(self, connection: "ASGIConnection[Any, Any, Any, Any]") -> "AuthenticationResult":
-        token = connection.headers.get(IAP_HEADER_NAME)
-        if not token:
-            msg = "Missing IAP assertion"
-            raise NotAuthorizedException(msg)
-        claims = await self._validate(token)
-        if claims is None:
-            msg = "Invalid IAP assertion"
-            raise NotAuthorizedException(msg)
-        return AuthenticationResult(user=identity_from_claims(claims), auth=claims)
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> "None":
+        if scope["type"] == ScopeType.HTTP and scope["method"] != "OPTIONS":
+            token = Headers.from_scope(scope).get(IAP_HEADER_NAME)
+            if not token:
+                msg = "Missing IAP assertion"
+                raise NotAuthorizedException(msg)
+            claims = await self._validate(token)
+            if claims is None:
+                msg = "Invalid IAP assertion"
+                raise NotAuthorizedException(msg)
+            scope["user"] = identity_from_claims(claims)
+            scope["auth"] = claims
+        await next_app(scope, receive, send)
 
 
 def build_iap_auth_middleware(
     *, audience: "str", issuer: "str" = DEFAULT_IAP_ISSUER, jwks_url: "str" = DEFAULT_IAP_JWKS_URL
-) -> "DefineMiddleware":
+) -> "IAPAuthenticationMiddleware":
     """Build the IAP authentication middleware for the reference notes example."""
-    return DefineMiddleware(IAPAuthenticationMiddleware, audience=audience, issuer=issuer, jwks_url=jwks_url)
+    return IAPAuthenticationMiddleware(audience=audience, issuer=issuer, jwks_url=jwks_url)

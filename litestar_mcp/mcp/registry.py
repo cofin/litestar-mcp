@@ -204,7 +204,7 @@ def infer_http_method_annotations(handler: "BaseRouteHandler") -> "dict[str, Any
     methods = {val.upper() for method in iterable if isinstance((val := getattr(method, "value", method)), str) and val}
     if not methods:
         return {}
-    if methods <= {"GET", "HEAD"}:
+    if methods <= {"GET", "HEAD", "QUERY"}:
         return {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
     if methods == {"PUT"}:
         return {"readOnlyHint": False, "idempotentHint": True}

@@ -642,7 +642,7 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
                 "UI_EXTENSION",
                 "type_to_output_schema",
                 "list-skills",
-                "v0.22.1",
+                "v0.22.2",
             ),
             (),
         ),

@@ -87,7 +87,7 @@ The reference application in `docs/examples/a2a_application/main.py` demonstrate
 ### Authentication Middleware, Context Builder, and Owner Resolver
 
 ```python title="docs/examples/a2a_application/main.py"
---8<-- "docs/examples/a2a_application/main.py:80:117"
+--8<-- "docs/examples/a2a_application/main.py:82:125"
 ```
 
 - **`authorize_context`**: Calls `await request.user.authorize_workspace(context.tenant)` so any request naming an unauthorized workspace fails with `PermissionDeniedException` (`HTTP 403`) before reaching `DefaultRequestHandler`.
@@ -96,7 +96,7 @@ The reference application in `docs/examples/a2a_application/main.py` demonstrate
 ### Wiring Scoped Stores and Executor Lifetimes
 
 ```python title="docs/examples/a2a_application/main.py"
---8<-- "docs/examples/a2a_application/main.py:218:270"
+--8<-- "docs/examples/a2a_application/main.py:226:278"
 ```
 
 Key architectural invariants for multi-tenant `TaskStore` implementations:
