@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 __all__ = ("ToolContext",)
 
-_USER_ID_FIELDS = ("id", "sub", "username", "pk")
+_USER_ID_FIELDS = ("id", "sub", "username", "pk", "user_id")
 _CONTAINER_STATE_ATTRS = (
     "dishka_container",
     "wireup_container",
@@ -126,14 +126,14 @@ class ToolContext:
         if isinstance(user, Mapping):
             for key in _USER_ID_FIELDS:
                 val = user.get(key)
-                if val is not None:
+                if val is not None and not isinstance(val, bool):
                     text = str(val).strip()
                     if text:
                         return text
             return None
         for field_name in _USER_ID_FIELDS:
             val = getattr(user, field_name, None)
-            if val is not None:
+            if val is not None and not isinstance(val, bool):
                 text = str(val).strip()
                 if text:
                     return text

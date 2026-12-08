@@ -218,7 +218,11 @@ class OpenAICompatibleProvider:
 
     def _mistral_call_aliases(self, messages: "Sequence[AgentMessage]") -> "dict[str, str]":
         ids = dict.fromkeys(
-            call.call_id for message in messages if message.role == "assistant" for call in message.tool_calls
+            call.call_id
+            for message in messages
+            if message.role == "assistant"
+            for call in message.tool_calls
+            if call.call_id
         )
         reserved = {
             call_id
@@ -470,11 +474,11 @@ class _OpenAIChatDialectState:
     def _merge_accounting(self, frame: "dict[str, Any]") -> "None":
         usage = frame.get("usage")
         if isinstance(usage, dict) and usage:
-            self._accounting.update(usage)
+            self._accounting.update((key, value) for key, value in usage.items() if value is not None)
             return
         x_groq = frame.get("x_groq")
         if isinstance(x_groq, dict) and isinstance(x_groq.get("usage"), dict):
-            self._accounting.update(x_groq["usage"])
+            self._accounting.update((key, value) for key, value in x_groq["usage"].items() if value is not None)
 
     def _update_finish_reason(self, finish: "Any", delta: "dict[str, Any]") -> "None":
         if self._finish_reason is not None:
@@ -533,8 +537,15 @@ class _OpenAIChatDialectState:
         elif isinstance(content, list):
             parts = [dict(part) for part in content if isinstance(part, dict)]
             for part in parts:
-                if part.get("type") in {"text", "refusal"} and isinstance(part.get("text"), str):
-                    out.append(ModelDelta(event_type="delta", text=part["text"]))
+                part_type = part.get("type")
+                if part_type == "text":
+                    part_text = part.get("text")
+                    if isinstance(part_text, str) and part_text:
+                        out.append(ModelDelta(event_type="delta", text=part_text))
+                elif part_type == "refusal":
+                    part_refusal = part.get("refusal")
+                    if isinstance(part_refusal, str) and part_refusal:
+                        out.append(ModelDelta(event_type="delta", text=part_refusal))
             if self._mistral and parts:
                 self._flush_mistral_text()
                 for part in parts:

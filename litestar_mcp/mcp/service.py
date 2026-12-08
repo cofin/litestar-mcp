@@ -12,6 +12,7 @@ import math
 import re
 import secrets
 import time
+import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
@@ -1059,7 +1060,7 @@ def _validate_typed_tool_constraints(
     if (
         any(getattr(meta, "const", False) for meta in metas)
         and default is not inspect.Parameter.empty
-        and value != default
+        and not _json_value_equals(value, default)
     ):
         errors.append({"path": pointer, "message": f"Value must equal {default!r}"})
         return
@@ -1249,12 +1250,25 @@ class MCPHandlerService:
         self.skill_catalog = skill_catalog
         self.request_state: RequestStateManager | None = None
         if config.tool_request_state is not None:
-            manager = getattr(app_ref.state, "mcp_tool_request_state", None)
+            cache = getattr(app_ref.state, "mcp_tool_request_states", None)
+            if not isinstance(cache, dict):
+                cache = {}
+                app_ref.state.mcp_tool_request_states = cache
+            cache_key = id(config)
+            entry = cache.get(cache_key)
+            manager: RequestStateManager | None = None
+            if isinstance(entry, tuple):
+                config_ref, candidate = entry
+                if (
+                    config_ref() is config
+                    and isinstance(candidate, RequestStateManager)
+                    and candidate.config == config.tool_request_state
+                ):
+                    manager = candidate
             if manager is None:
                 manager = RequestStateManager(config.tool_request_state)
-                app_ref.state.mcp_tool_request_state = manager
-            elif not isinstance(manager, RequestStateManager) or manager.config != config.tool_request_state:
-                manager = RequestStateManager(config.tool_request_state)
+                cache[cache_key] = (weakref.ref(config), manager)
+                weakref.finalize(config, cache.pop, cache_key, None)
             self.request_state = manager
 
     @staticmethod

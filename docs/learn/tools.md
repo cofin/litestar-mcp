@@ -59,7 +59,7 @@ metadata = get_mcp_request_context().meta
 locale = metadata.get("example.org/locale") if metadata is not None else None
 ```
 
-Validate custom values before using them as application inputs. Use the authenticated Litestar request for caller identity and authorization.
+Validate custom values before using them as application inputs. Use the authenticated Litestar request for caller identity and authorization. Inline tool calls and in-process background tasks retain this snapshot; distributed `QueueTaskExecutor` workers receive only the explicit `ToolTaskCall` protocol fields (`progress_token`, `session_id`, `log_level`) and observe `meta is None`.
 
 ## Tool Annotations & Automatic HTTP Verb Inference
 

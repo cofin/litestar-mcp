@@ -328,9 +328,15 @@ class _ResponsesDialectState:
         calls = tuple(
             _parse_tool_call(item) for item in output if isinstance(item, dict) and item.get("type") == "function_call"
         )
+        seen_ids: set[str] = set()
+        for call in calls:
+            if call.call_id in seen_ids:
+                msg = "Responses returned duplicate tool call IDs"
+                raise ProviderStreamError(msg)
+            seen_ids.add(call.call_id)
         published_text = "".join(self._published)
         confirmed = _output_text(output)
-        if confirmed and not confirmed.startswith(published_text):
+        if (confirmed or published_text) and not confirmed.startswith(published_text):
             msg = "Responses terminal text differs from streamed text"
             raise ProviderStreamError(msg)
         if len(confirmed) > len(published_text):

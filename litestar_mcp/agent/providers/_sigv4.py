@@ -3,13 +3,12 @@
 import hashlib
 import hmac
 from datetime import datetime, timezone
-from urllib.parse import urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit
 
 import msgspec
 
 __all__ = ("SigV4Credentials", "sign_sigv4_headers")
 
-_PERCENT_BYTE = 0x25
 _UNRESERVED: "frozenset[int]" = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
 
 
@@ -143,24 +142,7 @@ def _encode_rfc3986(data: "bytes") -> "str":
 
 
 def _percent_decode(text: "str") -> "bytes":
-    raw = text.encode("utf-8")
-    out = bytearray()
-    index = 0
-    length = len(raw)
-    while index < length:
-        if raw[index] == _PERCENT_BYTE and index + 2 < length:
-            hex_part = raw[index + 1 : index + 3]
-            try:
-                out.append(int(hex_part, 16))
-            except ValueError:
-                out.append(raw[index])
-                index += 1
-            else:
-                index += 3
-                continue
-        out.append(raw[index])
-        index += 1
-    return bytes(out)
+    return unquote_to_bytes(text)
 
 
 def _canonical_uri(path: "str", *, double_encode: "bool") -> "str":

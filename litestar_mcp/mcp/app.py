@@ -9,19 +9,24 @@ import re
 import sys
 import urllib.parse
 from collections.abc import Mapping
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast, get_args, get_origin, get_type_hints
 
-from litestar import Litestar, Response
+import anyio
+import msgspec
+from litestar import Litestar, Request, Response
 from litestar.constants import RESERVED_KWARGS
+from litestar.di import NamedDependency
 from litestar.handlers import get, post
 from litestar.openapi.spec import Operation
 from litestar.serialization import get_serializer
 from litestar.types import Empty, TypeDecodersSequence
 
+from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.schema_builder import validate_output_schema_arg
-from litestar_mcp.core.serialization import encode_json
+from litestar_mcp.core.serialization import decode_json, encode_json
+from litestar_mcp.core.tools import ToolArgumentError
 from litestar_mcp.mcp.config import MCPConfig
 from litestar_mcp.mcp.content import (
     MCPBlobResource,
@@ -34,14 +39,22 @@ from litestar_mcp.mcp.executor import _is_json_media_type, require_internal_disp
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio
 from litestar_mcp.utils import classify_resource_uri, clean_icons, clean_meta, clean_title
-from litestar_mcp.utils.handler_signature import normalize_synthesized_handler_signature
+from litestar_mcp.utils.handler_signature import (
+    AdvertisedHandlerParameter,
+    _is_context_or_connection_type,
+    _parse_docstring_args,
+    _read_raw_annotations,
+    _unwrap_annotated,
+    advertise_parameter,
+    extract_di_parameter,
+    normalize_synthesized_handler_signature,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
     from litestar.background_tasks import BackgroundTask, BackgroundTasks
     from litestar.config.response_cache import CACHE_FOREVER
-    from litestar.connection import Request
     from litestar.datastructures import CacheControlHeader, ETag
     from litestar.dto import AbstractDTO
     from litestar.enums import MediaType
@@ -364,6 +377,195 @@ def _make_type_encoders_resolver(
     return fallback_encoders, handler_ref, _resolve_encoders
 
 
+class _StandaloneToolSpec(msgspec.Struct, frozen=True):
+    """Compiled signature metadata for a standalone `@mcp.tool` callable."""
+
+    signature: "inspect.Signature"
+    annotations: "dict[str, Any]"
+    tool_parameters: "tuple[AdvertisedHandlerParameter, ...]"
+    param_annotations: "dict[str, Any]"
+    metadata_defaults: "dict[str, Any]"
+    injected_endpoint_names: "frozenset[str]"
+    request_param_names: "frozenset[str]"
+    tool_context_param_names: "frozenset[str]"
+    has_var_keyword: "bool"
+
+
+def _advertise_standalone_parameter(
+    param: "inspect.Parameter",
+    ann: "Any",
+    doc_descriptions: "Mapping[str, str]",
+    wire_names: "set[str]",
+    tool_name: "str",
+) -> "AdvertisedHandlerParameter":
+    """Build and deduplicate the advertised parameter entry for a standalone tool input."""
+    typed_param = param.replace(annotation=ann)
+    advertised = advertise_parameter(typed_param, description=doc_descriptions.get(param.name))
+    if advertised.description is None and (wire_desc := doc_descriptions.get(advertised.wire_name)):
+        advertised = advertise_parameter(typed_param, description=wire_desc)
+    if advertised.wire_name in wire_names:
+        msg = f"Wire-name collision in tool {tool_name!r}: {advertised.wire_name!r}"
+        raise ValueError(msg)
+    wire_names.add(advertised.wire_name)
+    return advertised
+
+
+def _inspect_standalone_tool_signature(
+    fn: "Callable[..., Any]",
+    *,
+    tool_name: "str",
+    dependencies: "Mapping[str, Any] | None",
+) -> "_StandaloneToolSpec":
+    """Partition a standalone tool signature into Litestar DI, context, and JSON-body parameters."""
+    try:
+        hints = get_type_hints(fn, include_extras=True)
+    except Exception:  # noqa: BLE001
+        hints = _read_raw_annotations(fn)
+
+    doc_descriptions = _parse_docstring_args(getattr(fn, "__doc__", None))
+    explicit_deps = dependencies or {}
+    endpoint_params: list[inspect.Parameter] = []
+    endpoint_annotations: dict[str, Any] = {}
+    tool_parameters: list[AdvertisedHandlerParameter] = []
+    param_annotations: dict[str, Any] = {}
+    metadata_defaults: dict[str, Any] = {}
+    wire_names: set[str] = set()
+    injected_endpoint_names: set[str] = set()
+    request_param_names: set[str] = set()
+    tool_context_param_names: set[str] = set()
+    has_var_keyword = False
+
+    def _keep_injected(pname: "str", default: "Any", endpoint_ann: "Any") -> "None":
+        endpoint_params.append(
+            inspect.Parameter(name=pname, kind=inspect.Parameter.KEYWORD_ONLY, default=default, annotation=endpoint_ann)
+        )
+        endpoint_annotations[pname] = endpoint_ann
+        injected_endpoint_names.add(pname)
+
+    for pname, param in inspect.signature(fn).parameters.items():
+        if pname == "self" or param.kind is inspect.Parameter.VAR_POSITIONAL:
+            continue
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            has_var_keyword = True
+            continue
+        ann = Any if (raw_ann := hints.get(pname, param.annotation)) is inspect.Parameter.empty else raw_ann
+        unwrapped_ann, _ = _unwrap_annotated(ann)
+        if (
+            di_spec := extract_di_parameter(pname, ann, default=param.default, explicit_dependencies=explicit_deps)
+        ) is not None:
+            _keep_injected(
+                pname, di_spec.default, cast("Any", NamedDependency)[ann] if di_spec.source_kind == "litestar" else ann
+            )
+        elif unwrapped_ann is ToolContext or getattr(unwrapped_ann, "__name__", None) == "ToolContext":
+            tool_context_param_names.add(pname)
+        elif _is_context_or_connection_type(ann):
+            if pname == "request" or unwrapped_ann is Request:
+                request_param_names.add(pname)
+            else:
+                _keep_injected(pname, param.default, ann)
+        else:
+            advertised = _advertise_standalone_parameter(param, ann, doc_descriptions, wire_names, tool_name)
+            tool_parameters.append(advertised)
+            param_annotations[pname] = ann
+            if param.default is inspect.Parameter.empty and not advertised.required:
+                metadata_defaults[pname] = advertised.default
+
+    endpoint_params.append(inspect.Parameter(name="request", kind=inspect.Parameter.KEYWORD_ONLY, annotation=Request))
+    ret_ann = hints.get("return", Any)
+    endpoint_annotations.update({"request": Request, "return": ret_ann})
+    return _StandaloneToolSpec(
+        signature=inspect.Signature(parameters=endpoint_params, return_annotation=ret_ann),
+        annotations=endpoint_annotations,
+        tool_parameters=tuple(tool_parameters),
+        param_annotations=param_annotations,
+        metadata_defaults=metadata_defaults,
+        injected_endpoint_names=frozenset(injected_endpoint_names),
+        request_param_names=frozenset(request_param_names),
+        tool_context_param_names=frozenset(tool_context_param_names),
+        has_var_keyword=has_var_keyword,
+    )
+
+
+async def _decode_standalone_tool_kwargs(
+    spec: "_StandaloneToolSpec",
+    req: "Any",
+    kwargs: "dict[str, Any]",
+) -> "dict[str, Any]":
+    """Decode and convert JSON-body arguments alongside injected Litestar parameters."""
+    call_kwargs: dict[str, Any] = {name: kwargs.pop(name) for name in spec.injected_endpoint_names if name in kwargs}
+    raw_args = copy.deepcopy(spec.metadata_defaults) if spec.metadata_defaults else {}
+    if req is not None:
+        raw_body = await req.body()
+        if raw_body:
+            decoded = decode_json(raw_body)
+            if isinstance(decoded, Mapping):
+                raw_args.update(decoded)
+    raw_args.update(kwargs)
+
+    forbidden_names = spec.injected_endpoint_names | spec.request_param_names | spec.tool_context_param_names
+    forbidden = [name for name in raw_args if name in forbidden_names]
+    if forbidden:
+        msg = f"Failed to validate arguments: unexpected injected parameter(s): {', '.join(sorted(forbidden))}"
+        raise ToolArgumentError(msg)
+    if not spec.has_var_keyword:
+        unknown = [name for name in raw_args if name not in spec.param_annotations]
+        if unknown:
+            msg = f"Failed to validate arguments: unexpected argument(s): {', '.join(sorted(unknown))}"
+            raise ToolArgumentError(msg)
+
+    for pname, value in raw_args.items():
+        target_ann = spec.param_annotations.get(pname)
+        if target_ann is None:
+            call_kwargs[pname] = value
+            continue
+        try:
+            call_kwargs[pname] = msgspec.convert(value, target_ann, strict=False)
+        except (msgspec.ValidationError, msgspec.DecodeError) as exc:
+            msg = f"Failed to validate arguments: {exc}"
+            raise ToolArgumentError(msg) from exc
+        except TypeError:
+            call_kwargs[pname] = value
+
+    for pname in spec.request_param_names:
+        call_kwargs[pname] = req
+    if spec.tool_context_param_names:
+        tool_ctx = ToolContext.from_connection(req) if req is not None else ToolContext()
+        for pname in spec.tool_context_param_names:
+            call_kwargs[pname] = tool_ctx
+    return call_kwargs
+
+
+def _build_standalone_tool_endpoint(
+    fn: "Callable[..., Any]",
+    *,
+    tool_name: "str",
+    responder: "Callable[[Any], Any]",
+    dependencies: "Mapping[str, Any] | None",
+    sync_to_thread: "bool",
+) -> "tuple[Callable[..., Any], tuple[AdvertisedHandlerParameter, ...]]":
+    """Wrap a standalone `@mcp.tool` callable using JSON-body argument dispatch."""
+    spec = _inspect_standalone_tool_signature(fn, tool_name=tool_name, dependencies=dependencies)
+    is_coro = inspect.iscoroutinefunction(fn)
+
+    @wraps(fn)
+    async def _standalone_tool_endpoint(**kwargs: "Any") -> "Any":
+        req = kwargs.pop("request", None)
+        call_kwargs = await _decode_standalone_tool_kwargs(spec, req, kwargs)
+        if is_coro:
+            res = await fn(**call_kwargs)
+        elif sync_to_thread:
+            res = await anyio.to_thread.run_sync(partial(fn, **call_kwargs))
+        else:
+            res = fn(**call_kwargs)
+        if inspect.iscoroutine(res):
+            res = await res
+        return responder(res)
+
+    _standalone_tool_endpoint.__annotations__ = spec.annotations
+    setattr(_standalone_tool_endpoint, "__signature__", spec.signature)
+    return _standalone_tool_endpoint, spec.tool_parameters
+
+
 def _wrap_standalone_response(
     fn: "Callable[..., Any]",
     *,
@@ -595,25 +797,31 @@ class MCP:
                 self._kwargs.get("type_encoders"),
                 route_kwargs.get("type_encoders"),
             )
-
-            handler = post(
-                path=path,
-                **_build_standalone_route_kwargs(
-                    route_kwargs,
-                    fn=fn,
-                    forced_opt=forced_opt,
-                    default_opt={opt_keys.description: description or fn.__doc__ or ""},
-                ),
-            )(
-                _wrap_standalone_response(
-                    fn,
-                    responder=lambda res: _to_json_response(
-                        res, type_encoders=_resolve_encoders() or fallback_encoders
-                    ),
-                    path=path,
-                    dependencies=route_kwargs.get("dependencies"),
-                )
+            merged_deps: dict[str, Any] = {}
+            app_deps = self._kwargs.get("dependencies")
+            if isinstance(app_deps, Mapping):
+                merged_deps.update(app_deps)
+            route_deps = route_kwargs.get("dependencies")
+            if isinstance(route_deps, Mapping):
+                merged_deps.update(route_deps)
+            run_in_thread = bool(route_kwargs.get("sync_to_thread"))
+            endpoint, typed_parameters = _build_standalone_tool_endpoint(
+                fn,
+                tool_name=tool_name,
+                responder=lambda res: _to_json_response(res, type_encoders=_resolve_encoders() or fallback_encoders),
+                dependencies=merged_deps or None,
+                sync_to_thread=run_in_thread,
             )
+            forced_opt["_mcp_typed_tool_parameters"] = typed_parameters
+
+            built_kwargs = _build_standalone_route_kwargs(
+                route_kwargs,
+                fn=fn,
+                forced_opt=forced_opt,
+                default_opt={opt_keys.description: description or fn.__doc__ or ""},
+            )
+            built_kwargs.pop("sync_to_thread", None)
+            handler = post(path=path, **built_kwargs)(endpoint)
             handler_ref.append(handler)
 
             self.plugin.register_dynamic_handler(handler)

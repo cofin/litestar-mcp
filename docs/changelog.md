@@ -8,6 +8,24 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.22.1 (2026-12-08)
+
+### Bug Fixes
+
+- **Dispatch standalone `@mcp.tool()` inputs as JSON bodies.** `MCP.tool()` now uses the same `_mcp_typed_tool_parameters` JSON-body path as `LitestarMCP.register_tool()`, preserving nested structs, lists, mappings, explicit `None`, empty lists, reserved parameter names, `type_encoders`, and structured validation errors without leaking internal route paths.
+- **Isolate and refresh `RequestStateManager` per config.** Scoped request-state managers by `MCPConfig` instance with weak-reference cleanup so separate plugins do not share ephemeral keys or pending caps, and updating `MCPConfig.tool_request_state` updates the cached manager cleanly.
+- **Canonicalize request-state argument numbers and serialization.** `RequestStateManager.bind()` normalizes finite integer-valued floats (`10.0` / `10`, `-0.0` / `0`), keeps booleans distinct from integers, and rejects non-finite floats (`NaN`, `Infinity`). `RedisRequestStateStore` and `RequestStateManager` now serialize via `encode_json` and `decode_json`.
+- **Enforce `Mcp-Param-*` headers across aliases and flattened bodies.** `_param_header_error()` resolves wire-name aliases (including `_mcp_param_*` reserved-name aliases) and flattened `data` body fields prior to checking `Mcp-Param-*` headers.
+- **Preserve malformed envelopes in `prepare_mcp_request` and echo client protocol version.** Non-mapping `params` or `params._meta` (including explicit `null`) are passed through untouched over stdio so the server returns JSON-RPC `-32602`, and `2025-*` requests with non-object `params._meta` echo the client's `MCP-Protocol-Version` header.
+- **Tighten tool, task, and queue configuration contracts.** Direct `execute_tool()` calls preserve unconsumed keys for typed tools so unknown or injected arguments raise `ToolArgumentError`; `_validate_typed_tool_constraints()` uses JSON value equality for `const` (`True != 1`, `False != 0`); `MCPTaskConfig` rejects `executor=True` and unrecognized strings; `TaskDependencyChain.attach()` flattens nested chains so duplicate registration stays idempotent; `_local_call()` validates raw-schema tools; and `QueuedAgentChatController.enqueue_turn()` matches `stream_turn()` owner-channel resolution (`ToolContext._resolve_user_id()`, including `user_id` support and `bool` rejection).
+- **Harden streaming model providers.** Fixed `EventStreamDecoder.feed()` `BufferError` on multi-frame chunks ending in a corrupt frame; configured a streaming-safe default timeout (`read=300.0`) on internally created `httpx2.AsyncClient` instances in `ProviderTransport` (with optional `timeout=` override) and preserved SigV4-signed headers case-insensitively; supported zero-argument tool calls on `AnthropicProvider` and `BedrockProvider`; wrapped non-object `ToolResult.content` and set `status: "error"` in `BedrockProvider._transcript()` while rejecting empty `call_id`s; restricted ambient AWS credential lookup on `BedrockProvider` to official region-matched `bedrock-runtime` endpoints and rejected empty `api_key=""`; resolved `BedrockProvider.replay_key` from the effective region and normalized base URL; switched `_percent_decode()` to `urllib.parse.unquote_to_bytes()`; preserved prior usage counters when streaming deltas send explicit `null` fields; enforced duplicate `call_id` rejection across `AnthropicProvider`, `OpenAIProvider`, and `BedrockProvider`; guarded `AnthropicProvider` block delta types, `BedrockProvider` duplicate `contentBlockStart` and trailing empty reasoning signatures, `OpenAICompatibleProvider` structured `refusal` parts, and `OpenAIProvider` empty terminal text mismatches.
+
+### Documentation
+
+- Updated `docs/reference/index.md`, `docs/learn/configuration.md`, `docs/learn/tools.md`, and `docs/learn/discovery.md` to list the new request-state exports and `MCPConfig` fields (`allowed_hosts`, `max_subscriptions_per_session`, `tool_request_state`), note `meta is None` on distributed `QueueTaskExecutor` workers, document `MCPConfig.auth` overriding `route_opt["auth"]`, and align cross-principal `Mcp-Session-Id` responses (`404 Not Found`).
+
+---
+
 ## v0.22.0 (2026-12-06)
 
 ### Features

@@ -973,10 +973,14 @@ def _split_tool_args(
             wire_name,
         )
     if typed_parameters is not None:
+        remaining_typed = {k: v for k, v in tool_args.items() if k not in consumed}
         typed_body = {
-            param.python_name: resolved_args[param.wire_name]
-            for param in typed_parameters
-            if param.wire_name in resolved_args
+            **remaining_typed,
+            **{
+                param.python_name: resolved_args[param.wire_name]
+                for param in typed_parameters
+                if param.wire_name in resolved_args
+            },
         }
         provider_query = {
             param.wire_name: resolved_args[param.wire_name]

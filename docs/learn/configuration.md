@@ -34,7 +34,7 @@ Standalone prompt functions decorated with `@mcp_prompt` can be passed to `Lites
 | `include_in_schema` | `bool` | `False` | Whether to include the mounted MCP transport routes in Litestar's generated OpenAPI schema. |
 | `name` | `str or None` | `None` | Optional server name override. When `None`, falls back to `app.openapi_config.title` (or `"Litestar MCP Server"`). Server version is derived from `app.openapi_config.version` (default `"1.0.0"`), and the application's OpenAPI document is always served via the built-in `litestar://openapi` resource. |
 | `instructions` | `str or None` | `None` | Optional server-level grounding instructions returned in `server/discover` and `initialize` responses. |
-| `auth` | `Any or None` | `None` | Optional authentication policy (for example, `required("api-key")` from `litestar-security`) applied to the mounted MCP router via `route_opt["auth"]` when `route_opt` does not already define `"auth"`. |
+| `auth` | `Any or None` | `None` | Optional authentication policy (for example, `required("api-key")` from `litestar-security`) applied to the mounted MCP router via `router_opt["auth"]`, overriding any `"auth"` key in `route_opt`. |
 | `guards` | `list[Any] or None` | `None` | Litestar guard callables applied to the mounted MCP router. |
 | `route_opt` | `dict[str, Any] or None` | `None` | Optional `opt` dictionary applied to the mounted MCP router and merged into the JSON-RPC handler (for example, `{"auth": required("api-key")}` with `litestar-security`). |
 | `allowed_origins` | `list[str] or None` | `None` | Exact additional `Origin` header values accepted alongside the request's own origin. Mismatched `Origin` headers are rejected with `403 Forbidden`. |
@@ -70,6 +70,9 @@ Standalone prompt functions decorated with `@mcp_prompt` can be passed to `Lites
 | `stream_cleanup_timeout` | `float` | `5.0` | Positive finite timeout in seconds allowed for cooperative progress producer cleanup after a response stream closes. |
 | `list_page_size` | `int` | `100` | Positive integer page size for `tools/list`, `resources/list`, `resources/templates/list`, `prompts/list`, `skills/list`, and `resources/directory/read`. |
 | `max_blob_bytes` | `int or None` | `26_214_400` (`25 MiB`) | Maximum raw byte size for base64-embedded binary blobs in tool results and `resources/read` responses (`None` disables the cap). |
+| `allowed_hosts` | `list[str] or None` | `None` | Optional allowlist of lowercase `Host` header entries (`host`, `host:port`, or `hostname:*` including bracketed IPv6 `[::1]:*`) enforced on MCP endpoints for DNS rebinding protection (`403 Forbidden` on mismatch). |
+| `max_subscriptions_per_session` | `int` | `1024` | Maximum number of resource subscriptions stored per session and filter entries accepted per `subscriptions/listen` request. |
+| `tool_request_state` | `MCPRequestStateConfig or None` | `None` | Enables expiring, single-use server-side state protection for interactive `tools/call` continuations and `confirm_tool_call()`. |
 
 !!! note "Server Metadata and OpenAPI Derivation"
     `LitestarMCP` reads `app.openapi_config.title` (when `MCPConfig.name` is `None`) and `app.openapi_config.version` to populate `serverInfo` in `initialize` and `_meta["io.modelcontextprotocol/serverInfo"]` in JSON-RPC responses. The application's live OpenAPI schema is exposed automatically at the `litestar://openapi` MCP resource URI regardless of the HTTP `openapi_config.path` setting.

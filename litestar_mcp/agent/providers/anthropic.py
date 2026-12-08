@@ -259,10 +259,11 @@ class _AnthropicBlock:
         if self.arguments:
             raw = "".join(self.arguments)
             self.arguments.clear()
-            self.fields["input"] = decode_json_object(
-                raw,
-                "Anthropic returned an invalid or incomplete tool call",
-            )
+            if raw:
+                self.fields["input"] = decode_json_object(
+                    raw,
+                    "Anthropic returned an invalid or incomplete tool call",
+                )
 
 
 class _AnthropicDialectState:
@@ -307,7 +308,7 @@ class _AnthropicDialectState:
                     self._stop_reason = reason
             usage = parsed.get("usage")
             if isinstance(usage, dict):
-                self._usage.update(usage)
+                self._usage.update((key, value) for key, value in usage.items() if value is not None)
         elif kind == "message_stop":
             self._stopped = True
             return True
@@ -321,6 +322,7 @@ class _AnthropicDialectState:
             raise ProviderStreamError(msg)
         ordered = [self._blocks[key] for key in sorted(self._blocks)]
         tool_calls: list[ProviderToolCall] = []
+        seen_ids: set[str] = set()
         for block in ordered:
             if block.kind != "tool_use":
                 continue
@@ -328,6 +330,10 @@ class _AnthropicDialectState:
             name = block.fields.get("name")
             arguments = block.fields.get("input")
             if isinstance(call_id, str) and call_id and isinstance(name, str) and name and isinstance(arguments, dict):
+                if call_id in seen_ids:
+                    msg = "Anthropic returned duplicate tool call IDs"
+                    raise ProviderStreamError(msg)
+                seen_ids.add(call_id)
                 tool_calls.append(ProviderToolCall(call_id=call_id, name=name, arguments=arguments))
             else:
                 msg = "Anthropic returned an invalid or incomplete tool call"
@@ -356,7 +362,7 @@ class _AnthropicDialectState:
         self._model = model if isinstance(model, str) else None
         usage = message.get("usage")
         if isinstance(usage, dict):
-            self._usage.update(usage)
+            self._usage.update((key, value) for key, value in usage.items() if value is not None)
         content = message.get("content")
         if isinstance(content, list):
             for index, raw_block in enumerate(content):
@@ -383,6 +389,18 @@ class _AnthropicDialectState:
         self._blocks[index] = _AnthropicBlock(fields)
         self._open.add(index)
 
+    @staticmethod
+    def _require_str_delta(
+        block: "_AnthropicBlock", delta: "dict[str, Any]", expected_kind: "str", field: "str", label: "str"
+    ) -> "str":
+        if block.kind != expected_kind:
+            msg = f"Anthropic returned {label} for a non-{expected_kind} block"
+            raise ProviderStreamError(msg)
+        value = delta.get(field)
+        if not isinstance(value, str):
+            raise ProviderStreamError(_STREAM_ERROR)
+        return value
+
     def _on_block_delta(self, parsed: "dict[str, Any]", out: "list[ModelDelta]") -> "None":
         index = _require_index(parsed.get("index"))
         if index not in self._open:
@@ -398,26 +416,21 @@ class _AnthropicDialectState:
                 msg = "Anthropic returned arguments for a non-tool block"
                 raise ProviderStreamError(msg)
             partial = delta.get("partial_json")
-            if isinstance(partial, str):
-                block.arguments.append(partial)
-        elif delta_kind == "text_delta":
-            value = delta.get("text")
-            if not isinstance(value, str):
+            if not isinstance(partial, str):
                 raise ProviderStreamError(_STREAM_ERROR)
+            block.arguments.append(partial)
+        elif delta_kind == "text_delta":
+            value = self._require_str_delta(block, delta, "text", "text", "text")
             block.append_field("text", value)
             if value:
                 out.append(ModelDelta(event_type="delta", text=value))
         elif delta_kind == "thinking_delta":
-            value = delta.get("thinking")
-            if not isinstance(value, str):
-                raise ProviderStreamError(_STREAM_ERROR)
+            value = self._require_str_delta(block, delta, "thinking", "thinking", "thinking")
             block.append_field("thinking", value)
             if value:
                 out.append(ModelDelta(event_type="thought", text=value, thought=value))
         elif delta_kind == "signature_delta":
-            value = delta.get("signature")
-            if not isinstance(value, str):
-                raise ProviderStreamError(_STREAM_ERROR)
+            value = self._require_str_delta(block, delta, "thinking", "signature", "a signature")
             block.append_field("signature", value)
 
     @staticmethod

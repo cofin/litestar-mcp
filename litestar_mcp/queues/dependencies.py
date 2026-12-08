@@ -89,5 +89,6 @@ class TaskDependencyChain:
         if existing is None:
             config.task_dependency_resolver = resolver
         elif existing != resolver and not (isinstance(existing, cls) and resolver in existing.resolvers):
-            config.task_dependency_resolver = cls(existing, resolver)
+            prior = existing.resolvers if isinstance(existing, cls) else (existing,)
+            config.task_dependency_resolver = cls(*prior, resolver)
         return queue_plugin

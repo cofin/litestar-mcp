@@ -2,7 +2,6 @@
 
 import inspect
 import logging
-from collections.abc import Mapping
 from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote
@@ -110,16 +109,13 @@ class QueuedAgentChatController(Controller):
         dynamic_context = data.dynamic_context if self.allow_client_dynamic_context else None
 
         ctx = ToolContext.from_connection(request)
-        auth = None
-        with suppress(Exception):
-            auth = request.scope.get("auth") if "auth" in request.scope else getattr(request, "auth", None)
-        user_id = _extract_principal_id(ctx.user, ("user_id", "id", "sub", "username", "pk"))
-        if user_id is None and auth is not None:
-            user_id = _extract_principal_id(auth, ("sub", "user_id", "id", "pk"))
-
-        tenant_str = str(ctx.tenant_id).strip() if ctx.tenant_id is not None else ""
+        user_id = ToolContext._resolve_user_id(ctx.user) if ctx.user is not None else None  # noqa: SLF001
+        tenant = ctx.tenant_id
+        if tenant is None and isinstance(ctx.state, dict):
+            tenant = ctx.state.get("tenant_id") or ctx.state.get("tenant")
+        tenant_str = str(tenant).strip() if tenant is not None else ""
         principal: PrincipalSnapshot | None = None
-        if ctx.user is not None or auth is not None or tenant_str or ctx.roles or ctx.scopes:
+        if ctx.user is not None or ctx.auth is not None or tenant_str or ctx.roles or ctx.scopes:
             principal = PrincipalSnapshot(
                 user_id=user_id,
                 tenant=tenant_str or None,
@@ -226,19 +222,6 @@ class QueuedAgentChatController(Controller):
                 await stream_owner.close()
 
         return ServerSentEvent(_generator())
-
-
-def _extract_principal_id(source: Any, keys: tuple[str, ...]) -> str | None:
-    """Extract the first non-empty string identifier from a mapping or object, preserving ``0``."""
-    if source is None:
-        return None
-    for key in keys:
-        val = source.get(key) if isinstance(source, Mapping) else getattr(source, key, None)
-        if val is not None and not isinstance(val, bool):
-            text = str(val).strip()
-            if text:
-                return text
-    return None
 
 
 __all__ = (

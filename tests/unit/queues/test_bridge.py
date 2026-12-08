@@ -307,3 +307,63 @@ async def test_stream_turn_idle_ping_preserves_live_subscriber() -> None:
         assert "event: ping" in res.text
         assert "after-ping" in res.text
         assert "done" in res.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("scope_user", "scope_auth", "expected_user_id", "expected_owner_segment"),
+    [
+        ("alice", None, "alice", "default%3Aalice"),
+        ({"user_id": "alice"}, None, "alice", "default%3Aalice"),
+        ({"id": "42", "user_id": "alice"}, None, "42", "default%3A42"),
+        ({"email": "a@example.com"}, {"sub": "alice"}, None, "anonymous"),
+        (None, {"sub": "alice"}, "alice", "default%3Aalice"),
+        ({"id": True}, None, None, "anonymous"),
+    ],
+)
+async def test_enqueue_and_stream_turn_align_owner_channels(
+    scope_user: Any,
+    scope_auth: Any,
+    expected_user_id: str | None,
+    expected_owner_segment: str,
+) -> None:
+    mock_queue_service = AsyncMock()
+    manager = QueuedTurnManager(queue_service=mock_queue_service)
+    subscribed: list[list[str]] = []
+
+    class FakeSubscriber:
+        async def iter_events(self) -> AsyncIterator[str]:
+            yield to_json(AgentStreamFrame(event_type="complete", text="done", turn_id="t1", seq=1), as_bytes=False)
+
+    class FakeChannels:
+        @asynccontextmanager
+        async def start_subscription(
+            self,
+            channels: list[str],
+            history: int = 1000,
+        ) -> AsyncIterator[FakeSubscriber]:
+            subscribed.append(channels)
+            yield FakeSubscriber()
+
+    async def inject(request: Request[Any, Any, Any]) -> None:
+        request.scope["user"] = scope_user
+        request.scope["auth"] = scope_auth
+
+    app = Litestar(
+        route_handlers=[QueuedAgentChatController],
+        before_request=inject,
+        dependencies={
+            "turn_manager": Provide(lambda: manager, sync_to_thread=False),
+            "channels": Provide(FakeChannels, sync_to_thread=False),
+        },
+    )
+    async with AsyncTestClient(app=app) as client:
+        enqueued = await client.post("/agent/turns", json={"user_message": "hi"})
+        assert enqueued.status_code == 202
+        turn_id = enqueued.json()["turn_id"]
+        envelope = mock_queue_service.enqueue.await_args.kwargs["envelope"]
+        assert envelope["principal"]["user_id"] == expected_user_id
+
+        streamed = await client.get(f"/agent/turns/{turn_id}/stream")
+        assert streamed.status_code == 200
+    assert subscribed == [[f"litestar_mcp:agent:{expected_owner_segment}:{turn_id}"]]

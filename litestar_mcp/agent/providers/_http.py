@@ -137,13 +137,14 @@ class ProviderTransport:
     authentication headers across cross-origin redirects.
     """
 
-    __slots__ = ("_client", "_max_frame_bytes", "_owns_client")
+    __slots__ = ("_client", "_max_frame_bytes", "_owns_client", "_timeout")
 
     def __init__(
         self,
         client: "httpx2.AsyncClient | None" = None,
         *,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
+        timeout: "httpx2.Timeout | float | None" = None,
     ) -> "None":
         """Initialize the transport with an optional shared ``httpx2.AsyncClient``."""
         if isinstance(max_frame_bytes, bool) or max_frame_bytes < _MIN_FRAME_BYTES:
@@ -152,6 +153,9 @@ class ProviderTransport:
         self._client = client
         self._owns_client = client is None
         self._max_frame_bytes = max_frame_bytes
+        self._timeout: httpx2.Timeout | float = (
+            httpx2.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0) if timeout is None else timeout
+        )
 
     async def stream_deltas(
         self,
@@ -216,7 +220,7 @@ class ProviderTransport:
 
     def _ensure_client(self) -> "httpx2.AsyncClient":
         if self._client is None:
-            self._client = httpx2.AsyncClient(follow_redirects=False)
+            self._client = httpx2.AsyncClient(follow_redirects=False, timeout=self._timeout)
         return self._client
 
     @staticmethod
@@ -230,8 +234,10 @@ class ProviderTransport:
         content_type = "application/json"
         if aws_sigv4 is not None:
             signed = sign_sigv4_headers(aws_sigv4, "POST", url, body, content_type)
-            merged = {**signed, **headers}
-            merged.setdefault("accept", "application/vnd.amazon.eventstream")
+            signed_lower = {key.lower() for key in signed}
+            merged = {**signed, **{key: value for key, value in headers.items() if key.lower() not in signed_lower}}
+            if "accept" not in {key.lower() for key in merged}:
+                merged["accept"] = "application/vnd.amazon.eventstream"
             return merged
         accept = (
             "application/vnd.amazon.eventstream"

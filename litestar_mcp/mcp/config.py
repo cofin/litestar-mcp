@@ -187,7 +187,7 @@ class MCPTaskConfig:
     status_callback: "Callable[[Any], Awaitable[None]] | None" = None
     """Optional coroutine invoked with every task status transition."""
     if TYPE_CHECKING:
-        executor: "MCPTaskExecutor | Literal['in_process'] | bool | None" = None
+        executor: "MCPTaskExecutor | Literal['in_process', False] | None" = None
         """Executor for task-augmented tool calls. `None` selects `QueueTaskExecutor` with a `QueuePlugin` that has no scoped dependency provider. Pass `"in_process"` or `False` to use the built-in runner."""
     else:
         executor: "MCPTaskExecutor | None" = None
@@ -203,7 +203,11 @@ class MCPTaskConfig:
         if isinstance(self.poll_interval_ms, bool) or self.poll_interval_ms <= 0:
             msg = "poll_interval_ms must be positive"
             raise ValueError(msg)
-        disable_auto = self.executor in (False, "in_process")
+        raw_executor: Any = self.executor
+        if raw_executor is True or (isinstance(raw_executor, str) and raw_executor != "in_process"):
+            msg = 'executor must be None, False, "in_process", or an MCPTaskExecutor instance'
+            raise ValueError(msg)
+        disable_auto = raw_executor in (False, "in_process")
         self._disable_auto_executor: bool = disable_auto
         if disable_auto:
             self.executor = None

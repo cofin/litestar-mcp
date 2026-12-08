@@ -64,13 +64,12 @@ class EventStreamDecoder:
         buf_len = len(view)
         try:
             while buf_len - offset >= _PRELUDE_LEN:
-                total_len, headers_len = _checked_prelude(
-                    view[offset : offset + _PRELUDE_LEN],
-                    self._max_frame_bytes,
-                )
+                with view[offset : offset + _PRELUDE_LEN] as prelude:
+                    total_len, headers_len = _checked_prelude(prelude, self._max_frame_bytes)
                 if buf_len - offset < total_len:
                     break
-                messages.append(_parse_message(view[offset : offset + total_len], headers_len))
+                with view[offset : offset + total_len] as frame:
+                    messages.append(_parse_message(frame, headers_len))
                 offset += total_len
         finally:
             view.release()
@@ -87,7 +86,8 @@ class EventStreamDecoder:
 
 def _checked_prelude(prelude: "memoryview", max_frame_bytes: "int") -> "tuple[int, int]":
     total_len, headers_len, prelude_crc = struct.unpack_from(">III", prelude, 0)
-    computed_crc = zlib.crc32(prelude[:8]) & 0xFFFFFFFF
+    with prelude[:8] as crc_slice:
+        computed_crc = zlib.crc32(crc_slice) & 0xFFFFFFFF
     if computed_crc != prelude_crc:
         msg = "AWS event stream prelude CRC mismatch"
         raise EventStreamFrameError(msg)
@@ -97,17 +97,8 @@ def _checked_prelude(prelude: "memoryview", max_frame_bytes: "int") -> "tuple[in
     return total_len, headers_len
 
 
-def _parse_message(frame: "memoryview", headers_len: "int") -> "EventStreamMessage":
-    total_len = len(frame)
-    (message_crc,) = struct.unpack_from(">I", frame, total_len - 4)
-    if (zlib.crc32(frame[: total_len - 4]) & 0xFFFFFFFF) != message_crc:
-        msg = "AWS event stream message CRC mismatch"
-        raise EventStreamFrameError(msg)
-
-    headers_end = _PRELUDE_LEN + headers_len
-    headers = frame[_PRELUDE_LEN:headers_end]
-    payload = bytes(frame[headers_end : total_len - 4])
-
+def _parse_headers(headers: "memoryview") -> "tuple[str, str, str]":
+    headers_len = len(headers)
     message_type = ""
     event_type = ""
     exception_type = ""
@@ -152,6 +143,23 @@ def _parse_message(frame: "memoryview", headers_len: "int") -> "EventStreamMessa
             elif name == b":exception-type":
                 exception_type = text
         pos += value_len
+    return message_type, event_type, exception_type
+
+
+def _parse_message(frame: "memoryview", headers_len: "int") -> "EventStreamMessage":
+    total_len = len(frame)
+    (message_crc,) = struct.unpack_from(">I", frame, total_len - 4)
+    with frame[: total_len - 4] as body_slice:
+        computed_crc = zlib.crc32(body_slice) & 0xFFFFFFFF
+    if computed_crc != message_crc:
+        msg = "AWS event stream message CRC mismatch"
+        raise EventStreamFrameError(msg)
+
+    headers_end = _PRELUDE_LEN + headers_len
+    with frame[headers_end : total_len - 4] as payload_slice:
+        payload = bytes(payload_slice)
+    with frame[_PRELUDE_LEN:headers_end] as headers:
+        message_type, event_type, exception_type = _parse_headers(headers)
 
     return EventStreamMessage(
         message_type=message_type,
