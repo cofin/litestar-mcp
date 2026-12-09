@@ -8,6 +8,16 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.22.3 (2026-12-09)
+
+### Bug Fixes
+
+- **Reset bridge session state before re-initializing.** `_StreamableHTTPBridgeClient.post_message()` now stops any open session SSE stream and clears `_negotiated_version`, `_session_id`, and `_tool_headers` prior to preparing messages and headers on `initialize`, preventing stale headers on protocol version switches or stale session deletion after failed re-initialization. ([#146](https://github.com/cofin/litestar-mcp/issues/146))
+- **Omit unnegotiated `MCP-Protocol-Version` headers on legacy `initialize`.** `_StreamableHTTPBridgeClient._mcp_headers()` no longer copies `params.protocolVersion` or active session IDs onto legacy `initialize` requests, allowing `MCPHandlerService.initialize()` to negotiate `2026-07-28` or fall back cleanly from newer client protocol versions. ([#147](https://github.com/cofin/litestar-mcp/issues/147))
+- **Validate `2xx` JSON responses and suppress notification response writes in the stdio bridge.** `_StreamableHTTPBridgeClient._send_post()` raises `RuntimeError` when a `2xx` `application/json` payload is not a JSON-RPC 2.0 object, and `_send_post()` and `_consume_sse_response()` skip writing response envelopes to `stdout` when `request_id` is `None`. ([#148](https://github.com/cofin/litestar-mcp/issues/148))
+
+---
+
 ## v0.22.2 (2026-12-08)
 
 ### Features
