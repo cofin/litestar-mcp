@@ -302,6 +302,12 @@ class _StreamableHTTPBridgeClient:
             raw_id = message.get("id")
             if _is_trackable_request_id(raw_id):
                 self._subscriptions.add(raw_id)
+        is_initialize = message.get("method") == "initialize"
+        if is_initialize:
+            await self._stop_session_event_stream()
+            self._negotiated_version = None
+            self._session_id = None
+            self._tool_headers = None
         prepared = self._prepare_message(message)
         headers = await self._mcp_headers(prepared)
         request_id = prepared.get("id")
@@ -311,11 +317,7 @@ class _StreamableHTTPBridgeClient:
             async with self._inflight_lock:
                 self._inflight[request_id] = cancel_scope
         try:
-            is_initialize = message.get("method") == "initialize"
             with cancel_scope:
-                if is_initialize:
-                    await self._stop_session_event_stream()
-                    self._tool_headers = None
                 should_open_stream = await self._send_post(
                     prepared,
                     headers=headers,
@@ -374,9 +376,16 @@ class _StreamableHTTPBridgeClient:
                     raise
                 if not (isinstance(payload, dict) and payload.get("jsonrpc") == "2.0"):
                     response.raise_for_status()
-                should_open = self._record_initialize_result(payload, response.headers) if is_initialize else False
-                async with self._stdout_lock:
-                    await _write_json_line(self._stdout, payload)
+                    msg = "Unexpected non-JSON-RPC 2.0 application/json response"
+                    raise RuntimeError(msg)
+                should_open = (
+                    self._record_initialize_result(payload, response.headers)
+                    if is_initialize and request_id is not None
+                    else False
+                )
+                if request_id is not None:
+                    async with self._stdout_lock:
+                        await _write_json_line(self._stdout, payload)
                 return should_open
             response.raise_for_status()
             if content_type.startswith("text/event-stream"):
@@ -457,24 +466,22 @@ class _StreamableHTTPBridgeClient:
             self._event_stream_ready.set()
 
     async def _mcp_headers(self, message: dict[str, Any]) -> dict[str, str]:
+        if self._is_legacy_handshake_or_ping(message) and message.get("method") == "initialize":
+            return {
+                "Accept": "application/json, text/event-stream",
+                "Content-Type": "application/json",
+            }
         if self._negotiated_version is not None and self._negotiated_version != MCP_PROTOCOL_VERSION:
-            active_session = None if message.get("method") == "initialize" else self._session_id
             return mcp_request_headers(
                 message,
                 protocol_version=self._negotiated_version,
-                session_id=active_session,
+                session_id=self._session_id,
             )
         if self._is_legacy_handshake_or_ping(message):
-            params = message.get("params")
-            raw_version = params.get("protocolVersion") if isinstance(params, dict) else None
-            protocol_version = (
-                raw_version if isinstance(raw_version, str) and raw_version else MCP_FALLBACK_SESSION_VERSION
-            )
-            active_session = None if message.get("method") == "initialize" else self._session_id
             return mcp_request_headers(
                 message,
-                protocol_version=protocol_version,
-                session_id=active_session,
+                protocol_version=MCP_FALLBACK_SESSION_VERSION,
+                session_id=self._session_id,
             )
         headers = mcp_request_headers(message)
         method = str(message.get("method", ""))
@@ -580,8 +587,9 @@ class _StreamableHTTPBridgeClient:
             if not event.data:
                 continue
             payload = from_json(event.data)
-            async with self._stdout_lock:
-                await _write_json_line(self._stdout, payload)
+            if expected_id is not None or (isinstance(payload, dict) and "method" in payload):
+                async with self._stdout_lock:
+                    await _write_json_line(self._stdout, payload)
             if expected_id is not None and isinstance(payload, dict) and payload.get("id") == expected_id:
                 return payload
         return None

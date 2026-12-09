@@ -16,8 +16,8 @@ from typing_extensions import Self
 
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.core.serialization import decode_json, encode_json
-from litestar_mcp.mcp.bridge import run_stdio_streamable_http_bridge
-from litestar_mcp.mcp.routes import MCP_SESSION_ID_HEADER
+from litestar_mcp.mcp.bridge import _StreamableHTTPBridgeClient, run_stdio_streamable_http_bridge
+from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION_HEADER, MCP_SESSION_ID_HEADER
 from litestar_mcp.mcp.service import get_session_store
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 from tests.conftest import BridgeBytesSink, BridgeQueuedBytesSource
@@ -1042,3 +1042,334 @@ async def test_bridge_disables_redirects_stops_duplicate_cursors_and_filters_inv
     assert list_calls == 2
     assert captured_call_headers.get("mcp-param-tenant") == "acme"
     assert not any(key.startswith("mcp-param-bad") for key in captured_call_headers)
+
+
+class _IdsReadySink(BridgeBytesSink):
+    """Track parsed JSON-RPC response IDs and trigger `ready` once all `target_ids` arrive."""
+
+    def __init__(self, target_ids: set[int]) -> None:
+        super().__init__()
+        self._target_ids = target_ids
+        self.ready = anyio.Event()
+
+    async def send(self, item: bytes) -> None:
+        await super().send(item)
+        seen_ids = {
+            msg.get("id")
+            for line in self.buffer.splitlines()
+            if line.strip()
+            for msg in (decode_json(bytes(line)),)
+            if isinstance(msg, dict) and "id" in msg
+        }
+        if self._target_ids.issubset(seen_ids):
+            self.ready.set()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("second_version", ["2025-06-18", "2026-07-28"])
+async def test_bridge_reinitialize_across_protocol_versions(second_version: str) -> None:
+    @get("/ping-tool", mcp_tool="ping_tool")
+    async def ping_tool() -> dict[str, str]:
+        return {"status": "ok"}
+
+    plugin = LitestarMCP(MCPConfig(base_path="/mcp"))
+    app = Litestar(route_handlers=[ping_tool], plugins=[plugin])
+    transport = _RecordingBridgeTransport(app)
+    stdout = _IdsReadySink({1, 2})
+    stderr = io.StringIO()
+
+    stdin = _PhasedAckGatedSource(
+        phase1=(
+            _bridge_rpc_line(
+                "initialize",
+                {"protocolVersion": "2025-11-25", "capabilities": {}},
+                msg_id=1,
+            ),
+            _bridge_rpc_line("notifications/initialized"),
+            _bridge_rpc_line("ping", {}, msg_id=2),
+        ),
+        phase2=(
+            _bridge_rpc_line(
+                "initialize",
+                {"protocolVersion": second_version, "capabilities": {}},
+                msg_id=3,
+            ),
+            _bridge_rpc_line("tools/list", {}, msg_id=4),
+        ),
+        phase1_gate=stdout.ready,
+        eof_gate=anyio.Event(),
+    )
+    stdin._gate.set()
+
+    async with app.lifespan():
+        with anyio.fail_after(5):
+            exit_code = await run_stdio_streamable_http_bridge(
+                "http://mcp-stdio/mcp",
+                transport=transport,
+                stdin=stdin,
+                stdout=stdout,
+                stderr=stderr,
+            )
+
+    assert exit_code == 0
+    assert stderr.getvalue() == ""
+    by_id = {msg["id"]: msg for msg in (decode_json(bytes(line)) for line in stdout.buffer.splitlines() if line)}
+    assert by_id[1]["result"]["protocolVersion"] == "2025-11-25"
+    assert by_id[3]["result"]["protocolVersion"] == second_version
+    assert any(tool["name"] == "ping_tool" for tool in by_id[4]["result"]["tools"])
+
+    init_requests = [
+        (hdrs, decode_json(raw))
+        for method, hdrs, raw in transport.requests
+        if method == "POST" and decode_json(raw).get("method") == "initialize"
+    ]
+    assert len(init_requests) == 2
+    assert all(MCP_PROTOCOL_VERSION_HEADER.lower() not in hdrs for hdrs, _ in init_requests)
+    assert all(MCP_SESSION_ID_HEADER.lower() not in hdrs for hdrs, _ in init_requests)
+
+    tools_list_requests = [
+        (hdrs, decode_json(raw))
+        for method, hdrs, raw in transport.requests
+        if method == "POST" and decode_json(raw).get("method") == "tools/list"
+    ]
+    assert len(tools_list_requests) == 1
+    list_headers, list_body = tools_list_requests[0]
+    assert list_headers[MCP_PROTOCOL_VERSION_HEADER.lower()] == second_version
+    if second_version == "2026-07-28":
+        assert MCP_SESSION_ID_HEADER.lower() not in list_headers
+        assert list_headers["mcp-method"] == "tools/list"
+        assert list_body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] == "2026-07-28"
+    else:
+        assert len(transport.session_ids) == 2
+        assert list_headers[MCP_SESSION_ID_HEADER.lower()] == transport.session_ids[1]
+        assert "_meta" not in list_body.get("params", {})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure_mode", ["http_error", "jsonrpc_error"])
+async def test_bridge_failed_reinitialize_clears_prior_session_state(
+    monkeypatch: pytest.MonkeyPatch,
+    failure_mode: str,
+) -> None:
+    requests: list[httpx2.Request] = []
+    call_count = 0
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal call_count
+        requests.append(request)
+        if request.method == "GET":
+            return httpx2.Response(405, request=request)
+        call_count += 1
+        body = decode_json(request.content)
+        if call_count == 1:
+            return httpx2.Response(
+                200,
+                headers={MCP_SESSION_ID_HEADER: "sid-1"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {"protocolVersion": "2025-11-25", "capabilities": {}},
+                },
+                request=request,
+            )
+        if failure_mode == "http_error":
+            return httpx2.Response(500, text="internal error", headers={"content-type": "text/plain"}, request=request)
+        return httpx2.Response(
+            400,
+            json={
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "error": {"code": -32602, "message": "Invalid initialize params"},
+            },
+            request=request,
+        )
+
+    _patch_async_client(monkeypatch, handler)
+    async with _StreamableHTTPBridgeClient(
+        ENDPOINT,
+        headers=None,
+        auth=None,
+        timeout=5.0,
+        sse_read_timeout=5.0,
+        stdout=BridgeBytesSink(),
+        stderr=io.StringIO(),
+        max_event_size=None,
+    ) as client:
+        await client.post_message(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
+        )
+        initial_session_id = client._session_id
+        initial_version = client._negotiated_version
+        assert initial_session_id == "sid-1"
+        assert initial_version == "2025-11-25"
+        setattr(client, "_tool_headers", {"demo": []})
+
+        reinit_message = {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18"},
+        }
+        if failure_mode == "http_error":
+            with pytest.raises(httpx2.HTTPStatusError):
+                await client.post_message(reinit_message)
+        else:
+            await client.post_message(reinit_message)
+
+        assert client._negotiated_version is None
+        assert client._session_id is None
+        assert client._tool_headers is None
+
+    post_requests = [req for req in requests if req.method == "POST"]
+    assert len(post_requests) == 2
+    assert MCP_PROTOCOL_VERSION_HEADER.lower() not in post_requests[1].headers
+    assert MCP_SESSION_ID_HEADER.lower() not in post_requests[1].headers
+    assert all(req.method != "DELETE" for req in requests)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("requested_version", "expected_version", "expects_session"),
+    [
+        ("2026-07-28", "2026-07-28", False),
+        ("2027-01-01", "2025-11-25", True),
+    ],
+)
+async def test_bridge_legacy_initialize_omits_protocol_header_and_negotiates(
+    requested_version: str,
+    expected_version: str,
+    expects_session: bool,
+) -> None:
+    @get("/echo", mcp_tool="echo")
+    async def echo() -> dict[str, str]:
+        return {"ok": "yes"}
+
+    plugin = LitestarMCP(MCPConfig(base_path="/mcp", enable_get_sse=False))
+    app = Litestar(route_handlers=[echo], plugins=[plugin])
+    transport = _RecordingBridgeTransport(app)
+    stdout = BridgeBytesSink()
+    stderr = io.StringIO()
+
+    async with app.lifespan():
+        with anyio.fail_after(5):
+            exit_code = await run_stdio_streamable_http_bridge(
+                "http://mcp-stdio/mcp",
+                transport=transport,
+                stdin=BridgeQueuedBytesSource(
+                    _bridge_rpc_line(
+                        "initialize",
+                        {"protocolVersion": requested_version, "capabilities": {}},
+                        msg_id=1,
+                    ),
+                    _bridge_rpc_line("tools/list", {}, msg_id=2),
+                ),
+                stdout=stdout,
+                stderr=stderr,
+            )
+
+    assert exit_code == 0
+    assert stderr.getvalue() == ""
+    by_id = {msg["id"]: msg for msg in (decode_json(bytes(line)) for line in stdout.buffer.splitlines() if line)}
+    assert by_id[1]["result"]["protocolVersion"] == expected_version
+    assert any(tool["name"] == "echo" for tool in by_id[2]["result"]["tools"])
+    init_headers = transport.requests[0][1]
+    assert MCP_PROTOCOL_VERSION_HEADER.lower() not in init_headers
+    assert MCP_SESSION_ID_HEADER.lower() not in init_headers
+    assert bool(transport.session_ids) is expects_session
+    methods = [method for method, _, _ in transport.requests]
+    assert ("DELETE" in methods) is expects_session
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad_payload", [{}, ["bad"], "text", {"result": {}}])
+async def test_bridge_rejects_non_jsonrpc_2xx_application_json_response(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_payload: Any,
+) -> None:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json=bad_payload, request=request)
+
+    _patch_async_client(monkeypatch, handler)
+    stdout = BridgeBytesSink()
+    stderr = io.StringIO()
+
+    exit_code = await run_stdio_streamable_http_bridge(
+        ENDPOINT,
+        stdin=BridgeQueuedBytesSource(_bridge_rpc_line("ping", {}, msg_id=1)),
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert exit_code == 1
+    lines = [decode_json(bytes(line)) for line in stdout.buffer.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert lines[0]["error"]["code"] == -32001
+    assert "Unexpected non-JSON-RPC 2.0 application/json response" in lines[0]["error"]["message"]
+    assert "Unexpected non-JSON-RPC 2.0 application/json response" in stderr.getvalue()
+
+
+@pytest.mark.anyio
+async def test_bridge_skips_stdout_for_notification_responses(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        body = decode_json(request.content)
+        if body.get("method") == "notifications/initialized":
+            return httpx2.Response(
+                200,
+                json={"jsonrpc": "2.0", "id": None, "result": {"ignored": True}},
+                request=request,
+            )
+        return httpx2.Response(
+            200,
+            json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"ok": True}},
+            request=request,
+        )
+
+    _patch_async_client(monkeypatch, handler)
+    stdout = BridgeBytesSink()
+    stderr = io.StringIO()
+
+    exit_code = await run_stdio_streamable_http_bridge(
+        ENDPOINT,
+        stdin=BridgeQueuedBytesSource(
+            _bridge_rpc_line("notifications/initialized"),
+            _bridge_rpc_line("ping", {}, msg_id=1),
+        ),
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert exit_code == 0
+    assert stderr.getvalue() == ""
+    lines = [decode_json(bytes(line)) for line in stdout.buffer.splitlines() if line.strip()]
+    assert lines == [{"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}]
+
+
+@pytest.mark.anyio
+async def test_bridge_skips_stdout_for_sse_notification_response_envelopes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        sse_body = (
+            b'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{}}\n\n'
+            b'data: {"jsonrpc":"2.0","id":null,"result":{"ignored":true}}\n\n'
+        )
+        return httpx2.Response(
+            200,
+            content=sse_body,
+            headers={"content-type": "text/event-stream"},
+            request=request,
+        )
+
+    _patch_async_client(monkeypatch, handler)
+    stdout = BridgeBytesSink()
+    stderr = io.StringIO()
+
+    exit_code = await run_stdio_streamable_http_bridge(
+        ENDPOINT,
+        stdin=BridgeQueuedBytesSource(_bridge_rpc_line("notifications/initialized")),
+        stdout=stdout,
+        stderr=stderr,
+    )
+
+    assert exit_code == 0
+    assert stderr.getvalue() == ""
+    lines = [decode_json(bytes(line)) for line in stdout.buffer.splitlines() if line.strip()]
+    assert lines == [{"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {}}]
