@@ -1963,7 +1963,7 @@ wheels = [
 
 [[package]]
 name = "litestar-mcp"
-version = "0.22.3"
+version = "0.23.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
@@ -1979,6 +1979,10 @@ a2a = [
     { name = "a2a-sdk" },
     { name = "protobuf" },
 ]
+acp = [
+    { name = "websockets", version = "16.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "websockets", version = "17.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
+]
 all = [
     { name = "a2a-sdk" },
     { name = "google-genai", version = "2.33.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -1987,6 +1991,8 @@ all = [
     { name = "litestar-queues", version = "0.16.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "opentelemetry-api" },
     { name = "protobuf" },
+    { name = "websockets", version = "16.1.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
+    { name = "websockets", version = "17.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
 google-genai = [
     { name = "google-genai", version = "2.33.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
@@ -2107,8 +2113,10 @@ requires-dist = [
     { name = "protobuf", marker = "extra == 'all'", specifier = ">=5.29.5" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "typing-extensions", specifier = ">=4.0.0" },
+    { name = "websockets", marker = "extra == 'acp'", specifier = ">=15.0" },
+    { name = "websockets", marker = "extra == 'all'", specifier = ">=15.0" },
 ]
-provides-extras = ["a2a", "all", "google-genai", "opentelemetry", "queues"]
+provides-extras = ["a2a", "acp", "all", "google-genai", "opentelemetry", "queues"]
 
 [package.metadata.requires-dev]
 build = [{ name = "bump-my-version" }]

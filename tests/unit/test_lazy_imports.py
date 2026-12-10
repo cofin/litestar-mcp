@@ -148,3 +148,34 @@ def test_core_serialization_exports_and_unknown_attribute() -> None:
     missing_attr = "NonExistent"
     with pytest.raises(AttributeError, match=r"module 'litestar_mcp\.core' has no attribute 'NonExistent'"):
         getattr(core_pkg, missing_attr)
+
+
+@pytest.mark.parametrize("export_name", ["ACPConfig", "LitestarACP"])
+def test_root_import_keeps_acp_and_websockets_lazy(export_name: str) -> None:
+    """Importing litestar_mcp or litestar_mcp.mcp never imports litestar_mcp.acp or websockets."""
+    saved_modules = {
+        mod: sys.modules[mod]
+        for mod in list(sys.modules.keys())
+        if mod == "litestar_mcp" or mod.startswith(("litestar_mcp.acp", "litestar_mcp.mcp", "websockets"))
+    }
+    for mod in saved_modules:
+        sys.modules.pop(mod, None)
+
+    try:
+        import litestar_mcp
+        import litestar_mcp.mcp
+
+        assert litestar_mcp.mcp is not None
+        assert "litestar_mcp.acp" not in sys.modules
+        assert "websockets" not in sys.modules
+        assert export_name in dir(litestar_mcp)
+
+        resolved = getattr(litestar_mcp, export_name)
+        assert resolved.__name__ == export_name
+        assert "litestar_mcp.acp" in sys.modules
+        assert "websockets" not in sys.modules
+    finally:
+        for mod in list(sys.modules.keys()):
+            if mod == "litestar_mcp" or mod.startswith(("litestar_mcp.acp", "litestar_mcp.mcp", "websockets")):
+                sys.modules.pop(mod, None)
+        sys.modules.update(saved_modules)
