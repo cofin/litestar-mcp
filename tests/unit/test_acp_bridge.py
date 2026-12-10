@@ -27,6 +27,7 @@ from litestar_mcp.agent.models import MockModelClient
 from litestar_mcp.agent.spec import Agent
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json, encode_json
+from tests.conftest import BridgeBytesSink, BridgeQueuedBytesSource
 
 
 class _MemoryByteReceiveStream(ByteReceiveStream):
@@ -537,3 +538,17 @@ def test_cli_missing_websockets_surfaces_click_exception(monkeypatch: pytest.Mon
     result = runner.invoke(acp_group, ["connect", "ws://remote.local/acp"], obj=_make_acp_env())
     assert result.exit_code == 1
     assert "litestar-mcp[acp]" in result.output
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad_token", ["line1\nline2", "line1\r\nX-Injected: yes"])
+async def test_run_acp_ws_bridge_rejects_newline_tokens_from_programmatic_provider(bad_token: str) -> None:
+    """run_acp_ws_bridge rejects tokens containing CR/LF characters before dialing WebSocket."""
+    with pytest.raises(ValueError, match="newline"):
+        await run_acp_ws_bridge(
+            "ws://127.0.0.1:8000/acp",
+            token_provider=lambda: bad_token,
+            stdin=BridgeQueuedBytesSource(),
+            stdout=BridgeBytesSink(),
+            connect_fn=lambda *_a, **_kw: None,
+        )

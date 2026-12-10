@@ -1,5 +1,6 @@
 """Unit tests for bidirectional ACPConnection JSON-RPC 2.0 framing."""
 
+from collections.abc import Callable
 from typing import Any
 
 import anyio
@@ -59,6 +60,25 @@ def make_transport_pair() -> tuple[
     c2s_send, c2s_recv = anyio.create_memory_object_stream[bytes | str | None](32)
     s2c_send, s2c_recv = anyio.create_memory_object_stream[bytes](32)
     return InMemoryACPTransport(c2s_recv, s2c_send), c2s_send, s2c_recv
+
+
+def make_duplex_connections(
+    *,
+    server_on_request: Callable[[str, dict[str, Any], ACPConnection], Any] | None = None,
+    server_on_notification: Callable[[str, dict[str, Any], ACPConnection], Any] | None = None,
+) -> tuple[ACPConnection, ACPConnection]:
+    """Create a pair of bidirectionally wired in-memory `(client_conn, server_conn)` connections."""
+    c2s_send, c2s_recv = anyio.create_memory_object_stream[bytes | str | None](64)
+    s2c_send, s2c_recv = anyio.create_memory_object_stream[bytes | str | None](64)
+    client_transport = InMemoryACPTransport(s2c_recv, c2s_send)
+    server_transport = InMemoryACPTransport(c2s_recv, s2c_send)
+    client_conn = ACPConnection(client_transport)
+    server_conn = ACPConnection(
+        server_transport,
+        on_request=server_on_request,
+        on_notification=server_on_notification,
+    )
+    return client_conn, server_conn
 
 
 @pytest.mark.anyio

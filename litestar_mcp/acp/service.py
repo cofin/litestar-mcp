@@ -1,7 +1,8 @@
 """Transport-agnostic Agent Client Protocol (ACP) protocolVersion 1 server engine."""
 
+import logging
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import anyio
 import msgspec
@@ -68,15 +69,39 @@ __all__ = (
 )
 
 _T = TypeVar("_T")
+_logger = logging.getLogger(__name__)
 
 
 class _OwnerToolContext(ToolContext):
-    """ToolContext carrying an explicit ACP connection owner key when no request context is attached."""
+    """ToolContext preserving an explicit ACP connection owner alongside request or stdio fields."""
 
     __slots__ = ("_explicit_owner",)
 
-    def __init__(self, owner: "str", session_id: "str | None" = None) -> "None":
-        super().__init__(session_id=session_id)
+    def __init__(
+        self,
+        owner: "str",
+        *,
+        session_id: "str | None" = None,
+        base: "ToolContext | None" = None,
+    ) -> "None":
+        if base is not None:
+            super().__init__(
+                user=base.user,
+                auth=base.auth,
+                tenant_id=base.tenant_id,
+                roles=base.roles,
+                scopes=base.scopes,
+                session_id=session_id if session_id is not None else base.session_id,
+                turn_id=base.turn_id,
+                request=base.request,
+                state=dict(base.state),
+                type_encoders=base.type_encoders,
+                container=base.container,
+                dishka_container=base.dishka_container,
+                dependency_resolver=base.dependency_resolver,
+            )
+        else:
+            super().__init__(session_id=session_id)
         self._explicit_owner = owner
 
     def owner_key(self) -> "str":
@@ -100,44 +125,23 @@ class ACPConnectionState:
     """Capabilities advertised by the client during `initialize`."""
     active_cancels: "dict[str, anyio.Event]" = field(default_factory=dict)
     """Active prompt cancellation events keyed by `session_id`."""
+    persistent_approvals: "dict[str, dict[str, Literal['approve', 'reject']]]" = field(default_factory=dict)
+    """Per-session cached tool approval decisions when `allow_persistent_approvals` is enabled."""
+    prompt_locks: "dict[str, anyio.Lock]" = field(default_factory=dict)
+    """Per-session locks serializing overlapping `session/prompt` calls on the same session."""
 
+    def cancel_all(self) -> "None":
+        """Signal cooperative cancellation on every active prompt for this connection."""
+        for event in tuple(self.active_cancels.values()):
+            event.set()
 
-def _decode_params(params: "dict[str, Any]", target_type: "type[_T]") -> "_T":
-    """Decode a JSON-RPC params mapping into a typed ACP `msgspec.Struct`."""
-    try:
-        return msgspec.convert(params, target_type)
-    except (msgspec.ValidationError, TypeError) as exc:
-        raise ACPError(INVALID_PARAMS, f"Invalid ACP parameters: {exc}") from exc
-
-
-def _extract_prompt_text(blocks: "Sequence[ContentBlock]") -> "str":
-    """Extract concatenated user prompt text from ACP `ContentBlock` items."""
-    parts: list[str] = []
-    for block in blocks:
-        if block.type == "text" and block.text:
-            parts.append(block.text)
-        elif block.type == "resource":
-            embedded_text = block.resource.get("text") if isinstance(block.resource, dict) else None
-            if isinstance(embedded_text, str) and embedded_text:
-                parts.append(embedded_text)
-            elif block.text:
-                parts.append(block.text)
-        elif block.type == "resource_link" and block.uri:
-            label = block.name or block.uri
-            parts.append(f"[{label}]({block.uri})")
-    return "\n".join(parts)
-
-
-def _allowed_option_values(option: "SessionConfigOption") -> "set[str]":
-    """Extract the set of valid option values from a `SessionConfigOption` definition."""
-    values: set[str] = set()
-    for entry in option.options:
-        raw = entry.get("value")
-        if raw is None:
-            raw = entry.get("id")
-        if isinstance(raw, str):
-            values.add(raw)
-    return values
+    def prompt_lock(self, session_id: "str") -> "anyio.Lock":
+        """Return the serialization lock for `session_id`, creating it on demand."""
+        lock = self.prompt_locks.get(session_id)
+        if lock is None:
+            lock = anyio.Lock()
+            self.prompt_locks[session_id] = lock
+        return lock
 
 
 class ACPService:
@@ -292,6 +296,41 @@ class ACPService:
             },
         )
 
+    @staticmethod
+    def _decode_params(params: "dict[str, Any]", target_type: "type[_T]") -> "_T":
+        try:
+            return msgspec.convert(params, target_type)
+        except (msgspec.ValidationError, TypeError) as exc:
+            raise ACPError(INVALID_PARAMS, f"Invalid ACP parameters: {exc}") from exc
+
+    @staticmethod
+    def _extract_prompt_text(blocks: "Sequence[ContentBlock]") -> "str":
+        parts: list[str] = []
+        for block in blocks:
+            if block.type == "text" and block.text:
+                parts.append(block.text)
+            elif block.type == "resource":
+                embedded_text = block.resource.get("text") if isinstance(block.resource, dict) else None
+                if isinstance(embedded_text, str) and embedded_text:
+                    parts.append(embedded_text)
+                elif block.text:
+                    parts.append(block.text)
+            elif block.type == "resource_link" and block.uri:
+                label = block.name or block.uri
+                parts.append(f"[{label}]({block.uri})")
+        return "\n".join(parts)
+
+    @staticmethod
+    def _allowed_option_values(option: "SessionConfigOption") -> "set[str]":
+        values: set[str] = set()
+        for entry in option.options:
+            raw = entry.get("value")
+            if raw is None:
+                raw = entry.get("id")
+            if isinstance(raw, str):
+                values.add(raw)
+        return values
+
     def _require_initialized(self, state: "ACPConnectionState") -> "None":
         if not state.initialized:
             raise ACPError(INVALID_REQUEST, "ACP connection not initialized")
@@ -306,11 +345,9 @@ class ACPService:
     def _resolve_turn_context(
         self, state: "ACPConnectionState", owner: "str", session_id: "str"
     ) -> "ToolContext | None":
-        if state.context is not None:
-            return state.context
-        if owner != ANONYMOUS_OWNER:
-            return _OwnerToolContext(owner, session_id=session_id)
-        return None
+        if owner != ANONYMOUS_OWNER and (state.context is None or state.context.owner_key() != owner):
+            return _OwnerToolContext(owner, session_id=session_id, base=state.context)
+        return state.context
 
     def _available_agents(self) -> "list[Agent]":
         target = self._runtime.target
@@ -348,8 +385,14 @@ class ACPService:
         notification = SessionUpdateNotification(session_id=session_id, update=update)
         await connection.send_notification("session/update", msgspec.to_builtins(notification))
 
-    async def _emit_available_commands(self, connection: "ACPPeer", session_id: "str") -> "None":
-        commands = await build_available_commands(self._skill_catalog, self._prompts)
+    async def _emit_available_commands(
+        self,
+        connection: "ACPPeer",
+        session_id: "str",
+        state: "ACPConnectionState",
+    ) -> "None":
+        request = state.context.request if state.context is not None else None
+        commands = await build_available_commands(self._skill_catalog, self._prompts, request=request)
         if not commands:
             return
         await self._send_update(
@@ -362,7 +405,7 @@ class ACPService:
         )
 
     def _handle_initialize(self, params: "dict[str, Any]", state: "ACPConnectionState") -> "InitializeResult":
-        req = _decode_params(params, InitializeParams)
+        req = self._decode_params(params, InitializeParams)
         if isinstance(req.protocol_version, bool) or req.protocol_version < 1:
             raise ACPError(
                 ACP_UNSUPPORTED_PROTOCOL_VERSION,
@@ -401,7 +444,7 @@ class ACPService:
         connection: "ACPPeer",
         state: "ACPConnectionState",
     ) -> "SessionNewResult":
-        req = _decode_params(params, SessionNewParams)
+        req = self._decode_params(params, SessionNewParams)
         validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
 
         owner = self._resolve_owner(state)
@@ -417,7 +460,7 @@ class ACPService:
         async with self._runtime.sessions.lock(owner, meta.session_id):
             await self._runtime.sessions.save(owner, meta.session_id, [])
 
-        await self._emit_available_commands(connection, meta.session_id)
+        await self._emit_available_commands(connection, meta.session_id, state)
 
         return SessionNewResult(
             session_id=meta.session_id,
@@ -431,7 +474,7 @@ class ACPService:
         connection: "ACPPeer",
         state: "ACPConnectionState",
     ) -> "SessionNewResult":
-        req = _decode_params(params, SessionLoadParams)
+        req = self._decode_params(params, SessionLoadParams)
         validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
 
         owner = self._resolve_owner(state)
@@ -465,7 +508,7 @@ class ACPService:
                     },
                 )
 
-        await self._emit_available_commands(connection, meta.session_id)
+        await self._emit_available_commands(connection, meta.session_id, state)
 
         return SessionNewResult(
             session_id=meta.session_id,
@@ -480,7 +523,8 @@ class ACPService:
         state: "ACPConnectionState",
     ) -> "SessionNewResult":
         del connection
-        req = _decode_params(params, SessionResumeParams)
+        req = self._decode_params(params, SessionResumeParams)
+        validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
         owner = self._resolve_owner(state)
         meta = await self._session_index.get(owner, req.session_id)
         if meta is None:
@@ -502,7 +546,7 @@ class ACPService:
         state: "ACPConnectionState",
     ) -> "SessionListResult":
         del connection
-        req = _decode_params(params, SessionListParams)
+        req = self._decode_params(params, SessionListParams)
         owner = self._resolve_owner(state)
         try:
             items, next_cursor = await self._session_index.list_sessions(
@@ -524,7 +568,8 @@ class ACPService:
         state: "ACPConnectionState",
     ) -> "SessionNewResult":
         del connection
-        req = _decode_params(params, SessionForkParams)
+        req = self._decode_params(params, SessionForkParams)
+        validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
         owner = self._resolve_owner(state)
         forked = await self._session_index.fork(
             owner,
@@ -545,11 +590,13 @@ class ACPService:
         state: "ACPConnectionState",
     ) -> "dict[str, Any]":
         del connection
-        req = _decode_params(params, SessionCloseParams)
+        req = self._decode_params(params, SessionCloseParams)
         owner = self._resolve_owner(state)
         cancel_event = state.active_cancels.get(req.session_id)
         if cancel_event is not None:
             cancel_event.set()
+        state.persistent_approvals.pop(req.session_id, None)
+        state.prompt_locks.pop(req.session_id, None)
         deleted = await self._session_index.delete(owner, req.session_id)
         if not deleted:
             raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
@@ -561,7 +608,7 @@ class ACPService:
         connection: "ACPPeer",
         state: "ACPConnectionState",
     ) -> "dict[str, Any]":
-        req = _decode_params(params, SessionSetModeParams)
+        req = self._decode_params(params, SessionSetModeParams)
         owner = self._resolve_owner(state)
         meta = await self._session_index.get(owner, req.session_id)
         if meta is None:
@@ -588,7 +635,7 @@ class ACPService:
         connection: "ACPPeer",
         state: "ACPConnectionState",
     ) -> "dict[str, Any]":
-        req = _decode_params(params, SessionSetConfigOptionParams)
+        req = self._decode_params(params, SessionSetConfigOptionParams)
         owner = self._resolve_owner(state)
         meta = await self._session_index.get(owner, req.session_id)
         if meta is None:
@@ -598,7 +645,7 @@ class ACPService:
         if option is None:
             raise ACPError(INVALID_PARAMS, f"Unknown config option: {req.config_id}")
 
-        allowed_values = _allowed_option_values(option)
+        allowed_values = self._allowed_option_values(option)
         if allowed_values and req.value not in allowed_values:
             raise ACPError(INVALID_PARAMS, f"Invalid value {req.value!r} for config option {req.config_id!r}")
 
@@ -675,16 +722,21 @@ class ACPService:
             return meta
 
         if frame.event_type == "agent_transfer" and frame.agent_name:
-            updated_meta = await self._session_index.update(msgspec.structs.replace(meta, mode_id=frame.agent_name))
+            updated_meta = await self._session_index.update_if_exists(
+                msgspec.structs.replace(meta, mode_id=frame.agent_name)
+            )
+            effective_meta = (
+                updated_meta if updated_meta is not None else msgspec.structs.replace(meta, mode_id=frame.agent_name)
+            )
             await self._send_update(
                 connection,
-                updated_meta.session_id,
+                effective_meta.session_id,
                 {
                     "sessionUpdate": "current_mode_update",
                     "currentModeId": frame.agent_name,
                 },
             )
-            return updated_meta
+            return effective_meta
 
         return meta
 
@@ -694,65 +746,76 @@ class ACPService:
         connection: "ACPPeer",
         state: "ACPConnectionState",
     ) -> "SessionPromptResult":
-        req = _decode_params(params, SessionPromptParams)
+        req = self._decode_params(params, SessionPromptParams)
         owner = self._resolve_owner(state)
-        meta = await self._session_index.get(owner, req.session_id)
-        if meta is None:
-            raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
+        user_message = self._extract_prompt_text(req.prompt)
 
-        user_message = _extract_prompt_text(req.prompt)
-        client_tools = synthesize_client_tools(connection, req.session_id, state.client_capabilities)
-        approval_handler = build_approval_handler(
-            connection,
-            req.session_id,
-            allow_persistent_approvals=self._config.allow_persistent_approvals,
-        )
-        cancel_event = anyio.Event()
-        state.active_cancels[req.session_id] = cancel_event
+        async with state.prompt_lock(req.session_id):
+            meta = await self._session_index.get(owner, req.session_id)
+            if meta is None:
+                raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
 
-        turn = TurnRequest(
-            user_message=user_message,
-            session_id=req.session_id,
-            context=self._resolve_turn_context(state, owner, req.session_id),
-            extra_tools=client_tools,
-            agent_name=meta.mode_id,
-            approval_handler=approval_handler,
-            cancel_event=cancel_event,
-        )
+            client_tools = synthesize_client_tools(connection, req.session_id, state.client_capabilities)
+            persistent_decisions = (
+                state.persistent_approvals.setdefault(req.session_id, {})
+                if self._config.allow_persistent_approvals
+                else None
+            )
+            approval_handler = build_approval_handler(
+                connection,
+                req.session_id,
+                allow_persistent_approvals=self._config.allow_persistent_approvals,
+                persistent_decisions=persistent_decisions,
+            )
+            cancel_event = anyio.Event()
+            state.active_cancels[req.session_id] = cancel_event
 
-        producer_error: list[Exception] = []
-        send, receive = anyio.create_memory_object_stream[AgentStreamFrame](self._runtime.stream_buffer)
+            turn = TurnRequest(
+                user_message=user_message,
+                session_id=req.session_id,
+                context=self._resolve_turn_context(state, owner, req.session_id),
+                extra_tools=client_tools,
+                agent_name=meta.mode_id,
+                approval_handler=approval_handler,
+                cancel_event=cancel_event,
+            )
 
-        async def _run_producer() -> "None":
-            async with send:
-                try:
-                    await self._runtime.produce(turn, send)
-                except (TurnCancelledError, BudgetExceededError, ACPError, ValueError, KeyError) as exc:
-                    producer_error.append(exc)
+            producer_error: list[Exception] = []
+            send, receive = anyio.create_memory_object_stream[AgentStreamFrame](self._runtime.stream_buffer)
 
-        try:
-            async with anyio.create_task_group() as tg:
-                tg.start_soon(_run_producer)
-                async with receive:
-                    async for frame in receive:
-                        meta = await self._translate_and_emit_frame(frame, connection, meta)
-        finally:
-            if state.active_cancels.get(req.session_id) is cancel_event:
-                state.active_cancels.pop(req.session_id, None)
+            async def _run_producer() -> "None":
+                async with send:
+                    try:
+                        await self._runtime.produce(turn, send)
+                    except (TurnCancelledError, BudgetExceededError, ACPError) as exc:
+                        producer_error.append(exc)
+                    except Exception as exc:
+                        _logger.exception("Unhandled error in ACP session/prompt for session %s", req.session_id)
+                        wrapped = ACPError(INTERNAL_ERROR, "Internal agent error")
+                        wrapped.__cause__ = exc
+                        producer_error.append(wrapped)
 
-        stop_reason: StopReason = "end_turn"
-        if producer_error:
-            err = producer_error[0]
-            if isinstance(err, TurnCancelledError):
+            try:
+                async with anyio.create_task_group() as tg:
+                    tg.start_soon(_run_producer)
+                    async with receive:
+                        async for frame in receive:
+                            meta = await self._translate_and_emit_frame(frame, connection, meta)
+            finally:
+                if state.active_cancels.get(req.session_id) is cancel_event:
+                    state.active_cancels.pop(req.session_id, None)
+
+            stop_reason: StopReason = "end_turn"
+            if producer_error:
+                err = producer_error[0]
+                if isinstance(err, TurnCancelledError):
+                    stop_reason = "cancelled"
+                elif isinstance(err, BudgetExceededError):
+                    stop_reason = "max_turn_requests"
+                else:
+                    raise err
+            elif cancel_event.is_set():
                 stop_reason = "cancelled"
-            elif isinstance(err, BudgetExceededError):
-                stop_reason = "max_turn_requests"
-            elif isinstance(err, ACPError):
-                raise err
-            else:
-                raise ACPError(INTERNAL_ERROR, "Internal agent error") from err
-        elif cancel_event.is_set():
-            stop_reason = "cancelled"
 
-        await self._session_index.update(meta)
-        return SessionPromptResult(stop_reason=stop_reason)
+            await self._session_index.update_if_exists(meta)
+            return SessionPromptResult(stop_reason=stop_reason)

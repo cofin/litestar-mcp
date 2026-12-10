@@ -1,7 +1,8 @@
 """Native Litestar WebSocket and opt-in Streamable HTTP route handlers for ACP."""
 
 import contextlib
-from typing import TYPE_CHECKING, Any, TypeGuard
+import logging
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
 
 import msgspec
@@ -23,13 +24,13 @@ from litestar.status_codes import (
     WS_1009_MESSAGE_TOO_BIG,
 )
 
-from litestar_mcp.acp.connection import ACPConnection
+from litestar_mcp.acp.connection import ACPConnection, _is_valid_request_id
 from litestar_mcp.acp.http_transport import (
     ACP_CONNECTION_ID_HEADER,
     ACP_SESSION_ID_HEADER,
     DEFAULT_HTTP_QUEUE_CAPACITY,
 )
-from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND, ACPError
+from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND, ACPError, SessionNewResult
 from litestar_mcp.acp.service import ACPConnectionState
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.core._streaming import StreamCleanupMiddleware, start_stream
@@ -39,7 +40,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.sse import StreamLimitExceeded
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator
+    from collections.abc import AsyncGenerator, Callable
 
     from anyio.streams.memory import MemoryObjectSendStream
     from litestar.handlers.websocket_handlers import WebsocketRouteHandler
@@ -54,16 +55,47 @@ __all__ = (
     "create_acp_websocket_handler",
 )
 
+_MIN_VISIBLE_ASCII = 0x21
+_MAX_VISIBLE_ASCII = 0x7E
+_DISALLOWED_HOST_CHARS = frozenset({"@", "/", "?", "#"})
+_logger = logging.getLogger(__name__)
+
+
+def _has_invalid_header_chars(value: "str") -> "bool":
+    """Return True when `value` contains whitespace or non-visible ASCII characters."""
+    return any(ch.isspace() or ord(ch) < _MIN_VISIBLE_ASCII or ord(ch) > _MAX_VISIBLE_ASCII for ch in value)
+
+
+def _host_matches_pattern(host: "str", pattern: "str") -> "bool":
+    """Return whether normalized lowercase `host` matches exact `pattern` or `hostname:*`."""
+    if host == pattern:
+        return True
+    if not pattern.endswith(":*"):
+        return False
+    expected_hostname = pattern[:-2]
+    if not expected_hostname:
+        return False
+    is_bracketed_ipv6 = expected_hostname.startswith("[") and expected_hostname.endswith("]")
+    if not is_bracketed_ipv6 and ":" in expected_hostname:
+        return False
+    prefix = f"{expected_hostname}:"
+    if not host.startswith(prefix):
+        return False
+    port = host[len(prefix) :]
+    return bool(port) and port.isascii() and port.isdigit()
+
 
 def _parse_host_header(raw_host: "str") -> "tuple[str, int | None] | None":
     """Parse an HTTP `Host` header into a lowercased hostname and optional port."""
     cleaned = raw_host.strip().lower()
-    if not cleaned:
+    if not cleaned or _has_invalid_header_chars(cleaned) or any(ch in cleaned for ch in _DISALLOWED_HOST_CHARS):
         return None
     try:
         parsed = urlparse(f"//{cleaned}")
         port = parsed.port
     except ValueError:
+        return None
+    if parsed.username is not None or parsed.password is not None or parsed.path or parsed.query or parsed.fragment:
         return None
     hostname = (parsed.hostname or "").lower()
     if not hostname:
@@ -82,75 +114,130 @@ def _validate_host_header(
     if parsed_host is None:
         return False
     hostname, _ = parsed_host
-    normalized = {entry.strip().lower() for entry in allowed_hosts}
     bracketed = f"[{hostname}]" if ":" in hostname else hostname
-    return raw_host in normalized or hostname in normalized or bracketed in normalized
+    for entry in allowed_hosts:
+        pattern = entry.strip().lower()
+        if not pattern:
+            continue
+        if _host_matches_pattern(raw_host, pattern) or pattern in (hostname, bracketed):
+            return True
+    return False
+
+
+def _expected_http_scheme(connection_scheme: "str | None") -> "str | None":
+    """Map a Litestar HTTP or WebSocket scheme to its corresponding Origin scheme."""
+    if not connection_scheme:
+        return None
+    lowered = connection_scheme.lower()
+    if lowered in ("http", "ws"):
+        return "http"
+    if lowered in ("https", "wss"):
+        return "https"
+    return None
+
+
+def _parse_origin_header(origin_clean: "str") -> "tuple[str, str, int | None] | None":
+    """Parse an HTTP `Origin` value into `(scheme, hostname, port)`, or `None` if malformed."""
+    if not origin_clean or _has_invalid_header_chars(origin_clean):
+        return None
+    try:
+        parsed_origin = urlparse(origin_clean)
+        origin_port = parsed_origin.port
+    except ValueError:
+        return None
+    origin_scheme = parsed_origin.scheme.lower()
+    origin_hostname = (parsed_origin.hostname or "").lower()
+    has_extra_parts = (
+        parsed_origin.username is not None
+        or parsed_origin.password is not None
+        or bool(parsed_origin.path)
+        or bool(parsed_origin.query)
+        or bool(parsed_origin.fragment)
+    )
+    if has_extra_parts or origin_scheme not in ("http", "https") or not origin_hostname:
+        return None
+    return origin_scheme, origin_hostname, origin_port
 
 
 def _validate_origin_header(
     raw_origin: "str | None",
     parsed_host: "tuple[str, int | None] | None",
     allowed_origins: "tuple[str, ...]",
+    *,
+    connection_scheme: "str | None" = None,
 ) -> "bool":
-    """Validate an optional HTTP `Origin` header with fail-closed same-host fallback."""
+    """Validate an optional HTTP `Origin` header with fail-closed same-origin fallback."""
     if raw_origin is None:
         return True
     origin_clean = raw_origin.strip()
-    if not origin_clean:
+    parsed_origin = _parse_origin_header(origin_clean)
+    if parsed_origin is None:
         return False
     if allowed_origins:
         return origin_clean in allowed_origins
     if parsed_host is None:
         return False
-    try:
-        parsed_origin = urlparse(origin_clean)
-        origin_port = parsed_origin.port
-    except ValueError:
-        return False
-    origin_hostname = (parsed_origin.hostname or "").lower()
-    origin_scheme = parsed_origin.scheme.lower()
+    origin_scheme, origin_hostname, origin_port = parsed_origin
+    expected_scheme = _expected_http_scheme(connection_scheme)
     host_hostname, host_port = parsed_host
-    same_scheme = origin_scheme in ("http", "https")
-    same_host = bool(origin_hostname) and origin_hostname == host_hostname
     effective_origin_port = origin_port if origin_port is not None else (443 if origin_scheme == "https" else 80)
-    same_port = host_port is None or effective_origin_port == host_port
-    return same_scheme and same_host and same_port
+    host_scheme = expected_scheme or origin_scheme
+    effective_host_port = host_port if host_port is not None else (443 if host_scheme == "https" else 80)
+    return (
+        (expected_scheme is None or origin_scheme == expected_scheme)
+        and origin_hostname == host_hostname
+        and effective_origin_port == effective_host_port
+    )
 
 
-def _validate_websocket_headers(socket: "WebSocket[Any, Any, Any]", config: "ACPConfig") -> "bool":
+def _validate_websocket_headers(
+    socket: "WebSocket[Any, Any, Any]",
+    *,
+    allowed_hosts: "tuple[str, ...]",
+    allowed_origins: "tuple[str, ...]",
+) -> "bool":
     """Validate `Host` and `Origin` headers on an inbound ACP WebSocket handshake.
 
-    Enforces `config.allowed_hosts` when configured and applies fail-closed
-    `Origin` checks: exact allowlist matching when `config.allowed_origins` is
-    non-empty, or same-host validation when `Origin` is present and no explicit
-    allowlist is configured.
+    Enforces `allowed_hosts` when configured and applies fail-closed `Origin`
+    checks: exact allowlist matching when `allowed_origins` is non-empty, or
+    strict same-origin (scheme, host, and effective port) validation when
+    `Origin` is present and no explicit allowlist is configured.
     """
     raw_host = (socket.headers.get("host") or "").strip().lower()
     parsed_host = _parse_host_header(raw_host)
-    if not _validate_host_header(raw_host, parsed_host, config.allowed_hosts):
+    if not _validate_host_header(raw_host, parsed_host, allowed_hosts):
         return False
-    return _validate_origin_header(socket.headers.get("origin"), parsed_host, config.allowed_origins)
+    return _validate_origin_header(
+        socket.headers.get("origin"),
+        parsed_host,
+        allowed_origins,
+        connection_scheme=socket.url.scheme,
+    )
 
 
 class WebSocketACPTransport:
     """`ACPTransport` adapter backed by a native Litestar `WebSocket` connection."""
 
-    __slots__ = ("_closed", "_max_message_bytes", "_socket")
+    __slots__ = ("_closed", "_disconnect_notified", "_max_message_bytes", "_on_disconnect", "_socket")
 
     def __init__(
         self,
         socket: "WebSocket[Any, Any, Any]",
         *,
         max_message_bytes: "int" = 4 * 1024 * 1024,
+        on_disconnect: "Callable[[], None] | None" = None,
     ) -> "None":
         """Initialize the WebSocket ACP transport wrapper.
 
         Args:
             socket: Accepted Litestar `WebSocket` connection.
             max_message_bytes: Maximum accepted inbound WebSocket frame size in bytes.
+            on_disconnect: Optional callback invoked once when the inbound socket closes or disconnects.
         """
         self._socket = socket
         self._max_message_bytes = max_message_bytes
+        self._on_disconnect = on_disconnect
+        self._disconnect_notified = False
         self._closed = False
 
     async def receive_message(self) -> "bytes | str | None":
@@ -167,11 +254,13 @@ class WebSocketACPTransport:
                 event = await self._socket.receive()
             except WebSocketDisconnect:
                 self._closed = True
+                self._notify_disconnect()
                 return None
 
             event_type = event.get("type")
             if event_type == "websocket.disconnect":
                 self._closed = True
+                self._notify_disconnect()
                 return None
 
             if event_type != "websocket.receive":
@@ -192,6 +281,7 @@ class WebSocketACPTransport:
                     WS_1009_MESSAGE_TOO_BIG,
                     "Message exceeds maximum allowed size",
                 )
+                self._notify_disconnect()
                 return None
 
             return payload
@@ -213,6 +303,11 @@ class WebSocketACPTransport:
         self._closed = True
         with contextlib.suppress(Exception):
             await self._socket.close()
+
+    def _notify_disconnect(self) -> "None":
+        if not self._disconnect_notified and self._on_disconnect is not None:
+            self._disconnect_notified = True
+            self._on_disconnect()
 
     async def _close_with_code(self, code: "int", reason: "str") -> "None":
         if self._closed:
@@ -249,7 +344,11 @@ def create_acp_websocket_handler(
     @websocket(path=config.path, guards=guards, opt=merged_opt or None)
     async def acp_websocket_handler(socket: "WebSocket[Any, Any, Any]") -> "None":
         """Handle one full-duplex ACP WebSocket session."""
-        if not _validate_websocket_headers(socket, config):
+        if not _validate_websocket_headers(
+            socket,
+            allowed_hosts=config.allowed_hosts,
+            allowed_origins=config.allowed_origins,
+        ):
             await socket.close(code=WS_1008_POLICY_VIOLATION, reason="Disallowed Origin or Host")
             return
 
@@ -259,7 +358,11 @@ def create_acp_websocket_handler(
             owner=tool_ctx.owner_key() or ANONYMOUS_OWNER,
             context=tool_ctx,
         )
-        transport = WebSocketACPTransport(socket, max_message_bytes=config.max_message_bytes)
+        transport = WebSocketACPTransport(
+            socket,
+            max_message_bytes=config.max_message_bytes,
+            on_disconnect=state.cancel_all,
+        )
 
         async def _on_request(method: "str", params: "dict[str, Any]", conn: "ACPConnection") -> "Any":
             return await service.handle_request(method, params, conn, state)
@@ -278,14 +381,10 @@ def create_acp_websocket_handler(
         try:
             await connection.run()
         finally:
+            state.cancel_all()
             await transport.close()
 
     return acp_websocket_handler
-
-
-def _is_valid_rpc_id(value: "Any") -> "TypeGuard[int | str]":
-    """Return True when value is a non-null, non-boolean JSON-RPC 2.0 id."""
-    return isinstance(value, (int, str)) and not isinstance(value, bool)
 
 
 def _accepts_event_stream(accept_header: "str | None") -> "bool":
@@ -340,18 +439,24 @@ def _validate_http_headers(request: "Request[Any, Any, Any]", config: "ACPConfig
     parsed_host = _parse_host_header(raw_host)
     if not _validate_host_header(raw_host, parsed_host, config.allowed_hosts):
         return _jsonrpc_error(None, INVALID_PARAMS, "Host not allowed", status_code=HTTP_403_FORBIDDEN)
-    if not _validate_origin_header(request.headers.get("origin"), parsed_host, config.allowed_origins):
+    if not _validate_origin_header(
+        request.headers.get("origin"),
+        parsed_host,
+        config.allowed_origins,
+        connection_scheme=request.url.scheme,
+    ):
         return _jsonrpc_error(None, INVALID_PARAMS, "Origin not allowed", status_code=HTTP_403_FORBIDDEN)
     return None
 
 
 def _extract_session_id(result: "Any") -> "str | None":
     """Extract `sessionId` or `session_id` from a `session/new` result payload."""
+    if isinstance(result, SessionNewResult):
+        return result.session_id or None
     if isinstance(result, dict):
         raw = result.get("sessionId") or result.get("session_id")
         return raw if isinstance(raw, str) and raw else None
-    raw_attr = getattr(result, "session_id", None)
-    return raw_attr if isinstance(raw_attr, str) and raw_attr else None
+    return None
 
 
 def _resolve_owner_context(request: "Request[Any, Any, Any]") -> "tuple[ToolContext, str]":
@@ -417,7 +522,7 @@ def _validate_method_message(
     req_id: int | str | None = None
     if has_id:
         raw_id = payload["id"]
-        if not _is_valid_rpc_id(raw_id):
+        if not _is_valid_request_id(raw_id):
             return (
                 "",
                 None,
@@ -450,7 +555,7 @@ def _validate_rpc_message(
 
     if "id" in payload and ("result" in payload or "error" in payload):
         raw_id = payload["id"]
-        if not _is_valid_rpc_id(raw_id):
+        if not _is_valid_request_id(raw_id):
             return (
                 "",
                 None,
@@ -502,10 +607,14 @@ def _stream_prompt_response(
         try:
             result = await service.handle_request("session/prompt", params, peer, conn.state)
         except ACPError as exc:
-            err_obj: dict[str, Any] = {"code": exc.code, "message": exc.message}
-            if exc.data is not None:
-                err_obj["data"] = exc.data
-            return {"jsonrpc": "2.0", "id": req_id, "error": err_obj}
+            return {"jsonrpc": "2.0", "id": req_id, "error": exc.to_dict()}
+        except Exception:
+            _logger.exception("Unhandled error streaming ACP HTTP session/prompt")
+            return {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": INTERNAL_ERROR, "message": "Internal agent error"},
+            }
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
     owner = start_stream(
@@ -586,6 +695,15 @@ async def _dispatch_http_rpc_request(
         result = await service.handle_request(method, params, conn, conn.state)
     except ACPError as exc:
         return _jsonrpc_error(req_id, exc.code, exc.message, data=exc.data, status_code=HTTP_200_OK, headers=headers)
+    except Exception:
+        _logger.exception("Unhandled error handling ACP HTTP request %r", method)
+        return _jsonrpc_error(
+            req_id,
+            INTERNAL_ERROR,
+            "Internal agent error",
+            status_code=HTTP_200_OK,
+            headers=headers,
+        )
 
     if method == "session/new":
         session_id = _extract_session_id(result)

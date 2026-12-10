@@ -122,32 +122,6 @@ class StdioACPTransport:
         self._eof = False
         self._closed = False
 
-    def _oversized_sentinel(self) -> "bytes":
-        return b" " * (self._max_message_bytes + 1)
-
-    def _pop_buffered_line(self) -> "bytes | None":
-        while True:
-            newline_idx = self._buffer.find(b"\n")
-            if newline_idx == -1:
-                return None
-            if self._discarding_oversized:
-                del self._buffer[: newline_idx + 1]
-                self._discarding_oversized = False
-                return self._oversized_sentinel()
-            line = bytes(self._buffer[:newline_idx]).rstrip(b"\r")
-            del self._buffer[: newline_idx + 1]
-            if line.strip():
-                return line
-
-    def _finalize_eof(self) -> "bytes | None":
-        self._eof = True
-        if self._discarding_oversized:
-            self._discarding_oversized = False
-            return self._oversized_sentinel()
-        trailing = bytes(self._buffer).rstrip(b"\r")
-        self._buffer.clear()
-        return trailing if trailing.strip() else None
-
     async def receive_message(self) -> "bytes | str | None":
         """Read the next newline-delimited JSON-RPC line from the receive stream.
 
@@ -208,6 +182,32 @@ class StdioACPTransport:
         with contextlib.suppress(Exception):
             await self._send_stream.aclose()
 
+    def _oversized_sentinel(self) -> "bytes":
+        return b" " * (self._max_message_bytes + 1)
+
+    def _pop_buffered_line(self) -> "bytes | None":
+        while True:
+            newline_idx = self._buffer.find(b"\n")
+            if newline_idx == -1:
+                return None
+            if self._discarding_oversized:
+                del self._buffer[: newline_idx + 1]
+                self._discarding_oversized = False
+                return self._oversized_sentinel()
+            line = bytes(self._buffer[:newline_idx]).rstrip(b"\r")
+            del self._buffer[: newline_idx + 1]
+            if line.strip():
+                return line
+
+    def _finalize_eof(self) -> "bytes | None":
+        self._eof = True
+        if self._discarding_oversized:
+            self._discarding_oversized = False
+            return self._oversized_sentinel()
+        trailing = bytes(self._buffer).rstrip(b"\r")
+        self._buffer.clear()
+        return trailing if trailing.strip() else None
+
 
 def _build_stdio_state(context: "ACPStdioContext | None") -> "ACPConnectionState":
     """Construct an `ACPConnectionState` from an optional `ACPStdioContext`."""
@@ -266,6 +266,7 @@ async def run_acp_stdio_async(
     try:
         await connection.run()
     finally:
+        state.cancel_all()
         await transport.close()
 
 

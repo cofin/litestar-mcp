@@ -1,14 +1,15 @@
 """Unit tests for the LitestarACP plugin, CLI registration, DI, and package exports."""
 
+import sys
 from typing import Any
 
+import anyio
 import click
 import pytest
 from litestar import Litestar, get
 from litestar.stores.memory import MemoryStore
 from litestar.testing import create_test_client
 
-import litestar_mcp.acp as acp_pkg
 from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill, SkillFile, mcp_prompt
 from litestar_mcp.acp import ACPConfig, ACPService, ACPSessionIndex, LitestarACP
 from litestar_mcp.acp.cli import get_acp_plugin
@@ -16,31 +17,7 @@ from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.runtime import AgentRuntime
 from litestar_mcp.agent.spec import Agent, AgentGroup
 from litestar_mcp.core.serialization import decode_json, encode_json
-
-
-class _StaticSkillSource:
-    """Minimal SkillSource returning a fixed tuple of Skill descriptors."""
-
-    def __init__(self, skills: tuple[Skill, ...]) -> None:
-        self._skills = skills
-
-    async def list_skills(self, request: Any, /) -> tuple[Skill, ...]:
-        """Return configured skills."""
-        del request
-        return self._skills
-
-    async def get_skill(self, request: Any, name: str, /) -> Skill | None:
-        """Return a matching skill by name."""
-        del request
-        for skill in self._skills:
-            if skill.name == name:
-                return skill
-        return None
-
-    async def read_file(self, request: Any, skill: Skill, file: SkillFile, /) -> bytes:
-        """Return inline bytes for a skill file."""
-        del request, skill
-        return file.content or b""
+from tests.unit.test_acp_tools import InMemorySkillSource
 
 
 def _send_rpc(ws: Any, payload: dict[str, Any]) -> None:
@@ -170,7 +147,7 @@ def test_plugin_links_mcp_skills_and_prompts_for_slash_commands(mcp_first: bool)
         return f"Review diff against {branch}"
 
     skill_file = SkillFile.from_content("lint-check", "SKILL.md", "Run make lint.")
-    skill_source = _StaticSkillSource(
+    skill_source = InMemorySkillSource(
         (
             Skill(
                 name="lint-check",
@@ -232,7 +209,7 @@ def test_plugin_links_mcp_skills_and_prompts_for_slash_commands(mcp_first: bool)
 
 
 def test_plugin_resolves_named_app_store_for_session_index() -> None:
-    """LitestarACP resolves config.store_name from app_config.stores when session_index is omitted."""
+    """LitestarACP resolves config.store_name from app_config.stores and persists sessions there."""
     memory_store = MemoryStore()
     plugin = LitestarACP(
         Agent(name="assistant", instructions="Be concise."),
@@ -241,8 +218,14 @@ def test_plugin_resolves_named_app_store_for_session_index() -> None:
     )
 
     with create_test_client(route_handlers=[], plugins=[plugin], stores={"acp_sessions": memory_store}):
-        assert plugin.service.session_index._store is memory_store
-        assert plugin.service.session_index._ttl_seconds == 120
+
+        async def _verify_store_persistence() -> None:
+            created = await plugin.service.session_index.create("alice", cwd="/workspace")
+            other_reader = ACPSessionIndex(store=memory_store, ttl_seconds=120)
+            loaded = await other_reader.get("alice", created.session_id)
+            assert loaded == created
+
+        anyio.run(_verify_store_persistence)
 
 
 def test_plugin_preserves_explicit_session_index_over_store_name() -> None:
@@ -260,24 +243,53 @@ def test_plugin_preserves_explicit_session_index_over_store_name() -> None:
         assert plugin.service.session_index is explicit_index
 
 
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "ACP_PROTOCOL_VERSION",
-        "ACPConfig",
-        "ACPConnection",
-        "ACPError",
-        "ACPMCPServerPolicy",
-        "ACPService",
-        "ACPSessionIndex",
-        "ACPSessionMetadata",
-        "ACPStdioContext",
-        "LitestarACP",
-        "run_acp_stdio",
-        "run_acp_stdio_async",
-    ],
-)
-def test_acp_package_public_exports(symbol: str) -> None:
-    """Chapter 01 ACP public API symbols are exported from litestar_mcp.acp."""
-    assert symbol in acp_pkg.__all__
-    assert getattr(acp_pkg, symbol) is not None
+def test_acp_package_public_exports_keep_optional_dependencies_lazy() -> None:
+    """Importing litestar_mcp.acp and litestar_mcp.acp.client keeps websockets and a2a unloaded."""
+    prefixes = ("litestar_mcp.acp", "websockets", "a2a")
+    saved_modules = {mod: sys.modules[mod] for mod in list(sys.modules.keys()) if mod.startswith(prefixes)}
+    for mod in saved_modules:
+        sys.modules.pop(mod, None)
+
+    try:
+        import litestar_mcp.acp as fresh_acp_pkg
+        import litestar_mcp.acp.client as fresh_acp_client
+
+        assert "websockets" not in sys.modules
+        assert "a2a" not in sys.modules
+        assert fresh_acp_client.ACPClient is fresh_acp_pkg.ACPClient
+        expected_symbols = {
+            "ACP_PROTOCOL_VERSION",
+            "ACPClient",
+            "ACPConfig",
+            "ACPConnection",
+            "ACPError",
+            "ACPMCPServerPolicy",
+            "ACPProxyConfig",
+            "ACPProxyController",
+            "ACPService",
+            "ACPSessionIndex",
+            "ACPSessionMetadata",
+            "ACPStdioContext",
+            "FilesystemHandler",
+            "LitestarACP",
+            "SubprocessTerminalHandler",
+            "TerminalExitResult",
+            "TerminalHandler",
+            "TerminalOutputResult",
+            "WorkspaceFilesystemHandler",
+            "create_acp_proxy_controller",
+            "run_acp_bridge",
+            "run_acp_stdio",
+            "run_acp_stdio_async",
+            "run_acp_ws_bridge",
+        }
+        assert expected_symbols <= set(fresh_acp_pkg.__all__)
+        for symbol in fresh_acp_pkg.__all__:
+            assert getattr(fresh_acp_pkg, symbol) is not None
+        assert "websockets" not in sys.modules
+        assert "a2a" not in sys.modules
+    finally:
+        for mod in list(sys.modules.keys()):
+            if mod.startswith(prefixes):
+                sys.modules.pop(mod, None)
+        sys.modules.update(saved_modules)

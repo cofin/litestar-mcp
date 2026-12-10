@@ -91,6 +91,9 @@ async def _resolve_headers(
     if token_provider is not None:
         token_result = token_provider()
         token = await token_result if inspect.isawaitable(token_result) else token_result
+        if "\r" in token or "\n" in token:
+            msg = "Authentication token must not contain newline characters"
+            raise ValueError(msg)
         resolved[header_name] = f"{token_prefix}{token}"
     return resolved
 

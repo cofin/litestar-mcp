@@ -1,5 +1,6 @@
 """Integration tests for authenticated ACPProxyController, MCP injection, and telemetry."""
 
+import threading
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
@@ -21,7 +22,6 @@ from litestar_mcp.acp.proxy import (
     ACPProxyConfig,
     ACPProxyController,
     create_acp_proxy_controller,
-    create_acp_proxy_router,
 )
 from litestar_mcp.core.jsonrpc import INVALID_REQUEST
 from litestar_mcp.core.observability.config import TelemetryConfig
@@ -344,6 +344,16 @@ def test_acp_proxy_happy_path_with_updates_and_permission_callback() -> None:
             {"Host": "evil.example"},
             id="disallowed-host",
         ),
+        pytest.param(
+            {"allowed_hosts": ("trusted.example",)},
+            {"Host": "evil@trusted.example"},
+            id="host-userinfo-rejected",
+        ),
+        pytest.param(
+            {},
+            {"Host": "testserver.local", "Origin": "http://testserver.local:9999"},
+            id="cross-port-origin-rejected",
+        ),
     ],
 )
 def test_acp_proxy_rejects_unauthorized_or_invalid_handshakes_before_upstream(
@@ -353,10 +363,10 @@ def test_acp_proxy_rejects_unauthorized_or_invalid_handshakes_before_upstream(
     """Failing guards, disallowed Origins, and disallowed Hosts reject before invoking upstream_factory."""
     upstream = _FakeUpstreamAgent()
     config = ACPProxyConfig(upstream_factory=upstream.factory, **config_kwargs)
-    router = create_acp_proxy_router(config)
+    controller = create_acp_proxy_controller(config)
 
     with (
-        create_test_client(route_handlers=[router]) as client,
+        create_test_client(route_handlers=[controller]) as client,
         pytest.raises(WebSocketDisconnect),
         client.websocket_connect("/acp/proxy", headers=headers) as ws,
     ):
@@ -556,7 +566,7 @@ def test_acp_proxy_closes_with_1009_on_oversized_frame_without_forwarding() -> N
 
 def test_acp_proxy_cleans_up_upstream_on_abrupt_client_disconnect_mid_turn() -> None:
     """Disconnecting mid-prompt cancels relay tasks and cleanly exits upstream_factory."""
-    prompt_started = anyio.Event()
+    prompt_started = threading.Event()
 
     async def _blocking_prompt(method: str, params: dict[str, Any], conn: ACPConnection) -> Any:
         del params, conn
@@ -581,6 +591,7 @@ def test_acp_proxy_cleans_up_upstream_on_abrupt_client_disconnect_mid_turn() -> 
                 "params": {"sessionId": "sess-hang", "prompt": [{"type": "text", "text": "Wait"}]},
             },
         )
+        assert prompt_started.wait(timeout=2.0)
         ws.close()
 
     assert upstream.factory_calls == 1

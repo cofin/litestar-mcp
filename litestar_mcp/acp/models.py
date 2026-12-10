@@ -292,6 +292,8 @@ class SessionResumeParams(msgspec.Struct, kw_only=True, omit_defaults=True, rena
     """Identifier of the session to resume."""
     cwd: str = ""
     """Workspace working directory for the resumed session."""
+    mcp_servers: list[MCPServerSpec] = msgspec.field(default_factory=list)
+    """Optional client-supplied MCP server specifications."""
 
 
 class SessionListParams(msgspec.Struct, kw_only=True, omit_defaults=True, rename="camel"):
@@ -332,6 +334,8 @@ class SessionForkParams(msgspec.Struct, kw_only=True, omit_defaults=True, rename
     """Identifier of the source session to fork."""
     cwd: str = ""
     """Workspace working directory for the forked session."""
+    mcp_servers: list[MCPServerSpec] = msgspec.field(default_factory=list)
+    """Optional client-supplied MCP server specifications."""
 
 
 class SessionCloseParams(msgspec.Struct, kw_only=True, omit_defaults=True, rename="camel"):

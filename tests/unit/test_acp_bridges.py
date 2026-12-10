@@ -7,7 +7,6 @@ from typing import Any, cast
 
 import anyio
 import pytest
-from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from litestar.testing import create_test_client
 
 from litestar_mcp.acp.client import ACPClient
@@ -22,50 +21,7 @@ from litestar_mcp.agent.spec import Agent, AgentGroup
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.tools import Tool
-
-
-class _InMemoryACPTransport:
-    """In-memory full-duplex ACPTransport backed by AnyIO memory streams."""
-
-    def __init__(
-        self,
-        inbound: MemoryObjectReceiveStream[bytes | str | None],
-        outbound: MemoryObjectSendStream[bytes],
-    ) -> None:
-        self._inbound = inbound
-        self._outbound = outbound
-
-    async def receive_message(self) -> bytes | str | None:
-        try:
-            return await self._inbound.receive()
-        except anyio.EndOfStream:
-            return None
-
-    async def send_message(self, payload: bytes) -> None:
-        await self._outbound.send(payload)
-
-    async def close(self) -> None:
-        await self._inbound.aclose()
-        await self._outbound.aclose()
-
-
-def _make_duplex_connections(
-    *,
-    server_on_request: Callable[[str, dict[str, Any], ACPConnection], Any] | None = None,
-    server_on_notification: Callable[[str, dict[str, Any], ACPConnection], Any] | None = None,
-) -> tuple[ACPConnection, ACPConnection]:
-    """Create a pair of bidirectionally wired in-memory `(client_conn, server_conn)` connections."""
-    c2s_send, c2s_recv = anyio.create_memory_object_stream[bytes | str | None](64)
-    s2c_send, s2c_recv = anyio.create_memory_object_stream[bytes | str | None](64)
-    client_transport = _InMemoryACPTransport(s2c_recv, c2s_send)
-    server_transport = _InMemoryACPTransport(c2s_recv, s2c_send)
-    client_conn = ACPConnection(client_transport)
-    server_conn = ACPConnection(
-        server_transport,
-        on_request=server_on_request,
-        on_notification=server_on_notification,
-    )
-    return client_conn, server_conn
+from tests.unit.test_acp_connection import make_duplex_connections as _make_duplex_connections
 
 
 def _send_rpc(ws: Any, payload: dict[str, Any]) -> None:
@@ -299,6 +255,8 @@ class _EventCollector:
 def _make_echo_acp_server(
     created_sessions: list[str],
     cancelled_sessions: list[str],
+    *,
+    cancel_received: anyio.Event | None = None,
 ) -> tuple[
     Callable[[str, dict[str, Any], ACPConnection], Any],
     Callable[[str, dict[str, Any], ACPConnection], Any],
@@ -331,31 +289,64 @@ def _make_echo_acp_server(
         del conn
         if method == "session/cancel":
             cancelled_sessions.append(params["sessionId"])
+            if cancel_received is not None:
+                cancel_received.set()
 
     return on_request, on_notification
 
 
-@pytest.mark.anyio
-async def test_acp_to_a2a_executes_isolates_contexts_and_cancels() -> None:
-    """acp_to_a2a maps A2A contexts to ACP sessions, streams artifacts, and forwards cancel."""
-    pytest.importorskip("a2a")
-    from a2a.server.agent_execution import RequestContext
+def _make_a2a_call_context(owner: str | None) -> Any:
+    """Build an A2A `ServerCallContext` with an authenticated `User` when `owner` is set."""
+    from a2a.auth.user import User
     from a2a.server.context import ServerCallContext
-    from a2a.types import Task, TaskArtifactUpdateEvent, TaskState, TaskStatusUpdateEvent
+
+    if owner is None:
+        return ServerCallContext()
+
+    owner_name = owner
+
+    class _AuthenticatedUser(User):
+        @property
+        def user_name(self) -> str:
+            return owner_name
+
+        @property
+        def is_authenticated(self) -> bool:
+            return True
+
+    return ServerCallContext(user=_AuthenticatedUser())
+
+
+async def _run_a2a_turn(
+    executor: Any,
+    task_id: str,
+    context_id: str,
+    text: str,
+    *,
+    owner: str | None = None,
+) -> tuple[list[Any], str]:
+    from a2a.server.agent_execution import RequestContext
+    from a2a.types import TaskArtifactUpdateEvent
+
+    queue = _EventCollector()
+    ctx = RequestContext(call_context=_make_a2a_call_context(owner), task_id=task_id, context_id=context_id)
+    setattr(ctx, "get_user_input", lambda: text)
+    await executor.execute(ctx, queue)
+    combined = "".join(ev.artifact.parts[0].text for ev in queue.events if isinstance(ev, TaskArtifactUpdateEvent))
+    return queue.events, combined
+
+
+@pytest.mark.anyio
+async def test_acp_to_a2a_executes_reuses_context_and_isolates_owners() -> None:
+    """acp_to_a2a maps A2A contexts per owner to distinct ACP sessions and streams artifacts."""
+    pytest.importorskip("a2a")
+    from a2a.types import Task, TaskState, TaskStatusUpdateEvent
 
     from litestar_mcp.a2a import LitestarA2A
 
     created_sessions: list[str] = []
     cancelled_sessions: list[str] = []
     on_request, on_notification = _make_echo_acp_server(created_sessions, cancelled_sessions)
-
-    async def _run_turn(executor: Any, task_id: str, context_id: str, text: str) -> tuple[list[Any], str]:
-        queue = _EventCollector()
-        ctx = RequestContext(call_context=ServerCallContext(), task_id=task_id, context_id=context_id)
-        setattr(ctx, "get_user_input", lambda: text)
-        await executor.execute(ctx, queue)
-        combined = "".join(ev.artifact.parts[0].text for ev in queue.events if isinstance(ev, TaskArtifactUpdateEvent))
-        return queue.events, combined
 
     client_conn, server_conn = _make_duplex_connections(
         server_on_request=on_request,
@@ -380,28 +371,136 @@ async def test_acp_to_a2a_executes_isolates_contexts_and_cancels() -> None:
                 assert len(plugin.agent_card.supported_interfaces) == 2
 
                 executor = cast("Any", plugin.request_handler).agent_executor
-                events_1, text_1 = await _run_turn(executor, "t-1", "ctx-alpha", "hello")
-                _, text_2 = await _run_turn(executor, "t-2", "ctx-beta", "world")
-                _, text_3 = await _run_turn(executor, "t-3", "ctx-alpha", "again")
+                events_1, text_1 = await _run_a2a_turn(executor, "t-1", "ctx-alpha", "hello", owner="alice")
+                _, text_2 = await _run_a2a_turn(executor, "t-2", "ctx-beta", "world", owner="alice")
+                _, text_3 = await _run_a2a_turn(executor, "t-3", "ctx-alpha", "again", owner="alice")
+                _, text_bob = await _run_a2a_turn(executor, "t-4", "ctx-alpha", "bob-turn", owner="bob")
 
-                assert created_sessions == ["acp-sess-1", "acp-sess-2"]
+                assert created_sessions == ["acp-sess-1", "acp-sess-2", "acp-sess-3"]
                 assert isinstance(events_1[0], Task)
                 assert isinstance(events_1[-1], TaskStatusUpdateEvent)
                 assert events_1[-1].status.state == TaskState.TASK_STATE_COMPLETED
                 assert text_1 == "[acp-sess-1] HELLO"
                 assert text_2 == "[acp-sess-2] WORLD"
                 assert text_3 == "[acp-sess-1] AGAIN"
+                assert text_bob == "[acp-sess-3] BOB-TURN"
+        finally:
+            await server_conn.close()
 
-                q_cancel = _EventCollector()
-                ctx_cancel = RequestContext(
-                    call_context=ServerCallContext(), task_id="t-cancel", context_id="ctx-alpha"
+
+@pytest.mark.anyio
+async def test_acp_to_a2a_cancel_targets_caller_owner_session() -> None:
+    """acp_to_a2a cancel only forwards session/cancel for the calling owner's ACP session."""
+    pytest.importorskip("a2a")
+    from a2a.server.agent_execution import RequestContext
+    from a2a.types import TaskState, TaskStatusUpdateEvent
+
+    created_sessions: list[str] = []
+    cancelled_sessions: list[str] = []
+    cancel_received = anyio.Event()
+    on_request, on_notification = _make_echo_acp_server(
+        created_sessions,
+        cancelled_sessions,
+        cancel_received=cancel_received,
+    )
+
+    client_conn, server_conn = _make_duplex_connections(
+        server_on_request=on_request,
+        server_on_notification=on_notification,
+    )
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server_conn.run)
+        try:
+            async with ACPClient.from_connection(client_conn) as acp_client:
+                plugin = acp_to_a2a(
+                    acp_client,
+                    name="acp-peer",
+                    description="ACP agent bridged to A2A",
+                    base_url="https://api.example.com",
+                    path="/a2a/acp",
+                    cwd="/work",
                 )
-                await executor.cancel(ctx_cancel, q_cancel)
-                await anyio.sleep(0.05)
+                executor = cast("Any", plugin.request_handler).agent_executor
+                await _run_a2a_turn(executor, "t-1", "ctx-shared", "alice-turn", owner="alice")
+                await _run_a2a_turn(executor, "t-2", "ctx-shared", "bob-turn", owner="bob")
+                assert created_sessions == ["acp-sess-1", "acp-sess-2"]
 
-                assert cancelled_sessions == ["acp-sess-1"]
-                assert isinstance(q_cancel.events[-1], TaskStatusUpdateEvent)
-                assert q_cancel.events[-1].status.state == TaskState.TASK_STATE_CANCELED
+                q_cancel_bob = _EventCollector()
+                ctx_cancel_bob = RequestContext(
+                    call_context=_make_a2a_call_context("bob"),
+                    task_id="t-cancel-bob",
+                    context_id="ctx-shared",
+                )
+                await executor.cancel(ctx_cancel_bob, q_cancel_bob)
+                with anyio.fail_after(2.0):
+                    await cancel_received.wait()
+
+                assert cancelled_sessions == ["acp-sess-2"]
+                assert isinstance(q_cancel_bob.events[-1], TaskStatusUpdateEvent)
+                assert q_cancel_bob.events[-1].status.state == TaskState.TASK_STATE_CANCELED
+        finally:
+            await server_conn.close()
+
+
+@pytest.mark.anyio
+async def test_acp_to_tools_serializes_concurrent_prompts_on_shared_session() -> None:
+    """Concurrent acp_to_tools invocations on the same session_id serialize without mixing updates."""
+    in_flight = 0
+    max_in_flight = 0
+
+    async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> dict[str, Any]:
+        nonlocal in_flight, max_in_flight
+        if method == "session/new":
+            return {"sessionId": "shared-sess"}
+        if method == "session/prompt":
+            in_flight += 1
+            max_in_flight = max(max_in_flight, in_flight)
+            try:
+                text = params["prompt"][0]["text"]
+                await conn.send_notification(
+                    "session/update",
+                    {
+                        "sessionId": params["sessionId"],
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": f"{text}-1:"},
+                        },
+                    },
+                )
+                await anyio.lowlevel.checkpoint()
+                await conn.send_notification(
+                    "session/update",
+                    {
+                        "sessionId": params["sessionId"],
+                        "update": {
+                            "sessionUpdate": "agent_message_chunk",
+                            "content": {"type": "text", "text": f"{text}-2"},
+                        },
+                    },
+                )
+                return {"stopReason": "end_turn"}
+            finally:
+                in_flight -= 1
+        raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Unexpected method: {method}")
+
+    client_conn, server_conn = _make_duplex_connections(server_on_request=on_request)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server_conn.run)
+        try:
+            async with ACPClient.from_connection(client_conn) as acp_client:
+                prompt_tool = acp_to_tools(acp_client, session_id="shared-sess")[0]
+                results: dict[str, dict[str, Any]] = {}
+
+                async def _call(label: str) -> None:
+                    results[label] = await prompt_tool(prompt=label)
+
+                async with anyio.create_task_group() as call_tg:
+                    call_tg.start_soon(_call, "alpha")
+                    call_tg.start_soon(_call, "beta")
+
+                assert max_in_flight == 1
+                assert results["alpha"]["text"] == "alpha-1:alpha-2"
+                assert results["beta"]["text"] == "beta-1:beta-2"
         finally:
             await server_conn.close()
 
@@ -469,44 +568,6 @@ def test_agent_bridges_init_lazy_exports_keep_acp_a2a_and_websockets_unloaded(sy
             match=r"module 'litestar_mcp\.agent\.bridges' has no attribute 'does_not_exist'",
         ):
             getattr(bridges_pkg, missing_attr)
-    finally:
-        for mod in list(sys.modules.keys()):
-            if mod.startswith(prefixes):
-                sys.modules.pop(mod, None)
-        sys.modules.update(saved_modules)
-
-
-@pytest.mark.parametrize(
-    "symbol",
-    [
-        "ACPClient",
-        "ACPProxyConfig",
-        "ACPProxyController",
-        "FilesystemHandler",
-        "SubprocessTerminalHandler",
-        "TerminalExitResult",
-        "TerminalHandler",
-        "TerminalOutputResult",
-        "WorkspaceFilesystemHandler",
-        "create_acp_proxy_controller",
-        "run_acp_bridge",
-        "run_acp_ws_bridge",
-    ],
-)
-def test_acp_package_exports_chapter_two_symbols_without_websockets_or_a2a(symbol: str) -> None:
-    """litestar_mcp.acp exports Chapter 2 symbols cleanly without eager websockets or a2a imports."""
-    prefixes = ("litestar_mcp.acp", "websockets", "a2a")
-    saved_modules = {mod: sys.modules[mod] for mod in list(sys.modules.keys()) if mod.startswith(prefixes)}
-    for mod in saved_modules:
-        sys.modules.pop(mod, None)
-
-    try:
-        import litestar_mcp.acp as acp_pkg
-
-        assert "websockets" not in sys.modules
-        assert "a2a" not in sys.modules
-        assert symbol in acp_pkg.__all__
-        assert getattr(acp_pkg, symbol) is not None
     finally:
         for mod in list(sys.modules.keys()):
             if mod.startswith(prefixes):

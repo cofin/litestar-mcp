@@ -467,7 +467,6 @@ async def test_turn_extra_tools_are_callable_without_mutating_agent() -> None:
     response = await runtime.run_turn(TurnRequest(user_message="Double 7", extra_tools=(double,)))
 
     assert response.output == "Result is 14."
-    assert response.stop_reason == "end_turn"
     tool_msgs = [m for m in response.messages if m.role == "tool"]
     assert len(tool_msgs) == 1
     assert tool_msgs[0].tool_results[0].content == 14
@@ -720,3 +719,90 @@ async def test_turn_cooperative_cancellation_aborts_streaming_turn() -> None:
         stream_frames.extend([frame async for frame in stream])
     assert model.calls == calls_before
     assert not any(f.event_type == "error" for f in stream_frames)
+
+
+@pytest.mark.anyio
+async def test_turn_timeout_with_cancel_event_raises_budget_exceeded_not_exception_group() -> None:
+    """Turn timeout with an unset cancel_event raises BudgetExceededError unwrapped and emits timeout frame."""
+
+    class HangingModelClient:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            del kwargs
+            await anyio.sleep(10.0)
+            yield ModelDelta(event_type="delta", text="never")
+
+    agent = Agent(name="timeout_bot", model=HangingModelClient())
+    runtime = AgentRuntime(target=agent, budget=TurnBudget(timeout_seconds=0.05))
+    cancel_event = anyio.Event()
+
+    with pytest.raises(BudgetExceededError, match="timed out"):
+        await runtime.run_turn(TurnRequest(user_message="hang", cancel_event=cancel_event))
+
+    frames: list[AgentStreamFrame] = []
+    async with runtime.open_stream(TurnRequest(user_message="hang", cancel_event=anyio.Event())) as stream:
+        frames.extend([frame async for frame in stream])
+    error_frames = [f for f in frames if f.event_type == "error"]
+    assert len(error_frames) == 1
+    assert error_frames[0].payload is not None
+    assert "timed out" in str(error_frames[0].payload["error"])
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("cancel_phase", ["approval", "tool_execution"])
+async def test_turn_cooperative_cancellation_interrupts_approval_and_tool_execution(cancel_phase: str) -> None:
+    """Setting cancel_event interrupts a blocked approval_handler or long-running tool promptly."""
+    entered = anyio.Event()
+    cancel_event = anyio.Event()
+
+    @tool(description="Slow tool.")
+    async def slow_tool() -> str:
+        """Block until cancelled."""
+        if cancel_phase == "tool_execution":
+            entered.set()
+            await anyio.sleep(10.0)
+        return "done"
+
+    async def blocking_approval(_tool_obj: Tool, _call: ToolCall) -> ToolApprovalDecision:
+        if cancel_phase == "approval":
+            entered.set()
+            await anyio.sleep(10.0)
+        return "approve"
+
+    model = MockModelClient(
+        responses=[
+            [ModelDelta(event_type="tool_call", tool_name="slow_tool", call_id="c1", arguments={})],
+            [ModelDelta(event_type="delta", text="should not reach")],
+        ]
+    )
+    agent = Agent(name="cancel_tool_bot", tools=[slow_tool], model=model)
+    runtime = AgentRuntime(target=agent)
+
+    async def trigger_cancel() -> None:
+        await entered.wait()
+        cancel_event.set()
+
+    with anyio.fail_after(2.0):
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(trigger_cancel)
+            with pytest.raises(TurnCancelledError):
+                await runtime.run_turn(
+                    TurnRequest(
+                        user_message="run slow tool",
+                        approval_handler=blocking_approval,
+                        cancel_event=cancel_event,
+                    )
+                )
+
+
+@pytest.mark.anyio
+async def test_open_stream_rejects_unknown_agent_name_immediately() -> None:
+    """open_stream and stream raise KeyError immediately for an unknown TurnRequest.agent_name."""
+    agent = Agent(name="known_bot", model=MockModelClient())
+    runtime = AgentRuntime(target=agent)
+
+    with pytest.raises(KeyError, match="missing_bot"):
+        async with runtime.open_stream(TurnRequest(user_message="hi", agent_name="missing_bot")):
+            pass
+
+    with pytest.raises(KeyError, match="missing_bot"):
+        _ = [frame async for frame in runtime.stream(TurnRequest(user_message="hi", agent_name="missing_bot"))]

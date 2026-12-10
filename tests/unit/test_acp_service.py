@@ -28,35 +28,12 @@ from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.runtime import AgentRuntime
 from litestar_mcp.agent.spec import Agent, AgentGroup
 from litestar_mcp.core.context import ToolContext
-from litestar_mcp.core.jsonrpc import INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND
+from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.tools import tool
 from litestar_mcp.mcp.skills import Skill, SkillCatalog, SkillFile
-
-
-class _InMemoryACPTransport:
-    """In-memory full-duplex ACPTransport backed by AnyIO memory streams."""
-
-    def __init__(
-        self,
-        inbound: MemoryObjectReceiveStream[bytes | str | None],
-        outbound: MemoryObjectSendStream[bytes],
-    ) -> None:
-        self._inbound = inbound
-        self._outbound = outbound
-
-    async def receive_message(self) -> bytes | str | None:
-        try:
-            return await self._inbound.receive()
-        except anyio.EndOfStream:
-            return None
-
-    async def send_message(self, payload: bytes) -> None:
-        await self._outbound.send(payload)
-
-    async def close(self) -> None:
-        await self._inbound.aclose()
-        await self._outbound.aclose()
+from tests.unit.test_acp_connection import InMemoryACPTransport
+from tests.unit.test_acp_tools import InMemorySkillSource
 
 
 class _RecordingPeer:
@@ -81,28 +58,6 @@ class _RecordingPeer:
         return self._responses.get(method, {})
 
 
-class _InMemorySkillSource:
-    """Minimal SkillSource returning a fixed set of skills."""
-
-    def __init__(self, skills: list[Skill]) -> None:
-        self._skills = tuple(skills)
-
-    async def list_skills(self, request: Any, /) -> tuple[Skill, ...]:
-        del request
-        return self._skills
-
-    async def get_skill(self, request: Any, name: str, /) -> Skill | None:
-        del request
-        for skill in self._skills:
-            if skill.name == name:
-                return skill
-        return None
-
-    async def read_file(self, request: Any, skill: Skill, file: SkillFile, /) -> bytes:
-        del request, skill
-        return file.content or b""
-
-
 def _make_paired_connection(
     service: ACPService,
     state: ACPConnectionState,
@@ -113,7 +68,7 @@ def _make_paired_connection(
 ]:
     c2s_send, c2s_recv = anyio.create_memory_object_stream[bytes | str | None](64)
     s2c_send, s2c_recv = anyio.create_memory_object_stream[bytes](64)
-    transport = _InMemoryACPTransport(c2s_recv, s2c_send)
+    transport = InMemoryACPTransport(c2s_recv, s2c_send)
 
     async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> Any:
         return await service.handle_request(method, params, conn, state)
@@ -240,7 +195,7 @@ async def test_full_session_lifecycle_and_stream_translation() -> None:
     runtime = AgentRuntime(target=agent)
     catalog = SkillCatalog(
         sources=[
-            _InMemorySkillSource(
+            InMemorySkillSource(
                 [
                     Skill(
                         name="review",
@@ -362,7 +317,21 @@ async def test_session_load_resume_list_and_fork() -> None:
 
 
 @pytest.mark.anyio
-async def test_session_owner_isolation_and_close() -> None:
+@pytest.mark.parametrize(
+    ("method", "extra_params"),
+    [
+        ("session/load", {}),
+        ("session/resume", {}),
+        ("session/fork", {}),
+        ("session/prompt", {"prompt": [{"type": "text", "text": "hi"}]}),
+        ("session/set_mode", {"modeId": "assistant"}),
+        ("session/close", {}),
+    ],
+)
+async def test_session_owner_isolation_and_close(
+    method: str,
+    extra_params: dict[str, Any],
+) -> None:
     runtime = AgentRuntime(target=Agent(name="assistant", model=MockModelClient()))
     service = ACPService(runtime)
     peer = _RecordingPeer()
@@ -373,18 +342,9 @@ async def test_session_owner_isolation_and_close() -> None:
     created = await service.handle_request("session/new", {"cwd": "/workspace"}, peer, alice)
     session_id = created.session_id
 
-    cross_owner_calls: list[tuple[str, dict[str, Any]]] = [
-        ("session/load", {"sessionId": session_id}),
-        ("session/resume", {"sessionId": session_id}),
-        ("session/fork", {"sessionId": session_id}),
-        ("session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": "hi"}]}),
-        ("session/set_mode", {"sessionId": session_id, "modeId": "assistant"}),
-        ("session/close", {"sessionId": session_id}),
-    ]
-    for method, payload in cross_owner_calls:
-        with pytest.raises(ACPError) as foreign_exc:
-            await service.handle_request(method, payload, peer, bob)
-        assert foreign_exc.value.code == ACP_RESOURCE_NOT_FOUND
+    with pytest.raises(ACPError) as foreign_exc:
+        await service.handle_request(method, {"sessionId": session_id, **extra_params}, peer, bob)
+    assert foreign_exc.value.code == ACP_RESOURCE_NOT_FOUND
 
     assert await service.handle_request("session/close", {"sessionId": session_id}, peer, alice) == {}
     with pytest.raises(ACPError) as closed_exc:
@@ -417,13 +377,7 @@ async def test_agent_group_modes_and_transfer_update() -> None:
     group = AgentGroup(coordinator=coordinator, specialists=[specialist])
     runtime = AgentRuntime(target=group)
     service = ACPService(runtime)
-    peer = _RecordingPeer(
-        {
-            "session/request_permission": {
-                "outcome": {"outcome": "selected", "optionId": "allow_once"},
-            }
-        }
-    )
+    peer = _RecordingPeer()
     state = ACPConnectionState()
 
     await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
@@ -440,6 +394,7 @@ async def test_agent_group_modes_and_transfer_update() -> None:
         state,
     )
     assert prompt_res.stop_reason == "end_turn"
+    assert peer.requests == []
     mode_updates = [
         p["update"]
         for m, p in peer.notifications
@@ -747,3 +702,169 @@ async def test_session_new_rejects_mcp_servers_under_default_policy(mcp_server: 
         await service.handle_request("session/new", {"mcpServers": [mcp_server]}, peer, state)
 
     assert exc_info.value.code == INVALID_PARAMS
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("method", ["session/resume", "session/fork"])
+async def test_session_resume_and_fork_reject_mcp_servers_under_default_policy(method: str) -> None:
+    runtime = AgentRuntime(target=Agent(name="assistant", model=MockModelClient()))
+    service = ACPService(runtime)
+    peer = _RecordingPeer()
+    state = ACPConnectionState()
+
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {"cwd": "/workspace"}, peer, state)
+
+    with pytest.raises(ACPError) as exc_info:
+        await service.handle_request(
+            method,
+            {
+                "sessionId": created.session_id,
+                "mcpServers": [{"name": "local", "type": "stdio", "command": "uvx", "args": ["mcp-server"]}],
+            },
+            peer,
+            state,
+        )
+    assert exc_info.value.code == INVALID_PARAMS
+
+
+@pytest.mark.anyio
+async def test_session_close_during_prompt_does_not_resurrect_session() -> None:
+    """Closing a session concurrently during session/prompt leaves it deleted."""
+    started = anyio.Event()
+
+    class _SlowModel:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            del kwargs
+            started.set()
+            await anyio.sleep(10.0)
+            yield ModelDelta(event_type="delta", text="late")
+
+    service = ACPService(AgentRuntime(target=Agent(name="slow", model=_SlowModel())))
+    peer = _RecordingPeer()
+    state = ACPConnectionState()
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {"cwd": "/work"}, peer, state)
+
+    prompt_result: list[SessionPromptResult] = []
+
+    async def _run_prompt() -> None:
+        res = await service.handle_request(
+            "session/prompt",
+            {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "go"}]},
+            peer,
+            state,
+        )
+        prompt_result.append(res)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_run_prompt)
+        await started.wait()
+        assert await service.handle_request("session/close", {"sessionId": created.session_id}, peer, state) == {}
+
+    assert prompt_result[0].stop_reason == "cancelled"
+    assert await service.session_index.get(state.owner, created.session_id) is None
+
+
+@pytest.mark.anyio
+async def test_session_prompt_maps_unexpected_provider_error_to_internal_error() -> None:
+    """Unexpected provider exceptions inside session/prompt raise ACPError(INTERNAL_ERROR) unwrapped."""
+
+    class _FailingStream:
+        def __aiter__(self) -> "_FailingStream":
+            return self
+
+        async def __anext__(self) -> ModelDelta:
+            msg = "upstream provider failure"
+            raise RuntimeError(msg)
+
+    class _BrokenModel:
+        def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            del kwargs
+            return _FailingStream()
+
+    service = ACPService(AgentRuntime(target=Agent(name="broken", model=_BrokenModel())))
+    peer = _RecordingPeer()
+    state = ACPConnectionState()
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {}, peer, state)
+
+    with pytest.raises(ACPError) as exc_info:
+        await service.handle_request(
+            "session/prompt",
+            {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "fail"}]},
+            peer,
+            state,
+        )
+    assert exc_info.value.code == INTERNAL_ERROR
+
+
+@pytest.mark.anyio
+async def test_session_prompt_timeout_returns_max_turn_requests() -> None:
+    """Turn timeout during ACP session/prompt maps cleanly to stopReason max_turn_requests."""
+
+    class _TimeoutModel:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            del kwargs
+            await anyio.sleep(10.0)
+            yield ModelDelta(event_type="delta", text="never")
+
+    runtime = AgentRuntime(target=Agent(name="slow", model=_TimeoutModel()), budget=TurnBudget(timeout_seconds=0.05))
+    service = ACPService(runtime)
+    peer = _RecordingPeer()
+    state = ACPConnectionState()
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {}, peer, state)
+
+    result = await service.handle_request(
+        "session/prompt",
+        {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "slow"}]},
+        peer,
+        state,
+    )
+    assert result.stop_reason == "max_turn_requests"
+
+
+@pytest.mark.anyio
+async def test_persistent_approvals_persist_across_turns_in_same_session() -> None:
+    """allow_always persists across subsequent session/prompt turns when allow_persistent_approvals=True."""
+
+    @tool(description="Mutate state.")
+    def mutate(value: str) -> str:
+        return f"mutated:{value}"
+
+    model = MockModelClient(
+        responses=[
+            [ModelDelta(event_type="tool_call", tool_name="mutate", call_id="c1", arguments={"value": "one"})],
+            [ModelDelta(event_type="delta", text="first done")],
+            [ModelDelta(event_type="tool_call", tool_name="mutate", call_id="c2", arguments={"value": "two"})],
+            [ModelDelta(event_type="delta", text="second done")],
+        ]
+    )
+    service = ACPService(
+        AgentRuntime(target=Agent(name="mutator", tools=[mutate], model=model)),
+        config=ACPConfig(allow_persistent_approvals=True),
+    )
+    peer = _RecordingPeer(
+        {"session/request_permission": {"outcome": {"outcome": "selected", "optionId": "allow_always"}}}
+    )
+    state = ACPConnectionState()
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {}, peer, state)
+
+    res1 = await service.handle_request(
+        "session/prompt",
+        {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "first"}]},
+        peer,
+        state,
+    )
+    res2 = await service.handle_request(
+        "session/prompt",
+        {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "second"}]},
+        peer,
+        state,
+    )
+    assert res1.stop_reason == "end_turn"
+    assert res2.stop_reason == "end_turn"
+    permission_calls = [req for req in peer.requests if req[0] == "session/request_permission"]
+    assert len(permission_calls) == 1

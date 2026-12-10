@@ -4,7 +4,7 @@ title: Agent Client Protocol (ACP)
 
 # Agent Client Protocol (ACP)
 
-`LitestarACP` (`litestar_mcp.acp.LitestarACP`) exposes a Litestar `Agent`, `AgentGroup`, or `AgentRuntime` over the **Agent Client Protocol (ACP, `protocolVersion: 1`)** using JSON-RPC 2.0. Out of the box, the plugin serves bidirectional WebSocket sessions on `/acp`, newline-delimited `stdio` sessions via the Litestar CLI, an outbound `ACPClient`, an authenticated WebSocket proxy controller, protocol bridges to MCP tools and A2A 1.0, and an opt-in Streamable HTTP transport profile.
+`LitestarACP` (`litestar_mcp.acp.LitestarACP`) exposes a Litestar `Agent`, `AgentGroup`, or `AgentRuntime` over the **Agent Client Protocol (ACP, `protocolVersion: 1`)** using JSON-RPC 2.0. The plugin serves WebSocket sessions on `/acp` and newline-delimited `stdio` sessions via the Litestar CLI. It also provides an outbound `ACPClient`, an authenticated WebSocket proxy, MCP/A2A bridges, and an opt-in Streamable HTTP transport.
 
 ```mermaid
 flowchart LR
@@ -95,7 +95,7 @@ Bridge a local `stdio` ACP client to a running WebSocket server (requires `lites
 uv run litestar --app docs.examples.acp.main:app acp bridge --base-url http://127.0.0.1:8000
 ```
 
-To connect directly to an explicit remote WebSocket URL without loading a local app, use `litestar acp connect ws://127.0.0.1:8000/acp` with optional `--bearer-env`, `--bearer-cmd`, or `--header` flags.
+To connect to an explicit remote WebSocket URL without resolving the local app's ACP endpoint path, pass `--app` with `litestar --app docs.examples.acp.main:app acp connect ws://127.0.0.1:8000/acp` along with optional `--bearer-env`, `--bearer-cmd`, or `--header` flags.
 
 ---
 
@@ -157,7 +157,7 @@ Set `enable_http_transport=True` on `ACPConfig` to mount the opt-in Streamable H
 --8<-- "docs/examples/acp/main.py:http_transport"
 ```
 
-When enabled, `LitestarACP` initializes an `ACPHTTPConnectionManager`, registers `StreamCleanupMiddleware`, and exposes three HTTP verbs on `ACPConfig.path`:
+When enabled, `LitestarACP` initializes an `ACPHTTPConnectionManager` and mounts a controller with `StreamCleanupMiddleware` exposing three HTTP verbs on `ACPConfig.path`:
 
 | HTTP Method | Required Headers | Behavior |
 | :--- | :--- | :--- |

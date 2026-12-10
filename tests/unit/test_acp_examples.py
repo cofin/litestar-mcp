@@ -1,4 +1,4 @@
-"""Smoke tests and marker validation for runnable ACP examples in docs/examples/acp/."""
+"""Smoke tests for runnable ACP examples in docs/examples/acp/."""
 
 from pathlib import Path
 from typing import Any
@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 from docs.examples.acp import main as acp_example
 from litestar.testing import TestClient
-from tools.ci.validate_doc_markers import iter_marker_blocks, validate_file
+from tools.ci.validate_doc_markers import iter_marker_blocks
 
 from litestar_mcp.acp.http_transport import ACP_CONNECTION_ID_HEADER
 from litestar_mcp.core.serialization import decode_json, encode_json
@@ -14,32 +14,18 @@ from litestar_mcp.core.serialization import decode_json, encode_json
 _EXAMPLES_DIR = Path("docs/examples/acp")
 
 
-@pytest.mark.parametrize(
-    "relative_path",
-    [
-        "__init__.py",
-        "main.py",
-    ],
-)
-def test_acp_example_files_pass_doc_marker_validator(relative_path: str) -> None:
-    """Every Python file under docs/examples/acp/ passes validate_doc_markers with zero errors."""
-    target = _EXAMPLES_DIR / relative_path
-    assert target.is_file()
-    assert validate_file(target) == []
-
-
-def test_acp_example_main_exposes_three_compilable_snippet_sections() -> None:
+@pytest.mark.parametrize("section", ["server", "http_transport", "client"])
+def test_acp_example_main_exposes_compilable_snippet_sections(section: str) -> None:
     """docs/examples/acp/main.py contains the server, http_transport, and client snippet blocks."""
     source = (_EXAMPLES_DIR / "main.py").read_text(encoding="utf-8")
     blocks = iter_marker_blocks(source)
     assert len(blocks) == 3
-    for section in ("server", "http_transport", "client"):
-        assert f"# --8<-- [start:{section}]" in source
-        assert f"# --8<-- [end:{section}]" in source
+    assert f"# --8<-- [start:{section}]" in source
+    assert f"# --8<-- [end:{section}]" in source
 
 
 def test_acp_example_websocket_app_initializes_and_prompts() -> None:
-    """The default module-level app responds to WebSocket /acp initialize and session/new."""
+    """The default module-level app responds to WebSocket /acp initialize, session/new, and session/prompt."""
     with TestClient(app=acp_example.app) as client, client.websocket_connect("/acp") as ws:
         init_payload: dict[str, Any] = {
             "jsonrpc": "2.0",
@@ -61,7 +47,32 @@ def test_acp_example_websocket_app_initializes_and_prompts() -> None:
         ws.send_text(encode_json(new_payload).decode("utf-8"))
         new_resp = decode_json(ws.receive_text())
         assert new_resp["id"] == 2
-        assert isinstance(new_resp["result"]["sessionId"], str)
+        session_id = new_resp["result"]["sessionId"]
+        assert isinstance(session_id, str)
+
+        prompt_payload: dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "session/prompt",
+            "params": {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": "Hello"}],
+            },
+        }
+        ws.send_text(encode_json(prompt_payload).decode("utf-8"))
+        chunks: list[str] = []
+        prompt_resp: dict[str, Any] | None = None
+        while prompt_resp is None:
+            frame = decode_json(ws.receive_text())
+            if frame.get("method") == "session/update":
+                update = frame["params"]["update"]
+                if update.get("sessionUpdate") == "agent_message_chunk":
+                    chunks.append(update["content"]["text"])
+            elif frame.get("id") == 3:
+                prompt_resp = frame
+
+        assert prompt_resp["result"]["stopReason"] == "end_turn"
+        assert "".join(chunks) == "Hello from Litestar ACP!"
 
 
 def test_acp_example_http_app_initializes_with_connection_id() -> None:

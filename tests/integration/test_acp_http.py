@@ -1,6 +1,7 @@
 """Integration tests for opt-in ACP Streamable HTTP routes and LitestarACP wiring."""
 
 import asyncio
+from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx2
@@ -19,7 +20,7 @@ from litestar_mcp.acp.http_transport import ACP_CONNECTION_ID_HEADER, ACP_SESSIO
 from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND
 from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.spec import Agent
-from litestar_mcp.core.jsonrpc import INVALID_PARAMS, INVALID_REQUEST, PARSE_ERROR
+from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, PARSE_ERROR
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 
@@ -595,3 +596,84 @@ def test_acp_http_plugin_lifecycle_cleanup_opt_merging_and_channels_wiring() -> 
         assert plugin.http_connection_manager.active_connection_count == 0
 
     asyncio.run(_run())
+
+
+def test_acp_http_ignores_incompatible_channels_plugin() -> None:
+    """LitestarACP skips a ChannelsPlugin that disallows litestar-acp-http and falls back to local delivery."""
+    unrelated_channels = ChannelsPlugin(backend=MemoryChannelsBackend(), channels=["unrelated"])
+    plugin = _build_plugin(ACPConfig(path="/acp", enable_http_transport=True))
+    Litestar(route_handlers=[], plugins=[unrelated_channels, plugin])
+
+    assert plugin.http_connection_manager is not None
+    assert plugin.http_connection_manager.channels is None
+
+    with create_test_client(
+        route_handlers=[], plugins=[unrelated_channels, _build_plugin(ACPConfig(enable_http_transport=True))]
+    ) as client:
+        init_resp = client.post(
+            "/acp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+        )
+        assert init_resp.status_code == 200
+        assert init_resp.headers.get(ACP_CONNECTION_ID_HEADER)
+
+
+@pytest.mark.parametrize("accept_sse", [False, True])
+def test_acp_http_prompt_maps_unexpected_provider_error_to_jsonrpc_internal_error(accept_sse: bool) -> None:
+    """Unexpected model errors in HTTP session/prompt return JSON-RPC -32603 over both JSON and SSE."""
+
+    class _FailingStream:
+        def __aiter__(self) -> "_FailingStream":
+            return self
+
+        async def __anext__(self) -> ModelDelta:
+            msg = "provider crashed"
+            raise RuntimeError(msg)
+
+    class _FailingModel:
+        def stream_turn(self, **_kwargs: Any) -> AsyncIterator[ModelDelta]:
+            return _FailingStream()
+
+    plugin = LitestarACP(
+        Agent(name="broken", instructions="Fail cleanly."),
+        config=ACPConfig(path="/acp", enable_http_transport=True),
+        default_model=_FailingModel(),
+    )
+    with create_test_client(route_handlers=[], plugins=[plugin]) as client:
+        init_resp = client.post(
+            "/acp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+        )
+        conn_id = init_resp.headers[ACP_CONNECTION_ID_HEADER]
+        new_resp = client.post(
+            "/acp",
+            headers={ACP_CONNECTION_ID_HEADER: conn_id},
+            json={"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/work"}},
+        )
+        sid = new_resp.json()["result"]["sessionId"]
+        headers = {ACP_CONNECTION_ID_HEADER: conn_id}
+        if accept_sse:
+            headers["Accept"] = "text/event-stream"
+        prompt_resp = client.post(
+            "/acp",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "session/prompt",
+                "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "boom"}]},
+            },
+        )
+        assert prompt_resp.status_code == 200
+        if accept_sse:
+            events = [
+                decode_json(line[len("data: ") :])
+                for line in prompt_resp.text.splitlines()
+                if line.startswith("data: ")
+            ]
+            assert events[-1]["id"] == 3
+            assert events[-1]["error"]["code"] == INTERNAL_ERROR
+        else:
+            body = prompt_resp.json()
+            assert body["id"] == 3
+            assert body["error"]["code"] == INTERNAL_ERROR

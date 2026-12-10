@@ -16,8 +16,10 @@ from litestar_mcp.acp.models import (
     RequestPermissionParams,
     RequestPermissionResult,
 )
+from litestar_mcp.agent.spec import TRANSFER_TOOL_NAME
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS
 from litestar_mcp.core.tools import Tool, ToolCall
+from litestar_mcp.mcp.registry import PromptRegistration
 
 if TYPE_CHECKING:
     from litestar_mcp.acp.config import ACPMCPServerPolicy
@@ -268,12 +270,15 @@ def _format_prompt_input_hint(arguments: "Any") -> "dict[str, Any] | None":
 async def build_available_commands(
     skill_catalog: "SkillCatalog | None" = None,
     prompts: "Mapping[str, Any] | None" = None,
+    *,
+    request: "Any | None" = None,
 ) -> "list[AvailableCommand]":
     """Project discovered skills and registered MCP prompts into sorted ACP slash commands.
 
     Args:
         skill_catalog: Optional `SkillCatalog` providing discoverable skills.
         prompts: Optional mapping of registered MCP prompt descriptors or `PromptRegistration` objects.
+        request: Optional Litestar request forwarded to `SkillCatalog.list_skills` for tenant filtering.
 
     Returns:
         Sorted, deduplicated list of `AvailableCommand` structs.
@@ -281,30 +286,31 @@ async def build_available_commands(
     commands_by_name: dict[str, AvailableCommand] = {}
 
     if skill_catalog is not None:
-        raw_skills = skill_catalog.list_skills()
+        raw_skills = skill_catalog.list_skills(request) if request is not None else skill_catalog.list_skills()
         skills = await raw_skills if inspect.isawaitable(raw_skills) else raw_skills
         for skill in skills:
-            raw_name = getattr(skill, "name", "")
-            cleaned_name = str(raw_name).strip().lstrip("/")
+            cleaned_name = skill.name.strip().lstrip("/")
             if not cleaned_name:
                 continue
-            description = str(getattr(skill, "description", "") or "")
             commands_by_name[cleaned_name] = AvailableCommand(
                 name=cleaned_name,
-                description=description,
+                description=skill.description or "",
             )
 
     if prompts is not None:
         for key, entry in prompts.items():
-            if isinstance(entry, Mapping):
+            if isinstance(entry, PromptRegistration):
+                raw_name = entry.name or key
+                description = entry.description or ""
+                arguments: Any = entry.get_arguments()
+            elif isinstance(entry, Mapping):
                 raw_name = entry.get("name") or key
                 description = str(entry.get("description") or "")
                 arguments = entry.get("arguments")
             else:
-                raw_name = getattr(entry, "name", None) or key
-                description = str(getattr(entry, "description", "") or "")
-                get_args = getattr(entry, "get_arguments", None)
-                arguments = get_args() if callable(get_args) else getattr(entry, "arguments", None)
+                raw_name = key
+                description = ""
+                arguments = None
             cleaned_name = str(raw_name).strip().lstrip("/")
             if not cleaned_name:
                 continue
@@ -361,6 +367,7 @@ def build_approval_handler(
     session_id: "str",
     *,
     allow_persistent_approvals: "bool" = False,
+    persistent_decisions: "dict[str, Literal['approve', 'reject']] | None" = None,
 ) -> "ToolApprovalHandler":
     """Create a `ToolApprovalHandler` bridging tool execution checks to `session/request_permission`.
 
@@ -369,16 +376,20 @@ def build_approval_handler(
         session_id: Active ACP session identifier.
         allow_persistent_approvals: When `True`, advertise `allow_always` and `reject_always`
             options and cache persistent decisions per tool name for the session.
+        persistent_decisions: Optional per-session mapping storing cached `allow_always`
+            and `reject_always` decisions across turns when `allow_persistent_approvals` is enabled.
 
     Returns:
         An async `ToolApprovalHandler` returning `"approve"`, `"reject"`, or `"cancel"`.
     """
-    cached_decisions: dict[str, Literal["approve", "reject"]] = {}
+    cached_decisions: dict[str, Literal["approve", "reject"]] = (
+        persistent_decisions if persistent_decisions is not None else {}
+    )
     options = _build_permission_options(allow_persistent_approvals=allow_persistent_approvals)
     options_by_id = {option.option_id: option.kind for option in options}
 
     async def _approval_handler(tool: "Tool", call: "ToolCall") -> "ToolApprovalDecision":
-        if tool.annotations.get("readOnlyHint") is True:
+        if tool.name == TRANSFER_TOOL_NAME or tool.annotations.get("readOnlyHint") is True:
             return "approve"
 
         if allow_persistent_approvals and tool.name in cached_decisions:
@@ -405,7 +416,7 @@ def build_approval_handler(
                 if isinstance(raw_result, RequestPermissionResult)
                 else msgspec.convert(raw_result, RequestPermissionResult)
             )
-        except (ACPError, TimeoutError, msgspec.ValidationError, TypeError):
+        except (ACPError, TimeoutError, RuntimeError, msgspec.ValidationError, TypeError):
             return "reject"
 
         return _resolve_permission_decision(

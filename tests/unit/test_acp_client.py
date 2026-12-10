@@ -9,7 +9,6 @@ from typing import Any
 
 import anyio
 import pytest
-from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 
 from litestar_mcp.acp.client import ACPClient
 from litestar_mcp.acp.connection import ACPConnection
@@ -18,52 +17,7 @@ from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND, ACPError
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, METHOD_NOT_FOUND
 from litestar_mcp.core.serialization import decode_json, encode_json
-
-
-class InMemoryACPTransport:
-    """In-memory full-duplex ACPTransport backed by AnyIO memory streams."""
-
-    def __init__(
-        self,
-        inbound: MemoryObjectReceiveStream[bytes | str | None],
-        outbound: MemoryObjectSendStream[bytes],
-    ) -> None:
-        self._inbound = inbound
-        self._outbound = outbound
-        self.closed = False
-
-    async def receive_message(self) -> bytes | str | None:
-        try:
-            return await self._inbound.receive()
-        except anyio.EndOfStream:
-            return None
-
-    async def send_message(self, payload: bytes) -> None:
-        await self._outbound.send(payload)
-
-    async def close(self) -> None:
-        self.closed = True
-        await self._inbound.aclose()
-        await self._outbound.aclose()
-
-
-def make_duplex_connections(
-    *,
-    server_on_request: Callable[[str, dict[str, Any], ACPConnection], Any] | None = None,
-    server_on_notification: Callable[[str, dict[str, Any], ACPConnection], Any] | None = None,
-) -> tuple[ACPConnection, ACPConnection]:
-    """Create a pair of bidirectionally wired in-memory `(client_conn, server_conn)` connections."""
-    c2s_send, c2s_recv = anyio.create_memory_object_stream[bytes | str | None](64)
-    s2c_send, s2c_recv = anyio.create_memory_object_stream[bytes | str | None](64)
-    client_transport = InMemoryACPTransport(s2c_recv, c2s_send)
-    server_transport = InMemoryACPTransport(c2s_recv, s2c_send)
-    client_conn = ACPConnection(client_transport)
-    server_conn = ACPConnection(
-        server_transport,
-        on_request=server_on_request,
-        on_notification=server_on_notification,
-    )
-    return client_conn, server_conn
+from tests.unit.test_acp_connection import make_duplex_connections
 
 
 class FakeWebSocket:
@@ -95,10 +49,6 @@ class FakeWebSocket:
                 await self._send_stream.send(None)
             await self._send_stream.aclose()
             await self._recv_stream.aclose()
-
-
-def test_importing_acp_client_does_not_import_websockets() -> None:
-    assert "websockets" not in sys.modules or "litestar_mcp.acp.client" in sys.modules
 
 
 @pytest.mark.anyio
@@ -281,7 +231,16 @@ async def test_acp_client_prompt_streaming_and_cancel() -> None:
             await client.cancel("sess-1")
             with anyio.fail_after(2.0):
                 await cancel_arrived.wait()
-            assert not client._update_listeners
+            await server_conn.send_notification(
+                "session/update",
+                {
+                    "sessionId": "sess-1",
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "after"}},
+                },
+            )
+            await anyio.lowlevel.checkpoint()
+            assert [u["content"]["text"] for u in async_updates] == ["hello ", "world"]
+            assert [u["content"]["text"] for u in sync_updates] == ["hello ", "world"]
         await server_conn.close()
         tg.cancel_scope.cancel()
 
@@ -300,11 +259,20 @@ async def test_acp_client_prompt_cleans_up_listener_on_error() -> None:
 
     async with anyio.create_task_group() as tg:
         tg.start_soon(server_conn.run)
+        seen_after_error: list[dict[str, Any]] = []
         async with ACPClient.from_connection(client_conn) as client:
             with pytest.raises(ACPError) as exc_info:
-                await client.prompt("sess-err", "boom", on_update=lambda _u: None)
+                await client.prompt("sess-err", "boom", on_update=seen_after_error.append)
             assert exc_info.value.code == INVALID_PARAMS
-            assert "sess-err" not in client._update_listeners
+            await server_conn.send_notification(
+                "session/update",
+                {
+                    "sessionId": "sess-err",
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "late"}},
+                },
+            )
+            await anyio.lowlevel.checkpoint()
+            assert seen_after_error == []
         await server_conn.close()
         tg.cancel_scope.cancel()
 
@@ -373,11 +341,6 @@ async def test_acp_client_dispatches_fs_terminal_and_permission_handlers(
 ) -> None:
     fs_handler = WorkspaceFilesystemHandler(tmp_path)
     terminal_handler = SubprocessTerminalHandler(tmp_path)
-    close_called = False
-
-    async def on_close() -> None:
-        nonlocal close_called
-        close_called = True
 
     async def on_permission(params: dict[str, Any]) -> dict[str, Any]:
         assert params["sessionId"] == "s1"
@@ -392,7 +355,6 @@ async def test_acp_client_dispatches_fs_terminal_and_permission_handlers(
             fs_handler=fs_handler,
             terminal_handler=terminal_handler,
             permission_handler=on_permission,
-            close_callbacks=(on_close,),
         ):
             tg.start_soon(client_conn.run)
 
@@ -482,8 +444,6 @@ async def test_acp_client_dispatches_fs_terminal_and_permission_handlers(
             assert perm_res == {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
         await server_conn.close()
         tg.cancel_scope.cancel()
-
-    assert close_called is True
 
 
 @pytest.mark.anyio

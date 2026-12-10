@@ -1,5 +1,6 @@
 """Unit tests for ACP client tool synthesis, mcpServers policy, slash commands, and permission bridge."""
 
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -18,6 +19,7 @@ from litestar_mcp.acp.tools import (
     synthesize_client_tools,
     validate_mcp_servers,
 )
+from litestar_mcp.agent.spec import TRANSFER_TOOL_NAME
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS
 from litestar_mcp.core.tools import Tool, ToolCall, execute_tool_calls
 from litestar_mcp.mcp.registry import PromptRegistration
@@ -57,7 +59,7 @@ class FakeACPPeer:
 class InMemorySkillSource:
     """Minimal SkillSource returning a fixed sequence of in-memory skills."""
 
-    def __init__(self, skills: list[Skill]) -> None:
+    def __init__(self, skills: Sequence[Skill]) -> None:
         self._skills = tuple(skills)
 
     async def list_skills(self, request: Any, /) -> tuple[Skill, ...]:
@@ -499,6 +501,7 @@ async def test_build_approval_handler_caches_persistent_decisions_per_tool(
     [
         (FakeACPPeer(error=ACPError(INVALID_PARAMS, "boom")),),
         (FakeACPPeer(error=TimeoutError("timed out")),),
+        (FakeACPPeer(error=RuntimeError("pending limit reached")),),
         (FakeACPPeer(responses=[{"unexpected": "payload"}]),),
     ],
 )
@@ -511,3 +514,59 @@ async def test_build_approval_handler_fails_closed_on_rpc_errors_or_invalid_payl
     tool = Tool(mutate, name="mutate", annotations={"destructiveHint": True})
     decision = await handler(tool, ToolCall(call_id="c1", name="mutate", arguments={"x": "1"}))
     assert decision == "reject"
+
+
+@pytest.mark.anyio
+async def test_build_approval_handler_auto_approves_transfer_tool() -> None:
+    """Internal AgentGroup transfer_to_agent calls auto-approve without prompting the client."""
+    peer = FakeACPPeer()
+    handler = build_approval_handler(peer, "sess-transfer")
+
+    async def transfer(target_agent: str, reason: str = "") -> str:
+        return f"{target_agent}:{reason}"
+
+    transfer_tool = Tool(transfer, name=TRANSFER_TOOL_NAME)
+    decision = await handler(
+        transfer_tool,
+        ToolCall(call_id="c-tr", name=TRANSFER_TOOL_NAME, arguments={"target_agent": "coder"}),
+    )
+    assert decision == "approve"
+    assert peer.requests == []
+
+
+@pytest.mark.anyio
+async def test_build_available_commands_forwards_request_to_skill_catalog() -> None:
+    """build_available_commands forwards the active request to SkillCatalog.list_skills."""
+    seen_requests: list[Any] = []
+
+    class _TenantSkillSource:
+        async def list_skills(self, request: Any, /) -> tuple[Skill, ...]:
+            seen_requests.append(request)
+            if getattr(request, "tenant", None) == "acme":
+                return (
+                    Skill(
+                        name="acme-only",
+                        description="Scoped skill",
+                        uri="skill://acme-only/SKILL.md",
+                        frontmatter={"name": "acme-only", "description": "Scoped skill"},
+                        files=(SkillFile.from_content("acme-only", "SKILL.md", "# Acme"),),
+                    ),
+                )
+            return ()
+
+        async def get_skill(self, request: Any, name: str, /) -> Skill | None:
+            del request, name
+            return None
+
+        async def read_file(self, request: Any, skill: Skill, file: SkillFile, /) -> bytes:
+            del request, skill, file
+            return b""
+
+    class _FakeRequest:
+        tenant = "acme"
+
+    req = _FakeRequest()
+    catalog = SkillCatalog(sources=[_TenantSkillSource()])
+    commands = await build_available_commands(skill_catalog=catalog, request=req)
+    assert seen_requests == [req]
+    assert commands == [AvailableCommand(name="acme-only", description="Scoped skill")]

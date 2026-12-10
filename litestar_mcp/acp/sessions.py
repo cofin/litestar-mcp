@@ -29,51 +29,6 @@ __all__ = (
 )
 
 
-def _utc_now_iso() -> str:
-    """Return the current UTC timestamp formatted as an ISO-8601 `Z` string."""
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-
-
-def _next_updated_at(previous: str) -> str:
-    """Return an ISO-8601 UTC timestamp strictly later than `previous`."""
-    now = datetime.now(timezone.utc)
-    try:
-        prev_dt = datetime.fromisoformat(previous.replace("Z", "+00:00"))
-    except ValueError:
-        return now.isoformat().replace("+00:00", "Z")
-    if prev_dt.tzinfo is None:
-        prev_dt = prev_dt.replace(tzinfo=timezone.utc)
-    if now <= prev_dt:
-        now = prev_dt + timedelta(microseconds=1)
-    return now.isoformat().replace("+00:00", "Z")
-
-
-def _encode_cursor(offset: int) -> str:
-    """Encode a non-negative pagination offset into an opaque cursor string."""
-    return base64.urlsafe_b64encode(str(offset).encode("ascii")).decode("ascii")
-
-
-def _decode_cursor(cursor: str | None) -> int:
-    """Decode an opaque pagination cursor into a non-negative integer offset."""
-    if cursor is None:
-        return 0
-    try:
-        decoded = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("ascii")
-        offset = int(decoded)
-    except (ValueError, UnicodeDecodeError) as exc:
-        msg = f"Invalid pagination cursor: {cursor!r}"
-        raise ValueError(msg) from exc
-    if offset < 0:
-        msg = f"Invalid pagination cursor: {cursor!r}"
-        raise ValueError(msg)
-    return offset
-
-
-def _clone_metadata(metadata: "ACPSessionMetadata") -> "ACPSessionMetadata":
-    """Return a copy of `metadata` with an independent `config_values` mapping."""
-    return msgspec.structs.replace(metadata, config_values=dict(metadata.config_values))
-
-
 @dataclass(slots=True)
 class _OwnerLockEntry:
     """Reference-counted per-owner lock preventing premature cleanup while awaited."""
@@ -170,100 +125,6 @@ class ACPSessionIndex:
         self._memory_index: dict[str, list[str]] = {}
         self._locks: dict[str, _OwnerLockEntry] = {}
 
-    def _normalize_owner(self, owner: str) -> str:
-        """Resolve an empty owner string to `ANONYMOUS_OWNER`."""
-        return owner or ANONYMOUS_OWNER
-
-    def _meta_key(self, owner: str, session_id: str) -> str:
-        """Format the percent-encoded metadata key for an owner and session."""
-        return f"{self._key_prefix}:meta:{quote(owner, safe='')}:{quote(session_id, safe='')}"
-
-    def _index_key(self, owner: str) -> str:
-        """Format the percent-encoded owner session-list key."""
-        return f"{self._key_prefix}:index:{quote(owner, safe='')}"
-
-    @asynccontextmanager
-    async def _owner_lock(self, owner: str) -> "AsyncIterator[None]":
-        """Acquire a reference-counted per-owner lock removed when idle."""
-        entry = self._locks.get(owner)
-        if entry is None:
-            entry = _OwnerLockEntry(lock=anyio.Lock())
-            self._locks[owner] = entry
-        entry.waiters += 1
-        try:
-            async with entry.lock:
-                yield
-        finally:
-            entry.waiters -= 1
-            if entry.waiters == 0 and self._locks.get(owner) is entry:
-                self._locks.pop(owner, None)
-
-    async def _load_owner_ids(self, owner: str) -> list[str]:
-        """Load the ordered list of session IDs for `owner`."""
-        if self._store is None:
-            return list(self._memory_index.get(owner, ()))
-        raw = await self._store.get(self._index_key(owner))
-        if raw is None:
-            return []
-        return decode_json(raw, target_type=list[str])
-
-    async def _save_owner_ids(self, owner: str, session_ids: list[str]) -> None:
-        """Persist or delete the ordered list of session IDs for `owner`."""
-        if self._store is None:
-            if session_ids:
-                self._memory_index[owner] = list(session_ids)
-            else:
-                self._memory_index.pop(owner, None)
-            return
-        index_key = self._index_key(owner)
-        if not session_ids:
-            await self._store.delete(index_key)
-            return
-        await self._store.set(index_key, encode_json(session_ids), expires_in=self._ttl_seconds)
-
-    async def _load_meta_unlocked(self, owner: str, session_id: str) -> ACPSessionMetadata | None:
-        """Load session metadata for `owner` and `session_id` without acquiring locks."""
-        meta_key = self._meta_key(owner, session_id)
-        if self._store is None:
-            meta = self._memory_meta.get(meta_key)
-            if meta is None or meta.owner != owner:
-                return None
-            return _clone_metadata(meta)
-        raw = await self._store.get(meta_key)
-        if raw is None:
-            return None
-        meta = decode_json(raw, target_type=ACPSessionMetadata)
-        if meta.owner != owner:
-            return None
-        return meta
-
-    async def _save_meta_unlocked(self, metadata: ACPSessionMetadata) -> None:
-        """Persist session metadata without acquiring locks."""
-        meta_key = self._meta_key(metadata.owner, metadata.session_id)
-        if self._store is None:
-            self._memory_meta[meta_key] = _clone_metadata(metadata)
-            return
-        await self._store.set(meta_key, encode_json(metadata), expires_in=self._ttl_seconds)
-
-    async def _delete_meta_unlocked(self, owner: str, session_id: str) -> None:
-        """Remove session metadata without acquiring locks."""
-        meta_key = self._meta_key(owner, session_id)
-        if self._store is None:
-            self._memory_meta.pop(meta_key, None)
-            return
-        await self._store.delete(meta_key)
-
-    async def _upsert_index_unlocked(self, owner: str, session_id: str) -> None:
-        """Promote `session_id` to most-recent in `owner`'s index and evict overflow."""
-        session_ids = await self._load_owner_ids(owner)
-        if session_id in session_ids:
-            session_ids.remove(session_id)
-        session_ids.insert(0, session_id)
-        while len(session_ids) > self._max_sessions_per_owner:
-            evicted_id = session_ids.pop()
-            await self._delete_meta_unlocked(owner, evicted_id)
-        await self._save_owner_ids(owner, session_ids)
-
     async def create(
         self,
         owner: str,
@@ -290,7 +151,7 @@ class ACPSessionIndex:
         """
         resolved_owner = self._normalize_owner(owner)
         resolved_id = session_id if session_id is not None else uuid.uuid4().hex
-        now = _utc_now_iso()
+        now = self._utc_now_iso()
         metadata = ACPSessionMetadata(
             session_id=resolved_id,
             owner=resolved_owner,
@@ -304,7 +165,7 @@ class ACPSessionIndex:
         async with self._owner_lock(resolved_owner):
             await self._save_meta_unlocked(metadata)
             await self._upsert_index_unlocked(resolved_owner, resolved_id)
-        return _clone_metadata(metadata)
+        return self._clone_metadata(metadata)
 
     async def get(self, owner: str, session_id: str) -> ACPSessionMetadata | None:
         """Retrieve session metadata for `owner` and `session_id`.
@@ -335,12 +196,40 @@ class ACPSessionIndex:
             metadata,
             owner=resolved_owner,
             config_values=dict(metadata.config_values),
-            updated_at=_next_updated_at(metadata.updated_at),
+            updated_at=self._next_updated_at(metadata.updated_at),
         )
         async with self._owner_lock(resolved_owner):
             await self._save_meta_unlocked(updated)
             await self._upsert_index_unlocked(resolved_owner, updated.session_id)
-        return _clone_metadata(updated)
+        return self._clone_metadata(updated)
+
+    async def update_if_exists(self, metadata: ACPSessionMetadata) -> ACPSessionMetadata | None:
+        """Advance `updated_at` and persist metadata only when the session still exists.
+
+        Prevents in-flight turns from resurrecting sessions concurrently removed
+        by `delete`.
+
+        Args:
+            metadata: Metadata record containing updated field values.
+
+        Returns:
+            Persisted `ACPSessionMetadata` if the session still exists for its
+            owner, or `None` if it was already deleted or expired.
+        """
+        resolved_owner = self._normalize_owner(metadata.owner)
+        async with self._owner_lock(resolved_owner):
+            existing = await self._load_meta_unlocked(resolved_owner, metadata.session_id)
+            if existing is None:
+                return None
+            updated = msgspec.structs.replace(
+                metadata,
+                owner=resolved_owner,
+                config_values=dict(metadata.config_values),
+                updated_at=self._next_updated_at(max(existing.updated_at, metadata.updated_at)),
+            )
+            await self._save_meta_unlocked(updated)
+            await self._upsert_index_unlocked(resolved_owner, updated.session_id)
+        return self._clone_metadata(updated)
 
     async def list_sessions(
         self,
@@ -371,7 +260,7 @@ class ACPSessionIndex:
         if isinstance(limit, bool) or limit <= 0:
             msg = f"limit must be a positive integer, got {limit!r}"
             raise ValueError(msg)
-        offset = _decode_cursor(cursor)
+        offset = self._decode_cursor(cursor)
         resolved_owner = self._normalize_owner(owner)
 
         async with self._owner_lock(resolved_owner):
@@ -388,7 +277,7 @@ class ACPSessionIndex:
 
         filtered = [item for item in live_items if item.cwd == cwd] if cwd else live_items
         page = filtered[offset : offset + limit]
-        next_cursor = _encode_cursor(offset + limit) if (offset + limit) < len(filtered) else None
+        next_cursor = self._encode_cursor(offset + limit) if (offset + limit) < len(filtered) else None
         return page, next_cursor
 
     async def fork(
@@ -455,3 +344,143 @@ class ACPSessionIndex:
                 session_ids.remove(session_id)
                 await self._save_owner_ids(resolved_owner, session_ids)
         return existed
+
+    @staticmethod
+    def _utc_now_iso() -> str:
+        """Return the current UTC timestamp formatted as an ISO-8601 `Z` string."""
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+    @staticmethod
+    def _next_updated_at(previous: str) -> str:
+        """Return an ISO-8601 UTC timestamp strictly later than `previous`."""
+        now = datetime.now(timezone.utc)
+        try:
+            prev_dt = datetime.fromisoformat(previous.replace("Z", "+00:00"))
+        except ValueError:
+            return now.isoformat().replace("+00:00", "Z")
+        if prev_dt.tzinfo is None:
+            prev_dt = prev_dt.replace(tzinfo=timezone.utc)
+        if now <= prev_dt:
+            now = prev_dt + timedelta(microseconds=1)
+        return now.isoformat().replace("+00:00", "Z")
+
+    @staticmethod
+    def _encode_cursor(offset: int) -> str:
+        """Encode a non-negative pagination offset into an opaque cursor string."""
+        return base64.urlsafe_b64encode(str(offset).encode("ascii")).decode("ascii")
+
+    @staticmethod
+    def _decode_cursor(cursor: str | None) -> int:
+        """Decode an opaque pagination cursor into a non-negative integer offset."""
+        if cursor is None:
+            return 0
+        try:
+            decoded = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("ascii")
+            offset = int(decoded)
+        except (ValueError, UnicodeDecodeError) as exc:
+            msg = f"Invalid pagination cursor: {cursor!r}"
+            raise ValueError(msg) from exc
+        if offset < 0:
+            msg = f"Invalid pagination cursor: {cursor!r}"
+            raise ValueError(msg)
+        return offset
+
+    @staticmethod
+    def _clone_metadata(metadata: ACPSessionMetadata) -> ACPSessionMetadata:
+        """Return a copy of `metadata` with an independent `config_values` mapping."""
+        return msgspec.structs.replace(metadata, config_values=dict(metadata.config_values))
+
+    @staticmethod
+    def _normalize_owner(owner: str) -> str:
+        """Resolve an empty owner string to `ANONYMOUS_OWNER`."""
+        return owner or ANONYMOUS_OWNER
+
+    def _meta_key(self, owner: str, session_id: str) -> str:
+        """Format the percent-encoded metadata key for an owner and session."""
+        return f"{self._key_prefix}:meta:{quote(owner, safe='')}:{quote(session_id, safe='')}"
+
+    def _index_key(self, owner: str) -> str:
+        """Format the percent-encoded owner session-list key."""
+        return f"{self._key_prefix}:index:{quote(owner, safe='')}"
+
+    @asynccontextmanager
+    async def _owner_lock(self, owner: str) -> "AsyncIterator[None]":
+        """Acquire a reference-counted per-owner lock removed when idle."""
+        entry = self._locks.get(owner)
+        if entry is None:
+            entry = _OwnerLockEntry(lock=anyio.Lock())
+            self._locks[owner] = entry
+        entry.waiters += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.waiters -= 1
+            if entry.waiters == 0 and self._locks.get(owner) is entry:
+                self._locks.pop(owner, None)
+
+    async def _load_owner_ids(self, owner: str) -> list[str]:
+        """Load the ordered list of session IDs for `owner`."""
+        if self._store is None:
+            return list(self._memory_index.get(owner, ()))
+        raw = await self._store.get(self._index_key(owner))
+        if raw is None:
+            return []
+        return decode_json(raw, target_type=list[str])
+
+    async def _save_owner_ids(self, owner: str, session_ids: list[str]) -> None:
+        """Persist or delete the ordered list of session IDs for `owner`."""
+        if self._store is None:
+            if session_ids:
+                self._memory_index[owner] = list(session_ids)
+            else:
+                self._memory_index.pop(owner, None)
+            return
+        index_key = self._index_key(owner)
+        if not session_ids:
+            await self._store.delete(index_key)
+            return
+        await self._store.set(index_key, encode_json(session_ids), expires_in=self._ttl_seconds)
+
+    async def _load_meta_unlocked(self, owner: str, session_id: str) -> ACPSessionMetadata | None:
+        """Load session metadata for `owner` and `session_id` without acquiring locks."""
+        meta_key = self._meta_key(owner, session_id)
+        if self._store is None:
+            meta = self._memory_meta.get(meta_key)
+            if meta is None or meta.owner != owner:
+                return None
+            return self._clone_metadata(meta)
+        raw = await self._store.get(meta_key)
+        if raw is None:
+            return None
+        meta = decode_json(raw, target_type=ACPSessionMetadata)
+        if meta.owner != owner:
+            return None
+        return meta
+
+    async def _save_meta_unlocked(self, metadata: ACPSessionMetadata) -> None:
+        """Persist session metadata without acquiring locks."""
+        meta_key = self._meta_key(metadata.owner, metadata.session_id)
+        if self._store is None:
+            self._memory_meta[meta_key] = self._clone_metadata(metadata)
+            return
+        await self._store.set(meta_key, encode_json(metadata), expires_in=self._ttl_seconds)
+
+    async def _delete_meta_unlocked(self, owner: str, session_id: str) -> None:
+        """Remove session metadata without acquiring locks."""
+        meta_key = self._meta_key(owner, session_id)
+        if self._store is None:
+            self._memory_meta.pop(meta_key, None)
+            return
+        await self._store.delete(meta_key)
+
+    async def _upsert_index_unlocked(self, owner: str, session_id: str) -> None:
+        """Promote `session_id` to most-recent in `owner`'s index and evict overflow."""
+        session_ids = await self._load_owner_ids(owner)
+        if session_id in session_ids:
+            session_ids.remove(session_id)
+        session_ids.insert(0, session_id)
+        while len(session_ids) > self._max_sessions_per_owner:
+            evicted_id = session_ids.pop()
+            await self._delete_meta_unlocked(owner, evicted_id)
+        await self._save_owner_ids(owner, session_ids)

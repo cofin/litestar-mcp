@@ -1,6 +1,7 @@
 """Integration tests for ACP WebSocket route, stdio runner, and CLI commands."""
 
 import sys
+import threading
 from collections.abc import AsyncIterator
 from io import BytesIO, StringIO
 from pathlib import Path
@@ -10,7 +11,6 @@ from unittest.mock import Mock
 
 import anyio
 import pytest
-from anyio.abc import ByteReceiveStream, ByteSendStream
 from click.testing import CliRunner
 from litestar import Litestar
 from litestar.cli._utils import LitestarEnv
@@ -32,6 +32,7 @@ from litestar_mcp.agent.runtime import AgentRuntime
 from litestar_mcp.agent.spec import Agent
 from litestar_mcp.core.jsonrpc import INVALID_REQUEST
 from litestar_mcp.core.serialization import decode_json, encode_json
+from tests.conftest import BridgeBytesSink, BridgeQueuedBytesSource
 
 
 def _build_service(
@@ -44,42 +45,6 @@ def _build_service(
     client = MockModelClient(responses=[[ModelDelta(event_type="delta", text=chunk) for chunk in reply_chunks]])
     runtime = AgentRuntime(agent, default_model=client)
     return ACPService(runtime, config=config)
-
-
-class _MemoryByteReceiveStream(ByteReceiveStream):
-    """In-memory AnyIO ByteReceiveStream yielding preloaded byte chunks."""
-
-    __slots__ = ("_chunks", "_index")
-
-    def __init__(self, chunks: list[bytes]) -> None:
-        self._chunks = chunks
-        self._index = 0
-
-    async def receive(self, max_bytes: int = 65536) -> bytes:
-        del max_bytes
-        if self._index >= len(self._chunks):
-            raise anyio.EndOfStream
-        chunk = self._chunks[self._index]
-        self._index += 1
-        return chunk
-
-    async def aclose(self) -> None:
-        self._index = len(self._chunks)
-
-
-class _MemoryByteSendStream(ByteSendStream):
-    """In-memory AnyIO ByteSendStream collecting written bytes."""
-
-    __slots__ = ("buffer",)
-
-    def __init__(self) -> None:
-        self.buffer = bytearray()
-
-    async def send(self, item: bytes) -> None:
-        self.buffer.extend(item)
-
-    async def aclose(self) -> None:
-        return None
 
 
 def _rejecting_guard(connection: ASGIConnection[Any, Any, Any, Any], handler: BaseRouteHandler) -> None:
@@ -191,6 +156,31 @@ def test_acp_websocket_end_to_end() -> None:
             id="disallowed-host",
         ),
         pytest.param(
+            {"allowed_hosts": ("trusted.example",)},
+            {"Host": "evil.com@trusted.example"},
+            id="host-userinfo-injection-rejected",
+        ),
+        pytest.param(
+            {"allowed_hosts": ("trusted.example",)},
+            {"Host": "trusted.example/extra"},
+            id="host-path-injection-rejected",
+        ),
+        pytest.param(
+            {},
+            {"Host": "testserver.local", "Origin": "http://testserver.local:9999"},
+            id="cross-port-origin-rejected",
+        ),
+        pytest.param(
+            {},
+            {"Host": "testserver.local", "Origin": "https://testserver.local"},
+            id="cross-scheme-origin-rejected",
+        ),
+        pytest.param(
+            {},
+            {"Host": "testserver.local", "Origin": "http://evil@testserver.local"},
+            id="origin-userinfo-injection-rejected",
+        ),
+        pytest.param(
             {"guards": (_rejecting_guard,)},
             {},
             id="failing-litestar-guard",
@@ -225,6 +215,11 @@ def test_acp_websocket_handshake_security_rejections(
             {"allowed_hosts": ("testserver.local:8080",)},
             {"Host": "testserver.local:8080"},
             id="allowed-host-exact-host-port",
+        ),
+        pytest.param(
+            {"allowed_hosts": ("localhost:*",)},
+            {"Host": "localhost:8765"},
+            id="allowed-host-wildcard-port",
         ),
         pytest.param(
             {},
@@ -318,8 +313,8 @@ def test_acp_stdio_async_end_to_end() -> None:
             + b"\n"
         )
 
-        receive_stream = _MemoryByteReceiveStream([init_line, new_line])
-        send_stream = _MemoryByteSendStream()
+        receive_stream = BridgeQueuedBytesSource(init_line, new_line)
+        send_stream = BridgeBytesSink()
         ctx = ACPStdioContext(owner_id="stdio-user-1")
 
         await run_acp_stdio_async(
@@ -359,14 +354,53 @@ def test_acp_stdio_async_end_to_end() -> None:
             )
             + b"\n"
         )
-        prompt_receive = _MemoryByteReceiveStream([prompt_input])
-        prompt_send = _MemoryByteSendStream()
+        prompt_receive = BridgeQueuedBytesSource(prompt_input)
+        prompt_send = BridgeBytesSink()
         await run_acp_stdio_async(
             service,
             receive_stream=prompt_receive,
             send_stream=prompt_send,
             context=ctx,
         )
+        load_input = (
+            encode_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": 1},
+                }
+            )
+            + b"\n"
+            + encode_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "session/load",
+                    "params": {"sessionId": session_id_holder[0]},
+                }
+            )
+            + b"\n"
+        )
+        load_receive = BridgeQueuedBytesSource(load_input)
+        load_send = BridgeBytesSink()
+        await run_acp_stdio_async(
+            service,
+            receive_stream=load_receive,
+            send_stream=load_send,
+            context=ctx,
+        )
+        load_frames = [decode_json(bytes(line)) for line in load_send.buffer.splitlines() if line.strip()]
+        replayed = [
+            f["params"]["update"]
+            for f in load_frames
+            if f.get("method") == "session/update"
+            and f["params"]["update"].get("sessionUpdate") in {"user_message_chunk", "agent_message_chunk"}
+        ]
+        assert replayed == [
+            {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "Hello stdio"}},
+            {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Hello from ACP"}},
+        ]
         return [decode_json(bytes(line)) for line in prompt_send.buffer.splitlines() if line.strip()]
 
     frames = anyio.run(_run)
@@ -402,8 +436,8 @@ def test_acp_stdio_oversized_line_returns_invalid_request() -> None:
             )
             + b"\n"
         )
-        recv = _MemoryByteReceiveStream([oversized_line, valid_line])
-        send = _MemoryByteSendStream()
+        recv = BridgeQueuedBytesSource(oversized_line, valid_line)
+        send = BridgeBytesSink()
         await run_acp_stdio_async(service, config=config, receive_stream=recv, send_stream=send)
         return [decode_json(bytes(line)) for line in send.buffer.splitlines() if line.strip()]
 
@@ -431,6 +465,12 @@ def test_run_acp_stdio_keeps_stdout_clean(monkeypatch: pytest.MonkeyPatch) -> No
 
     agent = Agent(name="noisy", instructions="Print while running.")
     service = ACPService(AgentRuntime(agent, default_model=_NoisyModelClient()))
+
+    async def _seed_session() -> str:
+        meta = await service.session_index.create("anonymous", cwd="/work", session_id="sess-noisy")
+        return meta.session_id
+
+    seeded_session_id = anyio.run(_seed_session)
     stdin_payload = (
         encode_json(
             {
@@ -438,6 +478,18 @@ def test_run_acp_stdio_keeps_stdout_clean(monkeypatch: pytest.MonkeyPatch) -> No
                 "id": 1,
                 "method": "initialize",
                 "params": {"protocolVersion": 1},
+            }
+        )
+        + b"\n"
+        + encode_json(
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "session/prompt",
+                "params": {
+                    "sessionId": seeded_session_id,
+                    "prompt": [{"type": "text", "text": "speak"}],
+                },
             }
         )
         + b"\n"
@@ -453,11 +505,70 @@ def test_run_acp_stdio_keeps_stdout_clean(monkeypatch: pytest.MonkeyPatch) -> No
 
     run_acp_stdio(service)
 
-    lines = [line for line in raw_stdout.getvalue().splitlines() if line.strip()]
-    assert len(lines) == 1
-    parsed = decode_json(lines[0])
-    assert parsed["id"] == 1
-    assert parsed["result"]["protocolVersion"] == 1
+    raw_bytes = raw_stdout.getvalue()
+    assert b"diagnostic noise" not in raw_bytes
+    assert "diagnostic noise that must not hit stdout" in fake_stderr.getvalue()
+    frames = [decode_json(line) for line in raw_bytes.splitlines() if line.strip()]
+    responses = {f["id"]: f for f in frames if "id" in f}
+    assert responses[1]["result"]["protocolVersion"] == 1
+    assert responses[2]["result"]["stopReason"] == "end_turn"
+
+
+def test_acp_websocket_disconnect_cancels_in_flight_prompt() -> None:
+    """Abrupt WebSocket disconnect immediately cancels an in-flight session/prompt turn."""
+    started = threading.Event()
+    cancelled = threading.Event()
+
+    class _HangingModel:
+        async def stream_turn(
+            self,
+            *,
+            system_instruction: str | None,
+            messages: Any,
+            tools: Any,
+        ) -> AsyncIterator[ModelDelta]:
+            del system_instruction, messages, tools
+            started.set()
+            try:
+                await anyio.sleep(30.0)
+                yield ModelDelta(event_type="delta", text="late")
+            finally:
+                cancelled.set()
+
+    config = ACPConfig(path="/acp")
+    service = ACPService(AgentRuntime(Agent(name="slow", model=_HangingModel())), config=config)
+    handler = create_acp_websocket_handler(service, config)
+
+    with (
+        create_test_client(route_handlers=[handler]) as client,
+        client.websocket_connect("/acp") as ws,
+    ):
+        ws.send_text(
+            encode_json({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}).decode(
+                "utf-8"
+            )
+        )
+        assert decode_json(ws.receive_text())["id"] == 1
+        ws.send_text(
+            encode_json({"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/work"}}).decode(
+                "utf-8"
+            )
+        )
+        sid = decode_json(ws.receive_text())["result"]["sessionId"]
+        ws.send_text(
+            encode_json(
+                {
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session/prompt",
+                    "params": {"sessionId": sid, "prompt": [{"type": "text", "text": "hang"}]},
+                }
+            ).decode("utf-8")
+        )
+        assert started.wait(timeout=2.0)
+        ws.close()
+
+    assert cancelled.wait(timeout=2.0)
 
 
 def test_acp_cli_group_and_stdio_command_registration() -> None:
@@ -487,7 +598,7 @@ def test_acp_cli_stdio_runs_inside_app_lifespan(monkeypatch: pytest.MonkeyPatch)
         events.append("shutdown")
 
     plugin = LitestarACP(
-        Agent(name="assistant", model=MockModelClient(responses=[[ModelDelta("text", text="hi")]])),
+        Agent(name="assistant", model=MockModelClient(responses=[[ModelDelta("delta", text="hi")]])),
     )
     app = Litestar(route_handlers=[], plugins=[plugin], on_startup=[_on_startup], on_shutdown=[_on_shutdown])
 
@@ -504,8 +615,8 @@ def test_acp_cli_stdio_runs_inside_app_lifespan(monkeypatch: pytest.MonkeyPatch)
         events.append("stdio")
 
     monkeypatch.setattr(acp_cli_module, "run_acp_stdio_async", _fake_run_acp_stdio_async)
-    monkeypatch.setattr(acp_cli_module, "create_stdin_stream", lambda: _MemoryByteReceiveStream([]))
-    monkeypatch.setattr(acp_cli_module, "create_stdout_stream", _MemoryByteSendStream)
+    monkeypatch.setattr(acp_cli_module, "create_stdin_stream", BridgeQueuedBytesSource)
+    monkeypatch.setattr(acp_cli_module, "create_stdout_stream", BridgeBytesSink)
 
     runner = CliRunner()
     env = LitestarEnv(app_path="tests.integration.test_acp_transports:app", app=app, cwd=Path.cwd())

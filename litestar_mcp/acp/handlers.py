@@ -33,20 +33,6 @@ _UTF8_CONT_MASK = 0xC0
 _UTF8_CONT_VALUE = 0x80
 
 
-def _decode_exit_status(returncode: int | None) -> tuple[int | None, str | None]:
-    """Convert a subprocess return code into ACP `(exit_code, signal)` fields."""
-    if returncode is None:
-        return None, None
-    if returncode >= 0:
-        return returncode, None
-    sig_num = -returncode
-    try:
-        sig_name = signal_module.Signals(sig_num).name
-    except ValueError:
-        sig_name = str(sig_num)
-    return None, sig_name
-
-
 class TerminalOutputResult(msgspec.Struct, kw_only=True):
     """Snapshot of captured output and optional exit status for an ACP terminal."""
 
@@ -229,39 +215,6 @@ class WorkspaceFilesystemHandler:
             raise PermissionError(msg)
         return resolved
 
-    def _read_text_file_sync(self, path: str, line: int | None, limit: int | None) -> str:
-        target = self.resolve_path(path)
-        size = target.stat().st_size
-        if size > self._max_read_bytes:
-            msg = f"File {path!r} exceeds maximum readable size of {self._max_read_bytes} bytes"
-            raise ValueError(msg)
-        raw = target.read_bytes()
-        if len(raw) > self._max_read_bytes:
-            msg = f"File {path!r} exceeds maximum readable size of {self._max_read_bytes} bytes"
-            raise ValueError(msg)
-        text = raw.decode("utf-8")
-        if line is None and limit is None:
-            return text
-        lines = text.splitlines(keepends=True)
-        start = (line - 1) if line is not None else 0
-        if limit is None:
-            return "".join(lines[start:])
-        if limit == 0:
-            return ""
-        return "".join(lines[start : start + limit])
-
-    def _write_text_file_sync(self, path: str, encoded: bytes) -> None:
-        target = self.resolve_path(path)
-        parent = target.parent.resolve()
-        if not parent.is_relative_to(self._root):
-            msg = f"Parent directory for {path!r} escapes workspace root"
-            raise PermissionError(msg)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if not target.resolve().is_relative_to(self._root):
-            msg = f"Path {path!r} escapes workspace root"
-            raise PermissionError(msg)
-        target.write_bytes(encoded)
-
     async def read_text_file(self, path: str, *, line: int | None = None, limit: int | None = None) -> str:
         """Read a UTF-8 text file confined to `root`, applying optional 1-based line slicing.
 
@@ -296,6 +249,39 @@ class WorkspaceFilesystemHandler:
             msg = f"Content size ({len(encoded)} bytes) exceeds maximum writable size of {self._max_write_bytes} bytes"
             raise ValueError(msg)
         await anyio.to_thread.run_sync(self._write_text_file_sync, path, encoded)
+
+    def _read_text_file_sync(self, path: str, line: int | None, limit: int | None) -> str:
+        target = self.resolve_path(path)
+        size = target.stat().st_size
+        if size > self._max_read_bytes:
+            msg = f"File {path!r} exceeds maximum readable size of {self._max_read_bytes} bytes"
+            raise ValueError(msg)
+        raw = target.read_bytes()
+        if len(raw) > self._max_read_bytes:
+            msg = f"File {path!r} exceeds maximum readable size of {self._max_read_bytes} bytes"
+            raise ValueError(msg)
+        text = raw.decode("utf-8")
+        if line is None and limit is None:
+            return text
+        lines = text.splitlines(keepends=True)
+        start = (line - 1) if line is not None else 0
+        if limit is None:
+            return "".join(lines[start:])
+        if limit == 0:
+            return ""
+        return "".join(lines[start : start + limit])
+
+    def _write_text_file_sync(self, path: str, encoded: bytes) -> None:
+        target = self.resolve_path(path)
+        parent = target.parent.resolve()
+        if not parent.is_relative_to(self._root):
+            msg = f"Parent directory for {path!r} escapes workspace root"
+            raise PermissionError(msg)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if not target.resolve().is_relative_to(self._root):
+            msg = f"Path {path!r} escapes workspace root"
+            raise PermissionError(msg)
+        target.write_bytes(encoded)
 
 
 class _TerminalProcess:
@@ -377,67 +363,6 @@ class SubprocessTerminalHandler:
         """Exit the async context manager and release all active terminals."""
         await self.aclose()
 
-    def _resolve_cwd(self, cwd: str | None) -> Path:
-        if cwd is None:
-            return self._cwd
-        if not cwd or "\x00" in cwd:
-            msg = "Working directory must be a non-empty string without NUL bytes"
-            raise ValueError(msg)
-        candidate = Path(cwd)
-        if not candidate.is_absolute():
-            candidate = self._cwd / candidate
-        resolved = candidate.resolve()
-        if not resolved.is_relative_to(self._cwd):
-            msg = f"Working directory {cwd!r} escapes terminal root"
-            raise PermissionError(msg)
-        if not resolved.is_dir():
-            msg = f"Working directory {cwd!r} does not exist or is not a directory"
-            raise ValueError(msg)
-        return resolved
-
-    def _build_env(self, env: "Mapping[str, str] | None") -> dict[str, str]:
-        if self._env_allowlist is None:
-            proc_env = dict(os.environ)
-            if env is not None:
-                proc_env.update(env)
-            return proc_env
-        proc_env = {key: value for key, value in os.environ.items() if key in self._env_allowlist}
-        if env is not None:
-            for key, value in env.items():
-                if key in self._env_allowlist:
-                    proc_env[key] = value
-        return proc_env
-
-    @staticmethod
-    async def _drain_output(entry: _TerminalProcess) -> None:
-        stream = entry.process.stdout
-        if stream is None:
-            return
-        limit = entry.output_byte_limit
-        try:
-            async for chunk in stream:
-                if not chunk:
-                    continue
-                if limit == 0:
-                    entry.truncated = True
-                    continue
-                entry.buffer.extend(chunk)
-                if len(entry.buffer) > limit:
-                    entry.truncated = True
-                    excess = len(entry.buffer) - limit
-                    del entry.buffer[:excess]
-                    while entry.buffer and (entry.buffer[0] & _UTF8_CONT_MASK) == _UTF8_CONT_VALUE:
-                        del entry.buffer[0]
-        except (anyio.ClosedResourceError, anyio.BrokenResourceError, OSError):
-            return
-
-    def _get_terminal(self, terminal_id: str) -> _TerminalProcess:
-        entry = self._terminals.get(terminal_id)
-        if entry is None:
-            msg = f"Unknown terminal_id: {terminal_id!r}"
-            raise KeyError(msg)
-        return entry
-
     async def create(
         self,
         command: str,
@@ -502,10 +427,10 @@ class SubprocessTerminalHandler:
         """
         entry = self._get_terminal(terminal_id)
         if entry.process.returncode is not None and entry.drain_task is not None and not entry.drain_task.done():
-            await entry.drain_task
+            await self._await_drain_task(entry.drain_task)
         else:
             await anyio.lowlevel.checkpoint()
-        exit_code, sig_name = _decode_exit_status(entry.process.returncode)
+        exit_code, sig_name = self._decode_exit_status(entry.process.returncode)
         return TerminalOutputResult(
             output=bytes(entry.buffer).decode("utf-8", errors="replace"),
             truncated=entry.truncated,
@@ -525,8 +450,8 @@ class SubprocessTerminalHandler:
         entry = self._get_terminal(terminal_id)
         returncode = await entry.process.wait()
         if entry.drain_task is not None:
-            await entry.drain_task
-        exit_code, sig_name = _decode_exit_status(returncode)
+            await self._await_drain_task(entry.drain_task)
+        exit_code, sig_name = self._decode_exit_status(returncode)
         return TerminalExitResult(exit_code=exit_code, signal=sig_name)
 
     async def kill(self, terminal_id: str) -> None:
@@ -541,24 +466,7 @@ class SubprocessTerminalHandler:
                 entry.process.kill()
             await entry.process.wait()
         if entry.drain_task is not None:
-            await entry.drain_task
-
-    async def _terminate_entry(self, entry: _TerminalProcess) -> None:
-        if entry.process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                entry.process.terminate()
-            with anyio.move_on_after(_RELEASE_GRACE_SECONDS):
-                await entry.process.wait()
-            if entry.process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    entry.process.kill()
-                await entry.process.wait()
-        if entry.drain_task is not None:
-            if not entry.drain_task.done():
-                entry.drain_task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await entry.drain_task
-        await entry.process.aclose()
+            await self._await_drain_task(entry.drain_task)
 
     async def release(self, terminal_id: str) -> None:
         """Terminate if running and release all resources for `terminal_id`.
@@ -580,3 +488,102 @@ class SubprocessTerminalHandler:
             self._terminals.clear()
         for entry in entries:
             await self._terminate_entry(entry)
+
+    def _resolve_cwd(self, cwd: str | None) -> Path:
+        if cwd is None:
+            return self._cwd
+        if not cwd or "\x00" in cwd:
+            msg = "Working directory must be a non-empty string without NUL bytes"
+            raise ValueError(msg)
+        candidate = Path(cwd)
+        if not candidate.is_absolute():
+            candidate = self._cwd / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_relative_to(self._cwd):
+            msg = f"Working directory {cwd!r} escapes terminal root"
+            raise PermissionError(msg)
+        if not resolved.is_dir():
+            msg = f"Working directory {cwd!r} does not exist or is not a directory"
+            raise ValueError(msg)
+        return resolved
+
+    def _build_env(self, env: "Mapping[str, str] | None") -> dict[str, str]:
+        if self._env_allowlist is None:
+            proc_env = dict(os.environ)
+            if env is not None:
+                proc_env.update(env)
+            return proc_env
+        proc_env = {key: value for key, value in os.environ.items() if key in self._env_allowlist}
+        if env is not None:
+            for key, value in env.items():
+                if key in self._env_allowlist:
+                    proc_env[key] = value
+        return proc_env
+
+    @staticmethod
+    def _decode_exit_status(returncode: int | None) -> tuple[int | None, str | None]:
+        if returncode is None:
+            return None, None
+        if returncode >= 0:
+            return returncode, None
+        sig_num = -returncode
+        try:
+            sig_name = signal_module.Signals(sig_num).name
+        except ValueError:
+            sig_name = str(sig_num)
+        return None, sig_name
+
+    @staticmethod
+    async def _await_drain_task(drain_task: "asyncio.Task[None]") -> None:
+        try:
+            await drain_task
+        except asyncio.CancelledError:
+            if not drain_task.cancelled():
+                raise
+
+    @staticmethod
+    async def _drain_output(entry: _TerminalProcess) -> None:
+        stream = entry.process.stdout
+        if stream is None:
+            return
+        limit = entry.output_byte_limit
+        try:
+            async for chunk in stream:
+                if not chunk:
+                    continue
+                if limit == 0:
+                    entry.truncated = True
+                    continue
+                entry.buffer.extend(chunk)
+                if len(entry.buffer) > limit:
+                    entry.truncated = True
+                    excess = len(entry.buffer) - limit
+                    del entry.buffer[:excess]
+                    while entry.buffer and (entry.buffer[0] & _UTF8_CONT_MASK) == _UTF8_CONT_VALUE:
+                        del entry.buffer[0]
+        except (anyio.ClosedResourceError, anyio.BrokenResourceError, OSError):
+            return
+
+    def _get_terminal(self, terminal_id: str) -> _TerminalProcess:
+        entry = self._terminals.get(terminal_id)
+        if entry is None:
+            msg = f"Unknown terminal_id: {terminal_id!r}"
+            raise KeyError(msg)
+        return entry
+
+    async def _terminate_entry(self, entry: _TerminalProcess) -> None:
+        if entry.process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                entry.process.terminate()
+            with anyio.move_on_after(_RELEASE_GRACE_SECONDS):
+                await entry.process.wait()
+            if entry.process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    entry.process.kill()
+                await entry.process.wait()
+        if entry.drain_task is not None:
+            if not entry.drain_task.done():
+                entry.drain_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await entry.drain_task
+        await entry.process.aclose()

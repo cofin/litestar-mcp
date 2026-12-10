@@ -44,33 +44,6 @@ class _MockSubscriber:
             yield item
 
 
-class _MockChannelsPlugin:
-    """In-memory mock ChannelsPlugin supporting wait_published."""
-
-    def __init__(self) -> None:
-        self._queues: dict[str, list[asyncio.Queue[Any]]] = {}
-        self.published: list[tuple[str, Any]] = []
-
-    @contextlib.asynccontextmanager
-    async def start_subscription(self, channel: str) -> AsyncGenerator[_MockSubscriber, None]:
-        queue: asyncio.Queue[Any] = asyncio.Queue()
-        self._queues.setdefault(channel, []).append(queue)
-        try:
-            yield _MockSubscriber(queue)
-        finally:
-            self._queues.get(channel, []).remove(queue)
-
-    async def wait_published(self, data: Any, *, channels: str) -> None:
-        self.published.append((channels, data))
-        for queue in tuple(self._queues.get(channels, ())):
-            await queue.put(data)
-
-    async def publish(self, data: Any, *, channels: str) -> None:
-        self.published.append((channels, data))
-        for queue in tuple(self._queues.get(channels, ())):
-            await queue.put(data)
-
-
 class _PublishOnlyChannelsPlugin:
     """Mock ChannelsPlugin exposing only publish (no wait_published)."""
 
@@ -93,6 +66,12 @@ class _PublishOnlyChannelsPlugin:
             await queue.put(data)
 
 
+class _MockChannelsPlugin(_PublishOnlyChannelsPlugin):
+    """In-memory mock ChannelsPlugin supporting wait_published."""
+
+    wait_published = _PublishOnlyChannelsPlugin.publish
+
+
 def test_http_transport_header_constants() -> None:
     assert ACP_CONNECTION_ID_HEADER == "Acp-Connection-Id"
     assert ACP_SESSION_ID_HEADER == "Acp-Session-Id"
@@ -108,7 +87,10 @@ def test_http_transport_header_constants() -> None:
         ({"connection_ttl_seconds": False}, "connection_ttl_seconds"),
         ({"queue_capacity": 0}, "queue_capacity"),
         ({"max_pending_rpc": 0}, "max_pending_rpc"),
+        ({"max_streams_per_connection": 0}, "max_streams_per_connection"),
         ({"rpc_timeout_seconds": 0}, "rpc_timeout_seconds"),
+        ({"rpc_timeout_seconds": float("nan")}, "rpc_timeout_seconds"),
+        ({"rpc_timeout_seconds": float("inf")}, "rpc_timeout_seconds"),
         ({"rpc_timeout_seconds": True}, "rpc_timeout_seconds"),
     ],
 )
@@ -414,4 +396,18 @@ async def test_channels_broker_publishes_envelope_and_delivers_locally(publish_m
     }
 
     await stream.aclose()
+    await manager.close_all()
+
+
+@pytest.mark.anyio
+async def test_open_sse_stream_enforces_max_streams_per_connection() -> None:
+    """open_sse_stream raises StreamLimitExceeded once max_streams_per_connection is reached."""
+    manager = ACPHTTPConnectionManager(max_streams_per_connection=1)
+    conn = await manager.create_connection(owner_id="alice")
+    _, first_stream = await manager.open_sse_stream(conn.connection_id, owner_id="alice")
+
+    with pytest.raises(StreamLimitExceeded, match="max_streams_per_connection=1"):
+        await manager.open_sse_stream(conn.connection_id, owner_id="alice")
+
+    await first_stream.aclose()
     await manager.close_all()

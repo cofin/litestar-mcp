@@ -46,112 +46,18 @@ _DEFAULT_AUTH_HEADER_NAME = "Authorization"
 _DEFAULT_AUTH_SCHEME = "Bearer "
 
 
-def _require_str_param(params: dict[str, Any], key: str) -> str:
-    """Extract a required string parameter from a JSON-RPC params mapping."""
-    value = params.get(key)
-    if not isinstance(value, str) or not value:
-        raise ACPError(INVALID_PARAMS, f"Missing or invalid {key!r} parameter")
-    return value
-
-
-def _optional_int_param(params: dict[str, Any], key: str) -> int | None:
-    """Extract an optional non-boolean integer parameter from a JSON-RPC params mapping."""
-    value = params.get(key)
-    if value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise ACPError(INVALID_PARAMS, f"Parameter {key!r} must be an integer")
-    return value
-
-
-def _optional_str_param(params: dict[str, Any], key: str) -> str | None:
-    """Extract an optional string parameter from a JSON-RPC params mapping."""
-    value = params.get(key)
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ACPError(INVALID_PARAMS, f"Parameter {key!r} must be a string")
-    return value
-
-
-def _normalize_terminal_env(raw_env: Any) -> dict[str, str] | None:
-    """Normalize ACP `terminal/create` `env` from either `EnvVariable` list or mapping form."""
-    if raw_env is None:
-        return None
-    if isinstance(raw_env, Mapping):
-        normalized: dict[str, str] = {}
-        for key, value in raw_env.items():
-            if not isinstance(key, str) or not isinstance(value, str):
-                raise ACPError(INVALID_PARAMS, "Terminal 'env' mapping keys and values must be strings")
-            normalized[key] = value
-        return normalized
-    if isinstance(raw_env, list):
-        normalized = {}
-        for entry in raw_env:
-            if not isinstance(entry, Mapping):
-                raise ACPError(INVALID_PARAMS, "Terminal 'env' entries must be objects with 'name' and 'value'")
-            name = entry.get("name")
-            value = entry.get("value")
-            if not isinstance(name, str) or not isinstance(value, str):
-                raise ACPError(INVALID_PARAMS, "Terminal 'env' entries require string 'name' and 'value'")
-            normalized[name] = value
-        return normalized
-    raise ACPError(INVALID_PARAMS, "Terminal 'env' must be a list of {name, value} objects or a string mapping")
-
-
-def _normalize_terminal_args(raw_args: Any) -> tuple[str, ...]:
-    """Validate and normalize optional `terminal/create` `args` into a tuple of strings."""
-    if raw_args is None:
-        return ()
-    if not isinstance(raw_args, list) or not all(isinstance(item, str) for item in raw_args):
-        raise ACPError(INVALID_PARAMS, "Terminal 'args' must be a list of strings")
-    return tuple(raw_args)
-
-
-async def _terminate_subprocess(process: "Process") -> None:
-    """Terminate and reap a child subprocess cleanly with a kill fallback."""
-    if process.returncode is None:
-        with contextlib.suppress(ProcessLookupError):
-            process.terminate()
-        with anyio.move_on_after(_SUBPROCESS_GRACE_SECONDS):
-            await process.wait()
-        if process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                process.kill()
-            await process.wait()
-    with contextlib.suppress(Exception):
-        await process.aclose()
-
-
-@asynccontextmanager
-async def _run_client_session(client: "ACPClient", connection: ACPConnection) -> AsyncIterator["ACPClient"]:
-    """Run `connection.run()` alongside an active `ACPClient` without wrapping caller exceptions."""
-    runner = asyncio.get_running_loop().create_task(connection.run())
-    try:
-        yield client
-    finally:
-        with anyio.CancelScope(shield=True):
-            await client.aclose()
-            if not runner.done():
-                runner.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await runner
-
-
 class _ClientWebSocketACPTransport:
     """`ACPTransport` adapter over an outbound `websockets` client connection."""
 
-    __slots__ = ("_closed", "_closed_exc_types", "_max_message_bytes", "_ws")
+    __slots__ = ("_closed", "_closed_exc_types", "_ws")
 
     def __init__(
         self,
         ws: Any,
         *,
-        max_message_bytes: int = _DEFAULT_MAX_MESSAGE_BYTES,
         closed_exc_types: tuple[type[BaseException], ...] = (),
     ) -> None:
         self._ws = ws
-        self._max_message_bytes = max_message_bytes
         self._closed_exc_types = closed_exc_types
         self._closed = False
 
@@ -203,7 +109,6 @@ class ACPClient:
 
     __slots__ = (
         "_client_info",
-        "_close_callbacks",
         "_closed",
         "_connection",
         "_fs_handler",
@@ -220,7 +125,6 @@ class ACPClient:
         terminal_handler: "TerminalHandler | None" = None,
         permission_handler: PermissionHandler | None = None,
         client_info: Mapping[str, str] | None = None,
-        close_callbacks: Sequence[Callable[[], Awaitable[None]]] = (),
     ) -> None:
         """Initialize an `ACPClient` over an `ACPConnection`.
 
@@ -230,7 +134,6 @@ class ACPClient:
             terminal_handler: Optional client-side terminal handler for `terminal/*` callbacks.
             permission_handler: Optional async callback for `session/request_permission`.
             client_info: Optional implementation metadata advertised in `initialize`.
-            close_callbacks: Optional sequence of async cleanup callbacks invoked on `aclose`.
         """
         self._connection = connection
         self._fs_handler = fs_handler
@@ -239,11 +142,12 @@ class ACPClient:
         self._client_info: dict[str, str] = (
             dict(client_info) if client_info is not None else {"name": "litestar-mcp", "version": __version__}
         )
-        self._close_callbacks: tuple[Callable[[], Awaitable[None]], ...] = tuple(close_callbacks)
         self._update_listeners: dict[str, list[SessionUpdateHandler]] = {}
         self._closed = False
-        setattr(self._connection, "_on_request", self._handle_request)
-        setattr(self._connection, "_on_notification", self._handle_notification)
+        self._connection.set_handlers(
+            on_request=self._handle_request,
+            on_notification=self._handle_notification,
+        )
 
     @property
     def connection(self) -> ACPConnection:
@@ -264,7 +168,7 @@ class ACPClient:
         await self.aclose()
 
     async def aclose(self) -> None:
-        """Idempotently close the connection, invoke close callbacks, and close any terminal handler."""
+        """Idempotently close the connection and any attached terminal handler."""
         if self._closed:
             return
         self._closed = True
@@ -272,12 +176,8 @@ class ACPClient:
         try:
             await self._connection.close()
         finally:
-            try:
-                for callback in self._close_callbacks:
-                    await callback()
-            finally:
-                if self._terminal_handler is not None:
-                    await self._terminal_handler.aclose()
+            if self._terminal_handler is not None:
+                await self._terminal_handler.aclose()
 
     @classmethod
     @asynccontextmanager
@@ -312,7 +212,7 @@ class ACPClient:
             permission_handler=permission_handler,
             client_info=client_info,
         )
-        if getattr(connection, "_task_group", None) is not None:
+        if connection.is_running:
             try:
                 yield client
             finally:
@@ -320,7 +220,7 @@ class ACPClient:
                     await client.aclose()
             return
 
-        async with _run_client_session(client, connection) as active_client:
+        async with cls._run_client_session(client, connection) as active_client:
             yield active_client
 
     @classmethod
@@ -380,11 +280,11 @@ class ACPClient:
                 permission_handler=permission_handler,
                 client_info=client_info,
             )
-            async with _run_client_session(client, connection) as active_client:
+            async with cls._run_client_session(client, connection) as active_client:
                 yield active_client
         finally:
             with anyio.CancelScope(shield=True):
-                await _terminate_subprocess(process)
+                await cls._terminate_subprocess(process)
 
     @classmethod
     @asynccontextmanager
@@ -454,7 +354,6 @@ class ACPClient:
                 ws = await ws_handle if inspect.isawaitable(ws_handle) else ws_handle
             transport = _ClientWebSocketACPTransport(
                 ws,
-                max_message_bytes=max_message_bytes,
                 closed_exc_types=closed_exc_types,
             )
             connection = ACPConnection(transport, max_message_bytes=max_message_bytes)
@@ -465,7 +364,7 @@ class ACPClient:
                 permission_handler=permission_handler,
                 client_info=client_info,
             )
-            async with _run_client_session(client, connection) as active_client:
+            async with cls._run_client_session(client, connection) as active_client:
                 yield active_client
 
     async def initialize(self, *, protocol_version: int = ACP_PROTOCOL_VERSION) -> dict[str, Any]:
@@ -746,9 +645,9 @@ class ACPClient:
     async def _dispatch_fs_read(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._fs_handler is None:
             raise ACPError(METHOD_NOT_FOUND, "Method not found: filesystem handler disabled")
-        path = _require_str_param(params, "path")
-        line = _optional_int_param(params, "line")
-        limit = _optional_int_param(params, "limit")
+        path = self._require_str_param(params, "path")
+        line = self._optional_int_param(params, "line")
+        limit = self._optional_int_param(params, "limit")
         try:
             content = await self._fs_handler.read_text_file(path, line=line, limit=limit)
         except (PermissionError, ValueError) as exc:
@@ -762,7 +661,7 @@ class ACPClient:
     async def _dispatch_fs_write(self, params: dict[str, Any]) -> dict[str, Any]:
         if self._fs_handler is None:
             raise ACPError(METHOD_NOT_FOUND, "Method not found: filesystem handler disabled")
-        path = _require_str_param(params, "path")
+        path = self._require_str_param(params, "path")
         content = params.get("content")
         if not isinstance(content, str):
             raise ACPError(INVALID_PARAMS, "Missing or invalid 'content' parameter")
@@ -777,11 +676,11 @@ class ACPClient:
             raise ACPError(METHOD_NOT_FOUND, "Method not found: terminal handler disabled")
         try:
             if method == "terminal/create":
-                command = _require_str_param(params, "command")
-                args = _normalize_terminal_args(params.get("args"))
-                cwd = _optional_str_param(params, "cwd")
-                env = _normalize_terminal_env(params.get("env"))
-                output_byte_limit = _optional_int_param(params, "outputByteLimit")
+                command = self._require_str_param(params, "command")
+                args = self._normalize_terminal_args(params.get("args"))
+                cwd = self._optional_str_param(params, "cwd")
+                env = self._normalize_terminal_env(params.get("env"))
+                output_byte_limit = self._optional_int_param(params, "outputByteLimit")
                 terminal_id = await self._terminal_handler.create(
                     command,
                     args=args,
@@ -791,7 +690,7 @@ class ACPClient:
                 )
                 return {"terminalId": terminal_id}
             if method == "terminal/output":
-                terminal_id = _require_str_param(params, "terminalId")
+                terminal_id = self._require_str_param(params, "terminalId")
                 res = await self._terminal_handler.output(terminal_id)
                 payload: dict[str, Any] = {
                     "output": res.output,
@@ -804,18 +703,18 @@ class ACPClient:
                     }
                 return payload
             if method == "terminal/wait_for_exit":
-                terminal_id = _require_str_param(params, "terminalId")
+                terminal_id = self._require_str_param(params, "terminalId")
                 exit_res = await self._terminal_handler.wait_for_exit(terminal_id)
                 return {
                     "exitCode": exit_res.exit_code,
                     "signal": exit_res.signal,
                 }
             if method == "terminal/kill":
-                terminal_id = _require_str_param(params, "terminalId")
+                terminal_id = self._require_str_param(params, "terminalId")
                 await self._terminal_handler.kill(terminal_id)
                 return {}
             if method == "terminal/release":
-                terminal_id = _require_str_param(params, "terminalId")
+                terminal_id = self._require_str_param(params, "terminalId")
                 await self._terminal_handler.release(terminal_id)
                 return {}
         except (PermissionError, ValueError, RuntimeError) as exc:
@@ -828,3 +727,88 @@ class ACPClient:
         if self._permission_handler is None:
             return {"outcome": {"outcome": "cancelled"}}
         return await self._permission_handler(params)
+
+    @staticmethod
+    def _require_str_param(params: dict[str, Any], key: str) -> str:
+        value = params.get(key)
+        if not isinstance(value, str) or not value:
+            raise ACPError(INVALID_PARAMS, f"Missing or invalid {key!r} parameter")
+        return value
+
+    @staticmethod
+    def _optional_int_param(params: dict[str, Any], key: str) -> int | None:
+        value = params.get(key)
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ACPError(INVALID_PARAMS, f"Parameter {key!r} must be an integer")
+        return value
+
+    @staticmethod
+    def _optional_str_param(params: dict[str, Any], key: str) -> str | None:
+        value = params.get(key)
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            raise ACPError(INVALID_PARAMS, f"Parameter {key!r} must be a string")
+        return value
+
+    @staticmethod
+    def _normalize_terminal_env(raw_env: Any) -> dict[str, str] | None:
+        if raw_env is None:
+            return None
+        if isinstance(raw_env, Mapping):
+            normalized: dict[str, str] = {}
+            for key, value in raw_env.items():
+                if not isinstance(key, str) or not isinstance(value, str):
+                    raise ACPError(INVALID_PARAMS, "Terminal 'env' mapping keys and values must be strings")
+                normalized[key] = value
+            return normalized
+        if isinstance(raw_env, list):
+            normalized = {}
+            for entry in raw_env:
+                if not isinstance(entry, Mapping):
+                    raise ACPError(INVALID_PARAMS, "Terminal 'env' entries must be objects with 'name' and 'value'")
+                name = entry.get("name")
+                value = entry.get("value")
+                if not isinstance(name, str) or not isinstance(value, str):
+                    raise ACPError(INVALID_PARAMS, "Terminal 'env' entries require string 'name' and 'value'")
+                normalized[name] = value
+            return normalized
+        raise ACPError(INVALID_PARAMS, "Terminal 'env' must be a list of {name, value} objects or a string mapping")
+
+    @staticmethod
+    def _normalize_terminal_args(raw_args: Any) -> tuple[str, ...]:
+        if raw_args is None:
+            return ()
+        if not isinstance(raw_args, list) or not all(isinstance(item, str) for item in raw_args):
+            raise ACPError(INVALID_PARAMS, "Terminal 'args' must be a list of strings")
+        return tuple(raw_args)
+
+    @staticmethod
+    async def _terminate_subprocess(process: "Process") -> None:
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.terminate()
+            with anyio.move_on_after(_SUBPROCESS_GRACE_SECONDS):
+                await process.wait()
+            if process.returncode is None:
+                with contextlib.suppress(ProcessLookupError):
+                    process.kill()
+                await process.wait()
+        with contextlib.suppress(Exception):
+            await process.aclose()
+
+    @staticmethod
+    @asynccontextmanager
+    async def _run_client_session(client: "ACPClient", connection: ACPConnection) -> AsyncIterator["ACPClient"]:
+        runner = asyncio.get_running_loop().create_task(connection.run())
+        try:
+            yield client
+        finally:
+            with anyio.CancelScope(shield=True):
+                await client.aclose()
+                if not runner.done():
+                    runner.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await runner

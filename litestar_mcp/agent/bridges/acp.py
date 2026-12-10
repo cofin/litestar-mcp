@@ -1,6 +1,7 @@
 """Protocol bridges connecting Litestar agents, ACP, MCP tools, and A2A."""
 
 import inspect
+from collections import OrderedDict
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlparse
@@ -11,12 +12,14 @@ import anyio
 from litestar_mcp.acp.config import ACPConfig
 from litestar_mcp.acp.plugin import LitestarACP
 from litestar_mcp.agent.runtime import AgentRuntime
+from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.tools import Tool
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    from a2a.server.agent_execution import AgentExecutor
     from litestar.types import Guard
 
     from litestar_mcp.a2a import LitestarA2A
@@ -29,6 +32,8 @@ __all__ = (
     "acp_to_tools",
     "agent_to_acp",
 )
+
+_DEFAULT_MAX_CACHED_SESSIONS = 1024
 
 
 def _extract_message_chunk_text(update: Mapping[str, Any]) -> str | None:
@@ -124,6 +129,7 @@ def acp_to_tools(
     """
     default_session_id: str | None = session_id
     session_lock = anyio.Lock()
+    prompt_locks: dict[str, anyio.Lock] = {}
 
     parameters: dict[str, Any] = {
         "type": "object",
@@ -146,13 +152,13 @@ def acp_to_tools(
         if not active_session_id:
             async with session_lock:
                 if not default_session_id:
-                    created = await client.new_session(cwd)
-                    raw_sid = created.get("sessionId")
-                    if not isinstance(raw_sid, str) or not raw_sid:
-                        msg = "ACP new_session response did not include a valid 'sessionId'"
-                        raise RuntimeError(msg)
-                    default_session_id = raw_sid
+                    default_session_id = await _create_acp_session(client, cwd)
                 active_session_id = default_session_id
+
+        turn_lock = prompt_locks.get(active_session_id)
+        if turn_lock is None:
+            turn_lock = anyio.Lock()
+            prompt_locks[active_session_id] = turn_lock
 
         chunks: list[str] = []
 
@@ -165,7 +171,8 @@ def acp_to_tools(
                 if inspect.isawaitable(res):
                     await res
 
-        result = await client.prompt(active_session_id, prompt, on_update=_collect_update)
+        async with turn_lock:
+            result = await client.prompt(active_session_id, prompt, on_update=_collect_update)
         return {
             "session_id": active_session_id,
             "stop_reason": result.get("stopReason"),
@@ -182,6 +189,16 @@ def acp_to_tools(
     ]
 
 
+async def _create_acp_session(client: "ACPClient", cwd: str) -> str:
+    """Create a remote ACP session and validate the returned `sessionId`."""
+    created = await client.new_session(cwd)
+    raw_sid = created.get("sessionId")
+    if not isinstance(raw_sid, str) or not raw_sid:
+        msg = "ACP new_session response did not include a valid 'sessionId'"
+        raise RuntimeError(msg)
+    return raw_sid
+
+
 def _resolve_a2a_endpoint(path: str, base_url: str) -> tuple[str, str]:
     """Resolve `(route_path, interface_url)` from a relative or absolute A2A path."""
     if path.startswith(("http://", "https://")):
@@ -190,8 +207,79 @@ def _resolve_a2a_endpoint(path: str, base_url: str) -> tuple[str, str]:
     return route_path, f"{base_url.rstrip('/')}{route_path}"
 
 
-def _build_acp_a2a_executor(client: "ACPClient", cwd: str) -> Any:
-    """Create an `AgentExecutor` subclass bridging A2A contexts onto an `ACPClient`."""
+def _resolve_context_owner(
+    call_context: Any,
+    owner_resolver: "Callable[[Any], str]",
+) -> str:
+    """Resolve an owner key from an A2A `ServerCallContext`, defaulting to `ANONYMOUS_OWNER`."""
+    if call_context is None:
+        return ANONYMOUS_OWNER
+    resolved = owner_resolver(call_context)
+    return resolved or ANONYMOUS_OWNER
+
+
+class _ACPSessionPool:
+    """Owner-scoped LRU cache of remote ACP sessions and per-session prompt locks."""
+
+    __slots__ = ("_active_by_task", "_client", "_cwd", "_lock", "_max_sessions", "_prompt_locks", "_sessions")
+
+    def __init__(self, client: "ACPClient", cwd: str, *, max_sessions: int = _DEFAULT_MAX_CACHED_SESSIONS) -> None:
+        self._client = client
+        self._cwd = cwd
+        self._max_sessions = max_sessions
+        self._sessions: OrderedDict[tuple[str, str], str] = OrderedDict()
+        self._active_by_task: dict[tuple[str, str], str] = {}
+        self._prompt_locks: dict[str, anyio.Lock] = {}
+        self._lock = anyio.Lock()
+
+    async def get_or_create(self, owner: str, context_key: str) -> str:
+        """Return an existing ACP session ID for `(owner, context_key)` or create a new one."""
+        key = (owner, context_key)
+        async with self._lock:
+            existing = self._sessions.get(key)
+            if existing is not None:
+                self._sessions.move_to_end(key)
+                return existing
+            raw_sid = await _create_acp_session(self._client, self._cwd)
+            self._sessions[key] = raw_sid
+            while len(self._sessions) > self._max_sessions:
+                _, evicted_sid = self._sessions.popitem(last=False)
+                self._prompt_locks.pop(evicted_sid, None)
+            return raw_sid
+
+    def prompt_lock(self, acp_session_id: str) -> anyio.Lock:
+        """Return the prompt serialization lock for `acp_session_id`."""
+        lock = self._prompt_locks.get(acp_session_id)
+        if lock is None:
+            lock = anyio.Lock()
+            self._prompt_locks[acp_session_id] = lock
+        return lock
+
+    def bind_task(self, owner: str, task_key: str, acp_session_id: str) -> None:
+        """Record an active `(owner, task_key)` to `acp_session_id` mapping."""
+        if task_key:
+            self._active_by_task[(owner, task_key)] = acp_session_id
+
+    def unbind_task(self, owner: str, task_key: str) -> None:
+        """Remove an active `(owner, task_key)` mapping once execution completes."""
+        if task_key:
+            self._active_by_task.pop((owner, task_key), None)
+
+    def lookup_for_cancel(self, owner: str, task_key: str, context_id: str) -> str | None:
+        """Resolve an owner-scoped ACP session ID for `cancel` by task or context ID."""
+        return self._active_by_task.get((owner, task_key)) or (
+            self._sessions.get((owner, context_id)) if context_id else None
+        )
+
+
+def _build_acp_a2a_executor(
+    client: "ACPClient",
+    cwd: str,
+    *,
+    owner_resolver: "Callable[[Any], str]",
+    max_sessions: int = _DEFAULT_MAX_CACHED_SESSIONS,
+) -> "AgentExecutor":
+    """Create an `AgentExecutor` subclass bridging owner-isolated A2A contexts onto an `ACPClient`."""
     from a2a.server.agent_execution import AgentExecutor, RequestContext
     from a2a.server.events import EventQueue
     from a2a.types import (
@@ -204,31 +292,37 @@ def _build_acp_a2a_executor(client: "ACPClient", cwd: str) -> Any:
         TaskStatusUpdateEvent,
     )
 
+    pool = _ACPSessionPool(client, cwd, max_sessions=max_sessions)
+
+    async def _emit_artifact(
+        event_queue: EventQueue,
+        task_key: str,
+        context_id: str,
+        text: str,
+        *,
+        append: bool,
+        last_chunk: bool,
+    ) -> None:
+        await event_queue.enqueue_event(
+            TaskArtifactUpdateEvent(
+                task_id=task_key,
+                context_id=context_id,
+                artifact=Artifact(artifact_id="response", parts=[Part(text=text)]),
+                append=append,
+                last_chunk=last_chunk,
+            )
+        )
+
+    async def _emit_status(event_queue: EventQueue, task_key: str, context_id: str, state: TaskState) -> None:
+        await event_queue.enqueue_event(
+            TaskStatusUpdateEvent(task_id=task_key, context_id=context_id, status=TaskStatus(state=state))
+        )
+
     class _ACPBridgeAgentExecutor(AgentExecutor):
-        def __init__(self) -> None:
-            self._sessions_by_context: dict[str, str] = {}
-            self._active_sessions_by_task: dict[str, str] = {}
-            self._session_lock = anyio.Lock()
-
-        async def _get_or_create_session(self, context_key: str) -> str:
-            existing = self._sessions_by_context.get(context_key)
-            if existing is not None:
-                return existing
-            async with self._session_lock:
-                existing = self._sessions_by_context.get(context_key)
-                if existing is not None:
-                    return existing
-                created = await client.new_session(cwd)
-                raw_sid = created.get("sessionId")
-                if not isinstance(raw_sid, str) or not raw_sid:
-                    msg = "ACP new_session response did not include a valid 'sessionId'"
-                    raise RuntimeError(msg)
-                self._sessions_by_context[context_key] = raw_sid
-                return raw_sid
-
         async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
             task_key = context.task_id or ""
             context_id = context.context_id or ""
+            owner = _resolve_context_owner(context.call_context, owner_resolver)
             if context.current_task is None:
                 await event_queue.enqueue_event(
                     Task(
@@ -239,11 +333,8 @@ def _build_acp_a2a_executor(client: "ACPClient", cwd: str) -> Any:
                     )
                 )
 
-            context_key = context_id or task_key or uuid4().hex
-            acp_session_id = await self._get_or_create_session(context_key)
-            if task_key:
-                self._active_sessions_by_task[task_key] = acp_session_id
-
+            acp_session_id = await pool.get_or_create(owner, context_id or task_key or uuid4().hex)
+            pool.bind_task(owner, task_key, acp_session_id)
             chunk_count = 0
 
             async def _on_acp_update(update: dict[str, Any]) -> None:
@@ -251,69 +342,34 @@ def _build_acp_a2a_executor(client: "ACPClient", cwd: str) -> Any:
                 text = _extract_message_chunk_text(update)
                 if not text:
                     return
-                await event_queue.enqueue_event(
-                    TaskArtifactUpdateEvent(
-                        task_id=task_key,
-                        context_id=context_id,
-                        artifact=Artifact(artifact_id="response", parts=[Part(text=text)]),
-                        append=chunk_count > 0,
-                        last_chunk=False,
-                    )
-                )
+                await _emit_artifact(event_queue, task_key, context_id, text, append=chunk_count > 0, last_chunk=False)
                 chunk_count += 1
 
             try:
-                prompt_result = await client.prompt(
-                    acp_session_id,
-                    context.get_user_input(),
-                    on_update=_on_acp_update,
-                )
+                async with pool.prompt_lock(acp_session_id):
+                    prompt_result = await client.prompt(
+                        acp_session_id,
+                        context.get_user_input(),
+                        on_update=_on_acp_update,
+                    )
             finally:
-                if task_key:
-                    self._active_sessions_by_task.pop(task_key, None)
+                pool.unbind_task(owner, task_key)
 
             if prompt_result.get("stopReason") == "cancelled":
-                await event_queue.enqueue_event(
-                    TaskStatusUpdateEvent(
-                        task_id=task_key,
-                        context_id=context_id,
-                        status=TaskStatus(state=TaskState.TASK_STATE_CANCELED),
-                    )
-                )
+                await _emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_CANCELED)
                 return
 
-            await event_queue.enqueue_event(
-                TaskArtifactUpdateEvent(
-                    task_id=task_key,
-                    context_id=context_id,
-                    artifact=Artifact(artifact_id="response", parts=[Part(text="")]),
-                    append=chunk_count > 0,
-                    last_chunk=True,
-                )
-            )
-            await event_queue.enqueue_event(
-                TaskStatusUpdateEvent(
-                    task_id=task_key,
-                    context_id=context_id,
-                    status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
-                )
-            )
+            await _emit_artifact(event_queue, task_key, context_id, "", append=chunk_count > 0, last_chunk=True)
+            await _emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_COMPLETED)
 
         async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
             task_key = context.task_id or ""
             context_id = context.context_id or ""
-            acp_session_id = self._active_sessions_by_task.get(task_key) or (
-                self._sessions_by_context.get(context_id) if context_id else None
-            )
+            owner = _resolve_context_owner(context.call_context, owner_resolver)
+            acp_session_id = pool.lookup_for_cancel(owner, task_key, context_id)
             if acp_session_id is not None:
                 await client.cancel(acp_session_id)
-            await event_queue.enqueue_event(
-                TaskStatusUpdateEvent(
-                    task_id=task_key,
-                    context_id=context_id,
-                    status=TaskStatus(state=TaskState.TASK_STATE_CANCELED),
-                )
-            )
+            await _emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_CANCELED)
 
     return _ACPBridgeAgentExecutor()
 
@@ -402,7 +458,7 @@ def acp_to_a2a(
     )
 
     request_handler = DefaultRequestHandler(
-        agent_executor=_build_acp_a2a_executor(client, cwd),
+        agent_executor=_build_acp_a2a_executor(client, cwd, owner_resolver=effective_resolver),
         task_store=effective_task_store,
         agent_card=card,
     )

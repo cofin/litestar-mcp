@@ -7,7 +7,7 @@ import pytest
 from litestar.stores.memory import MemoryStore
 
 from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND, ACPError, SessionInfo
-from litestar_mcp.acp.sessions import ACPSessionIndex, ACPSessionMetadata
+from litestar_mcp.acp.sessions import ACPSessionIndex
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER, MemorySessionStore
 from litestar_mcp.agent.spec import AgentMessage
 
@@ -90,7 +90,8 @@ async def test_acp_session_index_lifecycle_crud(backend: str) -> None:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("backend", ["memory", "litestar_store"])
-async def test_acp_session_index_owner_isolation(backend: str) -> None:
+@pytest.mark.parametrize("intruder", ["owner-b", ANONYMOUS_OWNER, ""])
+async def test_acp_session_index_owner_isolation(backend: str, intruder: str) -> None:
     """Another owner or anonymous caller cannot view, list, fork, or delete owner A's session."""
     index, _ = _make_index(backend)
     sessions = MemorySessionStore()
@@ -98,15 +99,14 @@ async def test_acp_session_index_owner_isolation(backend: str) -> None:
     created = await index.create("owner-a", cwd="/workspace/a", title="Secret")
     await sessions.save("owner-a", created.session_id, [AgentMessage(role="user", content="private")])
 
-    for intruder in ("owner-b", ANONYMOUS_OWNER, ""):
-        assert await index.get(intruder, created.session_id) is None
-        items, cursor = await index.list_sessions(intruder)
-        assert items == []
-        assert cursor is None
-        with pytest.raises(ACPError) as exc_info:
-            await index.fork(intruder, created.session_id, sessions)
-        assert exc_info.value.code == ACP_RESOURCE_NOT_FOUND
-        assert await index.delete(intruder, created.session_id) is False
+    assert await index.get(intruder, created.session_id) is None
+    items, cursor = await index.list_sessions(intruder)
+    assert items == []
+    assert cursor is None
+    with pytest.raises(ACPError) as exc_info:
+        await index.fork(intruder, created.session_id, sessions)
+    assert exc_info.value.code == ACP_RESOURCE_NOT_FOUND
+    assert await index.delete(intruder, created.session_id) is False
 
     still_present = await index.get("owner-a", created.session_id)
     assert still_present == created
@@ -301,15 +301,16 @@ async def test_acp_session_index_invalid_limit_raises_value_error(limit: Any) ->
         await index.list_sessions("alice", limit=limit)
 
 
-def test_acp_session_metadata_defaults() -> None:
-    """ACPSessionMetadata initializes optional fields cleanly."""
-    meta = ACPSessionMetadata(
-        session_id="s-1",
-        owner="alice",
-        created_at="2026-12-09T00:00:00Z",
-        updated_at="2026-12-09T00:00:00Z",
-    )
-    assert meta.cwd == ""
-    assert meta.mode_id is None
-    assert meta.config_values == {}
-    assert meta.title is None
+@pytest.mark.anyio
+@pytest.mark.parametrize("backend", ["memory", "litestar_store"])
+async def test_acp_session_index_update_if_exists_does_not_resurrect_deleted_session(backend: str) -> None:
+    """update_if_exists returns None and leaves a deleted session absent instead of resurrecting it."""
+    index, _ = _make_index(backend)
+    created = await index.create("alice", cwd="/work")
+    assert await index.delete("alice", created.session_id) is True
+
+    result = await index.update_if_exists(created)
+    assert result is None
+    assert await index.get("alice", created.session_id) is None
+    items, _ = await index.list_sessions("alice")
+    assert items == []

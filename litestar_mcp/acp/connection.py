@@ -146,6 +146,26 @@ class ACPConnection:
         """Number of currently in-flight outbound JSON-RPC requests."""
         return len(self._pending)
 
+    @property
+    def is_running(self) -> "bool":
+        """Whether `run()` is currently active on this connection."""
+        return self._task_group is not None
+
+    def set_handlers(
+        self,
+        *,
+        on_request: "RequestHandler | None" = None,
+        on_notification: "NotificationHandler | None" = None,
+    ) -> "None":
+        """Attach or replace the inbound request and notification handlers.
+
+        Args:
+            on_request: Async handler invoked for inbound JSON-RPC requests.
+            on_notification: Async handler invoked for inbound JSON-RPC notifications.
+        """
+        self._on_request = on_request
+        self._on_notification = on_notification
+
     async def send_notification(self, method: "str", params: "Any" = None) -> "None":
         """Send an outbound JSON-RPC 2.0 notification.
 

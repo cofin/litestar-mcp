@@ -8,17 +8,12 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, ClassVar
 
 import anyio
-from litestar import Controller, Router, WebSocket, websocket
+from litestar import Controller, WebSocket, websocket
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.status_codes import WS_1008_POLICY_VIOLATION
 
 from litestar_mcp.acp.connection import ACPConnection
-from litestar_mcp.acp.routes import (
-    WebSocketACPTransport,
-    _parse_host_header,
-    _validate_host_header,
-    _validate_origin_header,
-)
+from litestar_mcp.acp.routes import WebSocketACPTransport, _validate_websocket_headers
 from litestar_mcp.core.observability import SpanManager
 
 if TYPE_CHECKING:
@@ -32,7 +27,6 @@ __all__ = (
     "MCPServerInjector",
     "UpstreamFactory",
     "create_acp_proxy_controller",
-    "create_acp_proxy_router",
 )
 
 UpstreamFactory = Callable[[WebSocket[Any, Any, Any]], AbstractAsyncContextManager[ACPConnection]]
@@ -91,15 +85,6 @@ class ACPProxyConfig:
         if isinstance(self.max_message_bytes, bool) or self.max_message_bytes <= 0:
             msg = "max_message_bytes must be a positive integer"
             raise ImproperlyConfiguredException(msg)
-
-
-def _validate_proxy_headers(socket: WebSocket[Any, Any, Any], config: ACPProxyConfig) -> bool:
-    """Validate `Host` and `Origin` headers on an inbound ACP proxy WebSocket handshake."""
-    raw_host = (socket.headers.get("host") or "").strip().lower()
-    parsed_host = _parse_host_header(raw_host)
-    if not _validate_host_header(raw_host, parsed_host, config.allowed_hosts):
-        return False
-    return _validate_origin_header(socket.headers.get("origin"), parsed_host, config.allowed_origins)
 
 
 async def _resolve_injected_mcp_servers(
@@ -176,28 +161,6 @@ async def _forward_client_request(
     return result
 
 
-class _ProxyClientTransport(WebSocketACPTransport):
-    """`WebSocketACPTransport` subclass signaling EOF so in-flight proxy turns cancel immediately."""
-
-    __slots__ = ("_on_eof",)
-
-    def __init__(
-        self,
-        socket: WebSocket[Any, Any, Any],
-        *,
-        max_message_bytes: int,
-        on_eof: Callable[[], None],
-    ) -> None:
-        super().__init__(socket, max_message_bytes=max_message_bytes)
-        self._on_eof = on_eof
-
-    async def receive_message(self) -> bytes | str | None:
-        message = await super().receive_message()
-        if message is None:
-            self._on_eof()
-        return message
-
-
 async def _relay_proxy_session(
     socket: WebSocket[Any, Any, Any],
     config: ACPProxyConfig,
@@ -210,10 +173,10 @@ async def _relay_proxy_session(
         if relay_scope is not None:
             relay_scope.cancel()
 
-    transport = _ProxyClientTransport(
+    transport = WebSocketACPTransport(
         socket,
         max_message_bytes=config.max_message_bytes,
-        on_eof=_cancel_relay,
+        on_disconnect=_cancel_relay,
     )
     try:
         async with config.upstream_factory(socket) as upstream:
@@ -253,8 +216,10 @@ async def _relay_proxy_session(
             ) -> None:
                 await downstream.send_notification(method, params)
 
-            setattr(upstream, "_on_request", _on_upstream_request)
-            setattr(upstream, "_on_notification", _on_upstream_notification)
+            upstream.set_handlers(
+                on_request=_on_upstream_request,
+                on_notification=_on_upstream_notification,
+            )
 
             try:
                 async with anyio.create_task_group() as task_group:
@@ -273,7 +238,7 @@ async def _relay_proxy_session(
                             task_group.cancel_scope.cancel()
 
                     task_group.start_soon(_run_downstream)
-                    if getattr(upstream, "_task_group", None) is None:
+                    if not upstream.is_running:
                         task_group.start_soon(_run_upstream)
             finally:
                 with anyio.CancelScope(shield=True), contextlib.suppress(Exception):
@@ -304,7 +269,11 @@ class ACPProxyController(Controller):
             msg = "ACPProxyController requires proxy_config to be configured"
             raise ImproperlyConfiguredException(msg)
 
-        if not _validate_proxy_headers(socket, config):
+        if not _validate_websocket_headers(
+            socket,
+            allowed_hosts=config.allowed_hosts,
+            allowed_origins=config.allowed_origins,
+        ):
             await socket.close(code=WS_1008_POLICY_VIOLATION, reason="Disallowed Origin or Host")
             return
 
@@ -345,15 +314,3 @@ def create_acp_proxy_controller(config: ACPProxyConfig) -> type[ACPProxyControll
         ConfiguredACPProxyController.opt = merged_opt
 
     return ConfiguredACPProxyController
-
-
-def create_acp_proxy_router(config: ACPProxyConfig) -> Router:
-    """Build a Litestar `Router` mounting a configured `ACPProxyController`.
-
-    Args:
-        config: `ACPProxyConfig` defining upstream factory, security policy, and telemetry.
-
-    Returns:
-        Configured Litestar `Router` containing the proxy controller.
-    """
-    return Router(path="/", route_handlers=[create_acp_proxy_controller(config)])

@@ -3,7 +3,7 @@
 import contextlib
 import importlib
 import sys
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import anyio
 import click
@@ -20,6 +20,8 @@ from litestar_mcp.acp.stdio import create_stdin_stream, create_stdout_stream, ru
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.mcp.cli import (
     _default_bridge_base_url,
+    _get_ctx_app,
+    _get_ctx_env,
     _headers_from_options,
     _join_base_url_and_path,
     _resolve_token_provider,
@@ -27,7 +29,6 @@ from litestar_mcp.mcp.cli import (
 
 if TYPE_CHECKING:
     from litestar import Litestar
-    from litestar.cli._utils import LitestarEnv
 
 __all__ = (
     "acp_bridge",
@@ -64,27 +65,6 @@ def get_acp_plugin(app: "Litestar") -> "Any":
         return app.plugins.get(plugin_cls)
     msg = "Failed to initialize ACP commands. The required LitestarACP plugin is missing."
     raise RuntimeError(msg)
-
-
-def _get_ctx_app(ctx: "click.Context") -> "Litestar":
-    obj = ctx.obj
-    if isinstance(obj, dict):
-        return cast("Litestar", obj["app"])
-    if callable(obj):
-        obj = obj()
-        ctx.obj = obj
-    env = cast("LitestarEnv", obj)
-    return env.app
-
-
-def _get_ctx_env(ctx: "click.Context") -> "LitestarEnv | None":
-    obj = ctx.obj
-    if isinstance(obj, dict):
-        return cast("LitestarEnv | None", obj.get("env"))
-    if callable(obj):
-        obj = obj()
-        ctx.obj = obj
-    return cast("LitestarEnv | None", obj)
 
 
 def _get_ctx_plugin(ctx: "click.Context") -> "Any":

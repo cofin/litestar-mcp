@@ -4,14 +4,16 @@ import asyncio
 import contextlib
 import inspect
 import logging
+import math
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, TypeGuard, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 import msgspec
 from litestar.exceptions import SerializationException
 
+from litestar_mcp.acp.connection import _is_valid_request_id
 from litestar_mcp.acp.models import ACP_REQUEST_CANCELLED, ACP_RESOURCE_NOT_FOUND, ACPError
 from litestar_mcp.acp.service import ACPConnectionState
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR
@@ -27,6 +29,7 @@ __all__ = (
     "DEFAULT_HTTP_CONNECTION_TTL_SECONDS",
     "DEFAULT_HTTP_MAX_CONNECTIONS",
     "DEFAULT_HTTP_MAX_PENDING_RPC",
+    "DEFAULT_HTTP_MAX_STREAMS_PER_CONNECTION",
     "DEFAULT_HTTP_QUEUE_CAPACITY",
     "DEFAULT_HTTP_RPC_TIMEOUT_SECONDS",
     "ACPHTTPConnection",
@@ -51,6 +54,9 @@ DEFAULT_HTTP_QUEUE_CAPACITY: int = 256
 DEFAULT_HTTP_MAX_PENDING_RPC: int = 64
 """Default maximum concurrent outbound server-to-client JSON-RPC requests per connection."""
 
+DEFAULT_HTTP_MAX_STREAMS_PER_CONNECTION: int = 8
+"""Default maximum concurrent SSE streams per ACP Streamable HTTP connection."""
+
 DEFAULT_HTTP_RPC_TIMEOUT_SECONDS: float = 60.0
 """Default timeout in seconds for correlated outbound server-to-client JSON-RPC requests."""
 
@@ -59,32 +65,6 @@ _BROKER_CHANNEL = "litestar-acp-http"
 _BROKER_RETRY_INITIAL = 0.5
 _BROKER_RETRY_MAX = 30.0
 _logger = logging.getLogger(__name__)
-
-
-def _is_valid_request_id(value: "Any") -> "TypeGuard[int | str]":
-    """Return True when value is a valid non-null, non-boolean JSON-RPC 2.0 id."""
-    return isinstance(value, (int, str)) and not isinstance(value, bool)
-
-
-def _normalize_params(params: "Any") -> "Any":
-    """Convert outbound JSON-RPC params through centralized msgspec JSON serialization."""
-    return decode_json(encode_json(params))
-
-
-def _validate_positive_int(name: "str", value: "int") -> "int":
-    """Validate that a numeric capacity or TTL setting is a positive integer."""
-    if isinstance(value, bool) or value <= 0:
-        msg = f"{name} must be a positive integer, got {value!r}"
-        raise ValueError(msg)
-    return value
-
-
-def _validate_positive_float(name: "str", value: "float") -> "float":
-    """Validate that a timeout setting is a positive number."""
-    if isinstance(value, bool) or value <= 0:
-        msg = f"{name} must be a positive number, got {value!r}"
-        raise ValueError(msg)
-    return float(value)
 
 
 @dataclass(slots=True)
@@ -175,7 +155,7 @@ class ACPHTTPConnection:
             raise ACPError(ACP_REQUEST_CANCELLED, "ACP HTTP connection closed")
         payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
         if params is not None:
-            payload["params"] = _normalize_params(params)
+            payload["params"] = self._normalize_params(params)
         await self._publisher(self.connection_id, payload)
 
     async def send_request(
@@ -213,7 +193,7 @@ class ACPHTTPConnection:
 
         payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
         if params is not None:
-            payload["params"] = _normalize_params(params)
+            payload["params"] = self._normalize_params(params)
 
         effective_timeout = self._rpc_timeout_seconds if timeout is None else timeout
         try:
@@ -260,12 +240,15 @@ class ACPHTTPConnection:
     def close(self) -> "None":
         """Close the connection, signal active turn cancellations, and cancel pending RPCs."""
         self.closed = True
-        for cancel_event in tuple(self.state.active_cancels.values()):
-            cancel_event.set()
+        self.state.cancel_all()
         for future in tuple(self.pending_rpc.values()):
             if not future.done():
                 future.cancel()
         self.pending_rpc.clear()
+
+    @staticmethod
+    def _normalize_params(params: "Any") -> "Any":
+        return decode_json(encode_json(params))
 
 
 class ACPHTTPConnectionManager:
@@ -279,6 +262,7 @@ class ACPHTTPConnectionManager:
         "_lock",
         "_max_connections",
         "_max_pending_rpc",
+        "_max_streams_per_connection",
         "_queue_capacity",
         "_rpc_timeout_seconds",
         "_streams",
@@ -291,6 +275,7 @@ class ACPHTTPConnectionManager:
         connection_ttl_seconds: "int" = DEFAULT_HTTP_CONNECTION_TTL_SECONDS,
         queue_capacity: "int" = DEFAULT_HTTP_QUEUE_CAPACITY,
         max_pending_rpc: "int" = DEFAULT_HTTP_MAX_PENDING_RPC,
+        max_streams_per_connection: "int" = DEFAULT_HTTP_MAX_STREAMS_PER_CONNECTION,
         rpc_timeout_seconds: "float" = DEFAULT_HTTP_RPC_TIMEOUT_SECONDS,
         channels: "Any | None" = None,
     ) -> "None":
@@ -301,14 +286,18 @@ class ACPHTTPConnectionManager:
             connection_ttl_seconds: Idle TTL in seconds before lazy eviction.
             queue_capacity: Maximum queued JSON-RPC frames per SSE stream.
             max_pending_rpc: Maximum concurrent outbound RPC requests per connection.
+            max_streams_per_connection: Maximum concurrent SSE streams open per connection.
             rpc_timeout_seconds: Default timeout in seconds for outbound RPC requests.
             channels: Optional Litestar `ChannelsPlugin` broker for cross-worker fan-out.
         """
-        self._max_connections = _validate_positive_int("max_connections", max_connections)
-        self._connection_ttl_seconds = _validate_positive_int("connection_ttl_seconds", connection_ttl_seconds)
-        self._queue_capacity = _validate_positive_int("queue_capacity", queue_capacity)
-        self._max_pending_rpc = _validate_positive_int("max_pending_rpc", max_pending_rpc)
-        self._rpc_timeout_seconds = _validate_positive_float("rpc_timeout_seconds", rpc_timeout_seconds)
+        self._max_connections = self._validate_positive_int("max_connections", max_connections)
+        self._connection_ttl_seconds = self._validate_positive_int("connection_ttl_seconds", connection_ttl_seconds)
+        self._queue_capacity = self._validate_positive_int("queue_capacity", queue_capacity)
+        self._max_pending_rpc = self._validate_positive_int("max_pending_rpc", max_pending_rpc)
+        self._max_streams_per_connection = self._validate_positive_int(
+            "max_streams_per_connection", max_streams_per_connection
+        )
+        self._rpc_timeout_seconds = self._validate_positive_float("rpc_timeout_seconds", rpc_timeout_seconds)
         self._channels = channels
         self._connections: dict[str, ACPHTTPConnection] = {}
         self._streams: dict[str, dict[str, _SSEStream]] = {}
@@ -440,13 +429,21 @@ class ACPHTTPConnectionManager:
                 self._teardown_evicted(evicted)
                 raise ACPError(ACP_RESOURCE_NOT_FOUND, "ACP HTTP connection not found")
             conn.last_seen_at = now
+            conn_streams = self._streams.setdefault(connection_id, {})
+            if len(conn_streams) >= self._max_streams_per_connection:
+                self._teardown_evicted(evicted)
+                msg = (
+                    f"ACP HTTP SSE stream limit exceeded "
+                    f"(max_streams_per_connection={self._max_streams_per_connection})"
+                )
+                raise StreamLimitExceeded(msg)
             stream_id = str(uuid4())
             stream = _SSEStream(
                 stream_id=stream_id,
                 connection_id=connection_id,
                 queue=asyncio.Queue(maxsize=self._queue_capacity),
             )
-            self._streams.setdefault(connection_id, {})[stream_id] = stream
+            conn_streams[stream_id] = stream
         self._teardown_evicted(evicted)
         return stream_id, self._stream_events(stream)
 
@@ -611,3 +608,17 @@ class ACPHTTPConnectionManager:
         if not isinstance(connection_id, str) or not isinstance(payload, dict):
             return
         await self._publish_local(connection_id, cast("dict[str, Any]", payload))
+
+    @staticmethod
+    def _validate_positive_int(name: "str", value: "int") -> "int":
+        if isinstance(value, bool) or value <= 0:
+            msg = f"{name} must be a positive integer, got {value!r}"
+            raise ValueError(msg)
+        return value
+
+    @staticmethod
+    def _validate_positive_float(name: "str", value: "float") -> "float":
+        if isinstance(value, bool) or not math.isfinite(value) or value <= 0:
+            msg = f"{name} must be a positive finite number, got {value!r}"
+            raise ValueError(msg)
+        return float(value)

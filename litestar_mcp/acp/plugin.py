@@ -8,12 +8,11 @@ from litestar.plugins import CLIPlugin, InitPluginProtocol
 
 from litestar_mcp.acp.cli import acp_group
 from litestar_mcp.acp.config import ACPConfig
-from litestar_mcp.acp.http_transport import ACPHTTPConnectionManager
+from litestar_mcp.acp.http_transport import _BROKER_CHANNEL, ACPHTTPConnectionManager
 from litestar_mcp.acp.routes import create_acp_http_controller, create_acp_websocket_handler
 from litestar_mcp.acp.service import ACPService
 from litestar_mcp.acp.sessions import ACPSessionIndex
 from litestar_mcp.agent.runtime import AgentRuntime
-from litestar_mcp.core._streaming import StreamCleanupMiddleware
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.utils import resolve_app_store
 
@@ -31,22 +30,6 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.skills import SkillCatalog
 
 __all__ = ("LitestarACP",)
-
-
-def _find_mcp_plugin(app_config: "AppConfig") -> "LitestarMCP | None":
-    """Return the first registered `LitestarMCP` plugin on `app_config`, if any."""
-    for plugin in app_config.plugins:
-        if isinstance(plugin, LitestarMCP):
-            return plugin
-    return None
-
-
-def _find_channels_plugin(app_config: "AppConfig") -> "ChannelsPlugin | None":
-    """Return the first registered `ChannelsPlugin` on `app_config`, if any."""
-    for plugin in app_config.plugins:
-        if isinstance(plugin, ChannelsPlugin):
-            return plugin
-    return None
 
 
 class LitestarACP(InitPluginProtocol, CLIPlugin):
@@ -129,10 +112,6 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
         """Active `ACPHTTPConnectionManager` when `enable_http_transport` is enabled, else `None`."""
         return self._http_connection_manager
 
-    def _provide_service(self) -> "ACPService":
-        """Dependency provider returning the active `ACPService`."""
-        return self._service
-
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
         """Mount ACP route handlers, resolve app stores and MCP commands, and register DI providers.
 
@@ -150,7 +129,7 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
 
         skill_catalog = self._explicit_skill_catalog
         prompts = self._explicit_prompts
-        mcp_plugin = _find_mcp_plugin(app_config)
+        mcp_plugin = next((p for p in app_config.plugins if isinstance(p, LitestarMCP)), None)
         if mcp_plugin is not None:
             if skill_catalog is None:
                 skill_catalog = mcp_plugin.skill_catalog
@@ -174,7 +153,14 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
 
         app_config.route_handlers.append(create_acp_websocket_handler(self._service, self._config))
         if self._config.enable_http_transport:
-            channels = _find_channels_plugin(app_config)
+            channels = next(
+                (
+                    p
+                    for p in app_config.plugins
+                    if isinstance(p, ChannelsPlugin) and self._is_compatible_channels_plugin(p)
+                ),
+                None,
+            )
             self._http_connection_manager = ACPHTTPConnectionManager(
                 max_pending_rpc=self._config.max_pending_requests,
                 rpc_timeout_seconds=self._config.client_rpc_timeout,
@@ -183,8 +169,6 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
             app_config.route_handlers.append(
                 create_acp_http_controller(self._service, self._config, self._http_connection_manager)
             )
-            if not any(isinstance(mw, StreamCleanupMiddleware) for mw in app_config.middleware):
-                app_config.middleware.append(StreamCleanupMiddleware())
             app_config.on_startup.append(self._http_connection_manager.start)
             app_config.on_shutdown.append(self._http_connection_manager.close_all)
         app_config.dependencies.setdefault("acp_service", Provide(self._provide_service, sync_to_thread=False))
@@ -198,3 +182,15 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
             cli: Root Litestar Click command group.
         """
         cli.add_command(acp_group)
+
+    def _provide_service(self) -> "ACPService":
+        return self._service
+
+    @staticmethod
+    def _is_compatible_channels_plugin(channels_plugin: "ChannelsPlugin") -> "bool":
+        configured_channels = getattr(channels_plugin, "_channels", None) or ()
+        return bool(
+            getattr(channels_plugin, "_arbitrary_channels_allowed", False)
+            or getattr(channels_plugin, "arbitrary_channels_allowed", False)
+            or _BROKER_CHANNEL in configured_channels
+        )
