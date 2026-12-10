@@ -110,7 +110,17 @@ def test_litestar_mcp_public_docstrings_have_zero_findings() -> None:
 
 @pytest.mark.parametrize(
     "subcommand",
-    ["stdio", "bridge", "export-tool-spec", "list-tools", "list-resources", "list-skills", "run"],
+    [
+        "stdio",
+        "bridge",
+        "export-tool-spec",
+        "export-aistudio",
+        "validate",
+        "list-tools",
+        "list-resources",
+        "list-skills",
+        "run",
+    ],
 )
 def test_generate_cli_docs_includes_all_subcommands(subcommand: str) -> None:
     """Verify `render_cli_markdown` documents every `litestar mcp` subcommand without heading backticks."""

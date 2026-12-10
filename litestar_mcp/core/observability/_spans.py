@@ -17,8 +17,15 @@ from litestar_mcp.core.observability.semantics import (
     GEN_AI_TOOL_NAME,
     GEN_AI_USAGE_INPUT_TOKENS,
     GEN_AI_USAGE_OUTPUT_TOKENS,
+    JSONRPC_PROTOCOL_VERSION,
+    JSONRPC_REQUEST_ID,
     LITESTAR_MCP_AGENT_GROUP,
     LITESTAR_MCP_TURN_ID,
+    MCP_METHOD_NAME,
+    MCP_PROMPT_NAME,
+    MCP_PROTOCOL_VERSION,
+    MCP_RESOURCE_URI,
+    MCP_SESSION_ID,
 )
 
 if TYPE_CHECKING:
@@ -117,6 +124,43 @@ class SpanManager:
         if attributes:
             attrs.update(attributes)
         span_name = f"execute_tool {tool_name}".strip()
+        return self._start_span(span_name, attrs)
+
+    def start_mcp_span(
+        self,
+        method: str,
+        *,
+        protocol_version: str | None = None,
+        session_id: str | None = None,
+        request_id: str | int | None = None,
+        tool_name: str | None = None,
+        resource_uri: str | None = None,
+        prompt_name: str | None = None,
+        attributes: dict[str, Any] | None = None,
+    ) -> Any:
+        """Start an OpenTelemetry span for an MCP JSON-RPC operation."""
+        if not self._enabled:
+            return None
+        attrs: dict[str, Any] = dict(self._resource_attributes)
+        attrs[MCP_METHOD_NAME] = method
+        attrs[JSONRPC_PROTOCOL_VERSION] = "2.0"
+        if protocol_version:
+            attrs[MCP_PROTOCOL_VERSION] = protocol_version
+        if session_id:
+            attrs[MCP_SESSION_ID] = session_id
+        if request_id is not None:
+            attrs[JSONRPC_REQUEST_ID] = str(request_id)
+        if tool_name:
+            attrs[GEN_AI_TOOL_NAME] = tool_name
+            attrs[GEN_AI_OPERATION_NAME] = "execute_tool"
+        if resource_uri:
+            attrs[MCP_RESOURCE_URI] = resource_uri
+        if prompt_name:
+            attrs[MCP_PROMPT_NAME] = prompt_name
+        if attributes:
+            attrs.update(attributes)
+        target = tool_name or prompt_name or resource_uri
+        span_name = f"{method} {target}".strip() if target else method
         return self._start_span(span_name, attrs)
 
     def set_usage(self, span: Any, prompt_tokens: int, completion_tokens: int) -> None:

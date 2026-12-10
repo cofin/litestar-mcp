@@ -18,6 +18,7 @@ from litestar.params import QueryParameter
 
 from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill, mcp_prompt, mcp_resource, tool
 from litestar_mcp.core.serialization import from_json
+from litestar_mcp.mcp.auth import OAuthAuthConfig, OAuthMetadataConfig, StaticTokenVerifier
 from litestar_mcp.mcp.cli import ToolExecutor, list_resources, list_tools, mcp_group
 from litestar_mcp.utils import validate_tool_descriptions
 
@@ -82,6 +83,7 @@ def test_mcp_group_help_command(cli_runner: CliRunner) -> None:
     assert "list-resources" in result.output
     assert "list-skills" in result.output
     assert "export-tool-spec" in result.output
+    assert "validate" in result.output
     assert "run" in result.output
     assert "bridge" in result.output
     assert "stdio" in result.output
@@ -805,3 +807,130 @@ def test_cli_inherits_controller_and_router_tags_and_lists_template_resources(
     assert "secret_res" not in res_res.output
     assert "user_card" in res_res.output
     assert "app://users/{user_id}" in res_res.output
+
+
+def test_validate_command_json_and_text_output(cli_runner: CliRunner) -> None:
+    """Litestar mcp validate emits structured JSON and concise text summaries with accurate exit codes."""
+
+    @get("/items", description="List catalog items.", opt={"mcp_tool": "list_items"}, sync_to_thread=False)
+    def list_items(limit: int = 10) -> list[str]:
+        """List catalog items.
+
+        Args:
+            limit: Maximum items to return.
+        """
+        return []
+
+    oauth_cfg = OAuthAuthConfig(
+        verifier=StaticTokenVerifier({"test-token-placeholder": {"subject": "ci-user"}}),
+        metadata=OAuthMetadataConfig(
+            resource="https://mcp.example.com/mcp",
+            authorization_servers=("https://auth.example.com",),
+        ),
+    )
+    ready_app = Litestar(
+        route_handlers=[list_items],
+        plugins=[LitestarMCP(MCPConfig(oauth=oauth_cfg, allowed_hosts=["mcp.example.com"]))],
+    )
+    ready_env = LitestarEnv(
+        app_path="tests.unit.test_cli:ready_app", app=ready_app, cwd=Path.cwd(), host=None, port=None
+    )
+
+    json_result = cli_runner.invoke(mcp_group, ["validate", "--json"], obj=ready_env)
+    assert json_result.exit_code == 0, json_result.output
+    payload = from_json(json_result.output)
+    assert payload["ok"] is True
+    assert payload["tool_count"] == 1
+    assert payload["oauth_configured"] is True
+    assert payload["issues"] == []
+
+    text_result = cli_runner.invoke(mcp_group, ["validate"], obj=ready_env)
+    assert text_result.exit_code == 0, text_result.output
+    assert "PASS" in text_result.output
+    assert "1 tool(s)" in text_result.output
+    assert "OAuth configured" in text_result.output
+
+    unprotected_app = Litestar(route_handlers=[list_items], plugins=[LitestarMCP(MCPConfig())])
+    unprotected_env = LitestarEnv(
+        app_path="tests.unit.test_cli:unprotected_app",
+        app=unprotected_app,
+        cwd=Path.cwd(),
+        host=None,
+        port=None,
+    )
+    fail_text = cli_runner.invoke(mcp_group, ["validate", "--require-oauth"], obj=unprotected_env)
+    assert fail_text.exit_code == 1
+    assert "FAIL" in fail_text.output
+    assert "[ERROR]" in fail_text.output
+    assert "oauth.not_configured" in fail_text.output
+    assert "remediation:" in fail_text.output
+
+
+@pytest.mark.parametrize(
+    ("cli_args", "expected_code"),
+    [
+        pytest.param(["validate", "--strict", "--json"], "oauth.not_configured", id="strict-warning"),
+        pytest.param(["validate", "--require-oauth", "--json"], "oauth.not_configured", id="require-oauth"),
+        pytest.param(
+            ["validate", "--require-annotations", "--json"],
+            "tool.annotations_incomplete",
+            id="require-annotations",
+        ),
+        pytest.param(["validate", "--max-tool-name-length", "5", "--json"], "tool.name_length", id="tool-name-length"),
+        pytest.param(
+            ["validate", "--max-tool-description-length", "10", "--json"],
+            "tool.description_length",
+            id="tool-description-length",
+        ),
+        pytest.param(
+            ["validate", "--max-param-description-length", "10", "--json"],
+            "tool.description_length",
+            id="param-description-length",
+        ),
+        pytest.param(
+            ["validate", "--max-output-field-description-length", "10", "--json"],
+            "tool.description_length",
+            id="output-description-length",
+        ),
+    ],
+)
+def test_validate_command_strict_and_require_oauth_failures(
+    cli_runner: CliRunner,
+    cli_args: list[str],
+    expected_code: str,
+) -> None:
+    """Litestar mcp validate exits 1 and emits JSON findings for strict, OAuth, annotations, and bound failures."""
+
+    class ItemResponse(msgspec.Struct):
+        summary: Annotated[str, msgspec.Meta(description="Detailed item summary exceeding ten characters.")]
+
+    @tool
+    async def long_tool_name(
+        query: Annotated[str, msgspec.Meta(description="Search query exceeding ten characters.")],
+    ) -> dict[str, str]:
+        """Tool description that definitely exceeds ten characters."""
+        return {"query": query}
+
+    @get(
+        "/item-summary",
+        mcp_tool="short_name",
+        opt={"mcp_output_schema": True},
+        sync_to_thread=False,
+    )
+    def item_summary() -> ItemResponse:
+        """Short."""
+        return ItemResponse(summary="ok")
+
+    plugin = LitestarMCP(MCPConfig())
+    plugin.register_tool(long_tool_name)
+    app = Litestar(route_handlers=[item_summary], plugins=[plugin])
+    env = LitestarEnv(app_path="tests.unit.test_cli:app", app=app, cwd=Path.cwd(), host=None, port=None)
+
+    result = cli_runner.invoke(mcp_group, cli_args, obj=env)
+
+    assert result.exit_code == 1
+    payload = from_json(result.output)
+    assert payload["ok"] is False
+    assert payload["tool_count"] == 2
+    issue_codes = {issue["code"] for issue in payload["issues"]}
+    assert expected_code in issue_codes

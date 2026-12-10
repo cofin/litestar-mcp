@@ -21,13 +21,29 @@ def test_root_exposes_a2a_names_lazily() -> None:
     assert "LitestarA2A" not in litestar_mcp.__all__
 
 
+def _run_import_isolation_script(script: str) -> None:
+    subprocess.run([sys.executable, "-c", script], check=True)  # noqa: S603
+
+
 def test_root_import_does_not_import_a2a() -> None:
     script = (
         "import sys; import litestar_mcp; import litestar_mcp.mcp.bridge; "
         "assert 'a2a' not in sys.modules; assert 'litestar_mcp.a2a' not in sys.modules"
     )
 
-    subprocess.run([sys.executable, "-c", script], check=True)  # noqa: S603
+    _run_import_isolation_script(script)
+
+
+def test_root_import_does_not_import_oauth_or_acp_extras() -> None:
+    script = (
+        "import sys; import litestar_mcp; import litestar_mcp.mcp; "
+        "assert 'jwt' not in sys.modules; assert 'cryptography' not in sys.modules; "
+        "assert 'litestar_mcp.acp' not in sys.modules; "
+        "assert 'litestar_mcp.mcp.auth.verifiers' not in sys.modules; "
+        "assert 'litestar_mcp.mcp.auth.proxy' not in sys.modules"
+    )
+
+    _run_import_isolation_script(script)
 
 
 def test_missing_a2a_sdk_raises_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:

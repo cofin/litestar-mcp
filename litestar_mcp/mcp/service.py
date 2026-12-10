@@ -88,6 +88,18 @@ from litestar_mcp.mcp.tasks import (
     extract_principal_snapshot,
     rehydrate_security_scope,
 )
+from litestar_mcp.mcp.ui.a2ui import (
+    A2UI_EXTENSION,
+    A2UI_MIME_TYPE,
+    A2UI_RESERVED_TOOLS,
+    A2UI_URI_SCHEME,
+    A2UIConfig,
+    A2UIReservedToolHandler,
+    a2ui_reserved_tool_meta,
+    a2ui_reserved_tool_schemas,
+    extract_a2ui_renderer_capabilities,
+    extract_a2ui_renderer_data_model,
+)
 from litestar_mcp.utils import (
     classify_resource_uri,
     get_handler_function,
@@ -145,6 +157,12 @@ _MAX_SESSION_ID_LENGTH = 512
 _MIN_VISIBLE_ASCII = 0x21
 _MAX_VISIBLE_ASCII = 0x7E
 _MAX_VALIDATION_DEPTH = 64
+_RESERVED_A2UI_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "a2ui_action": "Handle an A2UI surface user action event.",
+    "a2ui_error": "Handle an A2UI surface client error report.",
+    "a2ui_call_function": "Handle an A2UI surface renderer function invocation.",
+    "a2ui_function_response": "Handle an A2UI surface agent function response.",
+}
 
 
 class MCPSession(msgspec.Struct, kw_only=True):
@@ -398,6 +416,10 @@ class MCPRequestContext:
     """Optional resolver returning the latest live RFC 5424 severity threshold for long-running executions."""
     meta: "Mapping[str, Any] | None" = None
     """Read-only snapshot of client-supplied `tools/call` metadata for the current request."""
+    a2ui_capabilities: "dict[str, Any] | None" = None
+    """Negotiated A2UI v1.0 renderer capabilities extracted in spec precedence order."""
+    a2ui_data_model: "dict[str, Any] | None" = None
+    """Synchronized A2UI surface data model extracted from `params._meta["org.a2ui/rendererDataModel"]`."""
     _confirmation_available: bool = False
     _confirmed_action: str | None = None
 
@@ -408,6 +430,13 @@ class MCPRequestContext:
                 ui_caps: Any = extensions.get(UI_EXTENSION)
                 if isinstance(ui_caps, Mapping):
                     self.ui_capabilities = copy.deepcopy(dict(ui_caps))
+        if self.a2ui_capabilities is None:
+            self.a2ui_capabilities = extract_a2ui_renderer_capabilities(
+                meta=self.meta,
+                client_capabilities=self.client_capabilities,
+            )
+        if self.a2ui_data_model is None and self.meta is not None:
+            self.a2ui_data_model = extract_a2ui_renderer_data_model(self.meta)
 
     async def report_progress(self, progress: float, total: float | None = None, message: str | None = None) -> None:
         """Report progress correlated to the request's supplied progress token."""
@@ -565,16 +594,24 @@ def _apply_descriptor_fields(
         entry["_meta"] = meta
 
 
-def _resource_mime_type(handler: "BaseRouteHandler", config: "MCPConfig") -> "str":
+def _resource_mime_type(
+    handler: "BaseRouteHandler",
+    config: "MCPConfig",
+    *,
+    uri: "str | None" = None,
+) -> "str":
     """Resolve resource MIME metadata.
 
     Precedence: the `resource_mime_type` opt key, decorator `mime_type`
-    metadata, then the route handler's own `media_type` (so
-    `@get(..., media_type="application/pdf")` needs no MCP-specific override).
+    metadata, `application/a2ui+json` for `a2ui://` URIs, then the route
+    handler's own `media_type` (so `@get(..., media_type="application/pdf")`
+    needs no MCP-specific override).
     """
     explicit = _explicit_resource_mime_type(handler, config)
     if explicit is not None:
         return explicit
+    if uri is not None and uri.lower().startswith(A2UI_URI_SCHEME):
+        return A2UI_MIME_TYPE
     handler_media_type = _handler_media_type(handler)
     if handler_media_type:
         return handler_media_type
@@ -645,6 +682,11 @@ def _resource_content_from_response(
             not response.media_type
             or (response.media_type == "text/plain" and handler_media_type in {None, "text/plain"})
             or (response.media_type == "application/json" and _is_text_media_type(explicit_mime_type))
+            or (
+                response.media_type == "application/octet-stream"
+                and handler_media_type in {None, "application/octet-stream"}
+                and _is_text_media_type(explicit_mime_type)
+            )
         )
     ):
         resolved_mime_type = explicit_mime_type
@@ -1390,12 +1432,29 @@ class MCPHandlerService:
                 ),
                 binding,
             )
-        return _build_tool_result(
+        built = _build_tool_result(
             result,
             is_error=False,
             max_blob_bytes=self.config.max_blob_bytes,
             output_schema=output_schema,
         )
+        _, _, tool_meta = resolve_descriptor_fields(
+            handler,
+            kind="tool",
+            opt_keys=self.config.opt_keys,
+            metadata=metadata,
+        )
+        a2ui_meta = tool_meta.get(A2UI_EXTENSION) if isinstance(tool_meta, Mapping) else None
+        surface_id = a2ui_meta.get("structuredContentSurfaceId") if isinstance(a2ui_meta, Mapping) else None
+        if isinstance(surface_id, str) and surface_id and not built.get("isError") and "structuredContent" in built:
+            raw_meta = built.get("_meta")
+            meta_dict: dict[str, Any] = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+            raw_a2ui_section = meta_dict.get(A2UI_EXTENSION)
+            a2ui_section: dict[str, Any] = dict(raw_a2ui_section) if isinstance(raw_a2ui_section, Mapping) else {}
+            a2ui_section.setdefault("structuredContentSurfaceId", surface_id)
+            meta_dict[A2UI_EXTENSION] = a2ui_section
+            built["_meta"] = meta_dict
+        return built
 
     async def _settle_attempt(self, task_id: "str", result: "dict[str, Any]") -> "bool":
         """Settle a tool execution result onto the task store.
@@ -1641,6 +1700,9 @@ class MCPHandlerService:
         ui_mime_types = self._resolved_ui_mime_types()
         if ui_mime_types:
             extensions[UI_EXTENSION] = {"mimeTypes": ui_mime_types}
+        a2ui_cap = self._resolved_a2ui_extension_capability()
+        if a2ui_cap is not None:
+            extensions[A2UI_EXTENSION] = a2ui_cap
         if extensions:
             capabilities["extensions"] = extensions
         return capabilities
@@ -1728,6 +1790,69 @@ class MCPHandlerService:
                 JSONRPCError(code=INTERNAL_ERROR, message=f"Tool '{label}' has {normalized_detail}")
             ) from exc
 
+    def _reserved_a2ui_handlers(self) -> "dict[str, A2UIReservedToolHandler]":
+        """Return active `A2UIConfig` callbacks keyed by reserved `a2ui_*` tool name."""
+        a2ui_cfg = self.config.a2ui_config
+        if a2ui_cfg is None or a2ui_cfg.enabled is False:
+            return {}
+        candidates = (
+            ("a2ui_action", a2ui_cfg.action_handler),
+            ("a2ui_error", a2ui_cfg.error_handler),
+            ("a2ui_call_function", a2ui_cfg.call_function_handler),
+            ("a2ui_function_response", a2ui_cfg.function_response_handler),
+        )
+        return {name: handler for name, handler in candidates if handler is not None}
+
+    def _require_a2ui_tool_capability(self, tool_name: "str", context: "MCPRequestContext") -> "None":
+        """Reject reserved `a2ui_*` calls lacking UI capabilities with `-32021` (2026-07-28) or `-32602` (2025-*)."""
+        if context.a2ui_capabilities is not None or context.ui_capabilities is not None:
+            return
+        code = (
+            MISSING_REQUIRED_CLIENT_CAPABILITY if context.protocol_version == MCP_PROTOCOL_VERSION else INVALID_PARAMS
+        )
+        raise JSONRPCErrorException(
+            JSONRPCError(
+                code=code,
+                message=f"Tool '{tool_name}' requires A2UI or MCP Apps client UI capabilities",
+                data={"requiredCapabilities": {"extensions": {A2UI_EXTENSION: {}}}},
+            )
+        )
+
+    async def _call_reserved_a2ui_handler(
+        self,
+        tool_name: "str",
+        handler: "A2UIReservedToolHandler",
+        tool_args: "dict[str, Any]",
+        context: "MCPRequestContext",
+    ) -> "dict[str, Any]":
+        """Invoke a configured `A2UIConfig` reserved tool callback and normalize its MCP tool result."""
+        try:
+            token = _request_context.set(context)
+            try:
+                raw_result = handler(tool_args, context)
+                result = await raw_result if inspect.isawaitable(raw_result) else raw_result
+            finally:
+                _request_context.reset(token)
+        except MCPToolErrorResult as err:
+            return _build_tool_result(
+                err.content,
+                is_error=True,
+                max_blob_bytes=self.config.max_blob_bytes,
+            )
+        except JSONRPCErrorException:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            return _build_tool_result(
+                {"error": str(exc)},
+                is_error=True,
+                max_blob_bytes=self.config.max_blob_bytes,
+            )
+        return _build_tool_result(
+            result,
+            is_error=False,
+            max_blob_bytes=self.config.max_blob_bytes,
+        )
+
     def build_tool_entries(self, *, include_app_only: "bool" = True) -> "list[dict[str, Any]]":
         """Build the unpaginated list of advertised MCP tool specifications."""
         tools: list[dict[str, Any]] = []
@@ -1738,6 +1863,17 @@ class MCPHandlerService:
             fn = get_handler_function(handler)
             metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
             title, icons, meta = resolve_descriptor_fields(handler, kind="tool", opt_keys=self.config.opt_keys)
+            if name in A2UI_RESERVED_TOOLS:
+                merged = copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else {}
+                raw_a2ui_ns = merged.get(A2UI_EXTENSION)
+                a2ui_ns = dict(raw_a2ui_ns) if isinstance(raw_a2ui_ns, Mapping) else {}
+                a2ui_ns["visibility"] = ["app"]
+                merged[A2UI_EXTENSION] = a2ui_ns
+                raw_ui_ns = merged.get("ui")
+                ui_ns = dict(raw_ui_ns) if isinstance(raw_ui_ns, Mapping) else {}
+                ui_ns["visibility"] = ["app"]
+                merged["ui"] = ui_ns
+                meta = merged
             if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
                 continue
             tool_entry: dict[str, Any] = {
@@ -1757,6 +1893,25 @@ class MCPHandlerService:
                 tool_entry["annotations"] = annotations
             _apply_descriptor_fields(tool_entry, title=title, icons=icons, meta=meta)
             tools.append(tool_entry)
+
+        reserved_handlers = self._reserved_a2ui_handlers()
+        if reserved_handlers:
+            reserved_schemas = a2ui_reserved_tool_schemas()
+            for name, reserved_handler in sorted(reserved_handlers.items()):
+                if name in self.discovered_tools or not should_include_handler(name, set(), self.config):
+                    continue
+                meta = a2ui_reserved_tool_meta()
+                if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
+                    continue
+                reserved_entry: dict[str, Any] = {
+                    "name": name,
+                    "description": inspect.getdoc(reserved_handler)
+                    or _RESERVED_A2UI_TOOL_DESCRIPTIONS.get(name, f"Reserved A2UI tool: {name}"),
+                    "inputSchema": reserved_schemas[name],
+                }
+                _apply_descriptor_fields(reserved_entry, title=None, icons=None, meta=meta)
+                tools.append(reserved_entry)
+            tools.sort(key=lambda entry: entry["name"])
         return tools
 
     async def tools_list(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
@@ -1765,6 +1920,7 @@ class MCPHandlerService:
             self.config.filter_app_only_tools
             and context.client_capabilities is not None
             and context.ui_capabilities is None
+            and context.a2ui_capabilities is None
         )
         tools = self.build_tool_entries(include_app_only=include_app_only)
         page, next_cursor = _paginate_list(tools, params, self.config.list_page_size)
@@ -1813,39 +1969,54 @@ class MCPHandlerService:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
 
         handler = self.discovered_tools.get(tool_name)
-        if handler is None or not should_include_handler(tool_name, handler_tags(handler), self.config):
+        reserved_handler: A2UIReservedToolHandler | None = None
+        if handler is None:
+            candidate = self._reserved_a2ui_handlers().get(tool_name)
+            if candidate is None or not should_include_handler(tool_name, set(), self.config):
+                if protected_retry:
+                    raise _invalid_continuation()
+                raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
+            reserved_handler = candidate
+        elif not should_include_handler(tool_name, handler_tags(handler), self.config):
             if protected_retry:
                 raise _invalid_continuation()
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
 
-        fn = get_handler_function(handler)
-        metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
-        handler_opt = getattr(handler, "opt", None) or {}
-        required_capabilities = metadata.get("required_client_capabilities") or handler_opt.get(
-            self.config.opt_keys.required_client_capabilities
-        )
-        if required_capabilities is not None:
-            if not isinstance(required_capabilities, dict):
-                raise JSONRPCErrorException(
-                    JSONRPCError(
-                        code=INTERNAL_ERROR,
-                        message=f"Tool '{tool_name}' has invalid required client capability metadata",
+        if tool_name in A2UI_RESERVED_TOOLS:
+            self._require_a2ui_tool_capability(tool_name, context)
+
+        metadata: dict[str, Any] = {}
+        handler_opt: dict[str, Any] = {}
+        if handler is not None:
+            fn = get_handler_function(handler)
+            metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
+            handler_opt = getattr(handler, "opt", None) or {}
+            required_capabilities = metadata.get("required_client_capabilities") or handler_opt.get(
+                self.config.opt_keys.required_client_capabilities
+            )
+            if required_capabilities is not None:
+                if not isinstance(required_capabilities, dict):
+                    raise JSONRPCErrorException(
+                        JSONRPCError(
+                            code=INTERNAL_ERROR,
+                            message=f"Tool '{tool_name}' has invalid required client capability metadata",
+                        )
                     )
-                )
-            client_capabilities = context.client_capabilities or {}
-            missing_capabilities = {
-                name: declaration
-                for name, declaration in required_capabilities.items()
-                if name not in client_capabilities
-            }
-            if missing_capabilities:
-                raise JSONRPCErrorException(
-                    JSONRPCError(
-                        code=MISSING_REQUIRED_CLIENT_CAPABILITY,
-                        message=f"Tool '{tool_name}' requires additional client capabilities",
-                        data={"requiredCapabilities": missing_capabilities},
+                client_capabilities = context.client_capabilities or {}
+                missing_capabilities = {
+                    name: declaration
+                    for name, declaration in required_capabilities.items()
+                    if name not in client_capabilities
+                }
+                if missing_capabilities:
+                    raise JSONRPCErrorException(
+                        JSONRPCError(
+                            code=MISSING_REQUIRED_CLIENT_CAPABILITY,
+                            message=f"Tool '{tool_name}' requires additional client capabilities",
+                            data={"requiredCapabilities": missing_capabilities},
+                        )
                     )
-                )
+
         tool_args = params.get("arguments", {})
         if not isinstance(tool_args, dict):
             if protected_retry:
@@ -1854,6 +2025,14 @@ class MCPHandlerService:
                 {"error": "Tool arguments must be an object"},
                 is_error=True,
                 max_blob_bytes=self.config.max_blob_bytes,
+            )
+
+        if handler is None:
+            return await self._call_reserved_a2ui_handler(
+                tool_name,
+                cast("A2UIReservedToolHandler", reserved_handler),
+                tool_args,
+                context,
             )
 
         task_support = self._resolve_tool_task_support(handler, metadata)
@@ -1886,17 +2065,16 @@ class MCPHandlerService:
                     input_responses=redeemed.responses or None,
                     _confirmed_action=redeemed.confirmation_id,
                 )
+        task_input_before_start = metadata.get("task_input_before_start") or handler_opt.get(
+            self.config.opt_keys.task_input_before_start
+        )
         if (
             task_support not in {"optional", "required"}
             or task_store is None
             or self.task_config is None
             or not task_capable
+            or (task_input_before_start and not is_continuation)
         ):
-            return await self._execute_tool_call(tool_name, handler, tool_args, context, seal_state=True)
-        task_input_before_start = metadata.get("task_input_before_start") or handler_opt.get(
-            self.config.opt_keys.task_input_before_start
-        )
-        if task_input_before_start and not is_continuation:
             return await self._execute_tool_call(tool_name, handler, tool_args, context, seal_state=True)
 
         route_queue = self._resolve_tool_queue(handler, metadata)
@@ -1999,8 +2177,9 @@ class MCPHandlerService:
                 continue
 
             fn = get_handler_function(handler)
+            uri = _resource_uri(name, handler, self.config)
             entry: dict[str, Any] = {
-                "uri": _resource_uri(name, handler, self.config),
+                "uri": uri,
                 "name": name,
                 "description": render_description(
                     handler,
@@ -2009,7 +2188,7 @@ class MCPHandlerService:
                     fallback_name=name,
                     opt_keys=self.config.opt_keys,
                 ),
-                "mimeType": _resource_mime_type(handler, self.config),
+                "mimeType": _resource_mime_type(handler, self.config, uri=uri),
             }
             title, icons, meta = resolve_descriptor_fields(handler, kind="resource", opt_keys=self.config.opt_keys)
             _apply_descriptor_fields(entry, title=title, icons=icons, meta=meta)
@@ -2049,7 +2228,7 @@ class MCPHandlerService:
                     fallback_name=entry.name,
                     opt_keys=self.config.opt_keys,
                 ),
-                "mimeType": _resource_mime_type(entry.handler, self.config),
+                "mimeType": _resource_mime_type(entry.handler, self.config, uri=entry.template),
             }
             title, icons, meta = resolve_descriptor_fields(
                 entry.handler,
@@ -2183,12 +2362,14 @@ class MCPHandlerService:
 
         if isinstance(response.content, MCPInputRequiredResult):
             return response.content.to_result()
+        explicit_mime = _explicit_resource_mime_type(handler, self.config)
+        effective_explicit_mime = explicit_mime or (A2UI_MIME_TYPE if uri.lower().startswith(A2UI_URI_SCHEME) else None)
         try:
             content = _resource_content_from_response(
                 uri,
                 response,
-                fallback_mime_type=_resource_mime_type(handler, self.config),
-                explicit_mime_type=_explicit_resource_mime_type(handler, self.config),
+                fallback_mime_type=_resource_mime_type(handler, self.config, uri=uri),
+                explicit_mime_type=effective_explicit_mime,
                 handler_media_type=_handler_media_type(handler),
                 max_blob_bytes=self.config.max_blob_bytes,
             )
@@ -2741,7 +2922,7 @@ class MCPHandlerService:
         for uri, handler, template_entry in candidates:
             explicit_mime = _explicit_resource_mime_type(handler, self.config)
             handler_mt = _handler_media_type(handler)
-            resolved_mime = _resource_mime_type(handler, self.config)
+            resolved_mime = _resource_mime_type(handler, self.config, uri=uri)
             _, _, meta = resolve_descriptor_fields(
                 handler,
                 kind="resource",
@@ -2787,10 +2968,80 @@ class MCPHandlerService:
                 continue
             _, _, tool_meta = resolve_descriptor_fields(tool_handler, kind="tool", opt_keys=self.config.opt_keys)
             if tool_meta is not None and isinstance(tool_meta.get("ui"), Mapping):
+                ui_meta = tool_meta["ui"]
+                if name in A2UI_RESERVED_TOOLS and not (
+                    isinstance(ui_meta.get("resourceUri"), str) and ui_meta["resourceUri"]
+                ):
+                    continue
                 advertised.append(UI_MIME_TYPE)
                 break
 
         return list(dict.fromkeys(advertised))
+
+    def _has_a2ui_primitives(self) -> "bool":
+        """Return whether any visible resource, template, tool, or config handler uses A2UI v1.0."""
+        for name, handler in self.discovered_resources.items():
+            if not should_include_handler(name, handler_tags(handler), self.config):
+                continue
+            uri = _resource_uri(name, handler, self.config)
+            resolved_mime = _resource_mime_type(handler, self.config, uri=uri)
+            if (
+                uri.lower().startswith(A2UI_URI_SCHEME)
+                or resolved_mime.split(";", 1)[0].strip().lower() == A2UI_MIME_TYPE
+            ):
+                return True
+
+        if self.registry is not None:
+            for entry in self.registry.templates.values():
+                if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
+                    continue
+                resolved_mime = _resource_mime_type(entry.handler, self.config, uri=entry.template)
+                if (
+                    entry.template.lower().startswith(A2UI_URI_SCHEME)
+                    or resolved_mime.split(";", 1)[0].strip().lower() == A2UI_MIME_TYPE
+                ):
+                    return True
+
+        for name, tool_handler in self.discovered_tools.items():
+            if not should_include_handler(name, handler_tags(tool_handler), self.config):
+                continue
+            if name in A2UI_RESERVED_TOOLS:
+                return True
+            _, _, tool_meta = resolve_descriptor_fields(tool_handler, kind="tool", opt_keys=self.config.opt_keys)
+            if tool_meta is not None and isinstance(tool_meta.get(A2UI_EXTENSION), Mapping):
+                return True
+
+        a2ui_cfg = self.config.a2ui_config
+        return bool(
+            a2ui_cfg is not None
+            and any(
+                handler is not None
+                for handler in (
+                    a2ui_cfg.action_handler,
+                    a2ui_cfg.error_handler,
+                    a2ui_cfg.call_function_handler,
+                    a2ui_cfg.function_response_handler,
+                )
+            )
+        )
+
+    def _resolved_a2ui_extension_capability(self) -> "dict[str, Any] | None":
+        """Resolve the advertised `org.a2ui/ui` capability payload when A2UI is enabled or auto-detected."""
+        a2ui_cfg = self.config.a2ui_config
+        if a2ui_cfg is not None and a2ui_cfg.enabled is False:
+            return None
+        if not ((a2ui_cfg is not None and a2ui_cfg.enabled is True) or self._has_a2ui_primitives()):
+            return None
+        effective = a2ui_cfg or A2UIConfig()
+        return {
+            "agentCapabilities": {
+                "supportedCatalogIds": list(effective.supported_catalog_ids),
+                "acceptsInlineCatalogs": effective.accepts_inline_catalogs,
+                "supportedVersions": list(effective.supported_versions),
+            },
+            "supportedCatalogIds": list(effective.supported_catalog_ids),
+            "acceptsInlineCatalogs": effective.accepts_inline_catalogs,
+        }
 
     def _should_include_skill(self, skill: "Skill") -> "bool":
         return should_include_handler(skill.name, set(skill.tags), self.config)

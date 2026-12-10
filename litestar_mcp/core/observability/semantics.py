@@ -15,6 +15,16 @@ ERROR_TYPE = "error.type"
 LITESTAR_MCP_AGENT_GROUP = "litestar_mcp.agent.group"
 LITESTAR_MCP_TURN_ID = "litestar_mcp.turn.id"
 
+MCP_METHOD_NAME = "mcp.method.name"
+MCP_PROTOCOL_VERSION = "mcp.protocol.version"
+MCP_SESSION_ID = "mcp.session.id"
+MCP_RESOURCE_URI = "mcp.resource.uri"
+MCP_PROMPT_NAME = "mcp.prompt.name"
+
+JSONRPC_PROTOCOL_VERSION = "jsonrpc.protocol.version"
+JSONRPC_REQUEST_ID = "jsonrpc.request.id"
+JSONRPC_ERROR_CODE = "jsonrpc.error.code"
+
 __all__ = (
     "ERROR_TYPE",
     "GEN_AI_AGENT_NAME",
@@ -26,6 +36,14 @@ __all__ = (
     "GEN_AI_TOOL_NAME",
     "GEN_AI_USAGE_INPUT_TOKENS",
     "GEN_AI_USAGE_OUTPUT_TOKENS",
+    "JSONRPC_ERROR_CODE",
+    "JSONRPC_PROTOCOL_VERSION",
+    "JSONRPC_REQUEST_ID",
     "LITESTAR_MCP_AGENT_GROUP",
     "LITESTAR_MCP_TURN_ID",
+    "MCP_METHOD_NAME",
+    "MCP_PROMPT_NAME",
+    "MCP_PROTOCOL_VERSION",
+    "MCP_RESOURCE_URI",
+    "MCP_SESSION_ID",
 )
