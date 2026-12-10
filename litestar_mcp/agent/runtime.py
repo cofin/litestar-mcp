@@ -10,9 +10,6 @@ from functools import partial
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from uuid import uuid4
 
-if sys.version_info < (3, 11):
-    from exceptiongroup import ExceptionGroup
-
 import anyio
 import msgspec
 from litestar.di import Provide
@@ -132,6 +129,7 @@ async def _await_or_cancel(
 
     work_scope = anyio.CancelScope()
     cancelled = False
+    body_error: BaseException | None = None
     result: Any = None
     has_result = False
 
@@ -148,13 +146,16 @@ async def _await_or_cancel(
                 with work_scope:
                     result = await factory()
                     has_result = True
+            except BaseException as exc:
+                body_error = exc
+                raise
             finally:
                 tg.cancel_scope.cancel()
-    except ExceptionGroup as exc_group:
+    except BaseException:
         if cancelled:
             raise TurnCancelledError(message) from None
-        if len(exc_group.exceptions) == 1:
-            raise exc_group.exceptions[0] from None
+        if body_error is not None:
+            raise body_error from None
         raise
 
     if cancelled or not has_result:
