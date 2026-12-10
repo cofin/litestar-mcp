@@ -25,7 +25,6 @@ __all__ = (
     "MCPCapabilities",
     "MCPServerSpec",
     "PermissionOption",
-    "PlanEntry",
     "PromptCapabilities",
     "RequestPermissionOutcome",
     "RequestPermissionParams",
@@ -405,17 +404,6 @@ class SessionCancelParams(msgspec.Struct, kw_only=True, omit_defaults=True, rena
 
     session_id: str
     """Identifier of the session whose active turn should be cancelled."""
-
-
-class PlanEntry(msgspec.Struct, kw_only=True, omit_defaults=True, rename="camel"):
-    """Single task entry within an ACP `plan` session update."""
-
-    content: str
-    """Description of the planned step."""
-    status: Literal["pending", "in_progress", "completed"]
-    """Execution status of the planned step."""
-    priority: Literal["high", "medium", "low"]
-    """Relative priority of the planned step."""
 
 
 class AvailableCommand(msgspec.Struct, kw_only=True, omit_defaults=True, rename="camel"):

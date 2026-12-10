@@ -45,7 +45,7 @@ The base `litestar-mcp` package includes `LitestarACP`, `ACPService`, WebSocket 
     poetry add litestar-mcp
     ```
 
-Install the optional `acp` extra when you need outbound WebSocket client connections (`ACPClient.from_websocket`) or the `stdio`-to-WebSocket CLI bridges (`litestar acp bridge` and `litestar acp connect`):
+Install the optional `acp` extra when you need outbound WebSocket client connections (`ACPClient.from_websocket`) or the `stdio`-to-WebSocket CLI bridge (`litestar acp bridge`):
 
 === "uv"
 
@@ -95,7 +95,11 @@ Bridge a local `stdio` ACP client to a running WebSocket server (requires `lites
 uv run litestar --app docs.examples.acp.main:app acp bridge --base-url http://127.0.0.1:8000
 ```
 
-To connect to an explicit remote WebSocket URL without resolving the local app's ACP endpoint path, pass `--app` with `litestar --app docs.examples.acp.main:app acp connect ws://127.0.0.1:8000/acp` along with optional `--bearer-env`, `--bearer-cmd`, or `--header` flags.
+To bridge to an explicit remote WebSocket URL instead of the local app's ACP endpoint path, pass `--endpoint` to `acp bridge`. It accepts optional `--bearer-env`, `--bearer-cmd`, and `--header` flags:
+
+```bash
+uv run litestar --app docs.examples.acp.main:app acp bridge --endpoint ws://127.0.0.1:8000/acp
+```
 
 ---
 
@@ -124,13 +128,19 @@ To connect to an explicit remote WebSocket URL without resolving the local app's
 | `stream_cleanup_timeout` | `float` | `5.0` | Positive finite seconds allowed for cooperative SSE producer cleanup. |
 | `store_name` | `str or None` | `None` | Optional Litestar `Store` name used to persist `ACPSessionIndex` metadata. |
 
-`ACPMCPServerPolicy` defaults to `allow_http=False`, `allow_stdio=False`, and `allowed_hosts=()` so untrusted clients cannot instruct the server to dial arbitrary HTTP/SSE endpoints or spawn local `stdio` processes unless explicitly opted in.
+`ACPMCPServerPolicy` defaults to `allow_http=False`, `allow_stdio=False`, and `allowed_hosts=()`, so `session/new`, `session/load`, `session/resume`, and `session/fork` reject any client-supplied `mcpServers` unless explicitly opted in. `initialize` advertises `mcpCapabilities` (`http` and `sse`) as `false` because the server validates accepted entries without connecting to them or adding their tools to the turn yet.
+
+Sessions are scoped to the authenticated principal of the connection. Connections without a principal share one anonymous owner, so they can list and load each other's sessions. Configure `guards` or `auth` on `ACPConfig` for any deployment that serves more than one user.
+
+With `store_name` set, session metadata is stored per session and is safe to read and update from several workers. The per-owner session list behind `session/list` is a single `Store` key, so concurrent writes for one owner from different workers can leave a session out of the list until it is next used.
 
 ---
 
 ## Outbound ACPClient and Workspace Handlers
 
 Use `ACPClient` (`litestar_mcp.acp.ACPClient`) to connect to an external ACP agent over a subprocess (`ACPClient.from_subprocess`) or WebSocket (`ACPClient.from_websocket`, requires `litestar-mcp[acp]`).
+
+`ACPClient.prompt` waits for the agent to finish the turn. Pass `timeout=` to set a deadline; when it expires or the caller is cancelled, the client sends `session/cancel` so the agent stops the turn. Other requests use `request_timeout` (60 seconds by default) from `from_subprocess` and `from_websocket`.
 
 Inbound agent callbacks (`fs/*`, `terminal/*`, and `session/request_permission`) default to `None` on `ACPClient` and fail closed unless you pass an explicit handler such as `WorkspaceFilesystemHandler` (which confines file reads and writes strictly within `root`):
 
@@ -144,7 +154,7 @@ Inbound agent callbacks (`fs/*`, `terminal/*`, and `session/request_permission`)
 
 - **Authenticated WebSocket Proxy (`ACPProxyController`)**: Configure `ACPProxyConfig` with an `upstream_factory` and mount `create_acp_proxy_controller(config)` to proxy authenticated browser or editor WebSocket sessions to an upstream ACP agent. By default `allow_client_mcp_servers=False` strips untrusted client `mcpServers` entries, while `mcp_server_injector` can inject tenant-scoped MCP servers on session creation.
 - **Agent to ACP (`agent_to_acp`)**: Convenience helper in `litestar_mcp.agent.bridges.acp` that wraps an `Agent` or `AgentGroup` in an `AgentRuntime` and returns a configured `LitestarACP` plugin with `allowed_hosts`, `allowed_origins`, `guards`, `auth`, and `route_opt`.
-- **ACP to Tools (`acp_to_tools`)**: Wraps a connected `ACPClient` as a callable `Tool` (`acp_prompt` by default) that lazily creates or reuses an ACP session and streams `agent_message_chunk` updates into a structured tool result.
+- **ACP to Tools (`acp_to_tools`)**: Wraps a connected `ACPClient` as a callable `Tool` (`acp_prompt` by default) that lazily creates one ACP session per calling owner, reuses it on later calls, and streams `agent_message_chunk` updates into a structured tool result.
 - **ACP to A2A (`acp_to_a2a`)**: Exposes a connected `ACPClient` as an A2A 1.0 `LitestarA2A` plugin with streaming artifact updates and cooperative cancellation (requires `litestar-mcp[a2a]`).
 
 ---
@@ -165,6 +175,8 @@ When enabled, `LitestarACP` initializes an `ACPHTTPConnectionManager` and mounts
 | `GET /acp` | `Accept: text/event-stream`, `Acp-Connection-Id` | Opens an owner-bound SSE stream delivering `session/update` notifications and correlated outbound server-to-client requests (`session/request_permission`, `fs/*`, `terminal/*`). |
 | `DELETE /acp` | `Acp-Connection-Id` | Closes the owner-bound connection and active SSE streams, returning `204 No Content`. |
 
-All HTTP ACP routes enforce `Host` and `Origin` allowlists, Litestar `guards`, `auth`, `route_opt`, and `max_message_bytes`. When a Litestar `ChannelsPlugin` is registered on the application, `ACPHTTPConnectionManager` automatically fans out SSE frames across worker processes on the `litestar-acp-http` channel.
+All HTTP ACP routes enforce `Host` and `Origin` allowlists, Litestar `guards`, `auth`, `route_opt`, and `max_message_bytes`.
+
+An HTTP connection lives in the worker process that handled `initialize`. When the application runs more than one worker, route every request that carries the same `Acp-Connection-Id` to that worker; a request that reaches another worker gets `404`.
 
 For full class and function signatures, see the [Agent Client Protocol (ACP) API Reference](../reference/acp.md).

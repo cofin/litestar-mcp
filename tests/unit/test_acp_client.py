@@ -278,6 +278,103 @@ async def test_acp_client_prompt_cleans_up_listener_on_error() -> None:
 
 
 @pytest.mark.anyio
+async def test_acp_client_prompt_outlives_connection_request_timeout() -> None:
+    """A turn longer than the connection request timeout still returns its result."""
+
+    async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> dict[str, Any]:
+        del method, params, conn
+        await anyio.sleep(0.2)
+        return {"stopReason": "end_turn"}
+
+    client_conn, server_conn = make_duplex_connections(server_on_request=on_request, client_request_timeout=0.05)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server_conn.run)
+        async with ACPClient.from_connection(client_conn) as client:
+            assert await client.prompt("sess-1", "slow turn") == {"stopReason": "end_turn"}
+        await server_conn.close()
+        tg.cancel_scope.cancel()
+
+
+def _make_stalled_prompt_server() -> tuple[ACPConnection, ACPConnection, anyio.Event, anyio.Event, list[str]]:
+    """Wire connections to a server whose prompt never finishes and that records `session/cancel`."""
+    prompt_started = anyio.Event()
+    cancel_arrived = anyio.Event()
+    cancelled_sessions: list[str] = []
+
+    async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> dict[str, Any]:
+        del method, params, conn
+        prompt_started.set()
+        await anyio.sleep(30.0)
+        return {"stopReason": "end_turn"}
+
+    async def on_notification(method: str, params: dict[str, Any], conn: ACPConnection) -> None:
+        del conn
+        if method == "session/cancel":
+            cancelled_sessions.append(params["sessionId"])
+            cancel_arrived.set()
+
+    client_conn, server_conn = make_duplex_connections(
+        server_on_request=on_request,
+        server_on_notification=on_notification,
+    )
+    return client_conn, server_conn, prompt_started, cancel_arrived, cancelled_sessions
+
+
+@pytest.mark.anyio
+async def test_acp_client_prompt_timeout_raises_and_sends_session_cancel() -> None:
+    client_conn, server_conn, _, cancel_arrived, cancelled_sessions = _make_stalled_prompt_server()
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server_conn.run)
+        async with ACPClient.from_connection(client_conn) as client:
+            with pytest.raises(TimeoutError):
+                await client.prompt("sess-1", "never finishes", timeout=0.05)
+            with anyio.fail_after(2.0):
+                await cancel_arrived.wait()
+        await server_conn.close()
+        tg.cancel_scope.cancel()
+
+    assert cancelled_sessions == ["sess-1"]
+
+
+@pytest.mark.anyio
+async def test_acp_client_prompt_sends_session_cancel_when_caller_is_cancelled() -> None:
+    client_conn, server_conn, prompt_started, cancel_arrived, cancelled_sessions = _make_stalled_prompt_server()
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server_conn.run)
+        async with ACPClient.from_connection(client_conn) as client:
+            async with anyio.create_task_group() as caller:
+                caller.start_soon(client.prompt, "sess-1", "never finishes")
+                await prompt_started.wait()
+                caller.cancel_scope.cancel()
+            with anyio.fail_after(2.0):
+                await cancel_arrived.wait()
+        await server_conn.close()
+        tg.cancel_scope.cancel()
+
+    assert cancelled_sessions == ["sess-1"]
+
+
+@pytest.mark.anyio
+async def test_acp_client_terminal_create_missing_command_returns_invalid_params(tmp_path: Path) -> None:
+    client_conn, server_conn = make_duplex_connections()
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server_conn.run)
+        async with ACPClient.from_connection(client_conn, terminal_handler=SubprocessTerminalHandler(tmp_path)):
+            with pytest.raises(ACPError) as exc_info:
+                await server_conn.send_request(
+                    "terminal/create",
+                    {"sessionId": "s1", "command": "acp-command-that-does-not-exist"},
+                )
+            assert exc_info.value.code == INVALID_PARAMS
+        await server_conn.close()
+        tg.cancel_scope.cancel()
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("method", "params", "expected_code"),
     [

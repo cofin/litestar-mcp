@@ -266,7 +266,7 @@ async def run_acp_stdio_async(
     try:
         await connection.run()
     finally:
-        state.cancel_all()
+        state.close()
         await transport.close()
 
 

@@ -1,10 +1,14 @@
 """Unit tests for ACP optional extra packaging and client filesystem/terminal handlers."""
 
+import contextlib
 import os
+import signal
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
+import anyio
 import pytest
 
 if sys.version_info >= (3, 11):
@@ -12,6 +16,7 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
+from litestar_mcp.acp import handlers as acp_handlers_module
 from litestar_mcp.acp.handlers import (
     FilesystemHandler,
     SubprocessTerminalHandler,
@@ -371,3 +376,56 @@ async def test_subprocess_terminal_unknown_id_raises_key_error(tmp_path: Path, m
     async with SubprocessTerminalHandler(tmp_path) as handler:
         with pytest.raises(KeyError):
             await getattr(handler, method)("nonexistent-terminal-id")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("action", ["wait_for_exit", "kill"])
+async def test_subprocess_terminal_returns_promptly_when_grandchild_holds_stdout(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    action: str,
+) -> None:
+    """wait_for_exit, kill, and output stay bounded when a grandchild inherits stdout after child exit."""
+    monkeypatch.setattr(acp_handlers_module, "_RELEASE_GRACE_SECONDS", 0.2)
+    grandchild_pids: list[int] = []
+    child_tail = "time.sleep(10)" if action == "kill" else "sys.exit(0)"
+    child_code = (
+        "import subprocess, sys, time; "
+        "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(10)'], close_fds=False); "
+        "print(f'GPID={p.pid}', flush=True); "
+        f"{child_tail}"
+    )
+
+    try:
+        async with SubprocessTerminalHandler(tmp_path) as handler:
+            tid = await handler.create(sys.executable, args=["-c", child_code])
+            if action == "kill":
+                deadline = time.monotonic() + 2.0
+                while time.monotonic() < deadline:
+                    snap = await handler.output(tid)
+                    if "GPID=" in snap.output:
+                        break
+                    await anyio.sleep(0.02)
+
+            started = time.monotonic()
+            with anyio.fail_after(1.5):
+                if action == "wait_for_exit":
+                    exit_result = await handler.wait_for_exit(tid)
+                    assert exit_result.exit_code == 0
+                else:
+                    await handler.kill(tid)
+            elapsed = time.monotonic() - started
+            assert elapsed < 1.5
+
+            out_started = time.monotonic()
+            snap = await handler.output(tid)
+            assert (time.monotonic() - out_started) < 0.2
+            grandchild_pids.extend(
+                int(line.removeprefix("GPID=")) for line in snap.output.splitlines() if line.startswith("GPID=")
+            )
+            assert grandchild_pids
+            await handler.release(tid)
+    finally:
+        for pid in grandchild_pids:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.kill(pid, signal.SIGKILL)

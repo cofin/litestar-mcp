@@ -370,21 +370,19 @@ def _make_acp_env(*, path: str = "/acp", host: str | None = None, port: int | No
 
 
 @pytest.mark.parametrize(
-    ("subcommand", "extra_args", "expected_url"),
+    ("extra_args", "expected_url"),
     [
-        ("bridge", [], "http://127.0.0.1:8000/custom-acp"),
-        ("bridge", ["--base-url", "https://api.example.com"], "https://api.example.com/custom-acp"),
-        ("bridge", ["--endpoint", "wss://override.example.com/acp"], "wss://override.example.com/acp"),
-        ("connect", ["wss://remote.example.com/acp"], "wss://remote.example.com/acp"),
+        ([], "http://127.0.0.1:8000/custom-acp"),
+        (["--base-url", "https://api.example.com"], "https://api.example.com/custom-acp"),
+        (["--endpoint", "wss://override.example.com/acp"], "wss://override.example.com/acp"),
     ],
 )
-def test_cli_bridge_and_connect_options_forwarding(
+def test_cli_bridge_options_forwarding(
     monkeypatch: pytest.MonkeyPatch,
-    subcommand: str,
     extra_args: list[str],
     expected_url: str,
 ) -> None:
-    """Litestar acp bridge and connect resolve URLs, headers, auth options, and max message size."""
+    """Litestar acp bridge resolves URLs, headers, auth options, and max message size."""
     captured: dict[str, Any] = {}
 
     def _fake_run_acp_bridge(**kwargs: Any) -> int:
@@ -399,7 +397,7 @@ def test_cli_bridge_and_connect_options_forwarding(
     result = runner.invoke(
         acp_group,
         [
-            subcommand,
+            "bridge",
             *extra_args,
             "--header",
             "X-Org: litestar",
@@ -427,9 +425,8 @@ def test_cli_bridge_and_connect_options_forwarding(
     assert captured["token_provider"]() == "test-token-placeholder"
 
 
-@pytest.mark.parametrize("subcommand", ["bridge", "connect"])
-def test_cli_bearer_cmd_and_defaults(monkeypatch: pytest.MonkeyPatch, subcommand: str) -> None:
-    """Litestar acp bridge and connect support --bearer-cmd and default max message size."""
+def test_cli_bearer_cmd_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Litestar acp bridge supports --bearer-cmd and default max message size."""
     captured: dict[str, Any] = {}
 
     def _fake_run_acp_bridge(**kwargs: Any) -> int:
@@ -438,59 +435,43 @@ def test_cli_bearer_cmd_and_defaults(monkeypatch: pytest.MonkeyPatch, subcommand
 
     monkeypatch.setattr("litestar_mcp.acp.bridge.run_acp_bridge", _fake_run_acp_bridge)
     cmd = f"{sys.executable} -c \"print('test-token-placeholder')\""
-    args = [subcommand]
-    if subcommand == "connect":
-        args.append("ws://remote.local/acp")
-    args.extend(["--bearer-cmd", cmd])
 
     runner = CliRunner()
-    result = runner.invoke(acp_group, args, obj=_make_acp_env())
+    result = runner.invoke(acp_group, ["bridge", "--bearer-cmd", cmd], obj=_make_acp_env())
     assert result.exit_code == 0, result.output
     assert captured["max_message_bytes"] == DEFAULT_ACP_MAX_MESSAGE_BYTES
     assert captured["token_provider"]() == "test-token-placeholder"
 
 
 @pytest.mark.parametrize(
-    ("subcommand", "extra_args", "env_value", "expected_exit_code", "expected_error"),
+    ("extra_args", "env_value", "expected_exit_code", "expected_error"),
     [
         (
-            "bridge",
             ["--bearer-env", "ACP_TEST_TOKEN", "--bearer-cmd", "echo token"],
             "test-token-placeholder",
             2,
             "mutually exclusive",
         ),
         (
-            "connect",
-            ["ws://remote.local/acp", "--bearer-env", "ACP_TEST_TOKEN", "--bearer-cmd", "echo token"],
-            "test-token-placeholder",
-            2,
-            "mutually exclusive",
-        ),
-        (
-            "bridge",
             ["--header", "MalformedHeader"],
             None,
             2,
             "Name: value",
         ),
         (
-            "connect",
-            ["ws://remote.local/acp", "--header", ": empty-name"],
+            ["--header", ": empty-name"],
             None,
             2,
             "Header name cannot be empty",
         ),
         (
-            "bridge",
             ["--bearer-env", "ACP_MISSING_TOKEN_VAR"],
             None,
             1,
             "not set",
         ),
         (
-            "connect",
-            ["ws://remote.local/acp", "--bearer-env", "ACP_NEWLINE_TOKEN"],
+            ["--bearer-env", "ACP_NEWLINE_TOKEN"],
             "line1\nline2",
             1,
             "newline",
@@ -499,13 +480,12 @@ def test_cli_bearer_cmd_and_defaults(monkeypatch: pytest.MonkeyPatch, subcommand
 )
 def test_cli_validation_errors(
     monkeypatch: pytest.MonkeyPatch,
-    subcommand: str,
     extra_args: list[str],
     env_value: str | None,
     expected_exit_code: int,
     expected_error: str,
 ) -> None:
-    """CLI commands reject conflicting bearer flags, bad headers, missing vars, and newline tokens."""
+    """CLI bridge rejects conflicting bearer flags, bad headers, missing vars, and newline tokens."""
 
     def _invoke_provider_bridge(**kwargs: Any) -> int:
         provider = kwargs.get("token_provider")
@@ -520,7 +500,7 @@ def test_cli_validation_errors(
         monkeypatch.setenv("ACP_NEWLINE_TOKEN", env_value)
 
     runner = CliRunner()
-    result = runner.invoke(acp_group, [subcommand, *extra_args], obj=_make_acp_env())
+    result = runner.invoke(acp_group, ["bridge", *extra_args], obj=_make_acp_env())
     assert result.exit_code == expected_exit_code
     assert expected_error in result.output
 
@@ -535,7 +515,7 @@ def test_cli_missing_websockets_surfaces_click_exception(monkeypatch: pytest.Mon
 
     monkeypatch.setattr("litestar_mcp.acp.bridge.run_acp_bridge", _raise_missing)
     runner = CliRunner()
-    result = runner.invoke(acp_group, ["connect", "ws://remote.local/acp"], obj=_make_acp_env())
+    result = runner.invoke(acp_group, ["bridge", "--endpoint", "ws://remote.local/acp"], obj=_make_acp_env())
     assert result.exit_code == 1
     assert "litestar-mcp[acp]" in result.output
 

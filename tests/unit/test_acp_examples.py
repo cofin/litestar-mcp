@@ -1,5 +1,8 @@
 """Smoke tests for runnable ACP examples in docs/examples/acp/."""
 
+import os
+import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -16,12 +19,15 @@ _EXAMPLES_DIR = Path("docs/examples/acp")
 
 @pytest.mark.parametrize("section", ["server", "http_transport", "client"])
 def test_acp_example_main_exposes_compilable_snippet_sections(section: str) -> None:
-    """docs/examples/acp/main.py contains the server, http_transport, and client snippet blocks."""
+    """docs/examples/acp/main.py contains standalone compilable server, http_transport, and client blocks."""
     source = (_EXAMPLES_DIR / "main.py").read_text(encoding="utf-8")
     blocks = iter_marker_blocks(source)
     assert len(blocks) == 3
     assert f"# --8<-- [start:{section}]" in source
     assert f"# --8<-- [end:{section}]" in source
+    section_index = {"server": 0, "http_transport": 1, "client": 2}[section]
+    start_line, _end_line, block_source = blocks[section_index]
+    compile(textwrap.dedent(block_source), f"docs/examples/acp/main.py:{section}:{start_line}", "exec")
 
 
 def test_acp_example_websocket_app_initializes_and_prompts() -> None:
@@ -95,3 +101,17 @@ def test_acp_example_http_app_initializes_with_connection_id() -> None:
         body = response.json()
         assert body["id"] == 1
         assert body["result"]["protocolVersion"] == 1
+
+
+@pytest.mark.anyio
+async def test_acp_example_run_stdio_client_end_to_end(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """run_stdio_client spawns litestar acp stdio against docs.examples.acp.main:app and completes a prompt."""
+    venv_bin = str(Path(sys.executable).parent)
+    existing_path = os.environ.get("PATH", "")
+    if venv_bin not in existing_path.split(os.pathsep):
+        monkeypatch.setenv("PATH", f"{venv_bin}{os.pathsep}{existing_path}" if existing_path else venv_bin)
+    result = await acp_example.run_stdio_client(tmp_path, "Hello")
+    assert result["stopReason"] == "end_turn"

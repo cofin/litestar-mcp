@@ -66,13 +66,14 @@ def make_duplex_connections(
     *,
     server_on_request: Callable[[str, dict[str, Any], ACPConnection], Any] | None = None,
     server_on_notification: Callable[[str, dict[str, Any], ACPConnection], Any] | None = None,
+    client_request_timeout: float = 60.0,
 ) -> tuple[ACPConnection, ACPConnection]:
     """Create a pair of bidirectionally wired in-memory `(client_conn, server_conn)` connections."""
     c2s_send, c2s_recv = anyio.create_memory_object_stream[bytes | str | None](64)
     s2c_send, s2c_recv = anyio.create_memory_object_stream[bytes | str | None](64)
     client_transport = InMemoryACPTransport(s2c_recv, c2s_send)
     server_transport = InMemoryACPTransport(c2s_recv, s2c_send)
-    client_conn = ACPConnection(client_transport)
+    client_conn = ACPConnection(client_transport, request_timeout=client_request_timeout)
     server_conn = ACPConnection(
         server_transport,
         on_request=server_on_request,
@@ -350,3 +351,49 @@ async def test_acp_connection_send_notification_serializes_struct_and_close() ->
     with pytest.raises(ACPError) as exc_info:
         await conn.send_notification("session/update", {})
     assert exc_info.value.code == ACP_REQUEST_CANCELLED
+
+
+@pytest.mark.anyio
+async def test_acp_connection_max_concurrent_requests_rejects_excess_and_allows_notifications() -> None:
+    """Inbound requests beyond max_concurrent_requests fail with INTERNAL_ERROR while notifications still run."""
+    transport, c2s_send, s2c_recv = make_transport_pair()
+    first_started = anyio.Event()
+    unblock_first = anyio.Event()
+    received_notifications: list[str] = []
+
+    async def on_request(method: str, params: dict[str, Any], connection: ACPConnection) -> dict[str, Any]:
+        del params, connection
+        first_started.set()
+        await unblock_first.wait()
+        return {"handled": method}
+
+    async def on_notification(method: str, params: dict[str, Any], connection: ACPConnection) -> None:
+        del params, connection
+        received_notifications.append(method)
+        unblock_first.set()
+
+    conn = ACPConnection(
+        transport,
+        on_request=on_request,
+        on_notification=on_notification,
+        max_concurrent_requests=1,
+    )
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(conn.run)
+
+        await c2s_send.send(encode_json({"jsonrpc": "2.0", "id": 1, "method": "session/prompt", "params": {}}))
+        await first_started.wait()
+
+        await c2s_send.send(encode_json({"jsonrpc": "2.0", "id": 2, "method": "session/list", "params": {}}))
+        excess_resp = decode_json(await s2c_recv.receive())
+        assert excess_resp["id"] == 2
+        assert excess_resp["error"]["code"] == INTERNAL_ERROR
+        assert "concurrent" in excess_resp["error"]["message"].lower()
+
+        await c2s_send.send(encode_json({"jsonrpc": "2.0", "method": "session/cancel", "params": {}}))
+        first_resp = decode_json(await s2c_recv.receive())
+        assert first_resp == {"jsonrpc": "2.0", "id": 1, "result": {"handled": "session/prompt"}}
+        assert received_notifications == ["session/cancel"]
+
+        await c2s_send.aclose()

@@ -267,8 +267,6 @@ class WorkspaceFilesystemHandler:
         start = (line - 1) if line is not None else 0
         if limit is None:
             return "".join(lines[start:])
-        if limit == 0:
-            return ""
         return "".join(lines[start : start + limit])
 
     def _write_text_file_sync(self, path: str, encoded: bytes) -> None:
@@ -535,11 +533,17 @@ class SubprocessTerminalHandler:
 
     @staticmethod
     async def _await_drain_task(drain_task: "asyncio.Task[None]") -> None:
-        try:
-            await drain_task
-        except asyncio.CancelledError:
-            if not drain_task.cancelled():
-                raise
+        """Wait up to `_RELEASE_GRACE_SECONDS` for `drain_task` after process exit."""
+        with anyio.move_on_after(_RELEASE_GRACE_SECONDS) as scope:
+            try:
+                await asyncio.shield(drain_task)
+            except asyncio.CancelledError:
+                if not drain_task.cancelled():
+                    raise
+        if scope.cancelled_caught and not drain_task.done():
+            drain_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await drain_task
 
     @staticmethod
     async def _drain_output(entry: _TerminalProcess) -> None:

@@ -1,17 +1,17 @@
 """Litestar plugin for Agent Client Protocol (ACP) integration."""
 
+import functools
 from typing import TYPE_CHECKING, Any
 
-from litestar.channels import ChannelsPlugin
 from litestar.di import Provide
 from litestar.plugins import CLIPlugin, InitPluginProtocol
 
 from litestar_mcp.acp.cli import acp_group
 from litestar_mcp.acp.config import ACPConfig
-from litestar_mcp.acp.http_transport import _BROKER_CHANNEL, ACPHTTPConnectionManager
+from litestar_mcp.acp.http_transport import ACPHTTPConnectionManager
 from litestar_mcp.acp.routes import create_acp_http_controller, create_acp_websocket_handler
 from litestar_mcp.acp.service import ACPService
-from litestar_mcp.acp.sessions import ACPSessionIndex
+from litestar_mcp.acp.sessions import ACPSessionIndex, _delete_session_history
 from litestar_mcp.agent.runtime import AgentRuntime
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.utils import resolve_app_store
@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from litestar_mcp.agent.models import ModelClient
     from litestar_mcp.agent.sessions import SessionStore
     from litestar_mcp.agent.spec import Agent, AgentGroup
+    from litestar_mcp.mcp.registry import PromptRegistration
     from litestar_mcp.mcp.skills import SkillCatalog
 
 __all__ = ("LitestarACP",)
@@ -45,7 +46,7 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
         sessions: "SessionStore | None" = None,
         session_index: "ACPSessionIndex | None" = None,
         skill_catalog: "SkillCatalog | None" = None,
-        prompts: "Mapping[str, Any] | None" = None,
+        prompts: "Mapping[str, PromptRegistration | Mapping[str, Any]] | None" = None,
         config_options: "Sequence[SessionConfigOption] | None" = None,
         auth_methods: "Sequence[AuthMethod] | None" = None,
     ) -> "None":
@@ -76,7 +77,7 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
         )
         self._explicit_session_index: ACPSessionIndex | None = session_index
         self._explicit_skill_catalog: SkillCatalog | None = skill_catalog
-        self._explicit_prompts: Mapping[str, Any] | None = prompts
+        self._explicit_prompts: Mapping[str, PromptRegistration | Mapping[str, Any]] | None = prompts
         self._config_options: tuple[SessionConfigOption, ...] | None = (
             tuple(config_options) if config_options is not None else None
         )
@@ -125,7 +126,11 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
         session_index = self._explicit_session_index
         if session_index is None and self._config.store_name is not None:
             store = resolve_app_store(app_config, self._config.store_name)
-            session_index = ACPSessionIndex(store=store, ttl_seconds=self._config.session_ttl_seconds)
+            session_index = ACPSessionIndex(
+                store=store,
+                ttl_seconds=self._config.session_ttl_seconds,
+                on_evict=functools.partial(_delete_session_history, self._runtime.sessions),
+            )
 
         skill_catalog = self._explicit_skill_catalog
         prompts = self._explicit_prompts
@@ -153,23 +158,13 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
 
         app_config.route_handlers.append(create_acp_websocket_handler(self._service, self._config))
         if self._config.enable_http_transport:
-            channels = next(
-                (
-                    p
-                    for p in app_config.plugins
-                    if isinstance(p, ChannelsPlugin) and self._is_compatible_channels_plugin(p)
-                ),
-                None,
-            )
             self._http_connection_manager = ACPHTTPConnectionManager(
                 max_pending_rpc=self._config.max_pending_requests,
                 rpc_timeout_seconds=self._config.client_rpc_timeout,
-                channels=channels,
             )
             app_config.route_handlers.append(
                 create_acp_http_controller(self._service, self._config, self._http_connection_manager)
             )
-            app_config.on_startup.append(self._http_connection_manager.start)
             app_config.on_shutdown.append(self._http_connection_manager.close_all)
         app_config.dependencies.setdefault("acp_service", Provide(self._provide_service, sync_to_thread=False))
         app_config.signature_namespace.setdefault("ACPService", ACPService)
@@ -185,12 +180,3 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
 
     def _provide_service(self) -> "ACPService":
         return self._service
-
-    @staticmethod
-    def _is_compatible_channels_plugin(channels_plugin: "ChannelsPlugin") -> "bool":
-        configured_channels = getattr(channels_plugin, "_channels", None) or ()
-        return bool(
-            getattr(channels_plugin, "_arbitrary_channels_allowed", False)
-            or getattr(channels_plugin, "arbitrary_channels_allowed", False)
-            or _BROKER_CHANNEL in configured_channels
-        )

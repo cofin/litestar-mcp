@@ -1,6 +1,5 @@
 """ACP client tool synthesis, MCP server policy validation, slash commands, and permission bridge."""
 
-import inspect
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
@@ -269,7 +268,7 @@ def _format_prompt_input_hint(arguments: "Any") -> "dict[str, Any] | None":
 
 async def build_available_commands(
     skill_catalog: "SkillCatalog | None" = None,
-    prompts: "Mapping[str, Any] | None" = None,
+    prompts: "Mapping[str, PromptRegistration | Mapping[str, Any]] | None" = None,
     *,
     request: "Any | None" = None,
 ) -> "list[AvailableCommand]":
@@ -286,8 +285,7 @@ async def build_available_commands(
     commands_by_name: dict[str, AvailableCommand] = {}
 
     if skill_catalog is not None:
-        raw_skills = skill_catalog.list_skills(request) if request is not None else skill_catalog.list_skills()
-        skills = await raw_skills if inspect.isawaitable(raw_skills) else raw_skills
+        skills = await (skill_catalog.list_skills(request) if request is not None else skill_catalog.list_skills())
         for skill in skills:
             cleaned_name = skill.name.strip().lstrip("/")
             if not cleaned_name:
@@ -303,14 +301,10 @@ async def build_available_commands(
                 raw_name = entry.name or key
                 description = entry.description or ""
                 arguments: Any = entry.get_arguments()
-            elif isinstance(entry, Mapping):
+            else:
                 raw_name = entry.get("name") or key
                 description = str(entry.get("description") or "")
                 arguments = entry.get("arguments")
-            else:
-                raw_name = key
-                description = ""
-                arguments = None
             cleaned_name = str(raw_name).strip().lstrip("/")
             if not cleaned_name:
                 continue
@@ -411,11 +405,7 @@ def build_approval_handler(
                 "session/request_permission",
                 msgspec.to_builtins(params),
             )
-            result = (
-                raw_result
-                if isinstance(raw_result, RequestPermissionResult)
-                else msgspec.convert(raw_result, RequestPermissionResult)
-            )
+            result = msgspec.convert(raw_result, RequestPermissionResult)
         except (ACPError, TimeoutError, RuntimeError, msgspec.ValidationError, TypeError):
             return "reject"
 

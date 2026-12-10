@@ -23,7 +23,6 @@ from litestar_mcp.acp.models import (
     MCPCapabilities,
     MCPServerSpec,
     PermissionOption,
-    PlanEntry,
     PromptCapabilities,
     RequestPermissionOutcome,
     RequestPermissionParams,
@@ -129,11 +128,6 @@ from litestar_mcp.core.serialization import decode_json, encode_json
             ),
             SessionListResult,
             ("sessions", "nextCursor"),
-        ),
-        (
-            PlanEntry(content="Run tests", status="pending", priority="medium"),
-            PlanEntry,
-            ("content", "status", "priority"),
         ),
         (
             MCPServerSpec(name="docs", type="http", url="https://example.com/mcp"),

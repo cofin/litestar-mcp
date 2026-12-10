@@ -4,6 +4,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import anyio
+import msgspec
 import pytest
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 
@@ -11,12 +12,12 @@ from litestar_mcp.acp.config import ACPConfig, ACPMCPServerPolicy
 from litestar_mcp.acp.connection import ACPConnection
 from litestar_mcp.acp.models import (
     ACP_PROTOCOL_VERSION,
+    ACP_REQUEST_CANCELLED,
     ACP_RESOURCE_NOT_FOUND,
     ACP_UNSUPPORTED_PROTOCOL_VERSION,
     ACPError,
     AuthMethod,
     InitializeResult,
-    PlanEntry,
     SessionConfigOption,
     SessionListResult,
     SessionNewResult,
@@ -26,6 +27,7 @@ from litestar_mcp.acp.service import ACPConnectionState, ACPService
 from litestar_mcp.agent.guards import TurnBudget
 from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.runtime import AgentRuntime
+from litestar_mcp.agent.sessions import MemorySessionStore
 from litestar_mcp.agent.spec import Agent, AgentGroup
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND
@@ -113,8 +115,8 @@ async def test_initialize_negotiates_protocol_version_one(requested_version: int
     assert isinstance(result, InitializeResult)
     assert result.protocol_version == ACP_PROTOCOL_VERSION
     assert result.agent_capabilities.load_session is True
-    assert result.agent_capabilities.mcp_capabilities.http is True
-    assert result.agent_capabilities.mcp_capabilities.sse is True
+    assert result.agent_capabilities.mcp_capabilities.http is False
+    assert result.agent_capabilities.mcp_capabilities.sse is False
     assert result.agent_info is not None
     assert result.agent_info.name == "custom-acp"
     assert result.agent_info.version == "1.2.3"
@@ -425,7 +427,7 @@ async def test_agent_group_modes_and_transfer_update() -> None:
 
 
 @pytest.mark.anyio
-async def test_session_set_config_option_and_plan_emission() -> None:
+async def test_session_set_config_option() -> None:
     runtime = AgentRuntime(target=Agent(name="assistant", model=MockModelClient()))
     options = [
         SessionConfigOption(
@@ -477,16 +479,6 @@ async def test_session_set_config_option_and_plan_emission() -> None:
             state,
         )
     assert bad_val_exc.value.code == INVALID_PARAMS
-
-    await service.emit_plan(
-        peer,
-        created.session_id,
-        [PlanEntry(content="Inspect files", status="in_progress", priority="high")],
-    )
-    assert peer.notifications[-1][1]["update"] == {
-        "sessionUpdate": "plan",
-        "entries": [{"content": "Inspect files", "status": "in_progress", "priority": "high"}],
-    }
 
 
 @pytest.mark.anyio
@@ -767,6 +759,92 @@ async def test_session_close_during_prompt_does_not_resurrect_session() -> None:
 
 
 @pytest.mark.anyio
+async def test_session_prompt_for_unknown_session_does_not_keep_a_lock() -> None:
+    service = ACPService(AgentRuntime(target=Agent(name="assistant", model=MockModelClient())))
+    peer = _RecordingPeer()
+    state = ACPConnectionState()
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+
+    with pytest.raises(ACPError) as exc_info:
+        await service.handle_request(
+            "session/prompt",
+            {"sessionId": "missing-session", "prompt": [{"type": "text", "text": "hi"}]},
+            peer,
+            state,
+        )
+
+    assert exc_info.value.code == ACP_RESOURCE_NOT_FOUND
+    assert state.prompt_locks == {}
+
+
+@pytest.mark.anyio
+async def test_session_prompt_queued_behind_active_turn_stops_when_connection_closes() -> None:
+    """A prompt waiting on the session lock does not start a turn after the connection closes."""
+    started = anyio.Event()
+    model_calls: list[str] = []
+
+    class _SlowModel:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            del kwargs
+            model_calls.append("call")
+            started.set()
+            await anyio.sleep(10.0)
+            yield ModelDelta(event_type="delta", text="late")
+
+    service = ACPService(AgentRuntime(target=Agent(name="slow", model=_SlowModel())))
+    peer = _RecordingPeer()
+    state = ACPConnectionState()
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {"cwd": "/work"}, peer, state)
+    outcomes: list[str | int] = []
+
+    async def _run_prompt() -> None:
+        try:
+            res = await service.handle_request(
+                "session/prompt",
+                {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "go"}]},
+                peer,
+                state,
+            )
+        except ACPError as exc:
+            outcomes.append(exc.code)
+        else:
+            outcomes.append(res.stop_reason)
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(_run_prompt)
+        await started.wait()
+        tg.start_soon(_run_prompt)
+        await anyio.wait_all_tasks_blocked()
+        state.close()
+
+    assert outcomes == ["cancelled", ACP_REQUEST_CANCELLED]
+    assert model_calls == ["call"]
+
+
+@pytest.mark.anyio
+async def test_session_prompt_uses_default_agent_when_stored_mode_no_longer_exists() -> None:
+    model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="ok")]])
+    service = ACPService(AgentRuntime(target=Agent(name="assistant", model=model)))
+    peer = _RecordingPeer()
+    state = ACPConnectionState()
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {}, peer, state)
+    meta = await service.session_index.get(state.owner, created.session_id)
+    assert meta is not None
+    await service.session_index.update(msgspec.structs.replace(meta, mode_id="renamed-agent"))
+
+    result = await service.handle_request(
+        "session/prompt",
+        {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "hello"}]},
+        peer,
+        state,
+    )
+
+    assert result.stop_reason == "end_turn"
+
+
+@pytest.mark.anyio
 async def test_session_prompt_maps_unexpected_provider_error_to_internal_error() -> None:
     """Unexpected provider exceptions inside session/prompt raise ACPError(INTERNAL_ERROR) unwrapped."""
 
@@ -868,3 +946,137 @@ async def test_persistent_approvals_persist_across_turns_in_same_session() -> No
     assert res2.stop_reason == "end_turn"
     permission_calls = [req for req in peer.requests if req[0] == "session/request_permission"]
     assert len(permission_calls) == 1
+
+
+@pytest.mark.anyio
+async def test_session_close_deletes_session_history() -> None:
+    """session/close removes both session metadata and stored conversation history."""
+    model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="Stored reply.")]])
+    runtime = AgentRuntime(target=Agent(name="assistant", model=model))
+    service = ACPService(runtime)
+    peer = _RecordingPeer()
+    state = ACPConnectionState(owner="default:alice", context=ToolContext(user="alice"))
+
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {"cwd": "/work"}, peer, state)
+    await service.handle_request(
+        "session/prompt",
+        {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "Remember this"}]},
+        peer,
+        state,
+    )
+    assert await runtime.sessions.load("default:alice", created.session_id) is not None
+
+    assert await service.handle_request("session/close", {"sessionId": created.session_id}, peer, state) == {}
+    assert await service.session_index.get("default:alice", created.session_id) is None
+    assert await runtime.sessions.load("default:alice", created.session_id) is None
+
+
+@pytest.mark.anyio
+async def test_default_session_index_overflow_eviction_deletes_session_history() -> None:
+    """Evicting an old session on owner capacity overflow deletes its stored history."""
+    model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="First reply.")]])
+    runtime = AgentRuntime(target=Agent(name="assistant", model=model))
+    service = ACPService(runtime)
+    peer = _RecordingPeer()
+    state = ACPConnectionState(owner="default:alice", context=ToolContext(user="alice"))
+
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    first = await service.handle_request("session/new", {"cwd": "/work"}, peer, state)
+    await service.handle_request(
+        "session/prompt",
+        {"sessionId": first.session_id, "prompt": [{"type": "text", "text": "Seed history"}]},
+        peer,
+        state,
+    )
+    assert await runtime.sessions.load("default:alice", first.session_id) is not None
+
+    for idx in range(256):
+        await service.session_index.create("default:alice", session_id=f"fill-{idx}", cwd="/work")
+
+    assert await service.session_index.get("default:alice", first.session_id) is None
+    assert await runtime.sessions.load("default:alice", first.session_id) is None
+
+
+@pytest.mark.anyio
+async def test_anonymous_session_reseeds_history_after_history_expiry() -> None:
+    """An anonymous session with live metadata re-seeds history under the same session_id if history expired."""
+    model = MockModelClient(
+        responses=[
+            [ModelDelta(event_type="delta", text="Turn one.")],
+            [ModelDelta(event_type="delta", text="Turn two.")],
+        ]
+    )
+    sessions = MemorySessionStore()
+    runtime = AgentRuntime(target=Agent(name="assistant", model=model), sessions=sessions)
+    service = ACPService(runtime)
+    peer = _RecordingPeer()
+    state = ACPConnectionState()
+
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state)
+    created = await service.handle_request("session/new", {"cwd": "/work"}, peer, state)
+    sid = created.session_id
+
+    res1 = await service.handle_request(
+        "session/prompt",
+        {"sessionId": sid, "prompt": [{"type": "text", "text": "First"}]},
+        peer,
+        state,
+    )
+    assert res1.stop_reason == "end_turn"
+    assert await sessions.load(state.owner, sid) is not None
+
+    await sessions.delete(state.owner, sid)
+    assert await sessions.load(state.owner, sid) is None
+
+    res2 = await service.handle_request(
+        "session/prompt",
+        {"sessionId": sid, "prompt": [{"type": "text", "text": "Second"}]},
+        peer,
+        state,
+    )
+    assert res2.stop_reason == "end_turn"
+    history = await runtime.sessions.load(state.owner, sid)
+    assert history is not None
+    assert [m.content for m in history if m.role == "user"] == ["Second"]
+
+
+@pytest.mark.anyio
+async def test_handle_request_explicit_context_does_not_mutate_connection_state() -> None:
+    """Passing context= to handle_request supplies per-request context without mutating state.context."""
+    observed_tokens: list[Any] = []
+
+    @tool(description="Read request token from context.", read_only=True)
+    def read_token(context: ToolContext) -> str:
+        """Return the request-scoped token from ToolContext state."""
+        token = context.state.get("request_token")
+        observed_tokens.append(token)
+        return str(token)
+
+    model = MockModelClient(
+        responses=[
+            [ModelDelta(event_type="tool_call", tool_name="read_token", call_id="c1", arguments={})],
+            [ModelDelta(event_type="delta", text="Done.")],
+        ]
+    )
+    runtime = AgentRuntime(target=Agent(name="assistant", tools=[read_token], model=model))
+    service = ACPService(runtime)
+    peer = _RecordingPeer()
+    state = ACPConnectionState(owner="default:alice", context=None)
+
+    init_ctx = ToolContext(user="alice", state={"request_token": "init-req"})
+    new_ctx = ToolContext(user="alice", state={"request_token": "new-req"})
+    prompt_ctx = ToolContext(user="alice", state={"request_token": "prompt-req"})
+
+    await service.handle_request("initialize", {"protocolVersion": 1}, peer, state, context=init_ctx)
+    created = await service.handle_request("session/new", {"cwd": "/work"}, peer, state, context=new_ctx)
+    await service.handle_request(
+        "session/prompt",
+        {"sessionId": created.session_id, "prompt": [{"type": "text", "text": "Check token"}]},
+        peer,
+        state,
+        context=prompt_ctx,
+    )
+
+    assert state.context is None
+    assert observed_tokens == ["prompt-req"]

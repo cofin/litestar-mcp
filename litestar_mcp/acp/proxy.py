@@ -2,6 +2,7 @@
 
 import contextlib
 import inspect
+import math
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
@@ -46,6 +47,17 @@ _SESSION_MCP_METHODS: frozenset[str] = frozenset(
         "session/fork",
     }
 )
+_UNTIMED_RELAY_METHODS: frozenset[str] = frozenset({"session/prompt", "session/request_permission"})
+
+
+def _relay_timeout(method: str) -> float | None:
+    """Return the relay deadline for `method`.
+
+    Agent turns and permission prompts wait on a model or a person, so the
+    proxy relays them without its own deadline and leaves the limit to the
+    peer that sent the request. Other methods use the connection default.
+    """
+    return math.inf if method in _UNTIMED_RELAY_METHODS else None
 
 
 @dataclass(slots=True)
@@ -153,7 +165,7 @@ async def _forward_client_request(
     )
     try:
         with span_manager.use(span):
-            result = await upstream.send_request(method, forwarded_params)
+            result = await upstream.send_request(method, forwarded_params, timeout=_relay_timeout(method))
     except BaseException as exc:
         span_manager.end_span(span, error=exc if isinstance(exc, Exception) else None)
         raise
@@ -207,7 +219,7 @@ async def _relay_proxy_session(
                 params: dict[str, Any],
                 _conn: ACPConnection,
             ) -> Any:
-                return await downstream.send_request(method, params)
+                return await downstream.send_request(method, params, timeout=_relay_timeout(method))
 
             async def _on_upstream_notification(
                 method: str,

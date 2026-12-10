@@ -7,7 +7,6 @@ from io import BytesIO, StringIO
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import Mock
 
 import anyio
 import pytest
@@ -21,7 +20,7 @@ from litestar.status_codes import WS_1009_MESSAGE_TOO_BIG
 from litestar.testing import create_test_client
 
 from litestar_mcp.acp import cli as acp_cli_module
-from litestar_mcp.acp.cli import acp_group, get_acp_plugin
+from litestar_mcp.acp.cli import get_acp_plugin
 from litestar_mcp.acp.config import ACPConfig
 from litestar_mcp.acp.plugin import LitestarACP
 from litestar_mcp.acp.routes import create_acp_websocket_handler
@@ -569,15 +568,6 @@ def test_acp_websocket_disconnect_cancels_in_flight_prompt() -> None:
         ws.close()
 
     assert cancelled.wait(timeout=2.0)
-
-
-def test_acp_cli_group_and_stdio_command_registration() -> None:
-    """acp_group registers the stdio subcommand and renders Click help."""
-    assert "stdio" in acp_group.commands
-    runner = CliRunner()
-    result = runner.invoke(acp_group, ["--help"], obj=Mock(app=None))
-    assert result.exit_code == 0
-    assert "stdio" in result.output
 
 
 def test_acp_cli_get_acp_plugin_missing_raises() -> None:

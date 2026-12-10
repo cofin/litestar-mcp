@@ -1,5 +1,6 @@
 """Transport-agnostic Agent Client Protocol (ACP) protocolVersion 1 server engine."""
 
+import functools
 import logging
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
@@ -10,6 +11,7 @@ import msgspec
 from litestar_mcp.acp.config import ACPConfig
 from litestar_mcp.acp.models import (
     ACP_PROTOCOL_VERSION,
+    ACP_REQUEST_CANCELLED,
     ACP_RESOURCE_NOT_FOUND,
     ACP_UNSUPPORTED_PROTOCOL_VERSION,
     ACPError,
@@ -21,7 +23,6 @@ from litestar_mcp.acp.models import (
     InitializeParams,
     InitializeResult,
     MCPCapabilities,
-    PlanEntry,
     SessionCancelParams,
     SessionCloseParams,
     SessionConfigOption,
@@ -41,7 +42,7 @@ from litestar_mcp.acp.models import (
     SessionUpdateNotification,
     StopReason,
 )
-from litestar_mcp.acp.sessions import ACPSessionIndex, ACPSessionMetadata
+from litestar_mcp.acp.sessions import ACPSessionIndex, ACPSessionMetadata, _delete_session_history
 from litestar_mcp.acp.tools import (
     build_approval_handler,
     build_available_commands,
@@ -61,6 +62,7 @@ if TYPE_CHECKING:
 
     from litestar_mcp.acp.connection import ACPPeer
     from litestar_mcp.agent.runtime import AgentRuntime
+    from litestar_mcp.mcp.registry import PromptRegistration
     from litestar_mcp.mcp.skills import SkillCatalog
 
 __all__ = (
@@ -70,6 +72,8 @@ __all__ = (
 
 _T = TypeVar("_T")
 _logger = logging.getLogger(__name__)
+_REPLAY_UPDATE_KINDS = {"user": "user_message_chunk", "assistant": "agent_message_chunk"}
+_TEXT_FRAME_UPDATE_KINDS = {"delta": "agent_message_chunk", "thought": "agent_thought_chunk"}
 
 
 class _OwnerToolContext(ToolContext):
@@ -129,19 +133,22 @@ class ACPConnectionState:
     """Per-session cached tool approval decisions when `allow_persistent_approvals` is enabled."""
     prompt_locks: "dict[str, anyio.Lock]" = field(default_factory=dict)
     """Per-session locks serializing overlapping `session/prompt` calls on the same session."""
+    closed: "bool" = False
+    """Whether the transport for this connection has closed; queued prompts stop instead of starting."""
 
     def cancel_all(self) -> "None":
         """Signal cooperative cancellation on every active prompt for this connection."""
         for event in tuple(self.active_cancels.values()):
             event.set()
 
+    def close(self) -> "None":
+        """Mark the connection closed and cancel every active prompt."""
+        self.closed = True
+        self.cancel_all()
+
     def prompt_lock(self, session_id: "str") -> "anyio.Lock":
         """Return the serialization lock for `session_id`, creating it on demand."""
-        lock = self.prompt_locks.get(session_id)
-        if lock is None:
-            lock = anyio.Lock()
-            self.prompt_locks[session_id] = lock
-        return lock
+        return self.prompt_locks.setdefault(session_id, anyio.Lock())
 
 
 class ACPService:
@@ -165,7 +172,7 @@ class ACPService:
         config: "ACPConfig | None" = None,
         session_index: "ACPSessionIndex | None" = None,
         skill_catalog: "SkillCatalog | None" = None,
-        prompts: "Mapping[str, Any] | None" = None,
+        prompts: "Mapping[str, PromptRegistration | Mapping[str, Any]] | None" = None,
         config_options: "Sequence[SessionConfigOption] | None" = None,
         auth_methods: "Sequence[AuthMethod] | None" = None,
     ) -> "None":
@@ -185,7 +192,10 @@ class ACPService:
         self._session_index = (
             session_index
             if session_index is not None
-            else ACPSessionIndex(ttl_seconds=self._config.session_ttl_seconds)
+            else ACPSessionIndex(
+                ttl_seconds=self._config.session_ttl_seconds,
+                on_evict=functools.partial(_delete_session_history, runtime.sessions),
+            )
         )
         self._skill_catalog = skill_catalog
         self._prompts = prompts
@@ -209,6 +219,8 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        *,
+        context: "ToolContext | None" = None,
     ) -> "Any":
         """Dispatch an inbound ACP JSON-RPC 2.0 request and return the result payload.
 
@@ -217,6 +229,8 @@ class ACPService:
             params: Decoded JSON-RPC parameters dictionary.
             connection: Outbound `ACPPeer` used for notifications and client callbacks.
             state: Per-connection mutable `ACPConnectionState`.
+            context: Optional per-request `ToolContext` overriding `state.context` without
+                mutating shared connection state across concurrent requests.
 
         Returns:
             Result payload suitable for JSON-RPC serialization.
@@ -247,7 +261,7 @@ class ACPService:
         handler = handlers.get(method)
         if handler is None:
             raise ACPError(METHOD_NOT_FOUND, f"Unknown ACP method: {method}")
-        return await handler(params, connection, state)
+        return await handler(params, connection, state, context)
 
     async def handle_notification(
         self,
@@ -273,28 +287,6 @@ class ACPService:
             cancel_event = state.active_cancels.get(req.session_id)
             if cancel_event is not None:
                 cancel_event.set()
-
-    async def emit_plan(
-        self,
-        connection: "ACPPeer",
-        session_id: "str",
-        entries: "Sequence[PlanEntry]",
-    ) -> "None":
-        """Emit an ACP `plan` session update notification for `session_id`.
-
-        Args:
-            connection: Outbound `ACPPeer` receiving the notification.
-            session_id: Target ACP session identifier.
-            entries: Ordered sequence of `PlanEntry` items describing the current plan.
-        """
-        await self._send_update(
-            connection,
-            session_id,
-            {
-                "sessionUpdate": "plan",
-                "entries": msgspec.to_builtins(list(entries)),
-            },
-        )
 
     @staticmethod
     def _decode_params(params: "dict[str, Any]", target_type: "type[_T]") -> "_T":
@@ -331,23 +323,49 @@ class ACPService:
                 values.add(raw)
         return values
 
+    @staticmethod
+    def _resolve_stop_reason(producer_error: "list[Exception]", cancel_event: "anyio.Event") -> "StopReason":
+        """Map a finished turn to an ACP stop reason, re-raising unexpected producer errors."""
+        if producer_error:
+            err = producer_error[0]
+            if isinstance(err, TurnCancelledError):
+                return "cancelled"
+            if isinstance(err, BudgetExceededError):
+                return "max_turn_requests"
+            raise err
+        return "cancelled" if cancel_event.is_set() else "end_turn"
+
     def _require_initialized(self, state: "ACPConnectionState") -> "None":
         if not state.initialized:
             raise ACPError(INVALID_REQUEST, "ACP connection not initialized")
 
-    def _resolve_owner(self, state: "ACPConnectionState") -> "str":
-        if state.context is not None:
-            ctx_owner = state.context.owner_key()
+    def _resolve_owner(self, state: "ACPConnectionState", context: "ToolContext | None" = None) -> "str":
+        effective_ctx = context if context is not None else state.context
+        if effective_ctx is not None:
+            ctx_owner = effective_ctx.owner_key()
             if ctx_owner is not None:
                 return ctx_owner
         return state.owner or ANONYMOUS_OWNER
 
     def _resolve_turn_context(
-        self, state: "ACPConnectionState", owner: "str", session_id: "str"
+        self,
+        state: "ACPConnectionState",
+        owner: "str",
+        session_id: "str",
+        context: "ToolContext | None" = None,
     ) -> "ToolContext | None":
-        if owner != ANONYMOUS_OWNER and (state.context is None or state.context.owner_key() != owner):
-            return _OwnerToolContext(owner, session_id=session_id, base=state.context)
-        return state.context
+        effective_ctx = context if context is not None else state.context
+        if owner != ANONYMOUS_OWNER and (effective_ctx is None or effective_ctx.owner_key() != owner):
+            return _OwnerToolContext(owner, session_id=session_id, base=effective_ctx)
+        return effective_ctx
+
+    async def _ensure_anonymous_session_seeded(self, owner: "str", session_id: "str") -> "None":
+        """Re-seed an empty history record if an anonymous ACP session's history TTL lapsed."""
+        if owner != ANONYMOUS_OWNER:
+            return
+        async with self._runtime.sessions.lock(owner, session_id):
+            if await self._runtime.sessions.load(owner, session_id) is None:
+                await self._runtime.sessions.save(owner, session_id, [])
 
     def _available_agents(self) -> "list[Agent]":
         target = self._runtime.target
@@ -361,19 +379,22 @@ class ACPService:
             return target.coordinator.name
         return target.name
 
+    def _resolve_mode_id(self, mode_id: "str | None") -> "str":
+        """Return `mode_id` when it names a current agent, otherwise the default mode."""
+        if mode_id is not None and any(agent.name == mode_id for agent in self._available_agents()):
+            return mode_id
+        return self._default_mode_id()
+
     def _build_mode_state(self, current_mode_id: "str | None") -> "SessionModeState":
-        agents = self._available_agents()
-        valid_ids = {agent.name for agent in agents}
-        resolved_mode = current_mode_id if current_mode_id in valid_ids else self._default_mode_id()
         modes = [
             SessionMode(
                 id=agent.name,
                 name=agent.name,
                 description=agent.description or None,
             )
-            for agent in agents
+            for agent in self._available_agents()
         ]
-        return SessionModeState(current_mode_id=resolved_mode, available_modes=modes)
+        return SessionModeState(current_mode_id=self._resolve_mode_id(current_mode_id), available_modes=modes)
 
     def _build_config_options(self, config_values: "Mapping[str, str]") -> "list[SessionConfigOption]":
         return [
@@ -390,8 +411,10 @@ class ACPService:
         connection: "ACPPeer",
         session_id: "str",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "None":
-        request = state.context.request if state.context is not None else None
+        effective_ctx = context if context is not None else state.context
+        request = effective_ctx.request if effective_ctx is not None else None
         commands = await build_available_commands(self._skill_catalog, self._prompts, request=request)
         if not commands:
             return
@@ -417,12 +440,11 @@ class ACPService:
         state.client_capabilities = req.client_capabilities
         state.initialized = True
 
-        policy = self._config.mcp_server_policy
         return InitializeResult(
             protocol_version=negotiated,
             agent_capabilities=AgentCapabilities(
                 load_session=True,
-                mcp_capabilities=MCPCapabilities(http=policy.allow_http, sse=policy.allow_http),
+                mcp_capabilities=MCPCapabilities(http=False, sse=False),
                 session_capabilities={"list": {}, "resume": {}, "fork": {}, "close": {}},
             ),
             agent_info=ImplementationInfo(name=self._config.name, version=self._config.version),
@@ -430,6 +452,7 @@ class ACPService:
         )
 
     def _handle_authenticate(self, params: "dict[str, Any]") -> "dict[str, Any]":
+        """Acknowledge an advertised `methodId`; transport authentication runs via Litestar guards/auth."""
         method_id = params.get("methodId")
         if not isinstance(method_id, str) or not method_id:
             raise ACPError(INVALID_PARAMS, "authenticate requires a non-empty string 'methodId'")
@@ -443,11 +466,12 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "SessionNewResult":
         req = self._decode_params(params, SessionNewParams)
         validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
 
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         default_mode = self._default_mode_id()
         default_config = {opt.id: opt.current_value for opt in self._config_options}
 
@@ -460,7 +484,7 @@ class ACPService:
         async with self._runtime.sessions.lock(owner, meta.session_id):
             await self._runtime.sessions.save(owner, meta.session_id, [])
 
-        await self._emit_available_commands(connection, meta.session_id, state)
+        await self._emit_available_commands(connection, meta.session_id, state, context)
 
         return SessionNewResult(
             session_id=meta.session_id,
@@ -473,11 +497,12 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "SessionNewResult":
         req = self._decode_params(params, SessionLoadParams)
         validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
 
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         meta = await self._session_index.get(owner, req.session_id)
         if meta is None:
             raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
@@ -489,26 +514,18 @@ class ACPService:
             history = await self._runtime.sessions.load(owner, meta.session_id) or []
 
         for message in history:
-            if message.role == "user" and message.content:
+            update_kind = _REPLAY_UPDATE_KINDS.get(message.role)
+            if update_kind is not None and message.content:
                 await self._send_update(
                     connection,
                     meta.session_id,
                     {
-                        "sessionUpdate": "user_message_chunk",
-                        "content": {"type": "text", "text": message.content},
-                    },
-                )
-            elif message.role == "assistant" and message.content:
-                await self._send_update(
-                    connection,
-                    meta.session_id,
-                    {
-                        "sessionUpdate": "agent_message_chunk",
+                        "sessionUpdate": update_kind,
                         "content": {"type": "text", "text": message.content},
                     },
                 )
 
-        await self._emit_available_commands(connection, meta.session_id, state)
+        await self._emit_available_commands(connection, meta.session_id, state, context)
 
         return SessionNewResult(
             session_id=meta.session_id,
@@ -521,11 +538,12 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "SessionNewResult":
         del connection
         req = self._decode_params(params, SessionResumeParams)
         validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         meta = await self._session_index.get(owner, req.session_id)
         if meta is None:
             raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
@@ -544,10 +562,11 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "SessionListResult":
         del connection
         req = self._decode_params(params, SessionListParams)
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         try:
             items, next_cursor = await self._session_index.list_sessions(
                 owner,
@@ -566,11 +585,12 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "SessionNewResult":
         del connection
         req = self._decode_params(params, SessionForkParams)
         validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         forked = await self._session_index.fork(
             owner,
             req.session_id,
@@ -588,10 +608,11 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "dict[str, Any]":
         del connection
         req = self._decode_params(params, SessionCloseParams)
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         cancel_event = state.active_cancels.get(req.session_id)
         if cancel_event is not None:
             cancel_event.set()
@@ -600,6 +621,7 @@ class ACPService:
         deleted = await self._session_index.delete(owner, req.session_id)
         if not deleted:
             raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
+        await _delete_session_history(self._runtime.sessions, owner, req.session_id)
         return {}
 
     async def _handle_session_set_mode(
@@ -607,9 +629,10 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "dict[str, Any]":
         req = self._decode_params(params, SessionSetModeParams)
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         meta = await self._session_index.get(owner, req.session_id)
         if meta is None:
             raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
@@ -634,9 +657,10 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "dict[str, Any]":
         req = self._decode_params(params, SessionSetConfigOptionParams)
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         meta = await self._session_index.get(owner, req.session_id)
         if meta is None:
             raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
@@ -670,23 +694,13 @@ class ACPService:
         connection: "ACPPeer",
         meta: "ACPSessionMetadata",
     ) -> "ACPSessionMetadata":
-        if frame.event_type == "delta" and frame.text:
+        text_update_kind = _TEXT_FRAME_UPDATE_KINDS.get(frame.event_type)
+        if text_update_kind is not None and frame.text:
             await self._send_update(
                 connection,
                 meta.session_id,
                 {
-                    "sessionUpdate": "agent_message_chunk",
-                    "content": {"type": "text", "text": frame.text},
-                },
-            )
-            return meta
-
-        if frame.event_type == "thought" and frame.text:
-            await self._send_update(
-                connection,
-                meta.session_id,
-                {
-                    "sessionUpdate": "agent_thought_chunk",
+                    "sessionUpdate": text_update_kind,
                     "content": {"type": "text", "text": frame.text},
                 },
             )
@@ -745,15 +759,22 @@ class ACPService:
         params: "dict[str, Any]",
         connection: "ACPPeer",
         state: "ACPConnectionState",
+        context: "ToolContext | None" = None,
     ) -> "SessionPromptResult":
         req = self._decode_params(params, SessionPromptParams)
-        owner = self._resolve_owner(state)
+        owner = self._resolve_owner(state, context)
         user_message = self._extract_prompt_text(req.prompt)
 
+        if await self._session_index.get(owner, req.session_id) is None:
+            raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
+
         async with state.prompt_lock(req.session_id):
+            if state.closed:
+                raise ACPError(ACP_REQUEST_CANCELLED, "ACP connection closed")
             meta = await self._session_index.get(owner, req.session_id)
             if meta is None:
                 raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Session not found: {req.session_id}")
+            await self._ensure_anonymous_session_seeded(owner, req.session_id)
 
             client_tools = synthesize_client_tools(connection, req.session_id, state.client_capabilities)
             persistent_decisions = (
@@ -773,9 +794,9 @@ class ACPService:
             turn = TurnRequest(
                 user_message=user_message,
                 session_id=req.session_id,
-                context=self._resolve_turn_context(state, owner, req.session_id),
+                context=self._resolve_turn_context(state, owner, req.session_id, context),
                 extra_tools=client_tools,
-                agent_name=meta.mode_id,
+                agent_name=self._resolve_mode_id(meta.mode_id),
                 approval_handler=approval_handler,
                 cancel_event=cancel_event,
             )
@@ -805,17 +826,6 @@ class ACPService:
                 if state.active_cancels.get(req.session_id) is cancel_event:
                     state.active_cancels.pop(req.session_id, None)
 
-            stop_reason: StopReason = "end_turn"
-            if producer_error:
-                err = producer_error[0]
-                if isinstance(err, TurnCancelledError):
-                    stop_reason = "cancelled"
-                elif isinstance(err, BudgetExceededError):
-                    stop_reason = "max_turn_requests"
-                else:
-                    raise err
-            elif cancel_event.is_set():
-                stop_reason = "cancelled"
-
+            stop_reason = self._resolve_stop_reason(producer_error, cancel_event)
             await self._session_index.update_if_exists(meta)
             return SessionPromptResult(stop_reason=stop_reason)

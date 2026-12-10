@@ -25,7 +25,7 @@ class SessionStore(Protocol):
     def lock(self, owner: str, session_id: str) -> AbstractAsyncContextManager[None]: ...
 ```
 
-`AgentRuntime.produce` acquires `async with self.sessions.lock(store_owner, sid):` before loading history, running the multi-turn model/tool loop, and saving the updated transcript. Concurrent requests targeting the same `(owner, session_id)` serialize cleanly rather than overwriting each other's turns.
+`AgentRuntime.produce` acquires `async with self.sessions.lock(store_owner, sid):` before loading history, running the multi-turn model/tool loop, and saving the updated transcript. Concurrent requests targeting the same `(owner, session_id)` serialize cleanly rather than overwriting each other's turns. Both built-in backends (`MemorySessionStore` and `LitestarStoreSessionStore`) also provide an idempotent `delete(owner, session_id)` method for explicit cleanup.
 
 ### Backend Comparison
 

@@ -1,9 +1,8 @@
 """CLI commands for the `LitestarACP` plugin."""
 
 import contextlib
-import importlib
 import sys
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import anyio
 import click
@@ -30,19 +29,20 @@ from litestar_mcp.mcp.cli import (
 if TYPE_CHECKING:
     from litestar import Litestar
 
+    from litestar_mcp.acp.plugin import LitestarACP
+
 __all__ = (
     "acp_bridge",
-    "acp_connect",
     "acp_group",
     "acp_stdio",
     "get_acp_plugin",
 )
 
 
-def get_acp_plugin(app: "Litestar") -> "Any":
+def get_acp_plugin(app: "Litestar") -> "LitestarACP":
     """Retrieve the registered `LitestarACP` plugin from a Litestar application.
 
-    Resolves `LitestarACP` dynamically to break circular imports between
+    Imports `LitestarACP` locally to break the circular import between
     `litestar_mcp.acp.plugin` and `litestar_mcp.acp.cli`.
 
     Args:
@@ -54,24 +54,12 @@ def get_acp_plugin(app: "Litestar") -> "Any":
     Raises:
         RuntimeError: If `LitestarACP` is not installed on `app`.
     """
-    try:
-        plugin_module = importlib.import_module("litestar_mcp.acp.plugin")
-        plugin_cls = plugin_module.LitestarACP
-    except (ImportError, AttributeError) as exc:
-        msg = "Failed to initialize ACP commands. The LitestarACP plugin module is unavailable."
-        raise RuntimeError(msg) from exc
+    from litestar_mcp.acp.plugin import LitestarACP
 
     with contextlib.suppress(KeyError):
-        return app.plugins.get(plugin_cls)
+        return app.plugins.get(LitestarACP)
     msg = "Failed to initialize ACP commands. The required LitestarACP plugin is missing."
     raise RuntimeError(msg)
-
-
-def _get_ctx_plugin(ctx: "click.Context") -> "Any":
-    obj = ctx.obj
-    if isinstance(obj, dict) and "plugin" in obj:
-        return obj["plugin"]
-    return get_acp_plugin(_get_ctx_app(ctx))
 
 
 def _resolve_acp_bridge_url(
@@ -82,7 +70,7 @@ def _resolve_acp_bridge_url(
 ) -> "str":
     if endpoint:
         return endpoint
-    plugin = _get_ctx_plugin(ctx)
+    plugin = get_acp_plugin(_get_ctx_app(ctx))
     env = _get_ctx_env(ctx)
     return _join_base_url_and_path(base_url or _default_bridge_base_url(env), plugin.config.path)
 
@@ -197,50 +185,5 @@ def _acp_bridge_callback(
     )
 
 
-@click.argument("url")
-@click.option("--header", "header_values", multiple=True, help="Static HTTP header as 'Name: value'.")
-@click.option("--bearer-env", default=None, help="Environment variable containing the bearer token.")
-@click.option("--bearer-cmd", default=None, help="Command whose stdout returns the bearer token.")
-@click.option(
-    "--header-name",
-    default=DEFAULT_AUTH_HEADER_NAME,
-    show_default=True,
-    help="Header used for bearer tokens.",
-)
-@click.option(
-    "--token-prefix",
-    default=BEARER_TOKEN_PREFIX,
-    show_default=True,
-    help="Prefix prepended to bearer token values.",
-)
-@click.option(
-    "--max-message-size",
-    default=DEFAULT_ACP_MAX_MESSAGE_BYTES,
-    show_default=True,
-    type=int,
-    help="Maximum bytes for one JSON-RPC message.",
-)
-def _acp_connect_callback(
-    url: "str",
-    header_values: "tuple[str, ...]",
-    bearer_env: "str | None",
-    bearer_cmd: "str | None",
-    header_name: "str",
-    token_prefix: "str",
-    max_message_size: "int",
-) -> "None":
-    """Bridge local stdio JSON-RPC to an explicit remote ACP WebSocket URL."""
-    _run_acp_bridge_from_options(
-        url=url,
-        header_values=header_values,
-        bearer_env=bearer_env,
-        bearer_cmd=bearer_cmd,
-        header_name=header_name,
-        token_prefix=token_prefix,
-        max_message_size=max_message_size,
-    )
-
-
 acp_stdio: "click.Command" = acp_group.command(name="stdio")(_acp_stdio_callback)
 acp_bridge: "click.Command" = acp_group.command(name="bridge")(_acp_bridge_callback)
-acp_connect: "click.Command" = acp_group.command(name="connect")(_acp_connect_callback)

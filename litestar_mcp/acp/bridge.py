@@ -1,7 +1,6 @@
 """Bidirectional stdio-to-WebSocket bridge for Agent Client Protocol (ACP) endpoints."""
 
 import asyncio
-import importlib
 import inspect
 import logging
 import sys
@@ -46,13 +45,20 @@ _BASE_BRIDGE_ERRORS: "tuple[type[Exception], ...]" = (
 )
 
 
-def _bridge_error_types() -> "tuple[type[Exception], ...]":
-    """Return transport and framing exception types without eagerly importing `websockets`."""
-    ws_exc_module = sys.modules.get("websockets.exceptions")
-    ws_exc_cls = getattr(ws_exc_module, "WebSocketException", None)
-    if isinstance(ws_exc_cls, type) and issubclass(ws_exc_cls, Exception):
-        return (*_BASE_BRIDGE_ERRORS, ws_exc_cls)
-    return _BASE_BRIDGE_ERRORS
+def _load_websockets_client() -> "tuple[Callable[..., Any], type[Exception], type[Exception], type[Exception]]":
+    """Lazily import `websockets` client symbols, raising `MissingDependencyError` if absent."""
+    try:
+        import websockets
+        from websockets import exceptions as ws_exc_module
+    except ImportError as exc:
+        package = "websockets"
+        raise MissingDependencyError(package, extra="acp") from exc
+    return (
+        cast("Callable[..., Any]", websockets.connect),
+        cast("type[Exception]", ws_exc_module.ConnectionClosed),
+        cast("type[Exception]", ws_exc_module.ConnectionClosedOK),
+        cast("type[Exception]", ws_exc_module.WebSocketException),
+    )
 
 
 def _normalize_ws_url(url: "str") -> "str":
@@ -67,16 +73,6 @@ def _normalize_ws_url(url: "str") -> "str":
         return url
     msg = f"Unsupported ACP WebSocket URL scheme: {url!r}"
     raise ValueError(msg)
-
-
-def _load_websockets_connect() -> "Callable[..., Any]":
-    """Lazily import `websockets.connect`, raising `MissingDependencyError` if absent."""
-    try:
-        ws_module = importlib.import_module("websockets")
-    except ImportError as exc:
-        package = "websockets"
-        raise MissingDependencyError(package, extra="acp") from exc
-    return cast("Callable[..., Any]", ws_module.connect)
 
 
 async def _resolve_headers(
@@ -154,16 +150,19 @@ async def _run_pump(
     coro: "Coroutine[Any, Any, None]",
     cancel_scope: "anyio.CancelScope",
     record_error: "Callable[[BaseException], None]",
+    error_types: "tuple[type[Exception], ...]",
+    closed_ok_types: "tuple[type[Exception], ...]",
 ) -> "None":
     """Run one bridge pump coroutine and cancel the sibling pump on completion or error."""
     try:
         await coro
     except get_cancelled_exc_class():
         raise
-    except _bridge_error_types() as exc:
-        if type(exc).__name__ != "ConnectionClosedOK":
-            _logger.debug("ACP bridge pump failed: %s", exc)
-            record_error(exc)
+    except closed_ok_types:
+        cancel_scope.cancel()
+    except error_types as exc:
+        _logger.debug("ACP bridge pump failed: %s", exc)
+        record_error(exc)
         cancel_scope.cancel()
     else:
         cancel_scope.cancel()
@@ -208,7 +207,14 @@ async def run_acp_ws_bridge(
         raise ValueError(msg)
 
     ws_url = _normalize_ws_url(url)
-    connector = connect_fn if connect_fn is not None else _load_websockets_connect()
+    if connect_fn is None:
+        connector, _, closed_ok_cls, ws_exc_cls = _load_websockets_client()
+        error_types: tuple[type[Exception], ...] = (*_BASE_BRIDGE_ERRORS, ws_exc_cls)
+        closed_ok_types: tuple[type[Exception], ...] = (closed_ok_cls,)
+    else:
+        connector = connect_fn
+        error_types = _BASE_BRIDGE_ERRORS
+        closed_ok_types = ()
     resolved_headers = await _resolve_headers(
         headers=headers,
         token_provider=token_provider,
@@ -236,14 +242,18 @@ async def run_acp_ws_bridge(
                 _pump_stdin_to_ws(stdin_stream, ws, max_message_bytes=max_message_bytes),
                 task_group.cancel_scope,
                 record_error,
+                error_types,
+                closed_ok_types,
             )
             task_group.start_soon(
                 _run_pump,
                 _pump_ws_to_stdout(ws, stdout_stream, max_message_bytes=max_message_bytes),
                 task_group.cancel_scope,
                 record_error,
+                error_types,
+                closed_ok_types,
             )
-    except _bridge_error_types() as exc:
+    except error_types as exc:
         _logger.debug("ACP WebSocket bridge error: %s", exc)
         record_error(exc)
 

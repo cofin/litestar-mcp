@@ -132,7 +132,7 @@ def test_plugin_cli_registration_and_app_lookup() -> None:
     assert "acp" in root_cli.commands
     acp_cmd = root_cli.commands["acp"]
     assert isinstance(acp_cmd, click.Group)
-    assert "stdio" in acp_cmd.commands
+    assert set(acp_cmd.commands) == {"stdio", "bridge"}
 
     app = Litestar(plugins=[plugin])
     assert get_acp_plugin(app) is plugin

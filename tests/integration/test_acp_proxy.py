@@ -80,6 +80,7 @@ class _FakeUpstreamAgent:
         *,
         on_request: Any = None,
         on_notification: Any = None,
+        proxy_request_timeout: float = 60.0,
     ) -> None:
         self.received_requests: list[tuple[str, dict[str, Any]]] = []
         self.received_notifications: list[tuple[str, dict[str, Any]]] = []
@@ -87,6 +88,7 @@ class _FakeUpstreamAgent:
         self.exit_count = 0
         self._custom_on_request = on_request
         self._custom_on_notification = on_notification
+        self._proxy_request_timeout = proxy_request_timeout
 
     @asynccontextmanager
     async def factory(self, socket: WebSocket[Any, Any, Any]) -> AsyncIterator[ACPConnection]:
@@ -134,7 +136,7 @@ class _FakeUpstreamAgent:
             on_request=_handle_request,
             on_notification=_handle_notification,
         )
-        proxy_conn = ACPConnection(proxy_transport)
+        proxy_conn = ACPConnection(proxy_transport, request_timeout=self._proxy_request_timeout)
 
         async with anyio.create_task_group() as tg:
             tg.start_soon(agent_conn.run)
@@ -314,6 +316,35 @@ def test_acp_proxy_happy_path_with_updates_and_permission_callback() -> None:
 
     assert upstream.factory_calls == 1
     assert upstream.exit_count == 1
+
+
+def test_acp_proxy_relays_prompt_longer_than_upstream_request_timeout() -> None:
+    """A proxied turn is not cut off by the upstream connection's request timeout."""
+
+    async def _on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> Any:
+        del method, params, conn
+        await anyio.sleep(0.3)
+        return {"stopReason": "end_turn"}
+
+    upstream = _FakeUpstreamAgent(on_request=_on_request, proxy_request_timeout=0.05)
+    controller = create_acp_proxy_controller(ACPProxyConfig(upstream_factory=upstream.factory))
+
+    with (
+        create_test_client(route_handlers=[controller]) as client,
+        client.websocket_connect("/acp/proxy") as ws,
+    ):
+        _send_rpc(
+            ws,
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/prompt",
+                "params": {"sessionId": "sess-slow", "prompt": [{"type": "text", "text": "Take a while"}]},
+            },
+        )
+        prompt_resp = decode_json(ws.receive_text())
+
+    assert prompt_resp["result"] == {"stopReason": "end_turn"}
 
 
 @pytest.mark.parametrize(

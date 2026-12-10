@@ -163,19 +163,6 @@ async def _await_or_cancel(
     return cast("_T", result)
 
 
-async def _next_delta_or_cancel(
-    iterator: "AsyncIterator[ModelDelta]",
-    deadline: "float",
-    cancel_event: "anyio.Event | None",
-) -> "ModelDelta | None":
-    """Await one model delta under deadline, aborting immediately if cancel_event is set."""
-    return await _await_or_cancel(
-        lambda: _next_before(iterator, deadline),
-        cancel_event,
-        "Turn cancelled during model stream",
-    )
-
-
 def _process_delta(
     delta: "ModelDelta",
     active_agent: "Agent",
@@ -389,11 +376,12 @@ class AgentRuntime(InitPluginProtocol):
         approval_handler: "ToolApprovalHandler | None" = None,
         cancel_event: "anyio.Event | None" = None,
     ) -> "tuple[list[ToolResult], list[AgentStreamFrame]]":
-        """Execute tool calls in parallel with optional approval gating and build stream frames."""
-        if cancel_event is not None and cancel_event.is_set():
-            msg = "Turn cancelled before tool execution"
-            raise TurnCancelledError(msg)
+        """Execute tool calls in parallel with optional approval gating and build stream frames.
 
+        The caller checks ``cancel_event`` before calling, and every await in
+        here is followed by its own check, so cancellation is observed at each
+        point where the event can change.
+        """
         results_by_index: dict[int, ToolResult] = {}
         executable_indices: list[int] = []
         executable_calls: list[ToolCall] = []
@@ -437,9 +425,6 @@ class AgentRuntime(InitPluginProtocol):
             executable_calls = calls
 
         if executable_calls:
-            if cancel_event is not None and cancel_event.is_set():
-                msg = "Turn cancelled before tool execution"
-                raise TurnCancelledError(msg)
             tool_spans = [
                 self.span_manager.start_tool_span(
                     tool_name=call.name,
@@ -508,6 +493,7 @@ class AgentRuntime(InitPluginProtocol):
             await send.send(stamped)
 
         active_agent = self._resolve_starting_agent_or_emit(turn.agent_name, send, tid, seq_counter + 1)
+        self._validate_extra_tools(turn.extra_tools)
         group_name = self.target.coordinator.name if isinstance(self.target, AgentGroup) else None
 
         span = self.span_manager.start_agent_span(
@@ -680,6 +666,7 @@ class AgentRuntime(InitPluginProtocol):
     ) -> "AsyncIterator[MemoryObjectReceiveStream[AgentStreamFrame]]":
         """Open a background task group streaming frames to an in-memory receive stream."""
         self._resolve_starting_agent(turn.agent_name)
+        self._validate_extra_tools(turn.extra_tools)
         send, receive = anyio.create_memory_object_stream[AgentStreamFrame](self.stream_buffer)
         async with anyio.create_task_group() as tg:
 
@@ -710,19 +697,36 @@ class AgentRuntime(InitPluginProtocol):
         """Run turn to completion without buffering stream frames and return TurnResponse."""
         return await self.produce(turn, None)
 
+    def _validate_extra_tools(self, extra_tools: "tuple[Tool, ...]") -> "None":
+        """Validate `extra_tools` up front against every agent tool set and the reserved transfer name."""
+        if not extra_tools:
+            return
+        agents = (
+            [self.target.coordinator, *self.target.specialists.values()]
+            if isinstance(self.target, AgentGroup)
+            else [self.target]
+        )
+        existing_names: set[str] = set()
+        for agent in agents:
+            active_tools = self.target.tools_for(agent) if isinstance(self.target, AgentGroup) else agent.tool_set
+            existing_names.update(tool.name for tool in active_tools)
+        seen_extra: set[str] = set()
+        for extra in extra_tools:
+            if extra.name == TRANSFER_TOOL_NAME:
+                msg = f"Extra tool name {TRANSFER_TOOL_NAME!r} is reserved for agent transfer"
+                raise ValueError(msg)
+            if extra.name in existing_names or extra.name in seen_extra:
+                msg = f"Extra tool name {extra.name!r} collides with an existing tool"
+                raise ValueError(msg)
+            seen_extra.add(extra.name)
+
     def _build_tools_map(self, active_agent: "Agent", extra_tools: "tuple[Tool, ...]") -> "dict[str, Tool]":
-        """Build the per-turn tool map, merging extra_tools without mutating the agent."""
+        """Build the per-turn tool map, merging validated `extra_tools` without mutating the agent."""
         active_tools = (
             self.target.tools_for(active_agent) if isinstance(self.target, AgentGroup) else active_agent.tool_set
         )
         tools_map: dict[str, Tool] = {t.name: t for t in active_tools}
         for extra in extra_tools:
-            if extra.name == TRANSFER_TOOL_NAME:
-                msg = f"Extra tool name {TRANSFER_TOOL_NAME!r} is reserved for agent transfer"
-                raise ValueError(msg)
-            if extra.name in tools_map:
-                msg = f"Extra tool name {extra.name!r} collides with an existing tool"
-                raise ValueError(msg)
             tools_map[extra.name] = extra
         return tools_map
 
@@ -823,9 +827,6 @@ class AgentRuntime(InitPluginProtocol):
                     approval_handler=turn.approval_handler,
                     cancel_event=turn.cancel_event,
                 )
-            if turn.cancel_event is not None and turn.cancel_event.is_set():
-                msg = "Turn cancelled during tool execution"
-                raise TurnCancelledError(msg)
             for f in result_frames:
                 await emit(f)
 
@@ -866,10 +867,11 @@ class AgentRuntime(InitPluginProtocol):
         cancel_event: "anyio.Event | None" = None,
     ) -> "ProviderReplay | None":
         """Drain model delta stream until completion, deadline, or cancellation with bounded cleanup."""
-        turn_replay: ProviderReplay | None = None
-        try:
+
+        async def _drain_loop() -> "ProviderReplay | None":
+            turn_replay: ProviderReplay | None = None
             while True:
-                delta = await _next_delta_or_cancel(stream_iter, deadline, cancel_event)
+                delta = await _next_before(stream_iter, deadline)
                 if delta is None:
                     break
                 if delta.event_type == "usage" and delta.provider_replay is not None:
@@ -880,6 +882,13 @@ class AgentRuntime(InitPluginProtocol):
                 ):
                     await emit(frame)
             return turn_replay
+
+        try:
+            return await _await_or_cancel(
+                _drain_loop,
+                cancel_event,
+                "Turn cancelled during model stream",
+            )
         finally:
             if hasattr(stream_iter, "aclose"):
                 aclose_fn = cast("Any", stream_iter).aclose

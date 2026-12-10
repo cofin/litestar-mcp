@@ -314,3 +314,23 @@ async def test_acp_session_index_update_if_exists_does_not_resurrect_deleted_ses
     assert await index.get("alice", created.session_id) is None
     items, _ = await index.list_sessions("alice")
     assert items == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("backend", ["memory", "litestar_store"])
+async def test_acp_session_index_on_evict_callback_runs_on_overflow(backend: str) -> None:
+    """on_evict fires with (owner, evicted_session_id) when max_sessions_per_owner overflows."""
+    evicted: list[tuple[str, str]] = []
+
+    async def _record_evict(owner: str, session_id: str) -> None:
+        evicted.append((owner, session_id))
+
+    store = None if backend == "memory" else MemoryStore()
+    index = ACPSessionIndex(store=store, max_sessions_per_owner=2, on_evict=_record_evict)
+
+    await index.create("alice", session_id="s1", cwd="/w")
+    await index.create("alice", session_id="s2", cwd="/w")
+    assert evicted == []
+
+    await index.create("alice", session_id="s3", cwd="/w")
+    assert evicted == [("alice", "s1")]

@@ -19,7 +19,11 @@ __all__ = ("ACPConfig", "ACPMCPServerPolicy")
 
 @dataclass(frozen=True, slots=True)
 class ACPMCPServerPolicy:
-    """Fail-closed policy governing client-supplied `mcpServers` in `session/new` and `session/load`."""
+    """Fail-closed policy governing client-supplied `mcpServers` in `session/new` and `session/load`.
+
+    The policy validates the entries a client sends. Accepted servers are not
+    connected, and their tools are not added to the turn.
+    """
 
     allow_http: "bool" = False
     """Whether to allow client-supplied `http` and `sse` MCP servers."""

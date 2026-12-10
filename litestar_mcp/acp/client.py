@@ -1,8 +1,10 @@
+# ruff: noqa: ASYNC109
 """Async Python client for Agent Client Protocol (ACP) over stdio, WebSocket, or in-memory connections."""
 
 import asyncio
 import contextlib
 import inspect
+import math
 import subprocess
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -12,10 +14,17 @@ from typing import TYPE_CHECKING, Any
 import anyio
 
 from litestar_mcp.__metadata__ import __version__
+from litestar_mcp.acp.bridge import (
+    BEARER_TOKEN_PREFIX,
+    DEFAULT_ACP_MAX_MESSAGE_BYTES,
+    DEFAULT_AUTH_HEADER_NAME,
+    TokenProvider,
+    _load_websockets_client,
+    _resolve_headers,
+)
 from litestar_mcp.acp.connection import ACPConnection
 from litestar_mcp.acp.models import ACP_PROTOCOL_VERSION, ACP_RESOURCE_NOT_FOUND, ACPError
 from litestar_mcp.acp.stdio import StdioACPTransport
-from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, METHOD_NOT_FOUND
 
 if TYPE_CHECKING:
@@ -37,13 +46,9 @@ PermissionHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 SessionUpdateHandler = Callable[[dict[str, Any]], Awaitable[None] | None]
 """Sync or async callback receiving streamed `session/update` payloads during `prompt`."""
 
-TokenProvider = Callable[[], str] | Callable[[], Awaitable[str]]
-"""Sync or async callable returning a bearer token string for WebSocket handshakes."""
-
-_DEFAULT_MAX_MESSAGE_BYTES = 4 * 1024 * 1024
+_DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
 _SUBPROCESS_GRACE_SECONDS = 1.0
-_DEFAULT_AUTH_HEADER_NAME = "Authorization"
-_DEFAULT_AUTH_SCHEME = "Bearer "
+_CANCEL_NOTIFY_GRACE_SECONDS = 1.0
 
 
 class _ClientWebSocketACPTransport:
@@ -70,11 +75,9 @@ class _ClientWebSocketACPTransport:
         except (anyio.EndOfStream, EOFError, StopAsyncIteration):
             self._closed = True
             return None
-        except Exception as exc:
-            if self._closed_exc_types and isinstance(exc, self._closed_exc_types):
-                self._closed = True
-                return None
-            raise
+        except self._closed_exc_types:
+            self._closed = True
+            return None
         if frame is None:
             self._closed = True
             return None
@@ -235,7 +238,8 @@ class ACPClient:
         terminal_handler: "TerminalHandler | None" = None,
         permission_handler: PermissionHandler | None = None,
         client_info: Mapping[str, str] | None = None,
-        max_message_bytes: int = _DEFAULT_MAX_MESSAGE_BYTES,
+        max_message_bytes: int = DEFAULT_ACP_MAX_MESSAGE_BYTES,
+        request_timeout: float = _DEFAULT_REQUEST_TIMEOUT_SECONDS,
     ) -> AsyncIterator["ACPClient"]:
         """Spawn a local ACP agent subprocess and connect over newline-delimited stdio JSON-RPC.
 
@@ -248,6 +252,7 @@ class ACPClient:
             permission_handler: Optional async permission request handler.
             client_info: Optional client implementation metadata.
             max_message_bytes: Maximum accepted JSON-RPC frame size in bytes.
+            request_timeout: Timeout in seconds for requests other than `prompt`.
 
         Yields:
             Connected `ACPClient` instance.
@@ -272,7 +277,11 @@ class ACPClient:
                 process.stdin,
                 max_message_bytes=max_message_bytes,
             )
-            connection = ACPConnection(transport, max_message_bytes=max_message_bytes)
+            connection = ACPConnection(
+                transport,
+                max_message_bytes=max_message_bytes,
+                request_timeout=request_timeout,
+            )
             client = cls(
                 connection,
                 fs_handler=fs_handler,
@@ -294,13 +303,14 @@ class ACPClient:
         *,
         headers: Mapping[str, str] | None = None,
         token_provider: TokenProvider | None = None,
-        header_name: str = _DEFAULT_AUTH_HEADER_NAME,
-        token_prefix: str = _DEFAULT_AUTH_SCHEME,
+        header_name: str = DEFAULT_AUTH_HEADER_NAME,
+        token_prefix: str = BEARER_TOKEN_PREFIX,
         fs_handler: "FilesystemHandler | None" = None,
         terminal_handler: "TerminalHandler | None" = None,
         permission_handler: PermissionHandler | None = None,
         client_info: Mapping[str, str] | None = None,
-        max_message_bytes: int = _DEFAULT_MAX_MESSAGE_BYTES,
+        max_message_bytes: int = DEFAULT_ACP_MAX_MESSAGE_BYTES,
+        request_timeout: float = _DEFAULT_REQUEST_TIMEOUT_SECONDS,
         connect_fn: Callable[..., Any] | None = None,
     ) -> AsyncIterator["ACPClient"]:
         """Connect to a remote ACP agent over WebSocket.
@@ -320,6 +330,7 @@ class ACPClient:
             permission_handler: Optional async permission request handler.
             client_info: Optional client implementation metadata.
             max_message_bytes: Maximum accepted WebSocket frame size in bytes.
+            request_timeout: Timeout in seconds for requests other than `prompt`.
             connect_fn: Optional custom connector callable for testing or custom transports.
 
         Yields:
@@ -327,24 +338,17 @@ class ACPClient:
         """
         closed_exc_types: tuple[type[BaseException], ...] = ()
         if connect_fn is None:
-            try:
-                import websockets
-                from websockets.exceptions import ConnectionClosed
-            except ImportError as exc:
-                raise MissingDependencyError(package="websockets", extra="acp") from exc
-            connector: Callable[..., Any] = websockets.connect
-            closed_exc_types = (ConnectionClosed,)
+            connector, closed_exc_cls, _, _ = _load_websockets_client()
+            closed_exc_types = (closed_exc_cls,)
         else:
             connector = connect_fn
 
-        merged_headers: dict[str, str] = dict(headers) if headers is not None else {}
-        if token_provider is not None:
-            raw_token = token_provider()
-            token = await raw_token if inspect.isawaitable(raw_token) else raw_token
-            if "\r" in token or "\n" in token:
-                msg = "Authentication token must not contain newline characters"
-                raise ValueError(msg)
-            merged_headers[header_name] = f"{token_prefix}{token}"
+        merged_headers = await _resolve_headers(
+            headers=headers,
+            token_provider=token_provider,
+            header_name=header_name,
+            token_prefix=token_prefix,
+        )
 
         ws_handle = connector(url, additional_headers=merged_headers, max_size=max_message_bytes)
         async with contextlib.AsyncExitStack() as stack:
@@ -356,7 +360,11 @@ class ACPClient:
                 ws,
                 closed_exc_types=closed_exc_types,
             )
-            connection = ACPConnection(transport, max_message_bytes=max_message_bytes)
+            connection = ACPConnection(
+                transport,
+                max_message_bytes=max_message_bytes,
+                request_timeout=request_timeout,
+            )
             client = cls(
                 connection,
                 fs_handler=fs_handler,
@@ -526,6 +534,7 @@ class ACPClient:
         prompt: Sequence[Mapping[str, Any]] | str,
         *,
         on_update: SessionUpdateHandler | None = None,
+        timeout: float | None = None,
     ) -> dict[str, Any]:
         """Send a user prompt via `session/prompt` and optionally stream `session/update` events.
 
@@ -534,13 +543,23 @@ class ACPClient:
         is in flight. The listener is always unregistered when the call finishes,
         fails, or is cancelled.
 
+        A turn runs for as long as the agent needs, so the connection's request
+        timeout does not apply here. When `timeout` expires or the caller is
+        cancelled, a `session/cancel` notification is sent so the agent stops
+        the turn.
+
         Args:
             session_id: Identifier of the target ACP session.
             prompt: Plain text string or sequence of ACP `ContentBlock` dictionaries.
             on_update: Optional sync or async callback invoked for each `session/update`.
+            timeout: Optional deadline in seconds for the whole turn. `None` waits
+                until the agent responds or the connection closes.
 
         Returns:
             Decoded `SessionPromptResult` dictionary (including `stopReason`).
+
+        Raises:
+            TimeoutError: If `timeout` is set and the turn does not finish in time.
         """
         blocks: list[dict[str, Any]] = (
             [{"type": "text", "text": prompt}] if isinstance(prompt, str) else [dict(block) for block in prompt]
@@ -551,8 +570,12 @@ class ACPClient:
             result = await self._connection.send_request(
                 "session/prompt",
                 {"sessionId": session_id, "prompt": blocks},
+                timeout=math.inf if timeout is None else timeout,
             )
             return dict(result) if isinstance(result, Mapping) else {}
+        except (TimeoutError, anyio.get_cancelled_exc_class()):
+            await self._cancel_abandoned_prompt(session_id)
+            raise
         finally:
             if on_update is not None:
                 listeners = self._update_listeners.get(session_id)
@@ -602,6 +625,15 @@ class ACPClient:
             {"sessionId": session_id, "configId": config_id, "value": value},
         )
         return dict(result) if isinstance(result, Mapping) else {}
+
+    async def _cancel_abandoned_prompt(self, session_id: str) -> None:
+        """Send a best-effort `session/cancel` after the caller stops waiting on a prompt."""
+        with (
+            anyio.CancelScope(shield=True),
+            anyio.move_on_after(_CANCEL_NOTIFY_GRACE_SECONDS),
+            contextlib.suppress(Exception),
+        ):
+            await self.cancel(session_id)
 
     async def _handle_notification(
         self,
@@ -717,7 +749,7 @@ class ACPClient:
                 terminal_id = self._require_str_param(params, "terminalId")
                 await self._terminal_handler.release(terminal_id)
                 return {}
-        except (PermissionError, ValueError, RuntimeError) as exc:
+        except (ValueError, RuntimeError, OSError) as exc:
             raise ACPError(INVALID_PARAMS, str(exc)) from exc
         except KeyError as exc:
             raise ACPError(ACP_RESOURCE_NOT_FOUND, str(exc)) from exc

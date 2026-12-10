@@ -508,6 +508,33 @@ async def test_turn_extra_tools_rejects_collisions_and_reserved_name(
 
 
 @pytest.mark.anyio
+async def test_agent_group_extra_tools_rejects_specialist_collision_upfront() -> None:
+    """extra_tools collisions against an AgentGroup specialist fail before any model turn runs."""
+    stream_called = False
+
+    class GuardedModelClient:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            del kwargs
+            nonlocal stream_called
+            stream_called = True
+            yield ModelDelta(event_type="delta", text="should not run")
+
+    coordinator = Agent(name="coordinator", model=GuardedModelClient())
+    specialist = Agent(name="specialist", tools=[square], model=GuardedModelClient())
+    runtime = AgentRuntime(target=AgentGroup(coordinator=coordinator, specialists=[specialist]))
+    colliding = (tool(name="square", description="Colliding extra tool")(lambda: "ok"),)
+
+    with pytest.raises(ValueError, match="collides"):
+        await runtime.run_turn(TurnRequest(user_message="run", extra_tools=colliding))
+
+    with pytest.raises(ValueError, match="collides"):
+        async with runtime.open_stream(TurnRequest(user_message="run", extra_tools=colliding)):
+            pass
+
+    assert stream_called is False
+
+
+@pytest.mark.anyio
 async def test_turn_agent_name_selects_group_specialist_and_rejects_unknown() -> None:
     """TurnRequest.agent_name selects a specific AgentGroup specialist and rejects unknown names."""
     seen_instructions: list[str] = []
@@ -550,9 +577,9 @@ async def test_turn_agent_name_selects_group_specialist_and_rejects_unknown() ->
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("decision", ["approve", "reject", "cancel"])
+@pytest.mark.parametrize("decision", ["approve", "reject"])
 async def test_turn_approval_handler_decisions(decision: ToolApprovalDecision) -> None:
-    """approval_handler gates tool execution with approve, reject, and cancel semantics."""
+    """approval_handler gates tool execution with approve and reject semantics."""
     executed_args: list[int] = []
 
     @tool(description="Record and square.")
@@ -577,13 +604,6 @@ async def test_turn_approval_handler_decisions(decision: ToolApprovalDecision) -
     runtime = AgentRuntime(target=agent)
     request = TurnRequest(user_message="square 4", approval_handler=handle_approval)
 
-    if decision == "cancel":
-        with pytest.raises(TurnCancelledError):
-            await runtime.run_turn(request)
-        assert executed_args == []
-        assert approval_calls == [("tracked_square", "c1")]
-        return
-
     response = await runtime.run_turn(request)
     assert response.output == "finished"
     assert approval_calls == [("tracked_square", "c1")]
@@ -598,6 +618,64 @@ async def test_turn_approval_handler_decisions(decision: ToolApprovalDecision) -
         assert executed_args == []
         assert result.is_error is True
         assert "rejected" in str(result.content).lower()
+
+
+@pytest.mark.anyio
+async def test_turn_approval_handler_cancel_raises_turn_cancelled() -> None:
+    """Returning 'cancel' from approval_handler skips tool execution and raises TurnCancelledError."""
+    executed_args: list[int] = []
+
+    @tool(description="Record and square.")
+    def tracked_square(n: int) -> int:
+        """Record argument and return square."""
+        executed_args.append(n)
+        return n * n
+
+    approval_calls: list[tuple[str, str]] = []
+
+    async def handle_approval(tool_obj: Tool, call: ToolCall) -> ToolApprovalDecision:
+        approval_calls.append((tool_obj.name, call.call_id))
+        return "cancel"
+
+    model = MockModelClient(
+        responses=[
+            [ModelDelta(event_type="tool_call", tool_name="tracked_square", call_id="c1", arguments={"n": 4})],
+        ]
+    )
+    runtime = AgentRuntime(target=Agent(name="guarded_bot", tools=[tracked_square], model=model))
+
+    with pytest.raises(TurnCancelledError):
+        await runtime.run_turn(TurnRequest(user_message="square 4", approval_handler=handle_approval))
+
+    assert executed_args == []
+    assert approval_calls == [("tracked_square", "c1")]
+
+
+@pytest.mark.anyio
+async def test_turn_approval_handler_invalid_decision_raises_value_error() -> None:
+    """An unrecognized decision from approval_handler raises ValueError without running the tool."""
+    executed_args: list[int] = []
+
+    @tool(description="Record and square.")
+    def tracked_square(n: int) -> int:
+        """Record argument and return square."""
+        executed_args.append(n)
+        return n * n
+
+    async def handle_approval(_tool_obj: Tool, _call: ToolCall) -> ToolApprovalDecision:
+        return cast("ToolApprovalDecision", "maybe")
+
+    model = MockModelClient(
+        responses=[
+            [ModelDelta(event_type="tool_call", tool_name="tracked_square", call_id="c1", arguments={"n": 4})],
+        ]
+    )
+    runtime = AgentRuntime(target=Agent(name="guarded_bot", tools=[tracked_square], model=model))
+
+    with pytest.raises(ValueError, match="Invalid approval decision"):
+        await runtime.run_turn(TurnRequest(user_message="square 4", approval_handler=handle_approval))
+
+    assert executed_args == []
 
 
 @pytest.mark.anyio
@@ -709,15 +787,26 @@ async def test_turn_cooperative_cancellation_aborts_streaming_turn() -> None:
     follow_up = await runtime.run_turn(TurnRequest(session_id="s-cancel", user_message="follow up", context=ctx))
     assert follow_up.output == "recovered"
 
+
+@pytest.mark.anyio
+async def test_open_stream_pre_cancelled_skips_model_and_emits_no_error() -> None:
+    """Passing an already-set cancel_event to open_stream skips model execution and emits no error frame."""
+    calls = 0
+
+    class CountingModelClient:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            del kwargs
+            nonlocal calls
+            calls += 1
+            yield ModelDelta(event_type="delta", text="unreachable")
+
+    runtime = AgentRuntime(target=Agent(name="bot", model=CountingModelClient()))
     pre_cancelled = anyio.Event()
     pre_cancelled.set()
     stream_frames: list[AgentStreamFrame] = []
-    calls_before = model.calls
-    async with runtime.open_stream(
-        TurnRequest(session_id="s-cancel", user_message="skip", context=ctx, cancel_event=pre_cancelled)
-    ) as stream:
+    async with runtime.open_stream(TurnRequest(user_message="skip", cancel_event=pre_cancelled)) as stream:
         stream_frames.extend([frame async for frame in stream])
-    assert model.calls == calls_before
+    assert calls == 0
     assert not any(f.event_type == "error" for f in stream_frames)
 
 

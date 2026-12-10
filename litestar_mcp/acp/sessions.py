@@ -2,6 +2,7 @@
 
 import base64
 import copy
+import inspect
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -17,7 +18,7 @@ from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.core.serialization import decode_json, encode_json
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator
+    from collections.abc import AsyncIterator, Awaitable, Callable
 
     from litestar.stores.base import Store
 
@@ -27,6 +28,17 @@ __all__ = (
     "ACPSessionIndex",
     "ACPSessionMetadata",
 )
+
+
+async def _delete_session_history(sessions: "SessionStore", owner: "str", session_id: "str") -> "None":
+    """Remove conversation history for `(owner, session_id)` when `sessions` supports `delete`."""
+    delete_fn = getattr(sessions, "delete", None)
+    if not callable(delete_fn):
+        return
+    async with sessions.lock(owner, session_id):
+        result = delete_fn(owner, session_id)
+        if inspect.isawaitable(result):
+            await result
 
 
 @dataclass(slots=True)
@@ -74,9 +86,15 @@ class ACPSessionMetadata(msgspec.Struct, kw_only=True):
 class ACPSessionIndex:
     """Owner-isolated index for ACP session metadata over memory or a Litestar `Store`.
 
-    When backed by a Litestar `Store`, metadata records and per-owner session ID
-    indexes are stored under single-writer percent-encoded keys with explicit
-    `expires_in` TTLs and serialized per owner via an `anyio.Lock`.
+    When backed by a Litestar `Store`, each session's metadata lives under its
+    own percent-encoded key with an explicit `expires_in` TTL, so lookups,
+    updates, and deletes by session ID are safe across workers. The per-owner
+    list of session IDs is one key that is read, changed, and written back
+    under a process-local `anyio.Lock`. Litestar `Store` has no
+    compare-and-set, so two workers that change the same owner's list at once
+    can drop an entry from `list_sessions` and from `max_sessions_per_owner`
+    eviction until that session is next updated. Run a single worker, or route
+    each owner to one worker, when the listing must be exact.
     """
 
     __slots__ = (
@@ -85,6 +103,7 @@ class ACPSessionIndex:
         "_max_sessions_per_owner",
         "_memory_index",
         "_memory_meta",
+        "_on_evict",
         "_store",
         "_ttl_seconds",
     )
@@ -96,6 +115,7 @@ class ACPSessionIndex:
         ttl_seconds: int = 3600,
         key_prefix: str = "litestar_mcp:acp",
         max_sessions_per_owner: int = 256,
+        on_evict: "Callable[[str, str], Awaitable[None]] | None" = None,
     ) -> None:
         """Initialize the ACP session metadata index.
 
@@ -106,6 +126,8 @@ class ACPSessionIndex:
             key_prefix: Prefix applied to metadata and owner-index store keys.
             max_sessions_per_owner: Maximum sessions retained per owner before
                 evicting the oldest session.
+            on_evict: Optional async callback `(owner, session_id)` invoked after
+                an oldest session is evicted due to `max_sessions_per_owner`.
 
         Raises:
             ValueError: If `ttl_seconds` or `max_sessions_per_owner` is not a
@@ -121,6 +143,7 @@ class ACPSessionIndex:
         self._ttl_seconds = ttl_seconds
         self._key_prefix = key_prefix
         self._max_sessions_per_owner = max_sessions_per_owner
+        self._on_evict = on_evict
         self._memory_meta: dict[str, ACPSessionMetadata] = {}
         self._memory_index: dict[str, list[str]] = {}
         self._locks: dict[str, _OwnerLockEntry] = {}
@@ -164,7 +187,8 @@ class ACPSessionIndex:
         )
         async with self._owner_lock(resolved_owner):
             await self._save_meta_unlocked(metadata)
-            await self._upsert_index_unlocked(resolved_owner, resolved_id)
+            evicted = await self._upsert_index_unlocked(resolved_owner, resolved_id)
+        await self._notify_evicted(resolved_owner, evicted)
         return self._clone_metadata(metadata)
 
     async def get(self, owner: str, session_id: str) -> ACPSessionMetadata | None:
@@ -200,7 +224,8 @@ class ACPSessionIndex:
         )
         async with self._owner_lock(resolved_owner):
             await self._save_meta_unlocked(updated)
-            await self._upsert_index_unlocked(resolved_owner, updated.session_id)
+            evicted = await self._upsert_index_unlocked(resolved_owner, updated.session_id)
+        await self._notify_evicted(resolved_owner, evicted)
         return self._clone_metadata(updated)
 
     async def update_if_exists(self, metadata: ACPSessionMetadata) -> ACPSessionMetadata | None:
@@ -228,7 +253,8 @@ class ACPSessionIndex:
                 updated_at=self._next_updated_at(max(existing.updated_at, metadata.updated_at)),
             )
             await self._save_meta_unlocked(updated)
-            await self._upsert_index_unlocked(resolved_owner, updated.session_id)
+            evicted = await self._upsert_index_unlocked(resolved_owner, updated.session_id)
+        await self._notify_evicted(resolved_owner, evicted)
         return self._clone_metadata(updated)
 
     async def list_sessions(
@@ -474,13 +500,23 @@ class ACPSessionIndex:
             return
         await self._store.delete(meta_key)
 
-    async def _upsert_index_unlocked(self, owner: str, session_id: str) -> None:
-        """Promote `session_id` to most-recent in `owner`'s index and evict overflow."""
+    async def _upsert_index_unlocked(self, owner: str, session_id: str) -> list[str]:
+        """Promote `session_id` to most-recent in `owner`'s index and return evicted IDs."""
         session_ids = await self._load_owner_ids(owner)
         if session_id in session_ids:
             session_ids.remove(session_id)
         session_ids.insert(0, session_id)
+        evicted: list[str] = []
         while len(session_ids) > self._max_sessions_per_owner:
             evicted_id = session_ids.pop()
             await self._delete_meta_unlocked(owner, evicted_id)
+            evicted.append(evicted_id)
         await self._save_owner_ids(owner, session_ids)
+        return evicted
+
+    async def _notify_evicted(self, owner: str, evicted_ids: list[str]) -> None:
+        """Invoke `on_evict` for each evicted session ID outside the owner lock."""
+        if self._on_evict is None or not evicted_ids:
+            return
+        for evicted_id in evicted_ids:
+            await self._on_evict(owner, evicted_id)

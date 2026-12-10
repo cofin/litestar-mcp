@@ -100,6 +100,10 @@ class MemorySessionStore:
         while len(self._sessions) > self._max_sessions:
             self._sessions.popitem(last=False)
 
+    async def delete(self, owner: "str", session_id: "str") -> "None":
+        """Remove stored messages for `(owner, session_id)` if present."""
+        self._sessions.pop((owner, session_id), None)
+
 
 class LitestarStoreSessionStore:
     """Session store over a Litestar Store backend with single-replica process-local locks.
@@ -157,3 +161,8 @@ class LitestarStoreSessionStore:
         key = self._format_key(owner, session_id)
         data = encode_json(list(messages))
         await self._store.set(key, data, expires_in=self._ttl_seconds)
+
+    async def delete(self, owner: "str", session_id: "str") -> "None":
+        """Remove persisted conversation messages for `(owner, session_id)` if present."""
+        key = self._format_key(owner, session_id)
+        await self._store.delete(key)

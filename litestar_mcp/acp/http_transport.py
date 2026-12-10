@@ -1,17 +1,13 @@
-"""Stateful Streamable HTTP connection manager and SSE fan-out for ACP."""
+"""Stateful Streamable HTTP connection manager and SSE delivery for ACP."""
 
 import asyncio
 import contextlib
-import inspect
 import logging
 import math
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
-
-import msgspec
-from litestar.exceptions import SerializationException
 
 from litestar_mcp.acp.connection import _is_valid_request_id
 from litestar_mcp.acp.models import ACP_REQUEST_CANCELLED, ACP_RESOURCE_NOT_FOUND, ACPError
@@ -40,7 +36,7 @@ ACP_CONNECTION_ID_HEADER: str = "Acp-Connection-Id"
 """HTTP header carrying the server-assigned ACP Streamable HTTP connection identifier."""
 
 ACP_SESSION_ID_HEADER: str = "Acp-Session-Id"
-"""HTTP header carrying an ACP session identifier bound to a Streamable HTTP connection."""
+"""HTTP header carrying an ACP session identifier returned on `session/new`."""
 
 DEFAULT_HTTP_CONNECTION_TTL_SECONDS: int = 1800
 """Default idle TTL in seconds before an ACP Streamable HTTP connection is evicted."""
@@ -61,9 +57,6 @@ DEFAULT_HTTP_RPC_TIMEOUT_SECONDS: float = 60.0
 """Default timeout in seconds for correlated outbound server-to-client JSON-RPC requests."""
 
 _CLOSED = object()
-_BROKER_CHANNEL = "litestar-acp-http"
-_BROKER_RETRY_INITIAL = 0.5
-_BROKER_RETRY_MAX = 30.0
 _logger = logging.getLogger(__name__)
 
 
@@ -77,6 +70,8 @@ class _SSEStream:
     """Identifier of the owning ACP HTTP connection."""
     queue: "asyncio.Queue[dict[str, Any] | object]"
     """Bounded outbound JSON-RPC frame queue."""
+    active: "bool" = False
+    """Whether a consumer is actively iterating this stream."""
     closed: "bool" = False
     """Whether this stream has been closed."""
 
@@ -96,11 +91,9 @@ class ACPHTTPConnection:
         "_rpc_timeout_seconds",
         "closed",
         "connection_id",
-        "created_at",
         "last_seen_at",
         "owner_id",
         "pending_rpc",
-        "session_ids",
         "state",
     )
 
@@ -110,7 +103,6 @@ class ACPHTTPConnection:
         connection_id: "str",
         owner_id: "str",
         state: "ACPConnectionState",
-        created_at: "float",
         last_seen_at: "float",
         publisher: "Callable[[str, dict[str, Any]], Awaitable[None]]",
         max_pending_rpc: "int" = DEFAULT_HTTP_MAX_PENDING_RPC,
@@ -122,7 +114,6 @@ class ACPHTTPConnection:
             connection_id: Server-assigned `Acp-Connection-Id` value.
             owner_id: Principal owner key scoping access to this connection.
             state: Per-connection negotiated ACP state preserved across requests.
-            created_at: Monotonic creation timestamp in seconds.
             last_seen_at: Monotonic timestamp of the latest activity in seconds.
             publisher: Async callback delivering JSON-RPC frames to SSE streams.
             max_pending_rpc: Maximum concurrent in-flight outbound JSON-RPC requests.
@@ -131,8 +122,6 @@ class ACPHTTPConnection:
         self.connection_id: str = connection_id
         self.owner_id: str = owner_id
         self.state: ACPConnectionState = state
-        self.session_ids: set[str] = set()
-        self.created_at: float = created_at
         self.last_seen_at: float = last_seen_at
         self.closed: bool = False
         self.pending_rpc: dict[int | str, asyncio.Future[Any]] = {}
@@ -176,15 +165,15 @@ class ACPHTTPConnection:
             The JSON-RPC `result` value returned by the client.
 
         Raises:
-            ACPError: If the connection is closed or the client responds with an error.
-            RuntimeError: If `max_pending_rpc` concurrent requests are already in flight.
+            ACPError: If the connection is closed, `max_pending_rpc` concurrent requests
+                are already in flight, or the client responds with an error.
             TimeoutError: If no response arrives before the timeout expires.
         """
         if self.closed:
             raise ACPError(ACP_REQUEST_CANCELLED, "ACP HTTP connection closed")
         if len(self.pending_rpc) >= self._max_pending_rpc:
             msg = f"Too many pending outbound ACP requests (max_pending_rpc={self._max_pending_rpc})"
-            raise RuntimeError(msg)
+            raise ACPError(INTERNAL_ERROR, msg)
 
         self._next_request_id += 1
         req_id = f"http-{self._next_request_id}"
@@ -238,12 +227,12 @@ class ACPHTTPConnection:
         return True
 
     def close(self) -> "None":
-        """Close the connection, signal active turn cancellations, and cancel pending RPCs."""
+        """Close the connection, cancel active turns, and fail pending RPCs with `ACPError`."""
         self.closed = True
-        self.state.cancel_all()
+        self.state.close()
         for future in tuple(self.pending_rpc.values()):
             if not future.done():
-                future.cancel()
+                future.set_exception(ACPError(ACP_REQUEST_CANCELLED, "ACP HTTP connection closed"))
         self.pending_rpc.clear()
 
     @staticmethod
@@ -252,11 +241,14 @@ class ACPHTTPConnection:
 
 
 class ACPHTTPConnectionManager:
-    """Manage owner-isolated ACP Streamable HTTP connections and SSE fan-out."""
+    """Manage owner-isolated ACP Streamable HTTP connections and SSE delivery.
+
+    Connections, SSE streams, and pending client responses live in the worker
+    process that handled `initialize`. Multi-worker deployments must route
+    every request carrying that `Acp-Connection-Id` to the same worker.
+    """
 
     __slots__ = (
-        "_broker_task",
-        "_channels",
         "_connection_ttl_seconds",
         "_connections",
         "_lock",
@@ -277,7 +269,6 @@ class ACPHTTPConnectionManager:
         max_pending_rpc: "int" = DEFAULT_HTTP_MAX_PENDING_RPC,
         max_streams_per_connection: "int" = DEFAULT_HTTP_MAX_STREAMS_PER_CONNECTION,
         rpc_timeout_seconds: "float" = DEFAULT_HTTP_RPC_TIMEOUT_SECONDS,
-        channels: "Any | None" = None,
     ) -> "None":
         """Initialize the ACP Streamable HTTP connection manager.
 
@@ -288,7 +279,6 @@ class ACPHTTPConnectionManager:
             max_pending_rpc: Maximum concurrent outbound RPC requests per connection.
             max_streams_per_connection: Maximum concurrent SSE streams open per connection.
             rpc_timeout_seconds: Default timeout in seconds for outbound RPC requests.
-            channels: Optional Litestar `ChannelsPlugin` broker for cross-worker fan-out.
         """
         self._max_connections = self._validate_positive_int("max_connections", max_connections)
         self._connection_ttl_seconds = self._validate_positive_int("connection_ttl_seconds", connection_ttl_seconds)
@@ -298,26 +288,14 @@ class ACPHTTPConnectionManager:
             "max_streams_per_connection", max_streams_per_connection
         )
         self._rpc_timeout_seconds = self._validate_positive_float("rpc_timeout_seconds", rpc_timeout_seconds)
-        self._channels = channels
         self._connections: dict[str, ACPHTTPConnection] = {}
         self._streams: dict[str, dict[str, _SSEStream]] = {}
         self._lock = asyncio.Lock()
-        self._broker_task: asyncio.Task[None] | None = None
-
-    @property
-    def channels(self) -> "Any | None":
-        """Configured `ChannelsPlugin` broker instance, if any."""
-        return self._channels
 
     @property
     def active_connection_count(self) -> "int":
         """Number of currently registered ACP Streamable HTTP connections."""
         return len(self._connections)
-
-    def start(self) -> "None":
-        """Start the background `ChannelsPlugin` consumer task when a broker is configured."""
-        if self._channels is not None and (self._broker_task is None or self._broker_task.done()):
-            self._broker_task = asyncio.create_task(self._consume_broker())
 
     async def create_connection(
         self,
@@ -350,9 +328,8 @@ class ACPHTTPConnectionManager:
                 connection_id=connection_id,
                 owner_id=owner_id,
                 state=conn_state,
-                created_at=now,
                 last_seen_at=now,
-                publisher=self._publish_frame,
+                publisher=self._publish_local,
                 max_pending_rpc=self._max_pending_rpc,
                 rpc_timeout_seconds=self._rpc_timeout_seconds,
             )
@@ -382,25 +359,6 @@ class ACPHTTPConnectionManager:
                 result = conn
         self._teardown_evicted(evicted)
         return result
-
-    async def bind_session(self, connection_id: "str", session_id: "str", *, owner_id: "str") -> "bool":
-        """Bind an ACP `session_id` to an active owner-scoped HTTP connection.
-
-        Args:
-            connection_id: `Acp-Connection-Id` value.
-            session_id: ACP session identifier to bind.
-            owner_id: Caller principal owner key.
-
-        Returns:
-            `True` when bound to a matching active connection, otherwise `False`.
-        """
-        if not session_id:
-            return False
-        conn = await self.get_connection(connection_id, owner_id=owner_id)
-        if conn is None:
-            return False
-        conn.session_ids.add(session_id)
-        return True
 
     async def open_sse_stream(
         self,
@@ -469,11 +427,7 @@ class ACPHTTPConnectionManager:
         return True
 
     async def close_all(self) -> "None":
-        """Stop the broker consumer task and close all active connections and SSE streams."""
-        if self._broker_task is not None:
-            self._broker_task.cancel()
-            await asyncio.gather(self._broker_task, return_exceptions=True)
-            self._broker_task = None
+        """Close all active connections and SSE streams."""
         async with self._lock:
             connections = tuple(self._connections.values())
             all_streams = tuple(stream for mapping in self._streams.values() for stream in mapping.values())
@@ -484,23 +438,13 @@ class ACPHTTPConnectionManager:
         for stream in all_streams:
             self._close_stream(stream)
 
-    async def _publish_frame(self, connection_id: "str", frame: "dict[str, Any]") -> "None":
-        if self._channels is not None:
-            envelope = encode_json({"connection_id": connection_id, "payload": frame})
-            if hasattr(self._channels, "wait_published"):
-                await self._channels.wait_published(envelope, channels=_BROKER_CHANNEL)
-            else:
-                outcome = self._channels.publish(envelope, channels=_BROKER_CHANNEL)
-                if inspect.isawaitable(outcome):
-                    await outcome
-            return
-        await self._publish_local(connection_id, frame)
-
     async def _publish_local(self, connection_id: "str", frame: "dict[str, Any]") -> "None":
+        now = time.monotonic()
         async with self._lock:
             conn = self._connections.get(connection_id)
             if conn is None or conn.closed:
                 return
+            conn.last_seen_at = now
             streams = tuple(self._streams.get(connection_id, {}).values())
 
         overflowed: list[_SSEStream] = []
@@ -523,6 +467,7 @@ class ACPHTTPConnectionManager:
                 self._close_stream(stream)
 
     async def _stream_events(self, stream: "_SSEStream") -> "AsyncGenerator[dict[str, Any], None]":
+        stream.active = True
         try:
             while True:
                 if stream.closed and stream.queue.empty():
@@ -532,6 +477,7 @@ class ACPHTTPConnectionManager:
                     return
                 yield message
         finally:
+            stream.active = False
             await self._disconnect_stream(stream.connection_id, stream.stream_id)
 
     async def _disconnect_stream(self, connection_id: "str", stream_id: "str") -> "None":
@@ -542,6 +488,9 @@ class ACPHTTPConnectionManager:
             self._close_stream(stream)
 
     def _is_expired(self, conn: "ACPHTTPConnection", now: "float") -> "bool":
+        streams = self._streams.get(conn.connection_id)
+        if streams and any(stream.active for stream in streams.values()):
+            return False
         return (now - conn.last_seen_at) > self._connection_ttl_seconds
 
     def _evict_expired_locked(self, now: "float") -> "list[tuple[ACPHTTPConnection, tuple[_SSEStream, ...]]]":
@@ -569,45 +518,6 @@ class ACPHTTPConnectionManager:
         stream.closed = True
         with contextlib.suppress(asyncio.QueueFull):
             stream.queue.put_nowait(_CLOSED)
-
-    async def _consume_broker(self) -> "None":
-        delay = _BROKER_RETRY_INITIAL
-        while True:
-            channels = self._channels
-            if channels is None:
-                return
-            try:
-                async with channels.start_subscription(_BROKER_CHANNEL) as subscriber:
-                    async for event in subscriber.iter_events():
-                        delay = _BROKER_RETRY_INITIAL
-                        await self._handle_broker_event(event)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                _logger.exception("ACP HTTP broker subscription failed; resubscribing in %.1fs", delay)
-            else:
-                _logger.warning("ACP HTTP broker subscription ended; resubscribing in %.1fs", delay)
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, _BROKER_RETRY_MAX)
-
-    async def _handle_broker_event(self, event: "Any") -> "None":
-        if isinstance(event, (bytes, str)):
-            try:
-                envelope = decode_json(event)
-            except (SerializationException, msgspec.DecodeError, ValueError):
-                _logger.warning("Ignoring undecodable ACP HTTP broker event")
-                return
-        elif isinstance(event, dict):
-            envelope = event
-        else:
-            return
-        if not isinstance(envelope, dict):
-            return
-        connection_id = envelope.get("connection_id")
-        payload = envelope.get("payload")
-        if not isinstance(connection_id, str) or not isinstance(payload, dict):
-            return
-        await self._publish_local(connection_id, cast("dict[str, Any]", payload))
 
     @staticmethod
     def _validate_positive_int(name: "str", value: "int") -> "int":

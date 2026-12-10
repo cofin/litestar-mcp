@@ -23,53 +23,10 @@ from litestar_mcp.acp.models import (
 )
 from litestar_mcp.acp.service import ACPConnectionState
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR
-from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.core.sse import StreamLimitExceeded
 
 if TYPE_CHECKING:
     from litestar_mcp.acp.connection import ACPPeer
-
-
-class _MockSubscriber:
-    """In-memory mock ChannelsPlugin subscriber."""
-
-    def __init__(self, queue: asyncio.Queue[Any]) -> None:
-        self._queue = queue
-
-    async def iter_events(self) -> AsyncGenerator[Any, None]:
-        while True:
-            item = await self._queue.get()
-            if item is None:
-                return
-            yield item
-
-
-class _PublishOnlyChannelsPlugin:
-    """Mock ChannelsPlugin exposing only publish (no wait_published)."""
-
-    def __init__(self) -> None:
-        self._queues: dict[str, list[asyncio.Queue[Any]]] = {}
-        self.published: list[tuple[str, Any]] = []
-
-    @contextlib.asynccontextmanager
-    async def start_subscription(self, channel: str) -> AsyncGenerator[_MockSubscriber, None]:
-        queue: asyncio.Queue[Any] = asyncio.Queue()
-        self._queues.setdefault(channel, []).append(queue)
-        try:
-            yield _MockSubscriber(queue)
-        finally:
-            self._queues.get(channel, []).remove(queue)
-
-    async def publish(self, data: Any, *, channels: str) -> None:
-        self.published.append((channels, data))
-        for queue in tuple(self._queues.get(channels, ())):
-            await queue.put(data)
-
-
-class _MockChannelsPlugin(_PublishOnlyChannelsPlugin):
-    """In-memory mock ChannelsPlugin supporting wait_published."""
-
-    wait_published = _PublishOnlyChannelsPlugin.publish
 
 
 def test_http_transport_header_constants() -> None:
@@ -126,10 +83,6 @@ async def test_create_connection_preserves_state_across_get_connection(use_expli
     assert fetched.state.initialized is True
     assert fetched.state.client_capabilities.terminal is True
     assert fetched.state.active_cancels["sess-1"] is cancel_event
-
-    assert await manager.bind_session(conn.connection_id, "sess-1", owner_id="alice") is True
-    assert await manager.bind_session(conn.connection_id, "", owner_id="alice") is False
-    assert "sess-1" in conn.session_ids
     await manager.close_all()
 
 
@@ -141,9 +94,6 @@ async def test_owner_isolation_hides_connections_identically_to_missing(lookup_o
 
     assert await manager.get_connection(conn.connection_id, owner_id=lookup_owner) is None
     assert await manager.get_connection("nonexistent-id", owner_id=lookup_owner) is None
-
-    assert await manager.bind_session(conn.connection_id, "sess-1", owner_id=lookup_owner) is False
-    assert await manager.bind_session("nonexistent-id", "sess-1", owner_id=lookup_owner) is False
 
     assert await manager.close_connection(conn.connection_id, owner_id=lookup_owner) is False
     assert await manager.close_connection("nonexistent-id", owner_id=lookup_owner) is False
@@ -327,8 +277,9 @@ async def test_outbound_rpc_timeout_and_capacity_enforcement() -> None:
     await asyncio.sleep(0)
     assert len(conn.pending_rpc) == 1
 
-    with pytest.raises(RuntimeError, match="max_pending_rpc"):
+    with pytest.raises(ACPError, match="max_pending_rpc") as cap_exc:
         await conn.send_request("session/request_permission", {"id": "2"}, timeout=1.0)
+    assert cap_exc.value.code == INTERNAL_ERROR
 
     req_id = next(iter(conn.pending_rpc))
     assert conn.resolve_response({"jsonrpc": "2.0", "id": req_id, "result": {"outcome": "selected"}}) is True
@@ -340,6 +291,23 @@ async def test_outbound_rpc_timeout_and_capacity_enforcement() -> None:
 
     assert conn.pending_rpc == {}
     await manager.close_all()
+
+
+@pytest.mark.anyio
+async def test_close_connection_fails_pending_rpc_with_request_cancelled() -> None:
+    manager = ACPHTTPConnectionManager()
+    conn = await manager.create_connection(owner_id="alice")
+
+    rpc_task = asyncio.create_task(conn.send_request("session/request_permission", {"id": "1"}, timeout=2.0))
+    await asyncio.sleep(0)
+    assert len(conn.pending_rpc) == 1
+
+    assert await manager.close_connection(conn.connection_id, owner_id="alice") is True
+
+    with pytest.raises(ACPError) as exc_info:
+        await rpc_task
+    assert exc_info.value.code == ACP_REQUEST_CANCELLED
+    assert conn.state.closed is True
 
 
 @pytest.mark.anyio
@@ -369,33 +337,33 @@ async def test_slow_sse_consumer_evicted_on_queue_full_without_blocking_fast_str
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("publish_mode", ["wait_published", "publish_only"])
-async def test_channels_broker_publishes_envelope_and_delivers_locally(publish_mode: str) -> None:
-    broker: _MockChannelsPlugin | _PublishOnlyChannelsPlugin = (
-        _MockChannelsPlugin() if publish_mode == "wait_published" else _PublishOnlyChannelsPlugin()
-    )
-    manager = ACPHTTPConnectionManager(channels=broker)
-    assert manager.channels is broker
-    manager.start()
+async def test_active_sse_stream_prevents_ttl_eviction_while_unstarted_stream_does_not() -> None:
+    """An actively consumed SSE stream keeps a connection alive past TTL; an unstarted generator does not."""
+    manager = ACPHTTPConnectionManager(connection_ttl_seconds=10)
+    active_conn = await manager.create_connection(owner_id="alice")
+    _, active_stream = await manager.open_sse_stream(active_conn.connection_id, owner_id="alice")
+
+    async def _consume() -> list[dict[str, Any]]:
+        return [frame async for frame in active_stream]
+
+    consumer = asyncio.create_task(_consume())
     await asyncio.sleep(0)
 
-    conn = await manager.create_connection(owner_id="alice")
-    _, stream = await manager.open_sse_stream(conn.connection_id, owner_id="alice")
+    active_conn.last_seen_at -= 20.0
+    assert await manager.get_connection(active_conn.connection_id, owner_id="alice") is active_conn
 
-    await conn.send_notification("session/update", {"delta": "hi"})
-    frame = await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+    consumer.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await consumer
+    active_conn.last_seen_at -= 20.0
+    assert await manager.get_connection(active_conn.connection_id, owner_id="alice") is None
 
-    assert frame == {"jsonrpc": "2.0", "method": "session/update", "params": {"delta": "hi"}}
-    assert len(broker.published) == 1
-    channel_name, raw_envelope = broker.published[0]
-    assert channel_name == "litestar-acp-http"
-    decoded_envelope = decode_json(raw_envelope)
-    assert decoded_envelope == {
-        "connection_id": conn.connection_id,
-        "payload": {"jsonrpc": "2.0", "method": "session/update", "params": {"delta": "hi"}},
-    }
-
-    await stream.aclose()
+    idle_conn = await manager.create_connection(owner_id="bob")
+    _, unstarted_stream = await manager.open_sse_stream(idle_conn.connection_id, owner_id="bob")
+    idle_conn.last_seen_at -= 20.0
+    assert await manager.get_connection(idle_conn.connection_id, owner_id="bob") is None
+    assert idle_conn.closed is True
+    await unstarted_stream.aclose()
     await manager.close_all()
 
 

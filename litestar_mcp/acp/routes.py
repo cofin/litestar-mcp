@@ -30,7 +30,7 @@ from litestar_mcp.acp.http_transport import (
     ACP_SESSION_ID_HEADER,
     DEFAULT_HTTP_QUEUE_CAPACITY,
 )
-from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND, ACPError, SessionNewResult
+from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND, ACPError
 from litestar_mcp.acp.service import ACPConnectionState
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.core._streaming import StreamCleanupMiddleware, start_stream
@@ -38,6 +38,7 @@ from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, PARSE_ERROR
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.sse import StreamLimitExceeded
+from litestar_mcp.mcp.routes import _host_matches_pattern
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Callable
@@ -64,25 +65,6 @@ _logger = logging.getLogger(__name__)
 def _has_invalid_header_chars(value: "str") -> "bool":
     """Return True when `value` contains whitespace or non-visible ASCII characters."""
     return any(ch.isspace() or ord(ch) < _MIN_VISIBLE_ASCII or ord(ch) > _MAX_VISIBLE_ASCII for ch in value)
-
-
-def _host_matches_pattern(host: "str", pattern: "str") -> "bool":
-    """Return whether normalized lowercase `host` matches exact `pattern` or `hostname:*`."""
-    if host == pattern:
-        return True
-    if not pattern.endswith(":*"):
-        return False
-    expected_hostname = pattern[:-2]
-    if not expected_hostname:
-        return False
-    is_bracketed_ipv6 = expected_hostname.startswith("[") and expected_hostname.endswith("]")
-    if not is_bracketed_ipv6 and ":" in expected_hostname:
-        return False
-    prefix = f"{expected_hostname}:"
-    if not host.startswith(prefix):
-        return False
-    port = host[len(prefix) :]
-    return bool(port) and port.isascii() and port.isdigit()
 
 
 def _parse_host_header(raw_host: "str") -> "tuple[str, int | None] | None":
@@ -361,7 +343,7 @@ def create_acp_websocket_handler(
         transport = WebSocketACPTransport(
             socket,
             max_message_bytes=config.max_message_bytes,
-            on_disconnect=state.cancel_all,
+            on_disconnect=state.close,
         )
 
         async def _on_request(method: "str", params: "dict[str, Any]", conn: "ACPConnection") -> "Any":
@@ -381,7 +363,7 @@ def create_acp_websocket_handler(
         try:
             await connection.run()
         finally:
-            state.cancel_all()
+            state.close()
             await transport.close()
 
     return acp_websocket_handler
@@ -446,16 +428,6 @@ def _validate_http_headers(request: "Request[Any, Any, Any]", config: "ACPConfig
         connection_scheme=request.url.scheme,
     ):
         return _jsonrpc_error(None, INVALID_PARAMS, "Origin not allowed", status_code=HTTP_403_FORBIDDEN)
-    return None
-
-
-def _extract_session_id(result: "Any") -> "str | None":
-    """Extract `sessionId` or `session_id` from a `session/new` result payload."""
-    if isinstance(result, SessionNewResult):
-        return result.session_id or None
-    if isinstance(result, dict):
-        raw = result.get("sessionId") or result.get("session_id")
-        return raw if isinstance(raw, str) and raw else None
     return None
 
 
@@ -599,13 +571,15 @@ def _stream_prompt_response(
     conn: "ACPHTTPConnection",
     req_id: "int | str",
     params: "dict[str, Any]",
+    *,
+    tool_ctx: "ToolContext",
 ) -> "ServerSentEvent":
     """Stream `session/prompt` updates and final JSON-RPC response over SSE."""
 
     async def _produce(send_stream: "MemoryObjectSendStream[dict[str, Any]]") -> "dict[str, Any]":
         peer = _PromptStreamPeer(conn, send_stream)
         try:
-            result = await service.handle_request("session/prompt", params, peer, conn.state)
+            result = await service.handle_request("session/prompt", params, peer, conn.state, context=tool_ctx)
         except ACPError as exc:
             return {"jsonrpc": "2.0", "id": req_id, "error": exc.to_dict()}
         except Exception:
@@ -644,7 +618,6 @@ async def _handle_http_initialize(
     connection_manager: "ACPHTTPConnectionManager",
     *,
     owner_id: "str",
-    tool_ctx: "ToolContext",
     req_id: "int | str",
     params: "dict[str, Any]",
 ) -> "Response[bytes]":
@@ -652,7 +625,7 @@ async def _handle_http_initialize(
     try:
         conn = await connection_manager.create_connection(
             owner_id=owner_id,
-            state=ACPConnectionState(owner=owner_id, context=tool_ctx),
+            state=ACPConnectionState(owner=owner_id),
         )
     except StreamLimitExceeded as exc:
         return _jsonrpc_error(req_id, INTERNAL_ERROR, str(exc), status_code=HTTP_503_SERVICE_UNAVAILABLE)
@@ -678,21 +651,20 @@ async def _dispatch_http_rpc_request(
     request: "Request[Any, Any, Any]",
     service: "ACPService",
     config: "ACPConfig",
-    connection_manager: "ACPHTTPConnectionManager",
     *,
     conn: "ACPHTTPConnection",
-    owner_id: "str",
+    tool_ctx: "ToolContext",
     method: "str",
     req_id: "int | str",
     params: "dict[str, Any]",
 ) -> "Response[Any]":
     """Execute a non-initialize ACP JSON-RPC request over Streamable HTTP."""
     if method == "session/prompt" and _accepts_event_stream(request.headers.get("accept")):
-        return _stream_prompt_response(request, service, config, conn, req_id, params)
+        return _stream_prompt_response(request, service, config, conn, req_id, params, tool_ctx=tool_ctx)
 
     headers: dict[str, str] = {ACP_CONNECTION_ID_HEADER: conn.connection_id}
     try:
-        result = await service.handle_request(method, params, conn, conn.state)
+        result = await service.handle_request(method, params, conn, conn.state, context=tool_ctx)
     except ACPError as exc:
         return _jsonrpc_error(req_id, exc.code, exc.message, data=exc.data, status_code=HTTP_200_OK, headers=headers)
     except Exception:
@@ -706,10 +678,7 @@ async def _dispatch_http_rpc_request(
         )
 
     if method == "session/new":
-        session_id = _extract_session_id(result)
-        if session_id is not None:
-            await connection_manager.bind_session(conn.connection_id, session_id, owner_id=owner_id)
-            headers[ACP_SESSION_ID_HEADER] = session_id
+        headers[ACP_SESSION_ID_HEADER] = result.session_id
 
     return _jsonrpc_response(
         {"jsonrpc": "2.0", "id": req_id, "result": result}, status_code=HTTP_200_OK, headers=headers
@@ -762,7 +731,6 @@ async def _dispatch_connected_post(
         return conn_error or _jsonrpc_error(
             req_id, ACP_RESOURCE_NOT_FOUND, "ACP HTTP connection not found", status_code=HTTP_404_NOT_FOUND
         )
-    conn.state.context = tool_ctx
 
     if kind == "response":
         conn.resolve_response(payload)
@@ -777,9 +745,8 @@ async def _dispatch_connected_post(
         request,
         service,
         config,
-        connection_manager,
         conn=conn,
-        owner_id=owner_id,
+        tool_ctx=tool_ctx,
         method=payload["method"],
         req_id=req_id,
         params=params_dict,
@@ -811,7 +778,6 @@ async def _handle_http_post(
             service,
             connection_manager,
             owner_id=owner_id,
-            tool_ctx=tool_ctx,
             req_id=req_id,
             params=params_dict,
         )

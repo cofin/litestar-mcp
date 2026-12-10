@@ -12,6 +12,7 @@ from litestar.exceptions import SerializationException
 
 from litestar_mcp.acp.models import ACP_REQUEST_CANCELLED, ACPError
 from litestar_mcp.core.jsonrpc import (
+    _MAX_METHOD_REFLECTION_LEN,
     INTERNAL_ERROR,
     INVALID_PARAMS,
     INVALID_REQUEST,
@@ -29,7 +30,6 @@ __all__ = (
 )
 
 _logger = logging.getLogger(__name__)
-_MAX_METHOD_REFLECTION_LEN = 128
 
 
 class ACPTransport(Protocol):
@@ -94,8 +94,10 @@ class ACPConnection:
     """Bidirectional JSON-RPC 2.0 connection supporting concurrent requests and callbacks."""
 
     __slots__ = (
+        "_active_inbound_requests",
         "_closed",
         "_inbound_closed",
+        "_max_concurrent_requests",
         "_max_message_bytes",
         "_max_pending_requests",
         "_next_request_id",
@@ -116,6 +118,7 @@ class ACPConnection:
         on_notification: "NotificationHandler | None" = None,
         max_message_bytes: "int" = 4 * 1024 * 1024,
         max_pending_requests: "int" = 64,
+        max_concurrent_requests: "int" = 64,
         request_timeout: "float" = 60.0,
     ) -> "None":
         """Initialize a bidirectional ACP JSON-RPC 2.0 connection.
@@ -126,6 +129,7 @@ class ACPConnection:
             on_notification: Optional async handler for inbound JSON-RPC notifications.
             max_message_bytes: Maximum accepted inbound message size in bytes.
             max_pending_requests: Maximum concurrent outbound requests awaiting responses.
+            max_concurrent_requests: Maximum concurrent inbound request handlers in flight.
             request_timeout: Default timeout in seconds for outbound `send_request` calls.
         """
         self._transport = transport
@@ -133,9 +137,11 @@ class ACPConnection:
         self._on_notification = on_notification
         self._max_message_bytes = max_message_bytes
         self._max_pending_requests = max_pending_requests
+        self._max_concurrent_requests = max_concurrent_requests
         self._request_timeout = request_timeout
         self._send_lock = anyio.Lock()
         self._pending: dict[int | str, _PendingRequest] = {}
+        self._active_inbound_requests = 0
         self._next_request_id = 0
         self._closed = False
         self._inbound_closed = False
@@ -338,6 +344,10 @@ class ACPConnection:
 
         params: dict[str, Any] = raw_params if isinstance(raw_params, dict) else {}
         if req_id is not None:
+            if self._active_inbound_requests >= self._max_concurrent_requests:
+                await self._send_error(req_id, INTERNAL_ERROR, "Too many concurrent inbound ACP requests")
+                return
+            self._active_inbound_requests += 1
             task_group.start_soon(self._handle_request, req_id, method, params)
         else:
             task_group.start_soon(self._handle_notification, method, params)
@@ -366,32 +376,35 @@ class ACPConnection:
         pending.event.set()
 
     async def _handle_request(self, req_id: "int | str", method: "str", params: "dict[str, Any]") -> "None":
-        if self._on_request is None:
-            reflected = method[:_MAX_METHOD_REFLECTION_LEN]
-            await self._send_response_safe(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": {"code": METHOD_NOT_FOUND, "message": f"Method not found: {reflected}"},
-                }
-            )
-            return
-
         try:
-            result = await self._on_request(method, params, self)
-        except ACPError as exc:
-            await self._send_response_safe({"jsonrpc": "2.0", "id": req_id, "error": exc.to_dict()})
-        except Exception:
-            _logger.exception("ACP request handler %r raised", method)
-            await self._send_response_safe(
-                {
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": {"code": INTERNAL_ERROR, "message": "Internal error"},
-                }
-            )
-        else:
-            await self._send_response_safe({"jsonrpc": "2.0", "id": req_id, "result": result})
+            if self._on_request is None:
+                reflected = method[:_MAX_METHOD_REFLECTION_LEN]
+                await self._send_response_safe(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": METHOD_NOT_FOUND, "message": f"Method not found: {reflected}"},
+                    }
+                )
+                return
+
+            try:
+                result = await self._on_request(method, params, self)
+            except ACPError as exc:
+                await self._send_response_safe({"jsonrpc": "2.0", "id": req_id, "error": exc.to_dict()})
+            except Exception:
+                _logger.exception("ACP request handler %r raised", method)
+                await self._send_response_safe(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": {"code": INTERNAL_ERROR, "message": "Internal error"},
+                    }
+                )
+            else:
+                await self._send_response_safe({"jsonrpc": "2.0", "id": req_id, "result": result})
+        finally:
+            self._active_inbound_requests -= 1
 
     async def _handle_notification(self, method: "str", params: "dict[str, Any]") -> "None":
         if self._on_notification is None:

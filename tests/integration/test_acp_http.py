@@ -7,8 +7,6 @@ from typing import Any
 import httpx2
 import pytest
 from litestar import Litestar
-from litestar.channels import ChannelsPlugin
-from litestar.channels.backends.memory import MemoryChannelsBackend
 from litestar.connection import ASGIConnection
 from litestar.exceptions import PermissionDeniedException
 from litestar.handlers import BaseRouteHandler
@@ -20,8 +18,10 @@ from litestar_mcp.acp.http_transport import ACP_CONNECTION_ID_HEADER, ACP_SESSIO
 from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND
 from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.spec import Agent
+from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, PARSE_ERROR
 from litestar_mcp.core.serialization import decode_json, encode_json
+from litestar_mcp.core.tools import tool
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 
 
@@ -556,9 +556,8 @@ def test_acp_http_guards_apply_to_all_methods(method: str) -> None:
         assert resp.status_code == 403
 
 
-def test_acp_http_plugin_lifecycle_cleanup_opt_merging_and_channels_wiring() -> None:
-    """LitestarACP wires ChannelsPlugin, merges route_opt/auth, and closes connections on shutdown."""
-    channels = ChannelsPlugin(backend=MemoryChannelsBackend(), channels=["litestar-acp-http"])
+def test_acp_http_plugin_lifecycle_cleanup_and_opt_merging() -> None:
+    """LitestarACP merges route_opt/auth on HTTP routes and closes connections on shutdown."""
     config = ACPConfig(
         path="/acp",
         enable_http_transport=True,
@@ -566,10 +565,9 @@ def test_acp_http_plugin_lifecycle_cleanup_opt_merging_and_channels_wiring() -> 
         auth="test-token-placeholder",
     )
     plugin = _build_plugin(config)
-    app = Litestar(route_handlers=[], plugins=[channels, plugin])
+    app = Litestar(route_handlers=[], plugins=[plugin])
 
     assert plugin.http_connection_manager is not None
-    assert plugin.http_connection_manager.channels is channels
 
     http_handlers = [
         handler
@@ -598,24 +596,104 @@ def test_acp_http_plugin_lifecycle_cleanup_opt_merging_and_channels_wiring() -> 
     asyncio.run(_run())
 
 
-def test_acp_http_ignores_incompatible_channels_plugin() -> None:
-    """LitestarACP skips a ChannelsPlugin that disallows litestar-acp-http and falls back to local delivery."""
-    unrelated_channels = ChannelsPlugin(backend=MemoryChannelsBackend(), channels=["unrelated"])
-    plugin = _build_plugin(ACPConfig(path="/acp", enable_http_transport=True))
-    Litestar(route_handlers=[], plugins=[unrelated_channels, plugin])
+@pytest.mark.asyncio
+async def test_acp_http_concurrent_posts_isolate_per_request_context() -> None:
+    """Concurrent HTTP POSTs on one Acp-Connection-Id preserve per-request context without mutating state.context."""
+    both_entered = asyncio.Event()
+    entered_count = 0
+    observed: dict[str, str] = {}
 
-    assert plugin.http_connection_manager is not None
-    assert plugin.http_connection_manager.channels is None
+    @tool(description="Capture request trace header.", read_only=True)
+    async def capture_trace(label: str, context: ToolContext) -> str:
+        """Read X-Request-Trace from the current HTTP request after overlapping with a sibling call."""
+        nonlocal entered_count
+        req = context.request
+        header_before = req.headers.get("x-request-trace", "") if req is not None else ""
+        entered_count += 1
+        if entered_count >= 2:
+            both_entered.set()
+        await asyncio.wait_for(both_entered.wait(), timeout=2.0)
+        req_after = context.request
+        header_after = req_after.headers.get("x-request-trace", "") if req_after is not None else ""
+        observed[label] = f"{header_before}:{header_after}"
+        return observed[label]
 
-    with create_test_client(
-        route_handlers=[], plugins=[unrelated_channels, _build_plugin(ACPConfig(enable_http_transport=True))]
-    ) as client:
-        init_resp = client.post(
+    class _LabelRoutingModel:
+        async def stream_turn(self, **kwargs: Any) -> AsyncIterator[ModelDelta]:
+            messages = kwargs["messages"]
+            if any(m.role == "tool" for m in messages):
+                yield ModelDelta(event_type="delta", text="done")
+                return
+            label = str(messages[-1].content)
+            yield ModelDelta(
+                event_type="tool_call", tool_name="capture_trace", call_id=f"c-{label}", arguments={"label": label}
+            )
+
+    plugin = LitestarACP(
+        Agent(name="assistant", tools=[capture_trace], model=_LabelRoutingModel()),
+        config=ACPConfig(path="/acp", enable_http_transport=True),
+    )
+    app = Litestar(route_handlers=[], plugins=[plugin])
+
+    async with (
+        app.lifespan(),
+        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+    ):
+        init_resp = await client.post(
             "/acp",
+            headers={"X-Request-Trace": "init-trace"},
             json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
         )
         assert init_resp.status_code == 200
-        assert init_resp.headers.get(ACP_CONNECTION_ID_HEADER)
+        conn_id = init_resp.headers[ACP_CONNECTION_ID_HEADER]
+        assert plugin.http_connection_manager is not None
+        conn = await plugin.http_connection_manager.get_connection(conn_id, owner_id="anonymous")
+        assert conn is not None
+        assert conn.state.context is None
+
+        s1 = (
+            await client.post(
+                "/acp",
+                headers={ACP_CONNECTION_ID_HEADER: conn_id},
+                json={"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {}},
+            )
+        ).json()["result"]["sessionId"]
+        s2 = (
+            await client.post(
+                "/acp",
+                headers={ACP_CONNECTION_ID_HEADER: conn_id},
+                json={"jsonrpc": "2.0", "id": 3, "method": "session/new", "params": {}},
+            )
+        ).json()["result"]["sessionId"]
+
+        resp_a, resp_b = await asyncio.gather(
+            client.post(
+                "/acp",
+                headers={ACP_CONNECTION_ID_HEADER: conn_id, "X-Request-Trace": "trace-a"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 4,
+                    "method": "session/prompt",
+                    "params": {"sessionId": s1, "prompt": [{"type": "text", "text": "a"}]},
+                },
+            ),
+            client.post(
+                "/acp",
+                headers={ACP_CONNECTION_ID_HEADER: conn_id, "X-Request-Trace": "trace-b"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 5,
+                    "method": "session/prompt",
+                    "params": {"sessionId": s2, "prompt": [{"type": "text", "text": "b"}]},
+                },
+            ),
+        )
+        assert resp_a.status_code == 200
+        assert resp_b.status_code == 200
+        assert resp_a.json()["result"]["stopReason"] == "end_turn"
+        assert resp_b.json()["result"]["stopReason"] == "end_turn"
+        assert observed == {"a": "trace-a:trace-a", "b": "trace-b:trace-b"}
+        assert conn.state.context is None
 
 
 @pytest.mark.parametrize("accept_sse", [False, True])

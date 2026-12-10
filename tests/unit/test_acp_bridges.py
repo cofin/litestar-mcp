@@ -17,7 +17,9 @@ from litestar_mcp.acp.plugin import LitestarACP
 from litestar_mcp.agent.bridges.acp import acp_to_a2a, acp_to_tools, agent_to_acp
 from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.runtime import AgentRuntime
+from litestar_mcp.agent.sessions import MemorySessionStore
 from litestar_mcp.agent.spec import Agent, AgentGroup
+from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.tools import Tool
@@ -134,6 +136,33 @@ def test_agent_to_acp_forwards_config_and_runtime_options() -> None:
     assert override_plugin.config is explicit_config
 
 
+def _noop_guard(_connection: Any, _handler: Any) -> None:
+    """No-op Litestar guard used to test conflicting agent_to_acp config overrides."""
+    del _connection, _handler
+
+
+@pytest.mark.parametrize(
+    ("kwargs_factory", "match"),
+    [
+        (lambda agent: {"runtime": AgentRuntime(agent), "sessions": MemorySessionStore()}, "runtime"),
+        (lambda _agent: {"config": ACPConfig(), "path": "/custom"}, "config"),
+        (lambda _agent: {"config": ACPConfig(), "allowed_hosts": ("example.com",)}, "config"),
+        (lambda _agent: {"config": ACPConfig(), "allowed_origins": ("https://example.com",)}, "config"),
+        (lambda _agent: {"config": ACPConfig(), "guards": (_noop_guard,)}, "config"),
+        (lambda _agent: {"config": ACPConfig(), "auth": {"required": True}}, "config"),
+        (lambda _agent: {"config": ACPConfig(), "route_opt": {"team": "platform"}}, "config"),
+    ],
+)
+def test_agent_to_acp_rejects_conflicting_arguments(
+    kwargs_factory: Callable[[Agent], dict[str, Any]],
+    match: str,
+) -> None:
+    """agent_to_acp raises ValueError when runtime+sessions or config+builder overrides are combined."""
+    agent = Agent(name="configured", instructions="Help.")
+    with pytest.raises(ValueError, match=match):
+        agent_to_acp(agent, **kwargs_factory(agent))
+
+
 @pytest.mark.anyio
 async def test_acp_to_tools_lazy_session_explicit_override_and_streaming() -> None:
     """acp_to_tools builds a valid Tool, lazily creates/reuses sessions, and aggregates chunks."""
@@ -238,6 +267,41 @@ async def test_acp_to_tools_propagates_acp_errors() -> None:
                 with pytest.raises(ACPError, match="Unknown session") as exc_info:
                     await tool(prompt="fail")
                 assert exc_info.value.code == ACP_RESOURCE_NOT_FOUND
+        finally:
+            await server_conn.close()
+
+
+@pytest.mark.anyio
+async def test_acp_to_tools_creates_one_lazy_session_per_owner() -> None:
+    """acp_to_tools keeps each calling owner on its own lazily created ACP session."""
+    created_sessions: list[str] = []
+
+    async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> dict[str, Any]:
+        del params, conn
+        if method == "session/new":
+            created_sessions.append(f"sess-{len(created_sessions) + 1}")
+            return {"sessionId": created_sessions[-1]}
+        return {"stopReason": "end_turn"}
+
+    client_conn, server_conn = _make_duplex_connections(server_on_request=on_request)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server_conn.run)
+        try:
+            async with ACPClient.from_connection(client_conn) as acp_client:
+                [tool] = acp_to_tools(acp_client)
+                alice = ToolContext(user="alice")
+                bob = ToolContext(user="bob")
+
+                first = await tool.execute({"prompt": "from alice"}, context=alice)
+                second = await tool.execute({"prompt": "from bob"}, context=bob)
+                third = await tool.execute({"prompt": "alice again"}, context=alice)
+
+                assert [first["session_id"], second["session_id"], third["session_id"]] == [
+                    "sess-1",
+                    "sess-2",
+                    "sess-1",
+                ]
+                assert created_sessions == ["sess-1", "sess-2"]
         finally:
             await server_conn.close()
 
@@ -388,21 +452,78 @@ async def test_acp_to_a2a_executes_reuses_context_and_isolates_owners() -> None:
             await server_conn.close()
 
 
+def _make_blocking_cancel_acp_server(
+    expected_sessions: int,
+) -> tuple[
+    Callable[[str, dict[str, Any], ACPConnection], Any],
+    Callable[[str, dict[str, Any], ACPConnection], Any],
+    list[str],
+    list[str],
+    dict[str, anyio.Event],
+    dict[str, anyio.Event],
+    anyio.Event,
+]:
+    """Create an in-memory ACP server whose prompts block until cancelled or explicitly released."""
+    created_sessions: list[str] = []
+    cancelled_sessions: list[str] = []
+    started_by_session: dict[str, anyio.Event] = {}
+    release_by_session: dict[str, anyio.Event] = {}
+    cancel_flags: dict[str, bool] = {}
+    all_created = anyio.Event()
+
+    async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> dict[str, Any]:
+        del conn
+        if method == "session/new":
+            sid = f"acp-sess-{len(created_sessions) + 1}"
+            created_sessions.append(sid)
+            started_by_session[sid] = anyio.Event()
+            release_by_session[sid] = anyio.Event()
+            if len(created_sessions) >= expected_sessions:
+                all_created.set()
+            return {"sessionId": sid}
+        if method == "session/prompt":
+            sid = params["sessionId"]
+            started_by_session[sid].set()
+            await release_by_session[sid].wait()
+            return {"stopReason": "cancelled" if cancel_flags.get(sid) else "end_turn"}
+        raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Unexpected method: {method}")
+
+    async def on_notification(method: str, params: dict[str, Any], conn: ACPConnection) -> None:
+        del conn
+        if method == "session/cancel":
+            sid = params["sessionId"]
+            cancelled_sessions.append(sid)
+            cancel_flags[sid] = True
+            if sid in release_by_session:
+                release_by_session[sid].set()
+
+    return (
+        on_request,
+        on_notification,
+        created_sessions,
+        cancelled_sessions,
+        started_by_session,
+        release_by_session,
+        all_created,
+    )
+
+
 @pytest.mark.anyio
 async def test_acp_to_a2a_cancel_targets_caller_owner_session() -> None:
-    """acp_to_a2a cancel only forwards session/cancel for the calling owner's ACP session."""
+    """acp_to_a2a cancel targets only an active matching (owner, task_id) and emits one canceled status."""
     pytest.importorskip("a2a")
     from a2a.server.agent_execution import RequestContext
     from a2a.types import TaskState, TaskStatusUpdateEvent
 
-    created_sessions: list[str] = []
-    cancelled_sessions: list[str] = []
-    cancel_received = anyio.Event()
-    on_request, on_notification = _make_echo_acp_server(
+    (
+        on_request,
+        on_notification,
         created_sessions,
         cancelled_sessions,
-        cancel_received=cancel_received,
-    )
+        started_by_session,
+        release_by_session,
+        all_created,
+    ) = _make_blocking_cancel_acp_server(expected_sessions=2)
 
     client_conn, server_conn = _make_duplex_connections(
         server_on_request=on_request,
@@ -421,23 +542,84 @@ async def test_acp_to_a2a_cancel_targets_caller_owner_session() -> None:
                     cwd="/work",
                 )
                 executor = cast("Any", plugin.request_handler).agent_executor
-                await _run_a2a_turn(executor, "t-1", "ctx-shared", "alice-turn", owner="alice")
-                await _run_a2a_turn(executor, "t-2", "ctx-shared", "bob-turn", owner="bob")
-                assert created_sessions == ["acp-sess-1", "acp-sess-2"]
-
-                q_cancel_bob = _EventCollector()
-                ctx_cancel_bob = RequestContext(
-                    call_context=_make_a2a_call_context("bob"),
-                    task_id="t-cancel-bob",
+                q_alice, q_bob = _EventCollector(), _EventCollector()
+                ctx_alice = RequestContext(
+                    call_context=_make_a2a_call_context("alice"),
+                    task_id="t-alice",
                     context_id="ctx-shared",
                 )
-                await executor.cancel(ctx_cancel_bob, q_cancel_bob)
-                with anyio.fail_after(2.0):
-                    await cancel_received.wait()
+                setattr(ctx_alice, "get_user_input", lambda: "alice-turn")
+                ctx_bob = RequestContext(
+                    call_context=_make_a2a_call_context("bob"),
+                    task_id="t-bob",
+                    context_id="ctx-shared",
+                )
+                setattr(ctx_bob, "get_user_input", lambda: "bob-turn")
 
-                assert cancelled_sessions == ["acp-sess-2"]
-                assert isinstance(q_cancel_bob.events[-1], TaskStatusUpdateEvent)
-                assert q_cancel_bob.events[-1].status.state == TaskState.TASK_STATE_CANCELED
+                async def _drive_cancels() -> None:
+                    await all_created.wait()
+                    alice_sid, bob_sid = created_sessions[0], created_sessions[1]
+                    await started_by_session[alice_sid].wait()
+                    await started_by_session[bob_sid].wait()
+
+                    ctx_unknown = RequestContext(
+                        call_context=_make_a2a_call_context("bob"),
+                        task_id="t-unknown",
+                        context_id="ctx-shared",
+                    )
+                    await executor.cancel(ctx_unknown, _EventCollector())
+                    await anyio.sleep(0.02)
+                    assert cancelled_sessions == []
+
+                    await executor.cancel(ctx_bob, q_bob)
+                    release_by_session[alice_sid].set()
+
+                with anyio.fail_after(3.0):
+                    async with anyio.create_task_group() as run_tg:
+                        run_tg.start_soon(executor.execute, ctx_alice, q_alice)
+                        run_tg.start_soon(executor.execute, ctx_bob, q_bob)
+                        run_tg.start_soon(_drive_cancels)
+
+                assert cancelled_sessions == [created_sessions[1]]
+                alice_statuses = [ev.status.state for ev in q_alice.events if isinstance(ev, TaskStatusUpdateEvent)]
+                bob_statuses = [ev.status.state for ev in q_bob.events if isinstance(ev, TaskStatusUpdateEvent)]
+                assert alice_statuses == [TaskState.TASK_STATE_COMPLETED]
+                assert bob_statuses == [TaskState.TASK_STATE_CANCELED]
+        finally:
+            await server_conn.close()
+
+
+@pytest.mark.anyio
+async def test_acp_to_a2a_remote_cancelled_stop_reason_emits_canceled() -> None:
+    """Remote ACP stopReason='cancelled' without A2A cancel() emits TASK_STATE_CANCELED."""
+    pytest.importorskip("a2a")
+    from a2a.types import TaskState, TaskStatusUpdateEvent
+
+    async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> dict[str, Any]:
+        del params, conn
+        if method == "session/new":
+            return {"sessionId": "acp-remote-cancel"}
+        if method == "session/prompt":
+            return {"stopReason": "cancelled"}
+        raise ACPError(ACP_RESOURCE_NOT_FOUND, f"Unexpected method: {method}")
+
+    client_conn, server_conn = _make_duplex_connections(server_on_request=on_request)
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(server_conn.run)
+        try:
+            async with ACPClient.from_connection(client_conn) as acp_client:
+                plugin = acp_to_a2a(
+                    acp_client,
+                    name="acp-peer",
+                    description="ACP agent bridged to A2A",
+                    base_url="https://api.example.com",
+                    path="/a2a/acp",
+                    cwd="/work",
+                )
+                executor = cast("Any", plugin.request_handler).agent_executor
+                events, _ = await _run_a2a_turn(executor, "t-remote", "ctx-remote", "hello", owner="alice")
+                statuses = [ev.status.state for ev in events if isinstance(ev, TaskStatusUpdateEvent)]
+                assert statuses == [TaskState.TASK_STATE_CANCELED]
         finally:
             await server_conn.close()
 
