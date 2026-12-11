@@ -42,6 +42,9 @@ LEADING_INDENT_RE = re.compile(r"\n[ \t]+")
 MULTI_BLANK_LINES_RE = re.compile(r"\n\s*\n+")
 TRAILING_WS_RE = re.compile(r"[ \t]+\n")
 
+SVG_TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.DOTALL | re.IGNORECASE)
+SVG_DESC_RE = re.compile(r"<desc\b[^>]*>(.*?)</desc>", re.DOTALL | re.IGNORECASE)
+
 LEGACY_REDIRECTS: dict[str, str] = {
     "contribution-guide": "reference/contributing/",
     "usage": "learn/",
@@ -57,7 +60,9 @@ LEGACY_REDIRECTS: dict[str, str] = {
     "usage/framework_integration": "getting-started/concepts/",
     "usage/reference_examples": "architecture/reference-examples/",
     "usage/uvx_guide": "architecture/uvx-and-pep723/",
-    "usage/deployment": "queues/deployment/",
+    "usage/deployment": "security/deployment/",
+    "queues/deployment": "security/deployment/",
+    "learn/composition-and-openapi": "learn/composition-and-transforms/",
     "usage/agents": "agents/",
     "usage/a2a": "agents/a2a-protocol/",
     "usage/auth": "security/authentication/",
@@ -626,14 +631,14 @@ def _collect_inventory_entries(
     ast_roles, aliases = _ast_symbol_info(package_root)
     page_ids = _load_built_reference_ids(site_dir)
 
-    ref_pages = (
-        ("plugin-and-config.md", "reference/plugin-and-config/"),
-        ("primitives-and-skills.md", "reference/primitives-and-skills/"),
-        ("tasks-and-queues.md", "reference/tasks-and-queues/"),
-        ("agents-and-workflows.md", "reference/agents-and-workflows/"),
-        ("a2a-and-bridges.md", "reference/a2a-and-bridges/"),
-        ("core-and-observability.md", "reference/core-and-observability/"),
-    )
+    ref_dir = docs_dir / "reference"
+    ignored_ref_pages = {"index.md", "cli.md", "contributing.md"}
+    ref_pages: list[tuple[str, str]] = []
+    if ref_dir.exists():
+        for ref_file in sorted(ref_dir.glob("*.md")):
+            if ref_file.name in ignored_ref_pages:
+                continue
+            ref_pages.append((ref_file.name, f"reference/{ref_file.stem}/"))
 
     directive_pages: dict[str, str] = {}
     rendered_uris: dict[str, str] = {}
@@ -764,7 +769,15 @@ def _expand_snippets(markdown_text: str) -> str:
         if not target.exists():
             return f"{indent}[Included file: {rel_path}]"
         if target.suffix == ".html":
-            return f"{indent}[Interactive Architecture Diagram: {target.name}]"
+            html_body = target.read_text(encoding="utf-8")
+            titles = [re.sub(r"\s+", " ", t).strip() for t in SVG_TITLE_RE.findall(html_body)]
+            descs = [re.sub(r"\s+", " ", d).strip() for d in SVG_DESC_RE.findall(html_body)]
+            lines = [f"{indent}[Interactive Architecture Diagram: {target.name}]"]
+            for idx, title in enumerate(titles):
+                desc = descs[idx] if idx < len(descs) else ""
+                summary = f"{title}: {desc}" if desc else title
+                lines.append(f"{indent}- {summary}")
+            return "\n".join(lines)
         raw_body = target.read_text(encoding="utf-8")
         body = _extract_snippet_section(raw_body, section) if section else raw_body.rstrip()
         return "\n".join(f"{indent}{line}" if line else "" for line in body.splitlines())

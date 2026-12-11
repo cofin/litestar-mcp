@@ -1,116 +1,86 @@
-# Marking Routes & Decorators
+---
+title: Marking Routes & Decorators
+---
 
-`litestar-mcp` discovers tools, resources, and prompts by inspecting Litestar route handlers at application startup (`on_app_init`). You can mark handlers using either **route keyword arguments** (`handler.opt`) or **dedicated decorators** (`@mcp_tool`, `@mcp_resource`, `@mcp_prompt`).
+# Marking Routes and Decorators
 
---8<-- "tools/docs/includes/diagram-primitives-and-discovery.html"
+Expose existing Litestar routes over MCP by adding keyword arguments to route decorators or stacking dedicated MCP decorators. Discovery runs once during app startup.
 
-## Route Keyword Arguments vs Decorators
+## Route Options vs Decorators
 
-Litestar automatically forwards unknown keyword arguments on route decorators (`@get`, `@post`, `@put`, `@patch`, `@delete`, `@route`) into `handler.opt`. Passing `mcp_tool=True` (or a custom string name like `mcp_tool="get_user"`) directly to the route decorator is the most concise way to expose an existing endpoint.
+Litestar forwards unknown keyword arguments on route decorators into handler options automatically. Passing `mcp_tool=True` or a custom name string is the shortest way to expose an endpoint.
 
-The `@mcp_tool`, `@mcp_resource`, and `@mcp_prompt` decorators store metadata in a role-keyed `MetadataRegistry` (`(role, qualname)`) and provide full autocompletion on MCP-specific options (`uri`, `uri_template`, `mime_type`, `input_schema`, `output_schema`, `title`, `icons`, `meta`, `annotations`, `scopes`, `task`, `queue`). Because `MetadataRegistry` isolates entries by primitive role, stacking `@mcp_tool`, `@mcp_resource`, and `@mcp_prompt` on the same Litestar route handler preserves independent `title`, `icons`, `meta`, and schemas for each role.
+Use the `@mcp_tool`, `@mcp_resource`, and `@mcp_prompt` decorators when you want editor autocompletion for schemas, annotations, titles, icons, or task settings.
 
 === "Route Kwargs"
 
-    ```python title="docs/examples/snippets/marking_tools.py"
+    ```python title="marking_tools.py"
     --8<-- "docs/examples/snippets/marking_tools.py:example"
     ```
 
 === "Decorator"
 
-    ```python title="docs/examples/snippets/marking_decorator.py"
+    ```python title="marking_decorator.py"
     --8<-- "docs/examples/snippets/marking_decorator.py:example"
     ```
 
-!!! tip "Choosing a Convention"
-    Both forms compile into the exact same `Registry` entry on route handlers. When both a decorator and a `handler.opt` key define the same field on a route, `handler.opt` takes precedence. Note that `@mcp_prompt` on a plain function registers a standalone MCP-only prompt via `LitestarMCP(prompts=[...])`, whereas `mcp_prompt=True` on a Litestar route handler exposes the endpoint over both HTTP and `prompts/get`.
+Both styles register the same catalog entry. When both set the same field on one handler, route options take precedence.
 
-## Marking Tools, Resources, and Prompts
+You can stack tool, resource, and prompt decorators on one route handler. Each role keeps its own title, description, icons, and metadata.
 
-### Tool Markers
+## Resources and Prompts
 
-Pass `mcp_tool=True` to publish a route handler under its Python function name, or `mcp_tool="<custom_name>"` to override the advertised tool name:
+Pass `mcp_resource=True` or a name string to publish a read-only route as a resource:
 
-```python title="docs/examples/snippets/marking_tools.py"
---8<-- "docs/examples/snippets/marking_tools.py:example"
-```
-
-### Resource Markers
-
-Pass `mcp_resource=True` or `mcp_resource="<resource_name>"` to publish a read-only handler in `resources/list` and `resources/read`:
-
-```python title="docs/examples/snippets/marking_resources.py"
+```python title="marking_resources.py"
 --8<-- "docs/examples/snippets/marking_resources.py:example"
 ```
 
-### Prompt Markers
+Tag a route with `mcp_prompt=True` to expose it over HTTP and MCP, or decorate a plain function with `@mcp_prompt` and pass it to `LitestarMCP`:
 
-Prompts can be registered either as route-bound handlers (`mcp_prompt=True` or `mcp_prompt="<prompt_name>"`) or as standalone `@mcp_prompt` callables passed to `LitestarMCP(prompts=[...])`:
-
-```python title="docs/examples/snippets/marking_prompts.py"
+```python title="marking_prompts.py"
 --8<-- "docs/examples/snippets/marking_prompts.py:example"
 ```
 
-## MCPOptKeys Reference Table
+## Route Option Keys
 
-Downstream applications can customize every `handler.opt` key name via `MCPConfig(opt_keys=MCPOptKeys(...))` to avoid collisions with other plugins (`MCPOptKeys.for_field(field_name, kind)` resolves kind-specific keys dynamically during startup discovery). All keys default to `mcp_<purpose>`:
+Every option key can be renamed through `MCPOptKeys` if another plugin uses the same name. These six keys cover most apps:
 
-| `MCPOptKeys` Attribute | Default `handler.opt` Key | Applies To | Description |
-| :--- | :--- | :--- | :--- |
-| `tool` | `"mcp_tool"` | Tools | Marks a route handler as an MCP tool (`True` uses the function name; a `str` sets an explicit tool name). |
-| `output_schema` | `"mcp_output_schema"` | Tools | Explicit output JSON Schema `dict[str, Any]`, `True` to synthesize `outputSchema` from the return annotation, or `False` to opt out when `MCPConfig.auto_output_schema=True`. |
-| `tool_title` | `"mcp_tool_title"` | Tools | Sets an optional human-readable display title emitted on `tools/list` entries. |
-| `tool_icons` | `"mcp_tool_icons"` | Tools | Optional `list[dict[str, Any]]` of MCP icon descriptors (`src`, `mimeType`, `sizes`) emitted on `tools/list` entries. |
-| `tool_meta` | `"mcp_tool_meta"` | Tools | Optional `_meta` mapping (such as SEP-1865 `{"ui": {"resourceUri": "ui://...", "visibility": ["model", "app"]}}`) shallow-merged over `@mcp_tool(meta=...)`. |
-| `resource` | `"mcp_resource"` | Resources | Marks a route handler as an MCP resource (`True` uses the function name; a `str` sets an explicit resource name). |
-| `resource_uri` | `"mcp_resource_uri"` | Resources | Overrides the default `litestar://<name>` resource URI (`classify_resource_uri` routes URIs containing `{var}` exclusively to `Registry.templates`). |
-| `resource_mime_type` | `"mcp_resource_mime_type"` | Resources | Overrides the resource MIME type advertised in `resources/list` and enforced ahead of Litestar's implicit `text/plain` default in `resources/read`. |
-| `resource_template` | `"mcp_resource_template"` | Resources | Declares an RFC 6570 Level 1 URI template (for example, `"app://workspaces/{workspace_id}/files/{file_id}"`). |
-| `resource_title` | `"mcp_resource_title"` | Resources | Sets an optional human-readable display title emitted on resource and template entries. |
-| `resource_icons` | `"mcp_resource_icons"` | Resources | Optional `list[dict[str, Any]]` of MCP icon descriptors emitted on resource and template entries. |
-| `resource_meta` | `"mcp_resource_meta"` | Resources | Optional `_meta` mapping emitted on `resources/list`, `resources/templates/list`, and `resources/read` (`contents[0]._meta`), shallow-merged over `@mcp_resource(meta=...)`. |
-| `prompt` | `"mcp_prompt"` | Prompts | Marks a route handler as an MCP prompt (`True` uses the function name; a `str` sets an explicit prompt name). |
-| `description` | `"mcp_description"` | Tools | Overrides the primary LLM-facing tool description. |
-| `resource_description` | `"mcp_resource_description"` | Resources | Overrides the primary resource description (distinct from `mcp_description` so dual-role handlers can carry separate prose). |
-| `prompt_description` | `"mcp_prompt_description"` | Prompts | Overrides the primary prompt description. |
-| `prompt_title` | `"mcp_prompt_title"` | Prompts | Sets an optional human-readable display title for UI clients. |
-| `prompt_arguments` | `"mcp_prompt_arguments"` | Prompts | Explicit `list[dict[str, Any]]` of prompt argument definitions (`name`, `title`, `description`, `required`). |
-| `prompt_icons` | `"mcp_prompt_icons"` | Prompts | Optional `list[dict[str, Any]]` of MCP icon descriptors (`src`, `mimeType`, `sizes`). |
-| `prompt_meta` | `"mcp_prompt_meta"` | Prompts | Optional `_meta` mapping emitted on `prompts/list` entries, shallow-merged over `@mcp_prompt(meta=...)` and `@prompt(meta=...)`. |
-| `when_to_use` | `"mcp_when_to_use"` | Tools, Resources | Appends a structured `## When to use` section to the rendered description. |
-| `returns` | `"mcp_returns"` | Tools, Resources | Appends a structured `## Returns` section to the rendered description. |
-| `agent_instructions` | `"mcp_agent_instructions"` | Tools, Resources | Appends a mandatory `## Instructions` grounding section to the rendered description. |
-| `annotations` | `"mcp_annotations"` | Tools | Mapping of MCP tool annotation hints (`title`, `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`, `scopes`) configured via `mcp_annotations` or `@mcp_tool(annotations=...)`. |
-| `read_only` | `"mcp_read_only"` | Tools | Boolean shorthand setting `annotations["readOnlyHint"]`. |
-| `required_client_capabilities` | `"mcp_required_client_capabilities"` | Tools | Mapping of client capabilities required before `tools/call` is allowed (returns `-32021` when missing). |
-| `task` / `task_support` | `"mcp_task"` / `"mcp_task_support"` | Tools | Declares MCP Tasks support mode (`"optional"`, `"required"`, `"forbidden"`, or aliases `True`, `False`, `"sync"`, `"disabled"`, `"inline"`). Can be set on a route, `Controller`, or `Router`. |
-| `task_input_before_start` | `"mcp_task_input_before_start"` | Tools | Executes the initial `tools/call` synchronously so an `MCPInputRequiredResult` round completes before creating a background task. |
-| `queue` | `"mcp_queue"` | Tools | Overrides the target `litestar-queues` queue lane name for task-augmented tool execution, or `False` / `"in_process"` to force in-process execution. |
+| Option Key | Applies To | Purpose |
+| :--- | :--- | :--- |
+| `mcp_tool` | Tools | Expose a route as a tool. Pass `True` or a custom name string. |
+| `mcp_resource` | Resources | Expose a route as a resource. Pass `True` or a custom name string. |
+| `mcp_prompt` | Prompts | Expose a route as a prompt. Pass `True` or a custom name string. |
+| `mcp_description` | Tools | Override the tool description shown to models. |
+| `mcp_read_only` | Tools | Shorthand to set the read-only annotation hint. |
+| `mcp_task` | Tools | Set background task mode to `"optional"`, `"required"`, or `"forbidden"`. |
 
-## Description Precedence & Docstring Section Stripping
+See the [Plugin and Configuration Reference](../reference/plugin-and-config.md) for all `MCPOptKeys` attributes, including titles, icons, custom metadata, URI templates, and queue overrides.
 
-When rendering the LLM-facing `description` for a tool, resource, or prompt (`extract_description_sources` and `render_description`), `litestar-mcp` resolves prose in the following precedence order:
+## Description Resolution
 
-1. **Kind-Specific `handler.opt` Override**: `handler.opt["mcp_description"]` (tools), `handler.opt["mcp_resource_description"]` (resources), or `handler.opt["mcp_prompt_description"]` (prompts).
-2. **Decorator Metadata**: `description=` passed to `@mcp_tool`, `@mcp_resource`, `@mcp_prompt`, `@tool`, or `@prompt`.
-3. **Litestar Route OpenAPI Attributes**: `handler.description`, falling back to `handler.summary` (set via `@get(..., description="...", summary="...")`).
-4. **Stripped Function Docstring (`strip_docstring_sections`)**: The function's `__doc__` with all Google-style (`Args:`, `Returns:`, `Raises:`, `Notes:`, `Examples:`), NumPy-style (`Parameters\n---`), and Sphinx (`:param:`, `:returns:`) sections automatically stripped.
-5. **Deterministic Fallback**: `"Tool: <name>"`, `"Resource: <name>"`, or `"Prompt: <name>"`.
+Model-facing descriptions resolve in a predictable order from most specific to fallback:
 
-### Why Docstring Sections Are Stripped
+1. Kind-specific route option (`mcp_description`, `mcp_resource_description`, or `mcp_prompt_description`).
+2. Decorator description passed to `@mcp_tool`, `@mcp_resource`, or `@mcp_prompt`.
+3. Litestar route OpenAPI description or summary.
+4. The handler's docstring summary, with parameter and return blocks removed automatically.
+5. A default fallback using the primitive name.
 
-Litestar route handlers frequently document dependency-injected parameters (such as `db_session`, `current_user`, or `settings`) in their `Args:` docstring block alongside client-supplied parameters. `strip_docstring_sections` removes the `Args:` / `Parameters:` / `Returns:` blocks from the top-level tool description so internal dependency names never leak into the LLM's tool summary, while per-parameter descriptions for advertised client arguments are still extracted and attached to their corresponding `inputSchema.properties.<param>.description` entries.
+Parameter blocks are stripped from top-level summaries so injected server dependencies do not leak into tool descriptions. Descriptions for client-facing arguments still populate the generated JSON Schema properties.
 
-If `when_to_use`, `returns`, or `agent_instructions` are configured via `handler.opt` or `@mcp_tool` / `@mcp_resource`, `render_description` appends them as structured Markdown sections (`## When to use`, `## Returns`, `## Instructions`). CLI commands (`litestar mcp list-tools`, `litestar mcp list-resources`) pass `structured=False` to keep terminal output concise.
+## Shared Dependency Injection
 
-## Universal Dependency Injection
+Every MCP call runs through an in-memory Litestar ASGI request. Your existing dependency providers work identically across HTTP, stdio, and background queue workers.
 
-Because `litestar-mcp` dispatches tools, resources, and route-bound prompts through an internal ASGI scope (`execute_tool` and `execute_handler`), every dependency injection mechanism supported by your application works identically over Streamable HTTP, in-process `stdio`, and background `QueueTaskExecutor` workers. During schema compilation, `generate_schema_for_handler` strips Litestar internal DI parameters (`Provide`, `Dependency(skip_validation=True)`, `Request`, `State`, `ToolContext`, and Dishka `FromDishka[T]`) while keeping user-facing query, path, header (`x-mcp-header`), and body parameters in `inputSchema`:
+Schema generation hides internal dependencies such as Litestar `Provide`, `Request`, `State`, `ToolContext`, and Dishka injected types from the advertised input schema. Client-facing path, query, header, and body arguments remain visible.
 
-- **Litestar `Provide` & `Dependency(skip_validation=True)`**: Route-, controller-, router-, and app-level `dependencies={"key": Provide(...)}` and `Dependency(skip_validation=True)` parameters are resolved automatically and hidden from the advertised MCP `inputSchema` (unless a provider itself takes client-facing input parameters).
-- **Dishka (`FromDishka[T]`)**: Handlers using `FromDishka[T]` are unwrapped via `__dishka_orig_func__` during schema generation so `FromDishka` parameters are excluded from `inputSchema` and resolved from the active `Scope.REQUEST` Dishka container at execution time.
-- **Standalone `@tool` and `SkillController` DI (`ToolContext`, `Provide`, `FromDishka[T]`)**: Standalone `@tool` functions and `SkillController` methods can declare `ToolContext`, Litestar `Provide` / `Dependency(skip_validation=True)`, `Request`, `State`, or Dishka `FromDishka[T]` parameters alongside client arguments.
-
-```python title="docs/examples/snippets/marking_dependencies.py"
+```python title="marking_dependencies.py"
 --8<-- "docs/examples/snippets/marking_dependencies.py:example"
 ```
+
+## Next Steps
+
+- [Tools and Annotations](tools.md): Configure structured outputs, HTTP verb hints, and binary responses.
+- [Resources and URI Templates](resources.md): Serve custom URI schemes, templates, and binary files.
+- [Prompts and Prompt Controllers](prompts.md): Group prompt suites with shared instructions and guards.

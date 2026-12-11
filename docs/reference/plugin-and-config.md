@@ -2,11 +2,11 @@
 title: Plugin & Configuration API
 ---
 
-# Plugin & Configuration API
+# Plugin and Configuration API
 
-API reference for the `LitestarMCP` plugin, `MCPConfig` (including `auto_output_schema`, `filter_app_only_tools`, `ui_mime_types`, `enable_get_sse`, `session_ttl_seconds`, `logging`, `default_log_level`, `subscription_authorizer`, and `tool_request_state`), nested configuration models (`MCPOptKeys`, `MCPTaskConfig`, `MCPSkillsConfig` with `expose_as_prompts` and `list_changed`), `MCPSession`, `MCPSessionStore`, and protocol/session constants (`SUPPORTED_PROTOCOL_VERSIONS`, `UI_EXTENSION`, `UI_MIME_TYPE`, `MCP_SESSION_ID_HEADER`, `SESSION_STORE_NAME`). For standalone `MCP`, `MCPRequestStateConfig`, `confirm_tool_call`, lifecycle hooks, `MCPController`, and `MCPHandlerService`, see [Standalone MCP, Request State & Runtime API](request-state-and-sessions.md); for the discovery `Registry`, see [Primitives & Registry API](primitives-and-skills.md).
+API reference for the `LitestarMCP` plugin, configuration models, session persistence, and protocol constants. See [Standalone MCP, Request State & Runtime API](request-state-and-sessions.md) for the standalone wrapper and HTTP handlers, or [Primitives & Registry API](primitives-and-skills.md) for route decorators and discovery.
 
-For architectural guidance and configuration examples, see [Configuration & Route Filtering](../learn/configuration.md) and [Standalone MCP Applications](../getting-started/standalone.md).
+For setup guides, see [Configuration & Route Filtering](../learn/configuration.md) and [Standalone MCP Applications](../getting-started/standalone.md).
 
 ## Plugin Lifecycle
 
@@ -22,13 +22,13 @@ For architectural guidance and configuration examples, see [Configuration & Rout
 
 ::: litestar_mcp.mcp.config.MCPSkillsConfig
 
-## Session State & Persistence
+## Session Persistence
 
 ::: litestar_mcp.mcp.service.MCPSession
 
 ::: litestar_mcp.mcp.service.MCPSessionStore
 
-## Protocol & Session Constants
+## Protocol Constants
 
 ::: litestar_mcp.mcp.config.SUPPORTED_PROTOCOL_VERSIONS
 

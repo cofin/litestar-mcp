@@ -2,32 +2,23 @@
 title: Single-File uvx & PEP 723 Guide
 ---
 
-# Single-File `uvx` & PEP 723 Guide
+# Single-File Examples
 
-Every runnable example under `docs/examples/notes/` declares its dependencies inline using a [PEP 723](https://peps.python.org/pep-0723/) `# /// script` metadata block. `uv` reads that block, provisions an ephemeral virtual environment on first run, and launches the Litestar ASGI server on `http://127.0.0.1:8000` with MCP available at `http://127.0.0.1:8000/mcp`.
+Every Notes example under `docs/examples/notes/` embeds its dependencies in a [PEP 723](https://peps.python.org/pep-0723/) script header. Running a file with `uv` creates an isolated environment and serves HTTP at `http://127.0.0.1:8000` with MCP mounted at `/mcp`.
 
 ---
 
-## Run Any Example with uv run
+## Running with uv
 
-From a repository checkout, pass any variant file directly to `uv run` without running `uv sync`:
+Launch any local variant from a repository checkout without syncing the workspace first:
 
 ```bash
 uv run docs/examples/notes/sqlspec/no_auth.py
-uv run docs/examples/notes/sqlspec/no_auth_dishka.py
-uv run docs/examples/notes/sqlspec/jwt_auth.py
 uv run docs/examples/notes/sqlspec/jwt_auth_dishka.py
-uv run docs/examples/notes/sqlspec/cloud_run_jwt.py
-uv run docs/examples/notes/sqlspec/google_iap.py
 uv run docs/examples/notes/advanced_alchemy/no_auth.py
-uv run docs/examples/notes/advanced_alchemy/no_auth_dishka.py
-uv run docs/examples/notes/advanced_alchemy/jwt_auth.py
-uv run docs/examples/notes/advanced_alchemy/jwt_auth_dishka.py
 ```
 
-### Run Directly from a Remote GitHub URL
-
-If you have not cloned the repository, pass the raw GitHub URL to `uv run`. `uv` downloads, caches, and executes the single file with its declared PEP 723 dependencies:
+You can also run a single file directly from GitHub without cloning the repo:
 
 ```bash
 uv run https://raw.githubusercontent.com/cofin/litestar-mcp/main/docs/examples/notes/sqlspec/no_auth.py
@@ -35,49 +26,38 @@ uv run https://raw.githubusercontent.com/cofin/litestar-mcp/main/docs/examples/n
 
 ---
 
-## Ephemeral Package Execution with uvx
+## Ephemeral uvx Runs
 
-When launching a reference module via `uvx`, pass `--from litestar-mcp`, the required backend packages via `--with`, and the `python -m docs.examples.notes.<family>.<variant>` entrypoint:
+Use `uvx` when you want to run a module from the installed package tree with explicit extra dependencies:
 
 ```bash
 uvx --from litestar-mcp --with "litestar-mcp,sqlspec[aiosqlite],aiosqlite" python -m docs.examples.notes.sqlspec.no_auth
-uvx --from litestar-mcp --with "litestar-mcp,sqlspec[aiosqlite],aiosqlite,dishka" python -m docs.examples.notes.sqlspec.no_auth_dishka
-uvx --from litestar-mcp --with "litestar-mcp,sqlspec[aiosqlite],aiosqlite,pyjwt,cryptography" python -m docs.examples.notes.sqlspec.jwt_auth
-uvx --from litestar-mcp --with "litestar-mcp,sqlspec[aiosqlite],aiosqlite,pyjwt,cryptography,dishka" python -m docs.examples.notes.sqlspec.jwt_auth_dishka
-uvx --from litestar-mcp --with "litestar-mcp,sqlspec[aiosqlite],aiosqlite,pyjwt,cryptography" python -m docs.examples.notes.sqlspec.cloud_run_jwt
-uvx --from litestar-mcp --with "litestar-mcp,sqlspec[aiosqlite],aiosqlite,pyjwt,cryptography" python -m docs.examples.notes.sqlspec.google_iap
-uvx --from litestar-mcp --with "litestar-mcp,advanced-alchemy,aiosqlite" python -m docs.examples.notes.advanced_alchemy.no_auth
 uvx --from litestar-mcp --with "litestar-mcp,advanced-alchemy,aiosqlite,dishka" python -m docs.examples.notes.advanced_alchemy.no_auth_dishka
-uvx --from litestar-mcp --with "litestar-mcp,advanced-alchemy,aiosqlite,pyjwt,cryptography" python -m docs.examples.notes.advanced_alchemy.jwt_auth
-uvx --from litestar-mcp --with "litestar-mcp,advanced-alchemy,aiosqlite,pyjwt,cryptography,dishka" python -m docs.examples.notes.advanced_alchemy.jwt_auth_dishka
+uvx --from litestar-mcp --with "litestar-mcp,sqlspec[aiosqlite],aiosqlite,pyjwt,cryptography" python -m docs.examples.notes.sqlspec.jwt_auth
 ```
 
 ---
 
-## Complete Command Matrix Across Auth Modes
+## Auth Environment Variables
 
-The table below maps both families (`advanced_alchemy` and `sqlspec`) across the four authentication modes (`no-auth`, `JWT`, `Cloud Run`, and `IAP`) and the variant modules (`no_auth.py`, `no_auth_dishka.py`, `jwt_auth.py`, `jwt_auth_dishka.py`, `cloud_run_jwt.py`, `cloud_run_jwt_dishka.py`, `google_iap.py`, and `google_iap_dishka.py`):
+The ten variants across `advanced_alchemy` and `sqlspec` cover four auth modes. Set the matching environment variables before starting protected variants:
 
-| Family / Variant | Auth Mode | Required Environment Variables | Single-File PEP 723 Command |
-| :--- | :--- | :--- | :--- |
-| `advanced_alchemy/no_auth.py` | `no-auth` | None | `uv run docs/examples/notes/advanced_alchemy/no_auth.py` |
-| `advanced_alchemy/no_auth_dishka.py` | `no-auth` (Dishka DI) | None | `uv run docs/examples/notes/advanced_alchemy/no_auth_dishka.py` |
-| `advanced_alchemy/jwt_auth.py` | `JWT` (HS256) | `TOKEN_SECRET` (min 32 bytes) | `uv run docs/examples/notes/advanced_alchemy/jwt_auth.py` |
-| `advanced_alchemy/jwt_auth_dishka.py` | `JWT` (HS256 + Dishka DI) | `TOKEN_SECRET` (min 32 bytes) | `uv run docs/examples/notes/advanced_alchemy/jwt_auth_dishka.py` |
-| `sqlspec/no_auth.py` | `no-auth` | None | `uv run docs/examples/notes/sqlspec/no_auth.py` |
-| `sqlspec/no_auth_dishka.py` | `no-auth` (Dishka DI) | None | `uv run docs/examples/notes/sqlspec/no_auth_dishka.py` |
-| `sqlspec/jwt_auth.py` | `JWT` (HS256) | `TOKEN_SECRET` (min 32 bytes) | `uv run docs/examples/notes/sqlspec/jwt_auth.py` |
-| `sqlspec/jwt_auth_dishka.py` | `JWT` (HS256 + Dishka DI) | `TOKEN_SECRET` (min 32 bytes) | `uv run docs/examples/notes/sqlspec/jwt_auth_dishka.py` |
-| `sqlspec/cloud_run_jwt.py` | `Cloud Run` (HS256 JWT) | `TOKEN_SECRET`, optional `PORT` / `DB_PATH` | `uv run docs/examples/notes/sqlspec/cloud_run_jwt.py` |
-| `sqlspec/google_iap.py` | `IAP` (Google ES256) | `IAP_AUDIENCE`, optional `IAP_ISSUER` | `uv run docs/examples/notes/sqlspec/google_iap.py` |
+| Auth Mode | Variants | Required Environment Variables |
+| :--- | :--- | :--- |
+| `no-auth` | `no_auth.py`, `no_auth_dishka.py` (both families) | None |
+| `JWT` | `jwt_auth.py`, `jwt_auth_dishka.py` (both families) | `TOKEN_SECRET` (at least 32 characters) |
+| `Cloud Run` | `sqlspec/cloud_run_jwt.py` | `TOKEN_SECRET`, optional `PORT` and `DB_PATH` |
+| `IAP` | `sqlspec/google_iap.py` | `IAP_AUDIENCE`, optional `IAP_ISSUER` |
+
+See the [Notes Reference Examples Matrix](reference-examples.md) for the full list of all ten module paths.
 
 ---
 
-## Connecting MCP Clients & CLI Bridge
+## Clients and Stdio Bridge
 
-Once a variant is running on `http://127.0.0.1:8000`, point any Streamable HTTP MCP client at `http://127.0.0.1:8000/mcp`:
+Point any Streamable HTTP MCP client at `http://127.0.0.1:8000/mcp`:
 
-```json title="claude_desktop_config.json (Streamable HTTP)"
+```json title="claude_desktop_config.json"
 {
   "mcpServers": {
     "notes-demo": {
@@ -88,21 +68,7 @@ Once a variant is running on `http://127.0.0.1:8000`, point any Streamable HTTP 
 }
 ```
 
-### Probing the Endpoint with curl
-
-Verify the running server responds to `2026-07-28` `server/discover`:
-
-```bash
-curl -sX POST http://127.0.0.1:8000/mcp \
-  -H 'Content-Type: application/json' \
-  -H 'MCP-Protocol-Version: 2026-07-28' \
-  -H 'Mcp-Method: server/discover' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"server/discover","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}}' | jq .
-```
-
-### Stdio & Remote HTTP Bridge Commands
-
-For desktop MCP hosts that launch a local stdio subprocess, run either the in-process stdio runner or the HTTP relay bridge from your application environment:
+For desktop hosts that require a local stdio process, serve the app over stdio or bridge to a running HTTP server:
 
 ```bash
 litestar --app my_app:app mcp stdio
@@ -110,15 +76,17 @@ litestar --app my_app:app mcp bridge
 litestar mcp bridge --base-url http://127.0.0.1:8000 --endpoint /mcp
 ```
 
+See [Streamable HTTP & Discovery](../learn/discovery.md) for raw HTTP request examples, or [Local Dev & Testing](../getting-started/dev-and-testing.md) for automatic host registration with `litestar mcp install`.
+
 ---
 
 ## Common Pitfalls
 
-!!! warning "JWT variants require `TOKEN_SECRET`"
-    The `jwt_auth.py`, `jwt_auth_dishka.py`, and `cloud_run_jwt.py` variants validate HS256 bearer tokens. Set `TOKEN_SECRET` (at least 32 characters for HS256) in your environment before launching, then call `POST /auth/login` with `{"username": "alice", "password": "secret"}` to mint a bearer token.
+!!! warning "JWT variants require a signing secret"
+    `jwt_auth.py`, `jwt_auth_dishka.py`, and `cloud_run_jwt.py` verify HS256 bearer tokens. Export `TOKEN_SECRET` with at least 32 characters before starting them, then call `POST /auth/login` to obtain a token.
 
-!!! note "Do not confuse `Cloud Run` JWT with Google `IAP`"
-    `cloud_run_jwt.py` uses application-managed HS256 JWT authentication packaged for Google Cloud Run (`Dockerfile.cloud_run`). `google_iap.py` delegates authentication to Google Identity-Aware Proxy upstream of the container and verifies the `x-goog-iap-jwt-assertion` ES256 signature against Google's JWKS.
+!!! note "Cloud Run JWT and Google IAP work differently"
+    `cloud_run_jwt.py` validates app-issued HS256 bearer tokens inside a Cloud Run container. `google_iap.py` trusts Google Identity-Aware Proxy upstream and checks Google's signed IAP assertion header.
 
-!!! tip "Production container builds still use `uv sync --frozen`"
-    PEP 723 script headers are designed for zero-setup single-file execution and local prototyping. Production container images (such as `Dockerfile.cloud_run`) should install from a locked `uv.lock` via `uv sync --frozen --no-dev`.
+!!! tip "Use locked dependencies in container images"
+    Inline PEP 723 metadata works well for single-file demos and local testing. Container images such as `Dockerfile.cloud_run` should install from a lockfile with `uv sync --frozen --no-dev`.

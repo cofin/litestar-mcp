@@ -1,0 +1,169 @@
+<div class="lm-diagram lm-diag lm-diag--deployment">
+  <style>
+    #lm-deploy-t1:checked ~ .lm-diag-tabs label[for="lm-deploy-t1"],
+    #lm-deploy-t2:checked ~ .lm-diag-tabs label[for="lm-deploy-t2"] {
+      background: var(--lm-diag-tab-active-bg);
+      border-color: var(--lm-diag-tab-active-border);
+      color: var(--lm-diag-blue);
+    }
+    #lm-deploy-t1:focus-visible ~ .lm-diag-tabs label[for="lm-deploy-t1"],
+    #lm-deploy-t2:focus-visible ~ .lm-diag-tabs label[for="lm-deploy-t2"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
+    }
+    #lm-deploy-t1:checked ~ .lm-diag-panels .lm-deploy-p1,
+    #lm-deploy-t2:checked ~ .lm-diag-panels .lm-deploy-p2 {
+      display: block;
+    }
+  </style>
+
+  <input class="lm-diag-radio" type="radio" name="lm-deploy-mode" id="lm-deploy-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-deploy-mode" id="lm-deploy-t2" />
+
+  <div class="lm-diag-tabs" role="tablist" aria-label="Production Deployment Topologies">
+    <label class="lm-diag-tab" for="lm-deploy-t1">In-Memory (Single Process)</label>
+    <label class="lm-diag-tab" for="lm-deploy-t2">Shared Redis (Multi-Replica)</label>
+  </div>
+
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-deploy-p1">
+      <svg viewBox="0 0 880 264" role="img" aria-labelledby="lm-deploy-title-1 lm-deploy-desc-1">
+        <title id="lm-deploy-title-1">In-Memory Single Process Deployment Limitation</title>
+        <desc id="lm-deploy-desc-1">With in-memory storage behind a load balancer, Replica A holds session and task state in local RAM while Replica B cannot see it and misses session and task state. In-memory mode is suitable for local development only.</desc>
+        <defs>
+          <marker id="lm-deploy-1-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-deploy-1-arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-rose)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 218 114 C 264 114 264 68 310 68" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-deploy-1-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 218 114 C 264 114 264 68 310 68');" />
+        <text x="256" y="54" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">First call</text>
+
+        <path class="lm-flow-forward" d="M 218 146 C 264 146 264 194 310 194" fill="none" stroke="var(--lm-diag-rose)" stroke-width="2.2" marker-end="url(#lm-deploy-1-arr-rose)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-rose)" style="offset-path: path('M 218 146 C 264 146 264 194 310 194');" />
+        <text x="256" y="216" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12" font-weight="600">Next call</text>
+
+        <path class="lm-flow-slow" d="M 590 194 Q 624 194 650 148" fill="none" stroke="var(--lm-diag-rose)" stroke-width="2" marker-end="url(#lm-deploy-1-arr-rose)" />
+
+        <line x1="326" y1="131" x2="576" y2="131" stroke="var(--lm-diag-rose)" stroke-width="1.5" stroke-dasharray="5 5" />
+        <rect x="372" y="119" width="158" height="24" rx="12" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-rose)" stroke-width="1.2" />
+        <text x="451" y="135" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12" font-weight="600">No shared store</text>
+
+        <g class="lm-node">
+          <rect x="22" y="82" width="196" height="96" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="120" y="110" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Load Balancer</text>
+          <text x="120" y="134" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Spreads incoming calls</text>
+          <text x="120" y="153" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">across app instances</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="314" y="20" width="276" height="92" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <circle class="lm-pulse" cx="334" cy="40" r="4.5" fill="var(--lm-diag-amber)" />
+          <text x="452" y="45" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Replica A</text>
+          <text x="452" y="67" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Holds session &amp; tasks in RAM</text>
+          <rect x="352" y="77" width="200" height="24" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.5" />
+          <text x="452" y="93" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Local Process Memory</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="314" y="150" width="276" height="92" rx="12" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="2" />
+          <text x="452" y="175" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Replica B</text>
+          <text x="452" y="197" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Cannot read Replica A RAM</text>
+          <rect x="336" y="207" width="232" height="24" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-rose)" stroke-width="1.5" />
+          <text x="452" y="223" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12" font-weight="600">Misses session &amp; task state</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="654" y="78" width="204" height="104" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-rose)" stroke-width="2" />
+          <text x="756" y="108" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="14" font-weight="700">Local Dev Only</text>
+          <text x="756" y="134" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Works in one process.</text>
+          <text x="756" y="154" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Breaks with replicas.</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">In-memory stores keep sessions and tasks inside one process, making them ideal for local dev but unsafe behind a load balancer.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-deploy-p2">
+      <svg viewBox="0 0 880 256" role="img" aria-labelledby="lm-deploy-title-2 lm-deploy-desc-2">
+        <title id="lm-deploy-title-2">Shared Redis Multi-Replica Production Topology</title>
+        <desc id="lm-deploy-desc-2">A load balancer routes traffic across stateless Replicas A and B, both connected to a Shared Redis Store and Pub/Sub channels backed by external Queue Workers so any replica serves any request or SSE stream.</desc>
+        <defs>
+          <marker id="lm-deploy-2-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-deploy-2-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+          <marker id="lm-deploy-2-arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-deploy-2-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 176 112 C 202 112 202 72 224 72" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-deploy-2-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 176 112 C 202 112 202 72 224 72');" />
+
+        <path class="lm-flow-forward" d="M 176 144 C 202 144 202 184 224 184" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-deploy-2-arr-blue)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-blue)" style="offset-path: path('M 176 144 C 202 144 202 184 224 184');" />
+
+        <path class="lm-flow-forward" d="M 406 72 C 432 72 432 106 454 106" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-deploy-2-arr-emerald)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 406 72 C 432 72 432 106 454 106');" />
+
+        <path class="lm-flow-forward" d="M 406 184 C 432 184 432 150 454 150" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-deploy-2-arr-emerald)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 406 184 C 432 184 432 150 454 150');" />
+
+        <path class="lm-flow-forward" d="M 652 110 L 700 110" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-deploy-2-arr-violet)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 652 110 L 700 110');" />
+
+        <path class="lm-flow-forward" d="M 704 146 L 656 146" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-deploy-2-arr-amber)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-amber)" style="offset-path: path('M 704 146 L 656 146');" />
+
+        <g class="lm-node">
+          <rect x="20" y="76" width="156" height="104" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="98" y="106" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Load Balancer</text>
+          <text x="98" y="132" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Routes any call</text>
+          <text x="98" y="152" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">to any replica</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="228" y="30" width="178" height="84" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <text x="317" y="56" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Replica A</text>
+          <text x="317" y="78" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Stateless API &amp; SSE</text>
+          <text x="317" y="98" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">No local RAM state</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="228" y="142" width="178" height="84" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <text x="317" y="168" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Replica B</text>
+          <text x="317" y="190" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Stateless API &amp; SSE</text>
+          <text x="317" y="210" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">No local RAM state</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="458" y="42" width="194" height="172" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <circle class="lm-pulse" cx="478" cy="62" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="555" y="70" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Shared Redis</text>
+          <text x="555" y="100" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Sessions &amp; task store</text>
+          <text x="555" y="122" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Pub/Sub SSE channels</text>
+          <rect x="480" y="158" width="150" height="28" rx="14" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.5" />
+          <text x="555" y="176" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Store + Pub/Sub</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="704" y="76" width="156" height="104" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <circle class="lm-pulse" cx="720" cy="90" r="4.5" fill="var(--lm-diag-amber)" />
+          <text x="782" y="114" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Queue Workers</text>
+          <text x="782" y="138" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Run background</text>
+          <text x="782" y="158" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">tasks &amp; turns</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Shared Redis storage and Pub/Sub channels keep replicas stateless so any instance can serve any request or SSE stream.</p>
+    </div>
+  </div>
+</div>

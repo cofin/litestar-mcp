@@ -2,13 +2,13 @@
 title: Generative UI (A2UI) & AI Studio Export API
 ---
 
-# Generative UI (A2UI) & AI Studio Export API
+# UI and AI Studio API
 
-API reference for the A2UI v1.0 MCP extension (`A2UIConfig`, `A2UIMessage`, `a2ui_tool_meta`, `a2ui_tool_result`), the declarative dual-surface UI builder (`UISurface`, `DataBinding`, `CallMcpToolAction`, `register_dual_ui_surface`), the Google AI Studio Build project exporter (`AIStudioExportConfig`, `AIStudioExportSpec`, `AIStudioExportResult`, `export_aistudio_project`), and the A2UI v1.0 A2A extension helpers (`A2AA2UIConfig`, `attach_a2ui_extension`, `encode_a2ui_data_part`, `decode_a2ui_data_part`).
+API reference for A2UI v1.0 MCP and A2A extensions, the dual-surface UI builder, and the Google AI Studio project exporter.
 
-For architectural guidance, protocol negotiation rules, and the AI Studio Build workflow, see [Generative UI (A2UI v1.0) & AI Studio Build Export](../learn/generative-ui-and-aistudio.md), [A2A 1.0, Protocol Bridges & Transports API](a2a-and-bridges.md), and [CLI Reference](cli.md).
+For guides, see [Generative UI & AI Studio Export](../learn/generative-ui-and-aistudio.md), [A2A, Bridges & Transports API](a2a-and-bridges.md), and [CLI Reference](cli.md).
 
-## A2UI v1.0 MCP Extension
+## A2UI MCP Extension
 
 ::: litestar_mcp.mcp.ui.a2ui.A2UIConfig
 
@@ -18,7 +18,7 @@ For architectural guidance, protocol negotiation rules, and the AI Studio Build 
 
 ::: litestar_mcp.mcp.ui.a2ui.a2ui_tool_result
 
-## Declarative Dual UI Surface Builder
+## Dual UI Surface
 
 ::: litestar_mcp.mcp.ui.builder.UISurface
 
@@ -28,7 +28,7 @@ For architectural guidance, protocol negotiation rules, and the AI Studio Build 
 
 ::: litestar_mcp.mcp.ui.builder.register_dual_ui_surface
 
-## Google AI Studio Build Exporter
+## AI Studio Exporter
 
 ::: litestar_mcp.mcp.ui.aistudio.AIStudioExportConfig
 
@@ -38,7 +38,7 @@ For architectural guidance, protocol negotiation rules, and the AI Studio Build 
 
 ::: litestar_mcp.mcp.ui.aistudio.export_aistudio_project
 
-## A2UI v1.0 A2A Extension
+## A2UI A2A Extension
 
 ::: litestar_mcp.a2a.a2ui.A2AA2UIConfig
 

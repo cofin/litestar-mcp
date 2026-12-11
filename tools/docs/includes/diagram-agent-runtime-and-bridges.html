@@ -1,170 +1,251 @@
 <div class="lm-diagram lm-diag lm-diag--agents">
   <style>
-    .lm-diag--agents {
-      --lm-a-surface: var(--md-default-bg-color, #ffffff);
-      --lm-a-card: var(--md-code-bg-color, #f8fafc);
-      --lm-a-border: rgba(148, 163, 184, 0.35);
-      --lm-a-text: var(--md-default-fg-color, #0f172a);
-      --lm-a-muted: var(--md-default-fg-color--light, #475569);
-      --lm-a-blue: #2563eb;
-      --lm-a-amber: #d97706;
-      --lm-a-emerald: #059669;
-      --lm-a-violet: #7c3aed;
-      --lm-a-rose: #e11d48;
-      background: var(--lm-a-surface);
-      border: 1px solid var(--lm-a-border);
-      border-radius: 0.75rem;
-      padding: 1rem;
-      margin: 1.5rem 0;
+    #lm-ag-t1:checked ~ .lm-diag-tabs label[for="lm-ag-t1"],
+    #lm-ag-t2:checked ~ .lm-diag-tabs label[for="lm-ag-t2"],
+    #lm-ag-t3:checked ~ .lm-diag-tabs label[for="lm-ag-t3"] {
+      border-color: var(--lm-diag-tab-active-border);
+      background: var(--lm-diag-tab-active-bg);
+      color: var(--lm-diag-blue);
     }
-    [data-md-color-scheme="slate"] .lm-diag--agents {
-      --lm-a-surface: #121521;
-      --lm-a-card: #171b2a;
-      --lm-a-border: rgba(148, 163, 184, 0.24);
-      --lm-a-blue: #60a5fa;
-      --lm-a-amber: #fbbf24;
-      --lm-a-emerald: #34d399;
-      --lm-a-violet: #a78bfa;
-      --lm-a-rose: #fb7185;
+    #lm-ag-t1:focus-visible ~ .lm-diag-tabs label[for="lm-ag-t1"],
+    #lm-ag-t2:focus-visible ~ .lm-diag-tabs label[for="lm-ag-t2"],
+    #lm-ag-t3:focus-visible ~ .lm-diag-tabs label[for="lm-ag-t3"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
     }
-    .lm-diag--agents input[type="radio"] {
-      position: absolute;
-      opacity: 0;
-      pointer-events: none;
-    }
-    #lm-ag-runtime:checked ~ .lm-diag-tabs label[for="lm-ag-runtime"],
-    #lm-ag-bridges:checked ~ .lm-diag-tabs label[for="lm-ag-bridges"] {
-      border-color: var(--lm-a-blue);
-      background: rgba(37, 99, 235, 0.14);
-      color: var(--lm-a-blue);
-    }
-    .lm-diag--agents .lm-ag-panel {
-      display: none;
-    }
-    #lm-ag-runtime:checked ~ .lm-ag-panels .lm-panel-runtime,
-    #lm-ag-bridges:checked ~ .lm-ag-panels .lm-panel-bridges {
+    #lm-ag-t1:checked ~ .lm-diag-panels .lm-ag-p1,
+    #lm-ag-t2:checked ~ .lm-diag-panels .lm-ag-p2,
+    #lm-ag-t3:checked ~ .lm-diag-panels .lm-ag-p3 {
       display: block;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .lm-diag--agents .lm-flow-forward,
-      .lm-diag--agents .lm-flow-reverse,
-      .lm-diag--agents .lm-flow-slow,
-      .lm-diag--agents .lm-pulse {
-        animation: none !important;
-      }
     }
   </style>
 
-  <input type="radio" name="lm-agent-mode" id="lm-ag-runtime" checked />
-  <input type="radio" name="lm-agent-mode" id="lm-ag-bridges" />
+  <input class="lm-diag-radio" type="radio" name="lm-ag-mode" id="lm-ag-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-ag-mode" id="lm-ag-t2" />
+  <input class="lm-diag-radio" type="radio" name="lm-ag-mode" id="lm-ag-t3" />
 
-  <div class="lm-diag-tabs" role="tablist" aria-label="Agent Runtime and Protocol Bridges">
-    <label class="lm-diag-tab" for="lm-ag-runtime">AgentGroup, AgentRuntime &amp; SSE Sessions</label>
-    <label class="lm-diag-tab" for="lm-ag-bridges">Bidirectional Protocol Bridges (MCP &amp; A2A)</label>
+  <div class="lm-diag-tabs" role="tablist" aria-label="Agent runtime, handoffs, and protocol bridges">
+    <label class="lm-diag-tab" for="lm-ag-t1">Agent Loop &amp; Budget</label>
+    <label class="lm-diag-tab" for="lm-ag-t2">Coordinator Handoffs</label>
+    <label class="lm-diag-tab" for="lm-ag-t3">Protocol Bridges</label>
   </div>
 
-  <div class="lm-ag-panels">
-    <div class="lm-ag-panel lm-panel-runtime">
-      <svg viewBox="0 0 920 290" role="img" aria-labelledby="lm-ag-rt-title lm-ag-rt-desc">
-        <title id="lm-ag-rt-title">AgentGroup, AgentRuntime, TurnBudget, and Owner-Scoped Sessions</title>
-        <desc id="lm-ag-rt-desc">AgentChatController and QueuedAgentChatController stream SSE turns through AgentRuntime, enforcing TurnBudget limits, calling GoogleGenAIClient (gemini-3.8-flash), executing non-mutating AgentGroup handoffs via transfer_to_agent, and persisting history in owner-scoped SessionStore.</desc>
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-ag-p1">
+      <svg viewBox="0 0 880 280" role="img" aria-labelledby="lm-ag-title-1 lm-ag-desc-1">
+        <title id="lm-ag-title-1">Agent Turn Loop Inside a Turn Budget Guardrail</title>
+        <desc id="lm-ag-desc-1">A user prompt enters a circular loop framed by a Turn Budget guardrail capping turns, tool calls, and timeouts. The model thinks, runs tools in parallel, feeds observations back into the next turn, and streams the final reply once done.</desc>
+        <defs>
+          <marker id="lm-ag-arr-blue-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-ag-arr-violet-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-ag-arr-amber-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-ag-arr-emerald-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="16" y="24" width="194" height="168" rx="10" fill="var(--lm-a-card)" stroke="var(--lm-a-blue)" stroke-width="2" />
-        <circle class="lm-pulse" cx="34" cy="44" r="5" fill="var(--lm-a-blue)" />
-        <text x="113" y="48" text-anchor="middle" fill="var(--lm-a-text)" font-size="13" font-weight="700">Chat &amp; Queue Controllers</text>
-        <text x="113" y="72" text-anchor="middle" fill="var(--lm-a-blue)" font-size="11" font-family="monospace">AgentChatController</text>
-        <text x="113" y="92" text-anchor="middle" fill="var(--lm-a-blue)" font-size="10" font-family="monospace">QueuedAgentChatController</text>
-        <text x="113" y="114" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">POST /agent/chat (stream=True)</text>
-        <text x="113" y="132" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Owner-Scoped SessionStore</text>
-        <text x="113" y="150" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Memory / LitestarStore</text>
-        <text x="113" y="170" text-anchor="middle" fill="var(--lm-a-emerald)" font-size="10" font-family="monospace">Streams AgentStreamFrame SSE</text>
+        <rect x="192" y="14" width="496" height="252" rx="16" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="1.6" stroke-dasharray="7 5" />
+        <rect x="242" y="22" width="396" height="26" rx="13" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-amber)" stroke-width="1.3" />
+        <text x="440" y="39" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="700">Turn Budget (max turns, calls, timeout)</text>
 
-        <line class="lm-flow-forward" x1="210" y1="92" x2="256" y2="92" stroke="var(--lm-a-blue)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="210" y1="124" x2="256" y2="124" stroke="var(--lm-a-emerald)" stroke-width="2" />
+        <g class="lm-node">
+          <rect x="18" y="104" width="138" height="76" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="34" cy="122" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="87" y="134" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">User Prompt</text>
+          <text x="87" y="158" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Starts chat turn</text>
+        </g>
 
-        <rect x="256" y="24" width="204" height="168" rx="10" fill="var(--lm-a-card)" stroke="var(--lm-a-amber)" stroke-width="2" />
-        <text x="358" y="48" text-anchor="middle" fill="var(--lm-a-text)" font-size="13" font-weight="700">AgentRuntime Plugin</text>
-        <text x="358" y="72" text-anchor="middle" fill="var(--lm-a-amber)" font-size="11" font-family="monospace">TurnBudget Enforcement</text>
-        <text x="358" y="94" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">max_turns • max_tool_calls</text>
-        <text x="358" y="112" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">max_input/output_tokens • wall_time</text>
-        <text x="358" y="130" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Parallel tool call fan-out</text>
-        <text x="358" y="148" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Dishka &amp; Litestar DI resolution</text>
-        <text x="358" y="170" text-anchor="middle" fill="var(--lm-a-amber)" font-size="10" font-family="monospace">SpanManager (TelemetryConfig) Spans</text>
+        <g class="lm-node">
+          <rect x="344" y="62" width="192" height="66" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <text x="440" y="90" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Model Thinks</text>
+          <text x="440" y="112" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Chooses tools or answer</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="460" y1="92" x2="504" y2="92" stroke="var(--lm-a-amber)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="460" y1="124" x2="504" y2="124" stroke="var(--lm-a-violet)" stroke-width="2" />
+        <g class="lm-node">
+          <rect x="468" y="182" width="202" height="66" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.8" />
+          <text x="569" y="210" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Run Tools in Parallel</text>
+          <text x="569" y="232" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Executes calls together</text>
+        </g>
 
-        <rect x="504" y="24" width="196" height="168" rx="10" fill="var(--lm-a-card)" stroke="var(--lm-a-violet)" stroke-width="2" />
-        <circle class="lm-pulse" cx="522" cy="44" r="5" fill="var(--lm-a-violet)" />
-        <text x="602" y="48" text-anchor="middle" fill="var(--lm-a-text)" font-size="13" font-weight="700">AgentGroup Handoffs</text>
-        <text x="602" y="72" text-anchor="middle" fill="var(--lm-a-violet)" font-size="11" font-family="monospace">Coordinator &amp; Specialists</text>
-        <text x="602" y="94" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Synthetic transfer_to_agent tool</text>
-        <text x="602" y="112" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Non-mutating member toolsets</text>
-        <text x="602" y="130" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">TurnBudget handoff cycle guard</text>
-        <text x="602" y="148" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Preserves conversation history</text>
-        <text x="602" y="170" text-anchor="middle" fill="var(--lm-a-violet)" font-size="10" font-family="monospace">Tracks active_agent in session</text>
+        <g class="lm-node">
+          <rect x="210" y="182" width="202" height="66" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="311" y="210" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Return Observations</text>
+          <text x="311" y="232" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Feeds results to model</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="700" y1="92" x2="742" y2="92" stroke="var(--lm-a-violet)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="700" y1="124" x2="742" y2="124" stroke="var(--lm-a-emerald)" stroke-width="2" />
+        <g class="lm-node">
+          <rect x="724" y="104" width="138" height="76" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="740" cy="122" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="793" y="134" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Final Reply</text>
+          <text x="793" y="158" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Streams answer</text>
+        </g>
 
-        <rect x="742" y="24" width="162" height="168" rx="10" fill="var(--lm-a-card)" stroke="var(--lm-a-emerald)" stroke-width="2" />
-        <text x="823" y="48" text-anchor="middle" fill="var(--lm-a-text)" font-size="13" font-weight="700">ModelClient</text>
-        <text x="823" y="72" text-anchor="middle" fill="var(--lm-a-emerald)" font-size="11" font-family="monospace">GoogleGenAIClient</text>
-        <text x="823" y="94" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Default: gemini-3.8-flash</text>
-        <text x="823" y="112" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Preserves thought_signature</text>
-        <text x="823" y="130" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">stream_turn(messages, tools, ...)</text>
-        <text x="823" y="148" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Structured response_schema</text>
-        <text x="823" y="170" text-anchor="middle" fill="var(--lm-a-emerald)" font-size="10" font-family="monospace">Custom ModelClient protocol</text>
+        <path class="lm-flow-forward" d="M 156 134 C 216 134, 240 94, 338 94" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-ag-arr-blue-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 156 134 C 216 134, 240 94, 338 94');" />
 
-        <rect x="16" y="212" width="888" height="58" rx="8" fill="var(--lm-a-card)" stroke="var(--lm-a-border)" stroke-width="1.5" />
-        <text x="460" y="234" text-anchor="middle" fill="var(--lm-a-text)" font-size="12" font-weight="700">Bidirectional Protocol Bridges</text>
-        <text x="460" y="254" text-anchor="middle" fill="var(--lm-a-muted)" font-size="11" font-family="monospace">agent_to_mcp(agent) • mcp_to_tools(mcp_plugin, app) • discover_mcp_tools(client) • agent_to_a2a(agent_or_group)</text>
+        <path class="lm-flow-forward" d="M 536 94 C 636 94, 660 134, 718 134" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-ag-arr-emerald-1)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 536 94 C 636 94, 660 134, 718 134');" />
+        <text x="646" y="84" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Done</text>
+
+        <path class="lm-flow-forward" d="M 536 108 Q 576 122 572 176" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-ag-arr-violet-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 536 108 Q 576 122 572 176');" />
+        <text x="622" y="148" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Call tools</text>
+
+        <path class="lm-flow-forward" d="M 468 215 L 418 215" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-ag-arr-amber-1)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-amber)" style="offset-path: path('M 468 215 L 418 215');" />
+        <text x="440" y="202" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Results</text>
+
+        <path class="lm-flow-forward" d="M 308 182 Q 300 122 338 108" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-ag-arr-blue-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 308 182 Q 300 122 338 108');" />
+        <text x="256" y="156" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Next turn</text>
       </svg>
+      <p class="lm-diag-caption">Every agent loop runs inside a turn budget guardrail that caps turns, tool calls, and timeouts before streaming the final reply.</p>
     </div>
 
-    <div class="lm-ag-panel lm-panel-bridges">
-      <svg viewBox="0 0 920 290" role="img" aria-labelledby="lm-ag-br-title lm-ag-br-desc">
-        <title id="lm-ag-br-title">Bidirectional Protocol Bridges Between Agent, MCP, and A2A 1.0</title>
-        <desc id="lm-ag-br-desc">Four zero-boilerplate bridges connect Agent and AgentGroup instances to MCP tools/call, remote MCP Client discovery, and A2A 1.0 LitestarA2A executors.</desc>
+    <div class="lm-diag-panel lm-panel-fade lm-ag-p2">
+      <svg viewBox="0 0 880 278" role="img" aria-labelledby="lm-ag-title-2 lm-ag-desc-2">
+        <title id="lm-ag-title-2">Coordinator Agent Handoffs With Shared Session History</title>
+        <desc id="lm-ag-desc-2">A user sends messages to a Coordinator Agent that routes requests to focused specialists such as Billing or Support while every agent shares one owner-scoped Session History bar underneath.</desc>
+        <defs>
+          <marker id="lm-ag-arr-blue-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-ag-arr-violet-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-ag-arr-emerald-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="16" y="30" width="250" height="160" rx="12" fill="var(--lm-a-card)" stroke="var(--lm-a-blue)" stroke-width="2" />
-        <text x="141" y="56" text-anchor="middle" fill="var(--lm-a-text)" font-size="14" font-weight="700">MCP Primitives &amp; Clients</text>
-        <text x="141" y="80" text-anchor="middle" fill="var(--lm-a-blue)" font-size="11" font-family="monospace">LitestarMCP / MCPStreamableHTTPClient</text>
-        <text x="141" y="104" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Local marked routes (@get/@post)</text>
-        <text x="141" y="122" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Remote Streamable HTTP servers</text>
-        <text x="141" y="140" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Exposed as callable MCP tools</text>
-        <text x="141" y="164" text-anchor="middle" fill="var(--lm-a-blue)" font-size="10" font-family="monospace">tools/list &amp; tools/call</text>
+        <g class="lm-node">
+          <rect x="20" y="68" width="146" height="86" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="36" cy="86" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="93" y="96" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">User</text>
+          <text x="93" y="120" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">One conversation</text>
+          <text x="93" y="138" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Single chat stream</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="266" y1="86" x2="340" y2="86" stroke="var(--lm-a-blue)" stroke-width="2.5" />
-        <text x="303" y="76" text-anchor="middle" fill="var(--lm-a-blue)" font-size="9" font-family="monospace">mcp_to_tools</text>
-        <line class="lm-flow-reverse" x1="266" y1="136" x2="340" y2="136" stroke="var(--lm-a-amber)" stroke-width="2.5" />
-        <text x="303" y="152" text-anchor="middle" fill="var(--lm-a-amber)" font-size="9" font-family="monospace">agent_to_mcp</text>
+        <g class="lm-node">
+          <rect x="236" y="58" width="214" height="106" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="254" cy="76" r="4.5" fill="var(--lm-diag-amber)" />
+          <text x="343" y="86" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Coordinator Agent</text>
+          <text x="343" y="110" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Routes Intent</text>
+          <text x="343" y="132" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Picks right specialist</text>
+          <text x="343" y="150" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Guards handoff cycles</text>
+        </g>
 
-        <rect x="340" y="30" width="240" height="160" rx="12" fill="var(--lm-a-card)" stroke="var(--lm-a-amber)" stroke-width="2" />
-        <circle class="lm-pulse" cx="360" cy="52" r="5" fill="var(--lm-a-amber)" />
-        <text x="460" y="56" text-anchor="middle" fill="var(--lm-a-text)" font-size="14" font-weight="700">Agent / AgentGroup</text>
-        <text x="460" y="80" text-anchor="middle" fill="var(--lm-a-amber)" font-size="11" font-family="monospace">litestar_mcp.agent</text>
-        <text x="460" y="104" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Unified Tool(name, schema, fn)</text>
-        <text x="460" y="122" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">discover_mcp_tools(mcp_client)</text>
-        <text x="460" y="140" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Forward headers &amp; ToolContext</text>
-        <text x="460" y="164" text-anchor="middle" fill="var(--lm-a-amber)" font-size="10" font-family="monospace">AgentRuntime.run_turn() &amp; stream()</text>
+        <g class="lm-node">
+          <rect x="590" y="18" width="234" height="74" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.8" />
+          <text x="707" y="46" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Specialist A: Billing</text>
+          <text x="707" y="68" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Invoices &amp; refunds tools</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="580" y1="110" x2="654" y2="110" stroke="var(--lm-a-emerald)" stroke-width="2.5" />
-        <text x="617" y="98" text-anchor="middle" fill="var(--lm-a-emerald)" font-size="9" font-family="monospace">agent_to_a2a</text>
+        <g class="lm-node">
+          <rect x="590" y="118" width="234" height="74" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <text x="707" y="146" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Specialist B: Support</text>
+          <text x="707" y="168" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Tickets &amp; account tools</text>
+        </g>
 
-        <rect x="654" y="30" width="250" height="160" rx="12" fill="var(--lm-a-card)" stroke="var(--lm-a-emerald)" stroke-width="2" />
-        <circle class="lm-pulse" cx="674" cy="52" r="5" fill="var(--lm-a-emerald)" />
-        <text x="779" y="56" text-anchor="middle" fill="var(--lm-a-text)" font-size="14" font-weight="700">A2A 1.0 Interoperability</text>
-        <text x="779" y="80" text-anchor="middle" fill="var(--lm-a-emerald)" font-size="11" font-family="monospace">LitestarA2A(A2AConfig)</text>
-        <text x="779" y="104" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Auto-generates AgentCard &amp; Skills</text>
-        <text x="779" y="122" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Wraps Agent in AgentExecutor</text>
-        <text x="779" y="140" text-anchor="middle" fill="var(--lm-a-muted)" font-size="10">Bridges SessionStore by context_id</text>
-        <text x="779" y="164" text-anchor="middle" fill="var(--lm-a-emerald)" font-size="10" font-family="monospace">JSON-RPC 2.0 + HTTP+JSON REST</text>
+        <g class="lm-node">
+          <rect x="236" y="214" width="626" height="50" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.6" />
+          <text x="549" y="236" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Shared Session History</text>
+          <text x="549" y="255" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Coordinator and specialists share one owner-scoped conversation thread</text>
+        </g>
 
-        <rect x="16" y="212" width="888" height="58" rx="8" fill="var(--lm-a-card)" stroke="var(--lm-a-border)" stroke-width="1.5" />
-        <text x="460" y="234" text-anchor="middle" fill="var(--lm-a-text)" font-size="12" font-weight="700">Compose Any Direction Without Duplicate Tool Definitions</text>
-        <text x="460" y="254" text-anchor="middle" fill="var(--lm-a-muted)" font-size="11" font-family="monospace">Litestar Routes -&gt; mcp_to_tools(mcp_plugin, app) -&gt; AgentRuntime -&gt; agent_to_a2a(agent) &amp; agent_to_mcp(agent)</text>
+        <path class="lm-flow-forward" d="M 166 111 L 230 111" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-ag-arr-blue-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 166 111 L 230 111');" />
+        <text x="201" y="98" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Chat</text>
+
+        <path class="lm-flow-forward" d="M 450 94 C 520 94, 524 55, 584 55" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-ag-arr-violet-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 450 94 C 520 94, 524 55, 584 55');" />
+
+        <path class="lm-flow-forward" d="M 450 128 C 520 128, 524 155, 584 155" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-ag-arr-emerald-2)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 450 128 C 520 128, 524 155, 584 155');" />
+
+        <text x="518" y="115" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Handoff</text>
+
+        <path class="lm-flow-slow" d="M 343 164 L 343 208" fill="none" stroke="var(--lm-diag-blue)" stroke-width="1.8" marker-end="url(#lm-ag-arr-blue-2)" />
+        <path class="lm-flow-slow" d="M 824 55 L 848 55 L 848 208" fill="none" stroke="var(--lm-diag-blue)" stroke-width="1.8" marker-end="url(#lm-ag-arr-blue-2)" />
+        <path class="lm-flow-slow" d="M 824 155 L 848 155" fill="none" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
       </svg>
+      <p class="lm-diag-caption">A coordinator hands conversations off to focused specialists while every agent shares one owner-scoped session history.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-ag-p3">
+      <svg viewBox="0 0 880 248" role="img" aria-labelledby="lm-ag-title-3 lm-ag-desc-3">
+        <title id="lm-ag-title-3">Protocol Bridges Linking MCP, Agents, A2A, and ACP</title>
+        <desc id="lm-ag-desc-3">A three-way hub links MCP Tools and Servers with Your Agent and with A2A and ACP Protocols in both directions so one tool definition works across every client and protocol.</desc>
+        <defs>
+          <marker id="lm-ag-arr-blue-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-ag-arr-amber-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-ag-arr-emerald-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+          <marker id="lm-ag-arr-violet-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-violet)" />
+          </marker>
+        </defs>
+
+        <g class="lm-node">
+          <rect x="20" y="40" width="232" height="132" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="38" cy="58" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="136" y="68" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">MCP Tools &amp; Servers</text>
+          <text x="136" y="92" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Local &amp; Remote</text>
+          <text x="136" y="118" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Use routes as agent tools</text>
+          <text x="136" y="138" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Expose agents as MCP</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="324" y="32" width="232" height="148" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <circle class="lm-pulse" cx="342" cy="50" r="4.5" fill="var(--lm-diag-amber)" />
+          <text x="440" y="60" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Your Agent</text>
+          <text x="440" y="84" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">One Tool Definition</text>
+          <text x="440" y="110" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Shared schemas &amp; auth</text>
+          <text x="440" y="128" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Reuses every Litestar route</text>
+          <rect x="372" y="142" width="136" height="24" rx="12" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-amber)" stroke-width="1.2" />
+          <text x="440" y="158" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Write once</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="628" y="40" width="232" height="132" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="646" cy="58" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="744" y="68" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">A2A &amp; ACP Protocols</text>
+          <text x="744" y="92" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Agents &amp; Editors</text>
+          <text x="744" y="118" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Serve remote A2A agents</text>
+          <text x="744" y="138" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Connect to code editors</text>
+        </g>
+
+        <path class="lm-flow-forward" d="M 252 88 L 318 88" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-ag-arr-blue-3)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 252 88 L 318 88');" />
+        <text x="288" y="76" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Import</text>
+
+        <path class="lm-flow-forward" d="M 324 124 L 258 124" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-ag-arr-amber-3)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-amber)" style="offset-path: path('M 324 124 L 258 124');" />
+        <text x="288" y="144" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Expose</text>
+
+        <path class="lm-flow-forward" d="M 556 88 L 622 88" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-ag-arr-emerald-3)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 556 88 L 622 88');" />
+        <text x="592" y="76" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Publish</text>
+
+        <path class="lm-flow-forward" d="M 628 124 L 562 124" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-ag-arr-violet-3)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-violet)" style="offset-path: path('M 628 124 L 562 124');" />
+        <text x="592" y="144" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Invoke</text>
+
+        <rect x="130" y="198" width="620" height="34" rx="17" fill="var(--lm-diag-card)" stroke="var(--lm-diag-border)" stroke-width="1.2" />
+        <text x="440" y="220" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">One tool definition works across MCP, in-app agents, A2A, and ACP</text>
+      </svg>
+      <p class="lm-diag-caption">Protocol bridges let one Litestar route or agent definition serve MCP clients, remote A2A agents, and ACP code editors.</p>
     </div>
   </div>
 </div>

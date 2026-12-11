@@ -2,11 +2,11 @@
 title: Multi-Transport MCP Clients & Client OAuth API
 ---
 
-# Multi-Transport MCP Clients & Client OAuth API
+# Clients and Client OAuth API
 
-API reference for the unified outbound MCP client package (`litestar_mcp.mcp.transports`): shared transport protocol and base class (`MCPClientTransport`, `BaseMCPClientTransport`), Streamable HTTP, subprocess `stdio`, and legacy SSE transports (`StreamableHTTPTransport`, `StdioServerCommandPolicy`, `StdioClientTransport`, `LegacySSEClientTransport`), fail-closed `mcpServers` configuration loading (`MCPClientServerConfig`, `MCPClientConfigPolicy`, `MCPServersConfig`, `load_mcp_servers_config`, `build_transports_from_config`, `load_client_group`), collision-checked multi-server aggregation (`ToolNamespaceCollisionError`, `ClientGroup`), and client-side OAuth 2.1 authentication (`OAuthTokenSet`, `OAuthTokenStorage`, `MemoryOAuthTokenStorage`, `LitestarStoreOAuthTokenStorage`, `OAuthClientConfig`, `OAuthClientError`, `OAuthClientProvider`).
+API reference for `litestar_mcp.mcp.transports`, covering outbound Streamable HTTP, subprocess stdio, and legacy SSE transports, config loaders, multi-server client groups, and client OAuth token storage.
 
-For related client, bridge, composition, and server-side OAuth APIs, see [A2A 1.0, Protocol Bridges & Transports API](a2a-and-bridges.md), [OAuth 2.1, Middleware & Readiness API](oauth-and-middleware.md), [Composition, Transforms, Proxy & OpenAPI API](composition-and-openapi.md), [Protocol Bridges](../agents/protocol-bridges.md), and [Stdio, HTTP Bridge & Tool Spec](../learn/stdio-and-bridge.md).
+For guides and related APIs, see [Multi-Transport Client](../learn/multi-transport-client.md), [Stdio & HTTP Bridge](../learn/stdio-and-bridge.md), [Protocol Bridges](../agents/protocol-bridges.md), and [OAuth, Middleware & Readiness API](oauth-and-middleware.md).
 
 ## Client Transports
 
@@ -36,13 +36,13 @@ For related client, bridge, composition, and server-side OAuth APIs, see [A2A 1.
 
 ::: litestar_mcp.mcp.transports.config_loader.load_client_group
 
-## Multi-Server Client Aggregation
+## Client Aggregation
 
 ::: litestar_mcp.mcp.transports.group.ToolNamespaceCollisionError
 
 ::: litestar_mcp.mcp.transports.group.ClientGroup
 
-## Client OAuth Provider and Token Storage
+## Client OAuth
 
 ::: litestar_mcp.mcp.transports.oauth.OAuthTokenSet
 

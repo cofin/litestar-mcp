@@ -1,166 +1,244 @@
 <div class="lm-diagram lm-diag lm-diag--a2a">
   <style>
-    .lm-diag--a2a {
-      --lm-x-surface: var(--md-default-bg-color, #ffffff);
-      --lm-x-card: var(--md-code-bg-color, #f8fafc);
-      --lm-x-border: rgba(148, 163, 184, 0.35);
-      --lm-x-text: var(--md-default-fg-color, #0f172a);
-      --lm-x-muted: var(--md-default-fg-color--light, #475569);
-      --lm-x-blue: #2563eb;
-      --lm-x-amber: #d97706;
-      --lm-x-emerald: #059669;
-      --lm-x-violet: #7c3aed;
-      --lm-x-rose: #e11d48;
-      background: var(--lm-x-surface);
-      border: 1px solid var(--lm-x-border);
-      border-radius: 0.75rem;
-      padding: 1rem;
-      margin: 1.5rem 0;
+    #lm-a2a-t1:checked ~ .lm-diag-tabs label[for="lm-a2a-t1"],
+    #lm-a2a-t2:checked ~ .lm-diag-tabs label[for="lm-a2a-t2"],
+    #lm-a2a-t3:checked ~ .lm-diag-tabs label[for="lm-a2a-t3"] {
+      border-color: var(--lm-diag-tab-active-border);
+      background: var(--lm-diag-tab-active-bg);
+      color: var(--lm-diag-blue);
     }
-    [data-md-color-scheme="slate"] .lm-diag--a2a {
-      --lm-x-surface: #121521;
-      --lm-x-card: #171b2a;
-      --lm-x-border: rgba(148, 163, 184, 0.24);
-      --lm-x-blue: #60a5fa;
-      --lm-x-amber: #fbbf24;
-      --lm-x-emerald: #34d399;
-      --lm-x-violet: #a78bfa;
-      --lm-x-rose: #fb7185;
+    #lm-a2a-t1:focus-visible ~ .lm-diag-tabs label[for="lm-a2a-t1"],
+    #lm-a2a-t2:focus-visible ~ .lm-diag-tabs label[for="lm-a2a-t2"],
+    #lm-a2a-t3:focus-visible ~ .lm-diag-tabs label[for="lm-a2a-t3"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
     }
-    .lm-diag--a2a input[type="radio"] {
-      position: absolute;
-      opacity: 0;
-      pointer-events: none;
-    }
-    #lm-a2a-bindings:checked ~ .lm-diag-tabs label[for="lm-a2a-bindings"],
-    #lm-a2a-tenancy:checked ~ .lm-diag-tabs label[for="lm-a2a-tenancy"] {
-      border-color: var(--lm-x-blue);
-      background: rgba(37, 99, 235, 0.14);
-      color: var(--lm-x-blue);
-    }
-    .lm-diag--a2a .lm-a2a-panel {
-      display: none;
-    }
-    #lm-a2a-bindings:checked ~ .lm-a2a-panels .lm-panel-bindings,
-    #lm-a2a-tenancy:checked ~ .lm-a2a-panels .lm-panel-tenancy {
+    #lm-a2a-t1:checked ~ .lm-diag-panels .lm-a2a-p1,
+    #lm-a2a-t2:checked ~ .lm-diag-panels .lm-a2a-p2,
+    #lm-a2a-t3:checked ~ .lm-diag-panels .lm-a2a-p3 {
       display: block;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .lm-diag--a2a .lm-flow-forward,
-      .lm-diag--a2a .lm-flow-reverse,
-      .lm-diag--a2a .lm-flow-slow,
-      .lm-diag--a2a .lm-pulse {
-        animation: none !important;
-      }
     }
   </style>
 
-  <input type="radio" name="lm-a2a-mode" id="lm-a2a-bindings" checked />
-  <input type="radio" name="lm-a2a-mode" id="lm-a2a-tenancy" />
+  <input class="lm-diag-radio" type="radio" name="lm-a2a-mode" id="lm-a2a-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-a2a-mode" id="lm-a2a-t2" />
+  <input class="lm-diag-radio" type="radio" name="lm-a2a-mode" id="lm-a2a-t3" />
 
-  <div class="lm-diag-tabs" role="tablist" aria-label="LitestarA2A Architecture Views">
-    <label class="lm-diag-tab" for="lm-a2a-bindings">Dual Transport Bindings (JSON-RPC 2.0 &amp; HTTP+JSON REST)</label>
-    <label class="lm-diag-tab" for="lm-a2a-tenancy">Multi-Tenant Resolution &amp; Agent Card Security</label>
+  <div class="lm-diag-tabs" role="tablist" aria-label="A2A and ACP interoperability flows">
+    <label class="lm-diag-tab" for="lm-a2a-t1">A2A: Discover &amp; Run</label>
+    <label class="lm-diag-tab" for="lm-a2a-t2">A2A: Multi-Tenant Lanes</label>
+    <label class="lm-diag-tab" for="lm-a2a-t3">ACP: Editor &amp; Agent</label>
   </div>
 
-  <div class="lm-a2a-panels">
-    <div class="lm-a2a-panel lm-panel-bindings">
-      <svg viewBox="0 0 920 290" role="img" aria-labelledby="lm-a2a-b-title lm-a2a-b-desc">
-        <title id="lm-a2a-b-title">LitestarA2A Dual Transport Bindings and AgentExecutor Pipeline</title>
-        <desc id="lm-a2a-b-desc">LitestarA2A serves /.well-known/agent-card.json, JSON-RPC 2.0 at /a2a, and A2A 1.0 HTTP+JSON REST routes (:cancel, :subscribe, /message:send, /message:stream) backed by DefaultRequestHandler and AgentExecutor.</desc>
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-a2a-p1">
+      <svg viewBox="0 0 880 256" role="img" aria-labelledby="lm-a2a-title-1 lm-a2a-desc-1">
+        <title id="lm-a2a-title-1">A2A Discovery and Task Streaming Handshake</title>
+        <desc id="lm-a2a-desc-1">A remote agent first fetches your public Agent Card to learn skills and endpoints, then sends an authenticated task over JSON-RPC or REST and streams live status updates and results back.</desc>
+        <defs>
+          <marker id="lm-a2a-arr-amber-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-a2a-arr-blue-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-a2a-arr-emerald-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="16" y="22" width="212" height="170" rx="10" fill="var(--lm-x-card)" stroke="var(--lm-x-blue)" stroke-width="2" />
-        <circle class="lm-pulse" cx="34" cy="42" r="5" fill="var(--lm-x-blue)" />
-        <text x="122" y="46" text-anchor="middle" fill="var(--lm-x-text)" font-size="13" font-weight="700">Discovery &amp; Clients</text>
-        <text x="122" y="70" text-anchor="middle" fill="var(--lm-x-blue)" font-size="10" font-family="monospace">/.well-known/agent-card.json</text>
-        <text x="122" y="92" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">agent_card_route_opt (public)</text>
-        <text x="122" y="110" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Advertises JSONRPC &amp; HTTP+JSON</text>
-        <text x="122" y="128" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Lists AgentSkill capabilities</text>
-        <text x="122" y="146" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">A2A-Version: 1.0 header</text>
-        <text x="122" y="168" text-anchor="middle" fill="var(--lm-x-emerald)" font-size="10" font-family="monospace">enable_http_json=True</text>
+        <g class="lm-node">
+          <rect x="22" y="30" width="206" height="198" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="40" cy="48" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="125" y="64" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Remote Agent</text>
+          <text x="125" y="90" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">External Caller</text>
+          <text x="125" y="124" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Discovers capabilities</text>
+          <text x="125" y="144" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Sends signed tasks</text>
+          <text x="125" y="164" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Consumes live updates</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="228" y1="88" x2="274" y2="88" stroke="var(--lm-x-blue)" stroke-width="2.5" />
-        <line class="lm-flow-forward" x1="228" y1="128" x2="274" y2="128" stroke="var(--lm-x-amber)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="598" y="22" width="260" height="78" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="728" y="48" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Public Agent Card</text>
+          <text x="728" y="70" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">/.well-known/agent-card.json</text>
+          <text x="728" y="89" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Lists skills &amp; endpoint URLs</text>
+        </g>
 
-        <rect x="274" y="22" width="222" height="170" rx="10" fill="var(--lm-x-card)" stroke="var(--lm-x-amber)" stroke-width="2" />
-        <text x="385" y="46" text-anchor="middle" fill="var(--lm-x-text)" font-size="13" font-weight="700">Dual Transport Routes</text>
-        <text x="385" y="70" text-anchor="middle" fill="var(--lm-x-amber)" font-size="11" font-family="monospace">POST /a2a (JSON-RPC 2.0)</text>
-        <text x="385" y="92" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">POST /a2a/message:send</text>
-        <text x="385" y="110" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">POST /a2a/message:stream (SSE)</text>
-        <text x="385" y="128" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">GET /a2a/tasks &amp; /tasks/{id}</text>
-        <text x="385" y="146" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">POST /a2a/tasks/{id}:cancel</text>
-        <text x="385" y="168" text-anchor="middle" fill="var(--lm-x-amber)" font-size="10" font-family="monospace">POST /a2a/tasks/{id}:subscribe</text>
+        <g class="lm-node">
+          <rect x="598" y="122" width="260" height="108" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="616" cy="140" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="728" y="148" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Your Agent Executor</text>
+          <text x="728" y="172" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">JSON-RPC or REST</text>
+          <text x="728" y="196" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Protected by Litestar auth</text>
+          <text x="728" y="214" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Streams status &amp; artifacts</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="496" y1="106" x2="542" y2="106" stroke="var(--lm-x-violet)" stroke-width="2.5" />
+        <path class="lm-flow-forward" d="M 228 62 L 592 62" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-amber-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 228 62 L 592 62');" />
+        <rect x="316" y="30" width="194" height="24" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.2" />
+        <text x="413" y="46" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Fetch Public Agent Card</text>
 
-        <rect x="542" y="22" width="184" height="170" rx="10" fill="var(--lm-x-card)" stroke="var(--lm-x-violet)" stroke-width="2" />
-        <text x="634" y="46" text-anchor="middle" fill="var(--lm-x-text)" font-size="13" font-weight="700">Request Handler</text>
-        <text x="634" y="70" text-anchor="middle" fill="var(--lm-x-violet)" font-size="10" font-family="monospace">DefaultRequestHandler</text>
-        <text x="634" y="92" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Builds ServerCallContext</text>
-        <text x="634" y="110" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">context_builder hook</text>
-        <text x="634" y="128" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">InMemoryTaskStore / custom</text>
-        <text x="634" y="146" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">PushNotificationConfigStore</text>
-        <text x="634" y="168" text-anchor="middle" fill="var(--lm-x-violet)" font-size="10" font-family="monospace">ProtoJSON Event Serializer</text>
+        <path class="lm-flow-forward" d="M 228 154 L 592 154" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-blue-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 228 154 L 592 154');" />
+        <rect x="304" y="122" width="218" height="24" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.2" />
+        <text x="413" y="138" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Send Task (JSON-RPC or REST)</text>
 
-        <line class="lm-flow-forward" x1="726" y1="106" x2="764" y2="106" stroke="var(--lm-x-emerald)" stroke-width="2.5" />
-
-        <rect x="764" y="22" width="140" height="170" rx="10" fill="var(--lm-x-card)" stroke="var(--lm-x-emerald)" stroke-width="2" />
-        <circle class="lm-pulse" cx="782" cy="42" r="5" fill="var(--lm-x-emerald)" />
-        <text x="834" y="46" text-anchor="middle" fill="var(--lm-x-text)" font-size="13" font-weight="700">Executor</text>
-        <text x="834" y="70" text-anchor="middle" fill="var(--lm-x-emerald)" font-size="10" font-family="monospace">AgentExecutor</text>
-        <text x="834" y="92" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">execute(ctx, queue)</text>
-        <text x="834" y="110" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">cancel(ctx, queue)</text>
-        <text x="834" y="128" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Or agent_to_a2a()</text>
-        <text x="834" y="146" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Emits TaskStatus</text>
-        <text x="834" y="168" text-anchor="middle" fill="var(--lm-x-emerald)" font-size="10" font-family="monospace">&amp; ArtifactUpdate</text>
-
-        <rect x="16" y="212" width="888" height="58" rx="8" fill="var(--lm-x-card)" stroke="var(--lm-x-border)" stroke-width="1.5" />
-        <text x="460" y="234" text-anchor="middle" fill="var(--lm-x-text)" font-size="12" font-weight="700">Official a2a-sdk 1.0 Wire Compliance</text>
-        <text x="460" y="254" text-anchor="middle" fill="var(--lm-x-muted)" font-size="11" font-family="monospace">Single A2AConfig mounts JSON-RPC 2.0, HTTP+JSON REST (:send, :stream, :cancel, :subscribe), and Push Notifications</text>
+        <path class="lm-flow-forward" d="M 598 198 L 234 198" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-emerald-1)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 598 198 L 234 198');" />
+        <rect x="322" y="210" width="182" height="24" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.2" />
+        <text x="413" y="226" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Stream Live Updates</text>
       </svg>
+      <p class="lm-diag-caption">Remote agents fetch your public Agent Card first, then submit authenticated tasks over JSON-RPC or REST and stream live updates back.</p>
     </div>
 
-    <div class="lm-a2a-panel lm-panel-tenancy">
-      <svg viewBox="0 0 920 290" role="img" aria-labelledby="lm-a2a-t-title lm-a2a-t-desc">
-        <title id="lm-a2a-t-title">Multi-Tenant Resolution and Split Route Security</title>
-        <desc id="lm-a2a-t-desc">Multi-tenant resolution extracts tenant identity from JSON-RPC/HTTP payloads, /{tenant:str}/a2a path parameters, or X-Tenant-ID / X-A2A-Tenant headers, passes it through context_builder into ServerCallContext.tenant, and separates public agent_card_route_opt from protected route_opt.</desc>
+    <div class="lm-diag-panel lm-panel-fade lm-a2a-p2">
+      <svg viewBox="0 0 880 280" role="img" aria-labelledby="lm-a2a-title-2 lm-a2a-desc-2">
+        <title id="lm-a2a-title-2">A2A Multi-Tenant Parallel Isolation Lanes</title>
+        <desc id="lm-a2a-desc-2">One public Agent Card routes incoming requests through a Tenant Resolver gate into isolated parallel swimlanes for Tenant A and Tenant B, keeping auth, execution context, and tasks separate.</desc>
+        <defs>
+          <marker id="lm-a2a-arr-amber-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-a2a-arr-blue-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-a2a-arr-emerald-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="16" y="26" width="265" height="162" rx="10" fill="var(--lm-x-card)" stroke="var(--lm-x-blue)" stroke-width="2" />
-        <text x="148" y="50" text-anchor="middle" fill="var(--lm-x-text)" font-size="13" font-weight="700">Tenant Extraction Sources</text>
-        <text x="148" y="74" text-anchor="middle" fill="var(--lm-x-blue)" font-size="11" font-family="monospace">Payload + Path + Header</text>
-        <text x="148" y="98" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">path="/a2a" or "/{tenant:str}/a2a"</text>
-        <text x="148" y="116" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Header: X-Tenant-ID / X-A2A-Tenant</text>
-        <text x="148" y="134" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Precedence: payload &gt; path &gt; header</text>
-        <text x="148" y="152" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Applies to JSON-RPC &amp; HTTP+JSON</text>
-        <text x="148" y="172" text-anchor="middle" fill="var(--lm-x-blue)" font-size="10" font-family="monospace">Tenant-scoped URLs in AgentCard</text>
+        <g class="lm-node">
+          <rect x="20" y="16" width="244" height="58" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="142" y="40" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Public Agent Card</text>
+          <text x="142" y="60" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">One shared discovery route</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="281" y1="107" x2="334" y2="107" stroke="var(--lm-x-blue)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="322" y="16" width="326" height="58" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="340" cy="34" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="485" y="40" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Tenant Resolver Gate</text>
+          <text x="485" y="60" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Extracts tenant from payload, path, or header</text>
+        </g>
 
-        <rect x="334" y="26" width="252" height="162" rx="10" fill="var(--lm-x-card)" stroke="var(--lm-x-amber)" stroke-width="2" />
-        <circle class="lm-pulse" cx="354" cy="46" r="5" fill="var(--lm-x-amber)" />
-        <text x="460" y="50" text-anchor="middle" fill="var(--lm-x-text)" font-size="13" font-weight="700">Context Builder &amp; Auth</text>
-        <text x="460" y="74" text-anchor="middle" fill="var(--lm-x-amber)" font-size="11" font-family="monospace">ServerCallContext.tenant</text>
-        <text x="460" y="98" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Default builder populates .tenant</text>
-        <text x="460" y="116" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Custom A2AConfig.context_builder</text>
-        <text x="460" y="134" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Forwards request.user &amp; request.auth</text>
-        <text x="460" y="152" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Enforces Litestar router guards</text>
-        <text x="460" y="172" text-anchor="middle" fill="var(--lm-x-amber)" font-size="10" font-family="monospace">context.state["litestar_state"]</text>
+        <rect x="680" y="30" width="180" height="30" rx="15" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="1.3" />
+        <text x="770" y="49" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12" font-weight="600">Zero cross-tenant leak</text>
 
-        <line class="lm-flow-forward" x1="586" y1="107" x2="639" y2="107" stroke="var(--lm-x-emerald)" stroke-width="2.5" />
+        <path class="lm-flow-forward" d="M 264 45 L 316 45" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-amber-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 264 45 L 316 45');" />
 
-        <rect x="639" y="26" width="265" height="162" rx="10" fill="var(--lm-x-card)" stroke="var(--lm-x-emerald)" stroke-width="2" />
-        <text x="771" y="50" text-anchor="middle" fill="var(--lm-x-text)" font-size="13" font-weight="700">Split Route Opt Security</text>
-        <text x="771" y="74" text-anchor="middle" fill="var(--lm-x-emerald)" font-size="11" font-family="monospace">route_opt vs agent_card_route_opt</text>
-        <text x="771" y="98" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">route_opt={"auth": required(...)}</text>
-        <text x="771" y="116" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Protects RPC &amp; REST execution routes</text>
-        <text x="771" y="134" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">agent_card_route_opt={"auth": public()}</text>
-        <text x="771" y="152" text-anchor="middle" fill="var(--lm-x-muted)" font-size="10">Keeps /.well-known/agent-card.json open</text>
-        <text x="771" y="172" text-anchor="middle" fill="var(--lm-x-emerald)" font-size="10" font-family="monospace">First-party litestar-security ready</text>
+        <path class="lm-flow-forward" d="M 485 74 L 485 94 L 58 94 Q 50 94 50 102 L 50 138 Q 50 146 58 146 L 90 146" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-blue-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 485 74 L 485 94 L 58 94 Q 50 94 50 102 L 50 138 Q 50 146 58 146 L 90 146');" />
 
-        <rect x="16" y="212" width="888" height="58" rx="8" fill="var(--lm-x-card)" stroke="var(--lm-x-border)" stroke-width="1.5" />
-        <text x="460" y="234" text-anchor="middle" fill="var(--lm-x-text)" font-size="12" font-weight="700">Zero-Leakage Tenant Isolation</text>
-        <text x="460" y="254" text-anchor="middle" fill="var(--lm-x-muted)" font-size="11" font-family="monospace">Payload tenant  |  /{tenant}/a2a  |  X-Tenant-ID: acme  -&gt;  ServerCallContext(tenant="acme")</text>
+        <path class="lm-flow-forward" d="M 50 146 L 50 224 Q 50 232 58 232 L 90 232" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-emerald-2)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 50 146 L 50 224 Q 50 232 58 232 L 90 232');" />
+
+        <g class="lm-node">
+          <rect x="96" y="114" width="764" height="64" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <rect x="110" y="132" width="104" height="28" rx="14" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-blue)" stroke-width="1.3" />
+          <text x="162" y="150" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="13" font-weight="700">Tenant A</text>
+
+          <rect x="236" y="126" width="170" height="40" rx="8" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.4" />
+          <text x="321" y="150" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="600">Tenant A Auth</text>
+
+          <path class="lm-flow-forward" d="M 406 146 L 444 146" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2" marker-end="url(#lm-a2a-arr-blue-2)" />
+          <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 406 146 L 444 146');" />
+
+          <rect x="450" y="126" width="176" height="40" rx="8" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.4" />
+          <text x="538" y="150" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="600">Tenant A Context</text>
+
+          <path class="lm-flow-forward" d="M 626 146 L 664 146" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2" marker-end="url(#lm-a2a-arr-blue-2)" />
+          <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-blue)" style="offset-path: path('M 626 146 L 664 146');" />
+
+          <rect x="670" y="126" width="174" height="40" rx="8" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.4" />
+          <text x="757" y="150" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="600">Tenant A Tasks</text>
+        </g>
+
+        <line x1="112" y1="189" x2="844" y2="189" stroke="var(--lm-diag-border)" stroke-width="1.4" stroke-dasharray="5 5" />
+
+        <g class="lm-node">
+          <rect x="96" y="200" width="764" height="64" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <rect x="110" y="218" width="104" height="28" rx="14" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-emerald)" stroke-width="1.3" />
+          <text x="162" y="236" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="13" font-weight="700">Tenant B</text>
+
+          <rect x="236" y="212" width="170" height="40" rx="8" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.4" />
+          <text x="321" y="236" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="600">Tenant B Auth</text>
+
+          <path class="lm-flow-forward" d="M 406 232 L 444 232" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2" marker-end="url(#lm-a2a-arr-emerald-2)" />
+          <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 406 232 L 444 232');" />
+
+          <rect x="450" y="212" width="176" height="40" rx="8" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.4" />
+          <text x="538" y="236" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="600">Tenant B Context</text>
+
+          <path class="lm-flow-forward" d="M 626 232 L 664 232" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2" marker-end="url(#lm-a2a-arr-emerald-2)" />
+          <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 626 232 L 664 232');" />
+
+          <rect x="670" y="212" width="174" height="40" rx="8" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.4" />
+          <text x="757" y="236" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="600">Tenant B Tasks</text>
+        </g>
       </svg>
+      <p class="lm-diag-caption">One public Agent Card fronts separated tenant lanes where auth, execution context, and tasks stay isolated.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-a2a-p3">
+      <svg viewBox="0 0 880 256" role="img" aria-labelledby="lm-a2a-title-3 lm-a2a-desc-3">
+        <title id="lm-a2a-title-3">ACP Bidirectional Loop Between Code Editor and Agent</title>
+        <desc id="lm-a2a-desc-3">A bidirectional ACP session links a Code Editor on the left with an Agent Process on the right. User prompts flow right while file reads, terminal commands, and permission checks flow back left to the editor.</desc>
+        <defs>
+          <marker id="lm-a2a-arr-blue-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-a2a-arr-amber-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-a2a-arr-violet-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-a2a-arr-rose-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-rose)" />
+          </marker>
+        </defs>
+
+        <g class="lm-node">
+          <rect x="22" y="30" width="230" height="188" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="40" cy="48" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="137" y="66" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Code Editor</text>
+          <text x="137" y="90" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">IDE &amp; Workspace</text>
+          <text x="137" y="122" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Sends user prompts</text>
+          <text x="137" y="144" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Owns local files &amp; shell</text>
+          <text x="137" y="166" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Approves risky actions</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="628" y="30" width="230" height="188" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="646" cy="48" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="743" y="66" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Agent Process</text>
+          <text x="743" y="90" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Your Litestar Agent</text>
+          <text x="743" y="122" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Plans code changes</text>
+          <text x="743" y="144" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Requests editor actions</text>
+          <text x="743" y="166" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Streams progress &amp; replies</text>
+        </g>
+
+        <path class="lm-flow-forward" d="M 252 64 L 622 64" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-blue-3)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 252 64 L 622 64');" />
+        <rect x="336" y="34" width="208" height="24" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.2" />
+        <text x="440" y="50" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Prompts &amp; Context</text>
+
+        <path class="lm-flow-forward" d="M 628 114 L 258 114" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-amber-3)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-amber)" style="offset-path: path('M 628 114 L 258 114');" />
+        <rect x="352" y="84" width="176" height="24" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.2" />
+        <text x="440" y="100" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">File Reads &amp; Edits</text>
+
+        <path class="lm-flow-forward" d="M 628 162 L 258 162" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-violet-3)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 628 162 L 258 162');" />
+        <rect x="348" y="132" width="184" height="24" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="1.2" />
+        <text x="440" y="148" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Terminal Commands</text>
+
+        <path class="lm-flow-forward" d="M 628 204 L 258 204" fill="none" stroke="var(--lm-diag-rose)" stroke-width="2.2" marker-end="url(#lm-a2a-arr-rose-3)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-rose)" style="offset-path: path('M 628 204 L 258 204');" />
+        <rect x="348" y="214" width="184" height="24" rx="12" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="1.2" />
+        <text x="440" y="230" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12" font-weight="600">Permission Checks</text>
+      </svg>
+      <p class="lm-diag-caption">ACP links editors and agents in a two-way loop where prompts go to the agent while file, shell, and approval requests return to the editor.</p>
     </div>
   </div>
 </div>

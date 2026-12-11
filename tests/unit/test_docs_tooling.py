@@ -168,12 +168,15 @@ def test_generate_cli_docs_places_dx_commands_under_developer_experience_categor
     assert cli_docs_main(["--check"]) == 0
 
 
-def test_legacy_redirects_contains_all_29_moved_routes() -> None:
-    """Verify `LEGACY_REDIRECTS` maps all 31 moved legacy URLs including retired migration slugs."""
-    assert len(LEGACY_REDIRECTS) == 31
+def test_legacy_redirects_contains_all_moved_routes() -> None:
+    """Verify `LEGACY_REDIRECTS` maps all 33 moved legacy and split documentation URLs."""
+    assert len(LEGACY_REDIRECTS) == 33
     assert LEGACY_REDIRECTS["usage"] == "learn/"
     assert LEGACY_REDIRECTS["contribution-guide"] == "reference/contributing/"
     assert LEGACY_REDIRECTS["usage/configuration"] == "learn/configuration/"
+    assert LEGACY_REDIRECTS["usage/deployment"] == "security/deployment/"
+    assert LEGACY_REDIRECTS["queues/deployment"] == "security/deployment/"
+    assert LEGACY_REDIRECTS["learn/composition-and-openapi"] == "learn/composition-and-transforms/"
     assert LEGACY_REDIRECTS["usage/migration_0_14"] == "changelog/"
     assert LEGACY_REDIRECTS["usage/migration_0_12"] == "changelog/"
     assert LEGACY_REDIRECTS["security/migration-0-14"] == "changelog/"
@@ -469,97 +472,54 @@ class _SvgBlockValidator(HTMLParser):
         return parser
 
 
-@pytest.mark.parametrize(
-    "diagram_name",
-    [
-        "diagram-request-pipeline.html",
-        "diagram-primitives-and-discovery.html",
-        "diagram-mcp-tasks-and-queues.html",
-        "diagram-durable-workflows.html",
-    ],
+ALL_DIAGRAM_FILES: tuple[str, ...] = (
+    "diagram-request-pipeline.html",
+    "diagram-primitives-and-discovery.html",
+    "diagram-composition-and-codemode.html",
+    "diagram-elicitation-and-completions.html",
+    "diagram-generative-ui-surfaces.html",
+    "diagram-multi-transport-clients.html",
+    "diagram-mcp-tasks-and-queues.html",
+    "diagram-durable-workflows.html",
+    "diagram-agent-streaming.html",
+    "diagram-agent-runtime-and-bridges.html",
+    "diagram-a2a-interoperability.html",
+    "diagram-auth-and-trust-boundaries.html",
+    "diagram-production-deployment.html",
 )
-def test_core_and_queue_svg_diagrams_have_current_symbols_and_unnumbered_titles(diagram_name: str) -> None:
-    """Core, primitives, tasks, and workflow SVG diagrams contain zero stale symbols or numbered titles."""
-    content = (INCLUDES_DIR / diagram_name).read_text(encoding="utf-8")
-    assert not re.search(r">\s*\d+\.\s+[A-Z]", content), f"{diagram_name} contains numbered box title"
-    stale_symbols = [symbol for symbol in FORBIDDEN_CORE_DIAGRAM_SYMBOLS if symbol in content]
-    assert stale_symbols == [], f"{diagram_name} still contains stale symbols: {stale_symbols}"
-    svg_blocks = re.findall(r"<svg\b.*?</svg>", content, flags=re.DOTALL)
-    assert svg_blocks, f"{diagram_name} contains no <svg> blocks"
-    assert [_SvgBlockValidator.validate(svg_block) for svg_block in svg_blocks]
 
 
-@pytest.mark.parametrize(
-    ("diagram_name", "expected_tokens"),
-    [
-        (
-            "diagram-primitives-and-discovery.html",
-            (
-                "expose_as_prompts",
-                "SkillCatalog",
-                "uri=",
-                "outputSchema",
-                "_meta.ui",
-                "io.modelcontextprotocol/ui",
-                "list_changed",
-                "list-skills",
-            ),
-        ),
-        (
-            "diagram-request-pipeline.html",
-            (
-                "2025-11-25",
-                "Mcp-Session-Id",
-                "GET /mcp",
-                "DELETE /mcp",
-                "MCPSessionStore",
-                "resources/subscribe",
-                "logging/setLevel",
-                "MCPRequestContext.log()",
-                "subscription_authorizer",
-            ),
-        ),
-        (
-            "diagram-mcp-tasks-and-queues.html",
-            (
-                "progress_token",
-                "session_id",
-                "log_level",
-                "update_status_message",
-                "notifications/progress",
-                "notifications/message",
-            ),
-        ),
-    ],
-)
-def test_core_diagrams_include_mcp_2025_and_apps_contracts(
-    diagram_name: str,
-    expected_tokens: tuple[str, ...],
-) -> None:
-    """Verify updated MCP SVG diagrams document 2025-11-25 SSE, SEP-1865 UI, skills, logging, and task progress."""
+@pytest.mark.parametrize("diagram_name", ALL_DIAGRAM_FILES)
+def test_all_svg_diagrams_are_accessible_readable_and_free_of_stale_symbols(diagram_name: str) -> None:
+    """Verify all 13 interactive HTML/SVG diagrams pass accessibility, font-size, and symbol hygiene checks."""
     content = (INCLUDES_DIR / diagram_name).read_text(encoding="utf-8")
     assert 'class="lm-diagram ' in content
     assert "& " not in content
-    missing_tokens = [token for token in expected_tokens if token not in content]
-    assert missing_tokens == [], f"{diagram_name} is missing expected tokens: {missing_tokens}"
-
-
-@pytest.mark.parametrize(
-    "diagram_name",
-    [
-        "diagram-agent-runtime-and-bridges.html",
-        "diagram-a2a-interoperability.html",
-    ],
-)
-def test_agent_and_a2a_svg_diagrams_have_current_symbols_and_unnumbered_titles(diagram_name: str) -> None:
-    """Agent runtime and A2A SVG diagrams contain zero stale symbols or numbered box titles."""
-    content = (INCLUDES_DIR / diagram_name).read_text(encoding="utf-8")
     assert not re.search(r">\s*\d+\.\s+[A-Z]", content), f"{diagram_name} contains numbered box title"
-    stale_symbols = [symbol for symbol in FORBIDDEN_AGENT_DIAGRAM_SYMBOLS if symbol in content]
-    assert stale_symbols == [], f"{diagram_name} still contains stale symbols: {stale_symbols}"
+    stale_symbols = [
+        symbol for symbol in (*FORBIDDEN_CORE_DIAGRAM_SYMBOLS, *FORBIDDEN_AGENT_DIAGRAM_SYMBOLS) if symbol in content
+    ]
+    assert stale_symbols == [], f"{diagram_name} contains stale symbols: {stale_symbols}"
+    font_sizes = [float(size) for size in re.findall(r'font-size="([0-9.]+)"', content)]
+    assert font_sizes, f"{diagram_name} has no SVG font-size attributes"
+    assert min(font_sizes) >= 12.0, f"{diagram_name} uses sub-12px font size ({min(font_sizes)})"
     svg_blocks = re.findall(r"<svg\b.*?</svg>", content, flags=re.DOTALL)
     assert svg_blocks, f"{diagram_name} contains no <svg> blocks"
     assert [_SvgBlockValidator.validate(svg_block) for svg_block in svg_blocks]
+
+
+def test_all_svg_diagrams_use_globally_unique_dom_ids() -> None:
+    """Verify DOM id attributes never collide across all 13 diagram includes."""
+    seen: dict[str, str] = {}
+    duplicates: list[str] = []
+    for diagram_name in ALL_DIAGRAM_FILES:
+        content = (INCLUDES_DIR / diagram_name).read_text(encoding="utf-8")
+        for dom_id in re.findall(r'\bid="([^"]+)"', content):
+            if dom_id in seen:
+                duplicates.append(f"{dom_id} ({seen[dom_id]} vs {diagram_name})")
+            else:
+                seen[dom_id] = diagram_name
+    assert duplicates == [], f"Duplicate diagram DOM IDs: {duplicates}"
 
 
 @pytest.fixture(scope="module")
@@ -599,31 +559,23 @@ def test_postbuild_indexes_reference_symbol_anchors(postbuilt_objects_inv: str, 
 
 
 @pytest.mark.parametrize(
-    ("rel_path", "required_directives", "required_tokens"),
+    ("rel_path", "required_directives"),
     [
         (
             "docs/reference/plugin-and-config.md",
             (
+                "::: litestar_mcp.mcp.plugin.LitestarMCP",
+                "::: litestar_mcp.mcp.config.MCPConfig",
+                "::: litestar_mcp.mcp.config.MCPOptKeys",
+                "::: litestar_mcp.mcp.config.MCPSkillsConfig",
                 "::: litestar_mcp.mcp.service.MCPSession",
                 "::: litestar_mcp.mcp.service.MCPSessionStore",
-            ),
-            (
-                "auto_output_schema",
-                "ui_mime_types",
-                "enable_get_sse",
-                "session_ttl_seconds",
-                "logging",
-                "default_log_level",
-                "subscription_authorizer",
-                "MCPOptKeys",
-                "MCPSkillsConfig",
-                "MCPSession",
-                "MCPSessionStore",
             ),
         ),
         (
             "docs/reference/core-and-observability.md",
             (
+                "::: litestar_mcp.core.observability.SpanManager",
                 "::: litestar_mcp.core.sse.validate_log_level",
                 "::: litestar_mcp.core.sse.log_level_allows",
                 "::: litestar_mcp.core.schema_builder.typed_dict_to_json_schema",
@@ -631,26 +583,14 @@ def test_postbuild_indexes_reference_symbol_anchors(postbuilt_objects_inv: str, 
                 "::: litestar_mcp.core.schema_builder.type_to_output_schema",
                 "::: litestar_mcp.core.schema_builder.generate_output_schema_for_handler",
             ),
-            (
-                "typed_dict_to_json_schema",
-                "unwrap_root_object_schema",
-                "type_to_output_schema",
-                "generate_output_schema_for_handler",
-                "validate_log_level",
-                "log_level_allows",
-            ),
         ),
         (
             "docs/reference/tasks-and-queues.md",
             (
                 "::: litestar_mcp.mcp.tasks.MCPTaskStore",
                 "::: litestar_mcp.mcp.tasks.ToolTaskCall",
-            ),
-            (
-                "progress_token",
-                "session_id",
-                "log_level",
-                "update_status_message",
+                "::: litestar_mcp.queues.mcp_tasks.QueueTaskExecutor",
+                "::: litestar_mcp.queues.workflow.DurableWorkflowEngine",
             ),
         ),
     ],
@@ -658,14 +598,11 @@ def test_postbuild_indexes_reference_symbol_anchors(postbuilt_objects_inv: str, 
 def test_reference_api_pages_document_protocol_and_runtime_contracts(
     rel_path: str,
     required_directives: tuple[str, ...],
-    required_tokens: tuple[str, ...],
 ) -> None:
-    """Verify synchronized reference API pages include required directives, summary prose tokens, and clean headings."""
+    """Verify synchronized reference API pages include required directives and clean headings."""
     content = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
     for directive in required_directives:
         assert directive in content
-    for token in required_tokens:
-        assert token in content
     headings = re.findall(r"^#{2,3}\s+(.+)$", content, flags=re.MULTILINE)
     assert headings
     for heading in headings:

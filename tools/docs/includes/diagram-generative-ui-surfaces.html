@@ -1,0 +1,214 @@
+<div class="lm-diagram lm-diag lm-diag--ui">
+  <style>
+    #lm-ui-t1:checked ~ .lm-diag-tabs label[for="lm-ui-t1"],
+    #lm-ui-t2:checked ~ .lm-diag-tabs label[for="lm-ui-t2"],
+    #lm-ui-t3:checked ~ .lm-diag-tabs label[for="lm-ui-t3"] {
+      background: var(--lm-diag-tab-active-bg);
+      border-color: var(--lm-diag-tab-active-border);
+      color: var(--lm-diag-blue);
+    }
+    #lm-ui-t1:focus-visible ~ .lm-diag-tabs label[for="lm-ui-t1"],
+    #lm-ui-t2:focus-visible ~ .lm-diag-tabs label[for="lm-ui-t2"],
+    #lm-ui-t3:focus-visible ~ .lm-diag-tabs label[for="lm-ui-t3"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
+    }
+    #lm-ui-t1:checked ~ .lm-diag-panels .lm-ui-p1,
+    #lm-ui-t2:checked ~ .lm-diag-panels .lm-ui-p2,
+    #lm-ui-t3:checked ~ .lm-diag-panels .lm-ui-p3 {
+      display: block;
+    }
+  </style>
+
+  <input class="lm-diag-radio" type="radio" name="lm-ui-mode" id="lm-ui-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-ui-mode" id="lm-ui-t2" />
+  <input class="lm-diag-radio" type="radio" name="lm-ui-mode" id="lm-ui-t3" />
+
+  <div class="lm-diag-tabs" role="tablist" aria-label="Generative UI Surfaces and Export">
+    <label class="lm-diag-tab" for="lm-ui-t1">Dual Live Hosting</label>
+    <label class="lm-diag-tab" for="lm-ui-t2">Interactive Action Loop</label>
+    <label class="lm-diag-tab" for="lm-ui-t3">AI Studio Export</label>
+  </div>
+
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-ui-p1">
+      <svg viewBox="0 0 880 264" role="img" aria-labelledby="lm-ui-title-1 lm-ui-desc-1">
+        <title id="lm-ui-title-1">Dual Live Hosting from One UISurface and Tool Blueprint</title>
+        <desc id="lm-ui-desc-1">A single centered UISurface and Tool blueprint fans out to two live host environments: a Native A2UI Host that renders typed JSON components and an MCP App Host that renders an interactive HTML iframe.</desc>
+        <defs>
+          <marker id="lm-ui-1-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-ui-1-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 290 60 Q 218 60 218 154" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.4" marker-end="url(#lm-ui-1-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 290 60 Q 218 60 218 154');" />
+        <text x="200" y="114" text-anchor="end" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">JSON component tree</text>
+
+        <path class="lm-flow-forward" d="M 590 60 Q 662 60 662 154" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.4" marker-end="url(#lm-ui-1-arr-emerald)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 590 60 Q 662 60 662 154');" />
+        <text x="680" y="114" text-anchor="start" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Sandboxed HTML view</text>
+
+        <g class="lm-node">
+          <rect x="290" y="18" width="300" height="84" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <circle class="lm-pulse" cx="312" cy="40" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="440" y="44" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">UISurface + Tool</text>
+          <text x="440" y="67" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Define layout &amp; actions once</text>
+          <text x="440" y="86" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Served alongside tool output</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="44" y="158" width="348" height="86" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="218" y="185" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Native A2UI Host</text>
+          <text x="218" y="207" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">JSON components</text>
+          <text x="218" y="227" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Renders with native host styling</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="488" y="158" width="348" height="86" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <text x="662" y="185" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">MCP App Host</text>
+          <text x="662" y="207" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">HTML iframe</text>
+          <text x="662" y="227" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Loads live interactive web view</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Write one surface blueprint in Python and serve it live to both native component hosts and embedded HTML hosts.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-ui-p2">
+      <svg viewBox="0 0 880 268" role="img" aria-labelledby="lm-ui-title-2 lm-ui-desc-2">
+        <title id="lm-ui-title-2">Interactive UI Action Callback Loop</title>
+        <desc id="lm-ui-desc-2">When a user clicks a button in the rendered UI, the host calls back to your Litestar tool, the tool computes updated state, and the surface refreshes in place ready for the next interaction.</desc>
+        <defs>
+          <marker id="lm-ui-2-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-ui-2-arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-ui-2-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-ui-2-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <rect x="344" y="120" width="192" height="28" rx="14" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="1.5" />
+        <text x="440" y="138" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Live UI Action Loop</text>
+
+        <path class="lm-flow-forward" d="M 268 63 L 608 63" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-ui-2-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 268 63 L 608 63');" />
+        <text x="440" y="51" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Button click action payload</text>
+
+        <path class="lm-flow-forward" d="M 729 104 L 729 160" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-ui-2-arr-violet)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-violet)" style="offset-path: path('M 729 104 L 729 160');" />
+        <text x="712" y="136" text-anchor="end" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Calls Litestar tool</text>
+
+        <path class="lm-flow-forward" d="M 612 205 L 272 205" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-ui-2-arr-amber)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 612 205 L 272 205');" />
+        <text x="440" y="193" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Returns updated state</text>
+
+        <path class="lm-flow-slow" d="M 151 164 L 151 108" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-ui-2-arr-emerald)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 151 164 L 151 108');" />
+        <text x="168" y="136" text-anchor="start" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Ready for next click</text>
+
+        <g class="lm-node">
+          <rect x="34" y="22" width="234" height="82" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <circle class="lm-pulse" cx="54" cy="44" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="151" y="48" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">User Clicks Button</text>
+          <text x="151" y="70" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Interacts inside rendered UI</text>
+          <text x="151" y="88" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Triggers bound action event</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="612" y="22" width="234" height="82" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <text x="729" y="48" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Host Calls Back</text>
+          <text x="729" y="70" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Routes action to your server</text>
+          <text x="729" y="88" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Preserves caller auth context</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="612" y="164" width="234" height="82" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <text x="729" y="190" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Litestar Tool Runs</text>
+          <text x="729" y="212" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Executes handler &amp; guards</text>
+          <text x="729" y="230" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Produces fresh data state</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="34" y="164" width="234" height="82" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <circle class="lm-pulse" cx="54" cy="186" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="151" y="190" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Surface Refreshes</text>
+          <text x="151" y="212" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Updates view in place</text>
+          <text x="151" y="230" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">No page reload required</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Buttons inside a rendered surface invoke your Litestar tools directly and update the UI in place with fresh state.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-ui-p3">
+      <svg viewBox="0 0 880 264" role="img" aria-labelledby="lm-ui-title-3 lm-ui-desc-3">
+        <title id="lm-ui-title-3">AI Studio Standalone React App Export</title>
+        <desc id="lm-ui-desc-3">The export-aistudio CLI command reads your Litestar app and generates a standalone React app with a mode toggle between Mock Mode with no backend and Live Proxy Mode using MCP_SERVER_URL.</desc>
+        <defs>
+          <marker id="lm-ui-3-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-ui-3-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-ui-3-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 222 132 L 296 132" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-ui-3-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 222 132 L 296 132');" />
+        <text x="259" y="120" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Generates</text>
+
+        <path class="lm-flow-forward" d="M 530 112 C 572 112 574 74 614 74" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-ui-3-arr-amber)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 530 112 C 572 112 574 74 614 74');" />
+
+        <path class="lm-flow-forward" d="M 530 152 C 572 152 574 190 614 190" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-ui-3-arr-emerald)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 530 152 C 572 152 574 190 614 190');" />
+
+        <rect x="556" y="120" width="36" height="24" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-border)" stroke-width="1.5" />
+        <text x="574" y="136" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">or</text>
+
+        <g class="lm-node">
+          <rect x="22" y="76" width="200" height="112" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="122" y="102" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Litestar App</text>
+          <text x="122" y="124" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Tools, schemas &amp; UI</text>
+          <rect x="44" y="142" width="156" height="26" rx="6" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.5" />
+          <text x="122" y="159" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">export-aistudio</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="300" y="76" width="230" height="112" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <circle class="lm-pulse" cx="320" cy="96" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="415" y="102" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Standalone React App</text>
+          <text x="415" y="124" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Typed UI bundle &amp; mocks</text>
+          <rect x="332" y="142" width="166" height="26" rx="13" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.5" />
+          <text x="415" y="159" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Runtime Mode Toggle</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="618" y="28" width="240" height="90" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <text x="738" y="55" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Mock Mode</text>
+          <text x="738" y="77" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">No backend required</text>
+          <text x="738" y="96" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Instant interactive preview</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="618" y="146" width="240" height="90" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <text x="738" y="173" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Live Proxy</text>
+          <text x="738" y="195" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Calls your running server</text>
+          <text x="738" y="216" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">MCP_SERVER_URL</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Export a standalone React app from your Litestar routes and switch between offline mocks and a live server proxy.</p>
+    </div>
+  </div>
+</div>

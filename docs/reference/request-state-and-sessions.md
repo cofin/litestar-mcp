@@ -2,17 +2,17 @@
 title: Standalone MCP, Request State & Runtime API
 ---
 
-# Standalone MCP, Request State & Runtime API
+# Standalone and Runtime API
 
-API reference for the standalone `MCP` application wrapper, request-state confirmation stores (`MCPRequestStateConfig`, `MCPRequestStateStore`, `RequestStateRecord`, `RedisRequestStateStore`, `confirm_tool_call`), tool-call lifecycle hook protocols (`BeforeToolCallHook`, `AfterToolCallHook`), the Streamable HTTP `MCPController`, and `MCPHandlerService`. For `LitestarMCP`, `MCPConfig`, `MCPSession`, and `MCPSessionStore`, see [Plugin & Configuration API](plugin-and-config.md); for decorators and `Registry`, see [Primitives & Registry API](primitives-and-skills.md).
+API reference for the standalone `MCP` wrapper, request-state confirmation stores, tool-call hooks, and the Streamable HTTP controller and handler service. See [Plugin & Configuration API](plugin-and-config.md) for plugin settings and sessions.
 
 For usage guides, see [Standalone MCP Applications](../getting-started/standalone.md) and [Configuration & Route Filtering](../learn/configuration.md).
 
-## Standalone Application Wrapper
+## Standalone Wrapper
 
 ::: litestar_mcp.mcp.app.MCP
 
-## Request State & Confirmation
+## Request State
 
 ::: litestar_mcp.mcp.request_state.MCPRequestStateConfig
 
@@ -24,13 +24,13 @@ For usage guides, see [Standalone MCP Applications](../getting-started/standalon
 
 ::: litestar_mcp.mcp.service.confirm_tool_call
 
-## Tool-Call Lifecycle Hooks
+## Tool Hooks
 
 ::: litestar_mcp.mcp.config.BeforeToolCallHook
 
 ::: litestar_mcp.mcp.config.AfterToolCallHook
 
-## Streamable HTTP Transport & Handler Service
+## HTTP Transport and Service
 
 ::: litestar_mcp.mcp.routes.MCPController
 

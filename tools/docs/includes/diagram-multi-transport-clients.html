@@ -1,0 +1,175 @@
+<div class="lm-diagram lm-diag lm-diag--clients">
+  <style>
+    #lm-cli-t1:checked ~ .lm-diag-tabs label[for="lm-cli-t1"],
+    #lm-cli-t2:checked ~ .lm-diag-tabs label[for="lm-cli-t2"] {
+      background: var(--lm-diag-tab-active-bg);
+      border-color: var(--lm-diag-tab-active-border);
+      color: var(--lm-diag-blue);
+    }
+    #lm-cli-t1:focus-visible ~ .lm-diag-tabs label[for="lm-cli-t1"],
+    #lm-cli-t2:focus-visible ~ .lm-diag-tabs label[for="lm-cli-t2"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
+    }
+    #lm-cli-t1:checked ~ .lm-diag-panels .lm-cli-p1,
+    #lm-cli-t2:checked ~ .lm-diag-panels .lm-cli-p2 {
+      display: block;
+    }
+  </style>
+
+  <input class="lm-diag-radio" type="radio" name="lm-cli-mode" id="lm-cli-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-cli-mode" id="lm-cli-t2" />
+
+  <div class="lm-diag-tabs" role="tablist" aria-label="Multi-Transport Client Architecture">
+    <label class="lm-diag-tab" for="lm-cli-t1">Unified ClientGroup</label>
+    <label class="lm-diag-tab" for="lm-cli-t2">Allowlists &amp; Client OAuth</label>
+  </div>
+
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-cli-p1">
+      <svg viewBox="0 0 880 274" role="img" aria-labelledby="lm-cli-title-1 lm-cli-desc-1">
+        <title id="lm-cli-title-1">Unified ClientGroup Multi-Transport Hub</title>
+        <desc id="lm-cli-desc-1">Your app or agent connects through a single ClientGroup hub that prefixes tool names and fans out across Streamable HTTP remote servers, Stdio subprocess CLIs, and Legacy SSE servers.</desc>
+        <defs>
+          <marker id="lm-cli-1-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-cli-1-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+          <marker id="lm-cli-1-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 206 137 L 278 137" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-cli-1-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 206 137 L 278 137');" />
+        <text x="242" y="125" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Calls</text>
+
+        <path class="lm-flow-forward" d="M 488 112 C 538 112 542 53 588 53" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-cli-1-arr-emerald)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 488 112 C 538 112 542 53 588 53');" />
+
+        <path class="lm-flow-forward" d="M 488 137 L 588 137" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-cli-1-arr-amber)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-amber)" style="offset-path: path('M 488 137 L 588 137');" />
+
+        <path class="lm-flow-slow" d="M 488 162 C 538 162 542 221 588 221" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-cli-1-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 488 162 C 538 162 542 221 588 221');" />
+
+        <g class="lm-node">
+          <rect x="20" y="88" width="186" height="98" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="113" y="116" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Your App or Agent</text>
+          <text x="113" y="140" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Uses one unified API</text>
+          <text x="113" y="160" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">for all remote tools</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="282" y="76" width="206" height="122" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <circle class="lm-pulse" cx="302" cy="96" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="385" y="102" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">ClientGroup</text>
+          <text x="385" y="124" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Merges server catalogs</text>
+          <text x="385" y="143" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Prefixes tool names</text>
+          <rect x="304" y="158" width="162" height="24" rx="6" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.5" />
+          <text x="385" y="174" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">server__tool</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="592" y="18" width="268" height="70" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <text x="726" y="44" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Streamable HTTP</text>
+          <text x="726" y="68" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Remote web • web__search</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="592" y="102" width="268" height="70" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <text x="726" y="128" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Stdio Subprocess</text>
+          <text x="726" y="152" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Local CLI • cli__format</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="592" y="186" width="268" height="70" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="726" y="212" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Legacy SSE</text>
+          <text x="726" y="236" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Older server • sse__sync</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">ClientGroup pools remote HTTP, local CLI, and legacy SSE servers behind prefixed, collision-free tool names.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-cli-p2">
+      <svg viewBox="0 0 880 282" role="img" aria-labelledby="lm-cli-title-2 lm-cli-desc-2">
+        <title id="lm-cli-title-2">Outbound Client Allowlists and OAuth Auto-Refresh Checkpoints</title>
+        <desc id="lm-cli-desc-2">Every outbound connection from ClientGroup passes through checkpoint shields: a Host Allowlist blocking private IPs, a Command Allowlist blocking shell injection, and OAuth Token Auto-Refresh before reaching destination servers.</desc>
+        <defs>
+          <marker id="lm-cli-2-arr-rose" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-rose)" />
+          </marker>
+          <marker id="lm-cli-2-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-cli-2-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 210 116 C 254 116 254 54 294 54" fill="none" stroke="var(--lm-diag-rose)" stroke-width="2.2" marker-end="url(#lm-cli-2-arr-rose)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-rose)" style="offset-path: path('M 210 116 C 254 116 254 54 294 54');" />
+
+        <path class="lm-flow-forward" d="M 210 141 L 294 141" fill="none" stroke="var(--lm-diag-rose)" stroke-width="2.2" marker-end="url(#lm-cli-2-arr-rose)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-rose)" style="offset-path: path('M 210 141 L 294 141');" />
+
+        <path class="lm-flow-forward" d="M 210 166 C 254 166 254 228 294 228" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-cli-2-arr-amber)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 210 166 C 254 166 254 228 294 228');" />
+
+        <path class="lm-flow-forward" d="M 594 54 L 668 54" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-cli-2-arr-emerald)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 594 54 L 668 54');" />
+        <text x="631" y="43" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Allowed</text>
+
+        <path class="lm-flow-forward" d="M 594 141 L 668 141" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-cli-2-arr-emerald)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 594 141 L 668 141');" />
+        <text x="631" y="130" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Verified</text>
+
+        <path class="lm-flow-forward" d="M 594 228 L 668 228" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-cli-2-arr-emerald)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 594 228 L 668 228');" />
+        <text x="631" y="217" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Bearer</text>
+
+        <g class="lm-node">
+          <rect x="22" y="82" width="188" height="118" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <circle class="lm-pulse" cx="42" cy="102" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="116" y="110" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">ClientGroup</text>
+          <text x="116" y="136" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Guards every outbound</text>
+          <text x="116" y="156" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">transport before</text>
+          <text x="116" y="176" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">sending requests</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="298" y="18" width="296" height="72" rx="12" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="2" />
+          <path d="M 326 39 L 338 44 L 338 55 C 338 63 332 68 326 70 C 320 68 314 63 314 55 L 314 44 Z" fill="var(--lm-diag-card)" stroke="var(--lm-diag-rose)" stroke-width="1.8" />
+          <text x="466" y="45" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Host Allowlist</text>
+          <text x="466" y="69" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Blocks private IPs &amp; bad hosts</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="298" y="105" width="296" height="72" rx="12" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="2" />
+          <path d="M 326 126 L 338 131 L 338 142 C 338 150 332 155 326 157 C 320 155 314 150 314 142 L 314 131 Z" fill="var(--lm-diag-card)" stroke="var(--lm-diag-rose)" stroke-width="1.8" />
+          <text x="466" y="132" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Command Allowlist</text>
+          <text x="466" y="156" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Blocks shell injection attempts</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="298" y="192" width="296" height="72" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <path d="M 326 213 L 338 218 L 338 229 C 338 237 332 242 326 244 C 320 242 314 237 314 229 L 314 218 Z" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="466" y="219" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">OAuth Token Auto-Refresh</text>
+          <text x="466" y="243" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Renews tokens before expiry</text>
+        </g>
+
+        <rect x="672" y="34" width="186" height="40" rx="20" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+        <text x="765" y="59" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Remote Web Server</text>
+
+        <rect x="672" y="121" width="186" height="40" rx="20" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+        <text x="765" y="146" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Local Subprocess</text>
+
+        <rect x="672" y="208" width="186" height="40" rx="20" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+        <text x="765" y="233" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Protected Server</text>
+      </svg>
+      <p class="lm-diag-caption">Allowlists block unsafe hosts and subprocess commands while OAuth auto-refresh keeps remote credentials valid.</p>
+    </div>
+  </div>
+</div>

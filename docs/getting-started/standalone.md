@@ -2,94 +2,90 @@
 title: Standalone MCP Application
 ---
 
-# Standalone MCP Application (`MCP`)
+# Standalone MCP Application
 
-The `MCP` class provides a declarative wrapper around `Litestar` and `LitestarMCP` for applications whose primary purpose is serving Model Context Protocol tools, resources, prompts, and Agent Skills.
+Use the `MCP` class when your app exists to serve MCP tools, resources, prompts, and skills. It wraps Litestar behind concise decorators while keeping the full framework available when you need it.
 
 ---
 
-## Basic Setup and @mcp.tool()
+## Basic Setup
 
-Instantiate `MCP` with a server name and optional instructions, then decorate functions with `@mcp.tool()`. Function signatures and type annotations compile automatically into MCP tool JSON Schemas:
+Create a server instance with a name and decorate functions with `@mcp.tool()`. Function signatures and type annotations compile into tool input schemas for MCP clients:
 
-```python title="docs/examples/snippets/standalone_minimal.py"
+```python title="standalone_minimal.py"
 --8<-- "docs/examples/snippets/standalone_minimal.py:example"
 ```
 
 ---
 
-## Exposing Resources and Prompts
+## Resources and Prompts
 
-Use `@mcp.resource()` to register read-only data URIs (or RFC 6570 URI templates) and `@mcp.prompt()` to register reusable prompt templates:
+Register read-only data URIs or URI templates as resources, and reusable message templates as prompts:
 
-=== "Resources (@mcp.resource)"
+=== "Resources"
 
-    ```python title="docs/examples/snippets/standalone_resource.py"
+    ```python title="standalone_resource.py"
     --8<-- "docs/examples/snippets/standalone_resource.py:example"
     ```
 
-=== "Prompts (@mcp.prompt)"
+=== "Prompts"
 
-    ```python title="docs/examples/snippets/standalone_prompt.py"
+    ```python title="standalone_prompt.py"
     --8<-- "docs/examples/snippets/standalone_prompt.py:example"
     ```
 
 ---
 
-## Dependency Injection and Route Options
+## Dependencies and Options
 
-Every `@mcp.tool()`, `@mcp.resource()`, and `@mcp.prompt()` decorator accepts standard Litestar route handler options (`dependencies`, `guards`, `tags`, `summary`, `response_headers`, `opt`, and `sync_to_thread`). Because `name` sets the MCP primitive identifier, pass `route_name` when you need a distinct Litestar route name:
+Every tool, resource, and prompt decorator accepts standard Litestar route options such as dependencies, guards, tags, and `sync_to_thread`. Because `name` sets the MCP identifier, pass `route_name` when you want a separate Litestar route name:
 
-```python title="docs/examples/snippets/standalone_dependencies.py"
+```python title="standalone_dependencies.py"
 --8<-- "docs/examples/snippets/standalone_dependencies.py:example"
 ```
 
 ---
 
-## Accessing the Underlying Litestar App and Plugins
+## Accessing the Litestar App
 
-`MCP.app` lazily constructs the underlying `Litestar` instance once all decorators have been registered. You can also forward any `Litestar` constructor arguments (`plugins`, `middleware`, `guards`, `stores`, `on_startup`, `on_shutdown`) directly to `MCP(...)`:
+Access `mcp.app` to get the underlying Litestar application once all decorators are registered. You can also forward Litestar constructor options such as plugins, middleware, guards, and stores directly when creating the server:
 
-=== "Accessing mcp.app"
+=== "Accessing the App"
 
-    ```python title="docs/examples/snippets/standalone_app.py"
+    ```python title="standalone_app.py"
     --8<-- "docs/examples/snippets/standalone_app.py:example"
     ```
 
-=== "Forwarding Litestar Plugins"
+=== "Forwarding Plugins"
 
-    ```python title="docs/examples/snippets/standalone_custom.py"
+    ```python title="standalone_custom.py"
     --8<-- "docs/examples/snippets/standalone_custom.py:example"
     ```
 
 ---
 
-## Running Over Streamable HTTP vs Stdio
+## Running the Server
 
-### Streamable HTTP (transport="streamable-http")
+Calling `mcp.run()` starts the Streamable HTTP endpoint at `/mcp`. Expose `app = mcp.app` at module top level so CLI commands and ASGI workers can import it:
 
-The default `mcp.run()` mode starts the Streamable HTTP endpoint (`/mcp`) through the Litestar CLI. Expose `app = mcp.app` at module top-level so the CLI and worker processes can import the ASGI application:
-
-```python title="docs/examples/snippets/standalone_run.py"
+```python title="standalone_run.py"
 --8<-- "docs/examples/snippets/standalone_run.py:example"
 ```
 
-### Stdio Transport and MCPStdioContext (transport="stdio")
+Pass `transport="stdio"` to serve local desktop hosts over standard input and output. Stdio enters the Litestar lifespan so database pools, stores, and dependency containers start in the same order as HTTP deployments.
 
-Set `transport="stdio"` to run in-process over standard input/output for desktop hosts (such as Claude Desktop or Cursor). Stdio enters `Litestar.lifespan()` so database pools, stores, and Dishka containers initialize in the exact same order as HTTP deployments.
+Because stdio requests carry no HTTP headers, pass caller identity with `MCPStdioContext`:
 
-Because stdio has no HTTP header layer, resolve caller identity from the host environment and pass it via `MCPStdioContext`:
-
-```python title="docs/examples/snippets/standalone_run_stdio.py"
+```python title="standalone_run_stdio.py"
 --8<-- "docs/examples/snippets/standalone_run_stdio.py:example"
 ```
 
-`MCPStdioContext` populates `request.user`, `request.auth`, `request.session`, and `request.state` on the synthetic ASGI scope for every stdio request:
+| Field | Purpose |
+| :--- | :--- |
+| `user` | Authenticated user object read by route guards and tools |
+| `auth` | Authentication claims dictionary or token payload |
+| `owner_id` | Explicit owner ID for tasks and sessions |
+| `session` | Application session dictionary for the request |
+| `state` | Per-request state dictionary merged into the request |
 
-| `MCPStdioContext` Field | Synthetic ASGI Scope Target | Purpose |
-| :--- | :--- | :--- |
-| `user` | `scope["user"]` (`request.user`) | Authenticated user object inspected by route guards and tools |
-| `auth` | `scope["auth"]` (`request.auth`) | Authentication claims dictionary or token payload |
-| `owner_id` | Task & session ownership key | Explicit owner identifier (falls back to `user:<subject>` derived from `auth["sub"]` or `user.id`) |
-| `session` | `scope["session"]` (`request.session`) | Litestar application session dictionary |
-| `state` | `scope["state"]` (`request.state`) | Per-request state dictionary merged into the synthetic scope |
+See [Stdio & HTTP Bridge](../learn/stdio-and-bridge.md) for full stdio options, bearer token flags, and remote bridging.

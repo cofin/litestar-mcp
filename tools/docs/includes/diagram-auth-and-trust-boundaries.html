@@ -1,0 +1,222 @@
+<div class="lm-diagram lm-diag lm-diag--auth">
+  <style>
+    #lm-auth-t1:checked ~ .lm-diag-tabs label[for="lm-auth-t1"],
+    #lm-auth-t2:checked ~ .lm-diag-tabs label[for="lm-auth-t2"],
+    #lm-auth-t3:checked ~ .lm-diag-tabs label[for="lm-auth-t3"] {
+      background: var(--lm-diag-tab-active-bg);
+      border-color: var(--lm-diag-tab-active-border);
+      color: var(--lm-diag-blue);
+    }
+    #lm-auth-t1:focus-visible ~ .lm-diag-tabs label[for="lm-auth-t1"],
+    #lm-auth-t2:focus-visible ~ .lm-diag-tabs label[for="lm-auth-t2"],
+    #lm-auth-t3:focus-visible ~ .lm-diag-tabs label[for="lm-auth-t3"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
+    }
+    #lm-auth-t1:checked ~ .lm-diag-panels .lm-auth-p1,
+    #lm-auth-t2:checked ~ .lm-diag-panels .lm-auth-p2,
+    #lm-auth-t3:checked ~ .lm-diag-panels .lm-auth-p3 {
+      display: block;
+    }
+  </style>
+
+  <input class="lm-diag-radio" type="radio" name="lm-auth-mode" id="lm-auth-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-auth-mode" id="lm-auth-t2" />
+  <input class="lm-diag-radio" type="radio" name="lm-auth-mode" id="lm-auth-t3" />
+
+  <div class="lm-diag-tabs" role="tablist" aria-label="Authentication and Trust Boundaries">
+    <label class="lm-diag-tab" for="lm-auth-t1">Trust Layers</label>
+    <label class="lm-diag-tab" for="lm-auth-t2">OAuth 2.1 &amp; IdP Proxy</label>
+    <label class="lm-diag-tab" for="lm-auth-t3">Middleware &amp; litestar-security</label>
+  </div>
+
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-auth-p1">
+      <svg viewBox="0 0 880 264" role="img" aria-labelledby="lm-auth-title-1 lm-auth-desc-1">
+        <title id="lm-auth-title-1">Sequential Trust Checkpoints for MCP Requests</title>
+        <desc id="lm-auth-desc-1">Every MCP request passes through three sequential checkpoint gates: authentication checks who is calling, route guards and scopes check whether they are allowed to run the tool, and handler checks verify record ownership. A bottom warning emphasizes that tool arguments from models are untrusted and never override caller identity.</desc>
+        <defs>
+          <marker id="lm-auth-1-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-auth-1-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 266 86 L 314 86" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.4" marker-end="url(#lm-auth-1-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 266 86 L 314 86');" />
+
+        <path class="lm-flow-forward" d="M 562 86 L 610 86" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.4" marker-end="url(#lm-auth-1-arr-amber)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-amber)" style="offset-path: path('M 562 86 L 610 86');" />
+
+        <g class="lm-node">
+          <rect x="22" y="24" width="244" height="124" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <rect x="84" y="38" width="120" height="24" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.5" />
+          <text x="144" y="54" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Identity Gate</text>
+          <text x="144" y="88" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Who is calling?</text>
+          <text x="144" y="111" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Auth middleware or OAuth</text>
+          <text x="144" y="131" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Verifies token or session</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="318" y="24" width="244" height="124" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <rect x="380" y="38" width="120" height="24" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.5" />
+          <text x="440" y="54" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Access Gate</text>
+          <text x="440" y="88" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Allowed to run?</text>
+          <text x="440" y="111" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Route guards &amp; scopes</text>
+          <text x="440" y="131" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Checks roles &amp; tool policy</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="614" y="24" width="244" height="124" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <rect x="670" y="38" width="132" height="24" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.5" />
+          <text x="736" y="54" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Ownership Gate</text>
+          <text x="736" y="88" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Owns this record?</text>
+          <text x="736" y="111" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Handler ownership check</text>
+          <text x="736" y="131" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Scopes queries to caller</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="22" y="176" width="836" height="68" rx="12" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="2" />
+          <path d="M 54 195 L 66 200 L 66 211 C 66 219 60 224 54 226 C 48 224 42 219 42 211 L 42 200 Z" fill="var(--lm-diag-card)" stroke="var(--lm-diag-rose)" stroke-width="1.8" />
+          <text x="454" y="203" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="13.5" font-weight="700">Trust Boundary</text>
+          <text x="454" y="227" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5">Tool arguments from models are untrusted and never override caller identity.</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Authorize identity, route scopes, and record ownership in order, and always derive the caller from auth state rather than tool arguments.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-auth-p2">
+      <svg viewBox="0 0 880 264" role="img" aria-labelledby="lm-auth-title-2 lm-auth-desc-2">
+        <title id="lm-auth-title-2">OAuth 2.1 Discovery and Identity Provider Proxy Flow</title>
+        <desc id="lm-auth-desc-2">An AI client requests /mcp, receives 401 discovery metadata, redirects through the Litestar OAuth Proxy to an upstream identity provider such as Google, GitHub, or Okta, and retries /mcp with the verified bearer token.</desc>
+        <defs>
+          <marker id="lm-auth-2-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-auth-2-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-auth-2-arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-auth-2-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 212 76 L 333 76" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-auth-2-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 212 76 L 333 76');" />
+        <text x="274" y="65" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Hits /mcp</text>
+
+        <path class="lm-flow-forward" d="M 337 128 L 216 128" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-auth-2-arr-amber)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-amber)" style="offset-path: path('M 337 128 L 216 128');" />
+        <text x="274" y="117" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">401 discovery</text>
+
+        <path class="lm-flow-forward" d="M 543 92 L 664 92" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-auth-2-arr-amber)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 543 92 L 664 92');" />
+        <text x="605" y="81" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Auth redirect</text>
+
+        <path class="lm-flow-forward" d="M 668 144 L 547 144" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-auth-2-arr-violet)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-violet)" style="offset-path: path('M 668 144 L 547 144');" />
+        <text x="605" y="133" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Bearer token</text>
+
+        <path class="lm-flow-forward" d="M 116 196 Q 116 234 152 234 L 404 234 Q 440 234 440 200" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.4" marker-end="url(#lm-auth-2-arr-emerald)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 116 196 Q 116 234 152 234 L 404 234 Q 440 234 440 200');" />
+        <text x="278" y="222" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Verified bearer calls /mcp</text>
+
+        <g class="lm-node">
+          <rect x="20" y="34" width="192" height="162" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <circle class="lm-pulse" cx="40" cy="54" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="116" y="62" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">AI Client</text>
+          <text x="116" y="92" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Reads auth metadata</text>
+          <text x="116" y="114" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Signs in via browser</text>
+          <rect x="46" y="148" width="140" height="26" rx="6" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.5" />
+          <text x="116" y="165" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">POST /mcp</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="337" y="34" width="206" height="162" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <text x="440" y="62" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Litestar OAuth Proxy</text>
+          <text x="440" y="92" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Returns 401 metadata</text>
+          <text x="440" y="114" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Bridges IdP redirects</text>
+          <rect x="364" y="148" width="152" height="26" rx="6" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.5" />
+          <text x="440" y="165" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">OAuth 2.1 Proxy</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="668" y="34" width="192" height="162" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <text x="764" y="62" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Upstream IdP</text>
+          <text x="764" y="92" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Google, GitHub, Okta</text>
+          <text x="764" y="114" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Authenticates caller</text>
+          <rect x="692" y="148" width="144" height="26" rx="6" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.5" />
+          <text x="764" y="165" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Signed Tokens</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Litestar's OAuth 2.1 proxy advertises discovery metadata and delegates login to Google, GitHub, Okta, or your own IdP.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-auth-p3">
+      <svg viewBox="0 0 880 258" role="img" aria-labelledby="lm-auth-title-3 lm-auth-desc-3">
+        <title id="lm-auth-title-3">Shared Auth Middleware and litestar-security Principal</title>
+        <desc id="lm-auth-desc-3">Incoming REST and MCP traffic passes through your existing Litestar Auth Middleware or litestar-security policies, resolving one shared caller principal that protects both REST routes and /mcp.</desc>
+        <defs>
+          <marker id="lm-auth-3-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-auth-3-arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-auth-3-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 208 129 L 278 129" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-auth-3-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 208 129 L 278 129');" />
+        <text x="243" y="117" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Auth</text>
+
+        <path class="lm-flow-forward" d="M 538 110 C 580 110 580 75 618 75" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-auth-3-arr-violet)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 538 110 C 580 110 580 75 618 75');" />
+
+        <path class="lm-flow-forward" d="M 538 148 C 580 148 580 183 618 183" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-auth-3-arr-emerald)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 538 148 C 580 148 580 183 618 183');" />
+
+        <g class="lm-node">
+          <rect x="22" y="74" width="186" height="110" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="115" y="102" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Incoming Traffic</text>
+          <text x="115" y="124" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Web, API &amp; AI clients</text>
+          <rect x="46" y="142" width="138" height="24" rx="6" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.5" />
+          <text x="115" y="158" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Session or JWT</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="282" y="34" width="256" height="190" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <circle class="lm-pulse" cx="302" cy="54" r="4.5" fill="var(--lm-diag-amber)" />
+          <text x="410" y="62" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Unified Auth Layer</text>
+          <text x="410" y="88" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Litestar Auth Middleware</text>
+          <text x="410" y="108" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">or litestar-security policies</text>
+          <rect x="304" y="128" width="212" height="76" rx="10" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <text x="410" y="156" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="13.5" font-weight="700">Shared Caller Principal</text>
+          <text x="410" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">One user, roles &amp; scopes</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="622" y="32" width="236" height="86" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <text x="740" y="59" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">REST Routes</text>
+          <text x="740" y="81" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Enforces same caller rules</text>
+          <text x="740" y="100" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Reuses existing route guards</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="622" y="140" width="236" height="86" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <text x="740" y="167" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">MCP Endpoint (/mcp)</text>
+          <text x="740" y="189" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Receives identical principal</text>
+          <text x="740" y="208" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">No duplicate auth logic</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Your existing Litestar Auth Middleware or litestar-security policies protect REST routes and /mcp with one shared caller principal.</p>
+    </div>
+  </div>
+</div>

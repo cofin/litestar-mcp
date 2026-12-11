@@ -2,17 +2,17 @@
 title: Composition, Transforms, Proxy & OpenAPI API
 ---
 
-# Composition, Transforms, Proxy & OpenAPI API
+# Composition and OpenAPI API
 
-API reference for fail-closed outbound URL SSRF protection (`OutboundURLPolicy`, `URLPolicyError`), immutable MCP primitive descriptors (`ToolDescriptor`, `ResourceDescriptor`, `ResourceTemplateDescriptor`, `PromptDescriptor`), layered server providers (`Provider`, `ScopedProvider`, `LocalProvider`, `MountedServerProvider`, `ProxyProvider`), request-scoped reversible transforms (`PipelineCatalog`, `Transform`, `BaseTransform`, `Namespace`, `ToolTransform`, `Visibility`, `VersionFilter`), AST-sandboxed `CodeMode` (`CodeModeConfig`, `CodeModeError`, `CodeMode`), fail-closed remote MCP proxying (`HeaderForwardingPolicy`, `ProxyConfig`, `create_proxy`), and OpenAPI 3.x tool import (`OpenAPIImportConfig`, `OpenAPIProvider`, `import_openapi`).
+API reference for outbound URL policies, immutable primitive descriptors, layered providers, reversible transforms, sandboxed code mode, remote MCP proxies, and OpenAPI 3.x import.
 
-For related server configuration, primitives, and outbound client APIs, see [Plugin & Configuration API](plugin-and-config.md), [Primitives, Controllers & Skills API](primitives-and-skills.md), [Multi-Transport MCP Clients & Client OAuth API](multi-transport-clients.md), and [Configuration & Route Filtering](../learn/configuration.md).
+For guides, see [Composition & Transforms](../learn/composition-and-transforms.md), [Proxies & OpenAPI Import](../learn/proxies-and-openapi.md), [Plugin & Configuration API](plugin-and-config.md), and [Multi-Transport Clients API](multi-transport-clients.md).
 
 ## Outbound URL Policy
 
-::: litestar_mcp.mcp._network.OutboundURLPolicy
+::: litestar_mcp.mcp.OutboundURLPolicy
 
-::: litestar_mcp.mcp._network.URLPolicyError
+::: litestar_mcp.mcp.URLPolicyError
 
 ## Primitive Descriptors
 
@@ -26,7 +26,7 @@ For related server configuration, primitives, and outbound client APIs, see [Plu
 
 ## Providers
 
-Concrete provider classes below implement the `Provider` protocol (`list_tools`, `call_tool`, `list_resources`, `list_resource_templates`, `read_resource`, `list_prompts`, and `get_prompt`); only class-specific attributes and lifecycle methods are repeated on each concrete implementation.
+Concrete provider classes below implement the `Provider` protocol; only class-specific attributes and lifecycle methods are repeated on each subclass.
 
 ::: litestar_mcp.mcp.providers.Provider
 
@@ -58,7 +58,7 @@ Concrete provider classes below implement the `Provider` protocol (`list_tools`,
 
 ## Transform Pipeline
 
-Concrete transforms below inherit pass-through hooks from `BaseTransform` and implement the `Transform` protocol (`transform_tools`, `transform_tool_call`, `transform_resources`, `transform_resource_templates`, `transform_resource_read`, `transform_prompts`, and `transform_prompt_get`).
+Concrete transforms inherit pass-through hooks from `BaseTransform` and implement the `Transform` protocol for tools, resources, and prompts.
 
 ::: litestar_mcp.mcp.transforms.PipelineCatalog
 
@@ -96,7 +96,7 @@ Concrete transforms below inherit pass-through hooks from `BaseTransform` and im
         - include_unversioned
         - deduplicate
 
-## Sandboxed Code Mode
+## Code Mode
 
 ::: litestar_mcp.mcp.codemode.CodeModeConfig
 

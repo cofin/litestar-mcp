@@ -290,8 +290,8 @@ def test_guide_pages_slice_snippet_includes_and_have_clean_headings_and_tables(n
 
 
 def test_queues_and_agents_guides_use_current_v018_contracts() -> "None":
-    """Verify docs/queues/ and docs/agents/ use litestar-queues>=0.13.0 and MCP 2026-07-28 contracts."""
-    deployment_text = (DOCS_DIR / "queues" / "deployment.md").read_text(encoding="utf-8")
+    """Verify docs/queues/ and docs/security/deployment.md use litestar-queues>=0.13.0 and current MCP task contracts."""
+    deployment_text = (DOCS_DIR / "security" / "deployment.md").read_text(encoding="utf-8")
     assert "RedisBackendConfig" in deployment_text
     assert "max_concurrency=8" in deployment_text
     assert "litestar --app app:app queues run" in deployment_text
@@ -301,14 +301,10 @@ def test_queues_and_agents_guides_use_current_v018_contracts() -> "None":
 
     mcp_tasks_text = (DOCS_DIR / "queues" / "mcp-tasks.md").read_text(encoding="utf-8")
     assert "InProcessTaskExecutor" not in mcp_tasks_text
-    assert "-32601" in mcp_tasks_text
     assert "2026-07-28" in mcp_tasks_text
     assert "2025-*" in mcp_tasks_text
     assert "tasks/list" in mcp_tasks_text
     assert "tasks/result" in mcp_tasks_text
-    assert "MCPTaskConfig.max_tasks_per_owner" in mcp_tasks_text
-    assert "MCPTaskStore.list_tasks" in mcp_tasks_text
-    assert "MCPTaskStore.get_result" in mcp_tasks_text
 
     turns_text = (DOCS_DIR / "queues" / "queued-agent-turns.md").read_text(encoding="utf-8")
     assert "Store-Backed Frame Replay" not in turns_text
@@ -324,7 +320,7 @@ def test_security_docs_retire_legacy_migrations_and_use_litestar_security_v07() 
     index_text = (security_dir / "index.md").read_text(encoding="utf-8")
     assert "migration-0-14" not in index_text
     assert "migration-0-12" not in index_text
-    assert "<h3>First-Party litestar-security Integration</h3>" in index_text
+    assert "<h3>litestar-security</h3>" in index_text
 
     ls_text = (security_dir / "litestar-security.md").read_text(encoding="utf-8")
     assert "TokenMechanism" not in ls_text
@@ -372,59 +368,43 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
             (
                 "uri=",
                 "text/html;profile=mcp-app",
-                "io.modelcontextprotocol/ui",
-                "contents[0]._meta",
-                "resources/subscribe",
-                "resources/unsubscribe",
+                "notify_resource_updated",
                 "notify_resources_list_changed",
                 "subscription_authorizer",
-                "resourcesListChanged",
-                "resourceSubscriptions",
-                "skillsListChanged",
-                "logLevel",
             ),
             ('"notifications/resources/list_changed": true',),
         ),
         (
             DOCS_DIR / "learn/tools.md",
             (
-                "generate_schema_for_handler",
-                "TypedDict",
-                "outputSchema",
                 "structuredContent",
                 "auto_output_schema",
-                "output_schema=False",
+                "output_schema",
                 "type_encoders",
                 "isError",
-                "io.modelcontextprotocol/ui",
-                "ui_capabilities",
-                "MetadataRegistry",
             ),
             ("generate_json_schema_for_handler",),
         ),
         (
             DOCS_DIR / "learn/discovery.md",
             (
-                '"2025-11-25"',
+                "2026-07-28",
+                "2025-11-25",
                 "Mcp-Session-Id",
                 "enable_get_sse",
                 "text/event-stream",
                 "resources/subscribe",
                 "logging/setLevel",
-                "io.modelcontextprotocol/logLevel",
             ),
             (),
         ),
         (
             DOCS_DIR / "learn/skills.md",
             (
-                "expose_as_prompts",
-                "list_changed",
-                "skillsListChanged",
-                "get_mcp_request_context(None)",
-                "from litestar_mcp import SkillCatalog",
-                "list_skills",
-                "read_skill_directory",
+                "MCPSkillsConfig",
+                "SkillCatalog",
+                "SkillSource",
+                "get_mcp_request_context",
                 "list-skills",
             ),
             ("_MISSING",),
@@ -432,238 +412,66 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         (
             DOCS_DIR / "learn/configuration.md",
             (
+                "MCPConfig",
+                "base_path",
                 "auto_output_schema",
-                "ui_mime_types",
-                "enable_get_sse",
                 "session_ttl_seconds",
-                "default_log_level",
-                "subscription_authorizer",
-                "expose_as_prompts",
-                "list_changed",
+                "allowed_origins",
             ),
             (),
         ),
         (
             DOCS_DIR / "learn/marking-routes.md",
             (
-                "generate_schema_for_handler",
-                "mcp_output_schema",
-                "mcp_tool_title",
-                "mcp_tool_icons",
-                "mcp_tool_meta",
-                "mcp_resource_title",
-                "mcp_resource_icons",
-                "mcp_resource_meta",
-                "mcp_prompt_meta",
+                "mcp_tool",
+                "mcp_resource",
+                "mcp_prompt",
+                "mcp_description",
+                "mcp_read_only",
+                "MCPOptKeys",
             ),
             ("generate_json_schema_for_handler",),
         ),
         (
             DOCS_DIR / "learn/prompts.md",
             (
-                "mcp_prompt_meta",
-                "meta=",
-                "expose_as_prompts",
-                "capabilities.prompts",
                 "PromptController",
+                "PromptMessage",
+                "expose_as_prompts",
             ),
             (),
         ),
         (
             DOCS_DIR / "learn/stdio-and-bridge.md",
             (
-                "2025-11-25",
-                "Mcp-Session-Id",
-                "GET",
-                "DELETE",
+                "litestar mcp stdio",
+                "litestar mcp bridge",
+                "litestar mcp install",
                 "run_stdio_async",
+                "MCPStdioContext",
                 "list-skills",
             ),
             (),
         ),
         (
-            DOCS_DIR / "agents/protocol-bridges.md",
+            DOCS_DIR / "learn/composition-and-transforms.md",
             (
-                "include_app_only",
-                "execute_tool",
-                "should_include_handler",
-                "visibility",
-                "litestar_mcp.mcp.content",
-                "litestar_mcp.mcp.executor.MCPToolErrorResult",
-            ),
-            ("wraps each handler's underlying callable in a `Tool(handler_fn, name=tool_name)`",),
-        ),
-        (
-            DOCS_DIR / "queues/mcp-tasks.md",
-            (
-                "progress_token",
-                "session_id",
-                "log_level",
-                "status_message",
-                "statusMessage",
-                "report_progress",
-                "ctx.log",
-                "subscriptions/listen",
-            ),
-            ("InProcessTaskExecutor",),
-        ),
-        (
-            DOCS_DIR / "queues/deployment.md",
-            (
-                "2025-11-25",
-                "litestar_mcp_sessions",
-                "MCPSessionStore",
-                "mcp-session:",
-                "Mcp-Session-Id",
-                "session_ttl_seconds",
-                "enable_get_sse",
-                "subscription_authorizer",
-                "subscriptions/listen",
-                "wait_published",
-            ),
-            (
-                'with_namespace("litestar_mcp_sessions")',
-                "Stateless `2026-07-28` & `2025-06-18` Routing",
-            ),
-        ),
-        (
-            DOCS_DIR / "security/observability.md",
-            (
-                "default_log_level",
-                "logging/setLevel",
-                "ctx.log",
-                "notifications/message",
-                "io.modelcontextprotocol/logLevel",
-                "set_logging_level",
-                "emergency",
-            ),
-            (r"\|",),
-        ),
-        (
-            REPO_ROOT / "README.md",
-            (
-                "2025-11-25",
-                "Mcp-Session-Id",
-                "GET /mcp",
-                "resources/subscribe",
-                "logging/setLevel",
-                "outputSchema",
-                "structuredContent",
-                "io.modelcontextprotocol/ui",
-                "list-skills",
+                "MountedServerProvider",
+                "Namespace",
+                "ToolTransform",
+                "Visibility",
+                "VersionFilter",
+                "CodeMode",
+                "diagram-composition-and-codemode.html",
             ),
             (),
         ),
         (
-            DOCS_DIR / "index.md",
+            DOCS_DIR / "learn/proxies-and-openapi.md",
             (
-                "2025-11-25",
-                "Mcp-Session-Id",
-                "GET /mcp",
-                "outputSchema",
-                "structuredContent",
-                "io.modelcontextprotocol/ui",
-                "SkillCatalog",
-                "list-skills",
-            ),
-            (),
-        ),
-        (
-            ARCHITECTURE_DIR / "index.md",
-            (
-                "2025-11-25",
-                "Mcp-Session-Id",
-                "GET /mcp",
-                "logging/setLevel",
-                "outputSchema",
-                "structuredContent",
-                "io.modelcontextprotocol/ui",
-                "include_app_only",
-                "list-skills",
-            ),
-            (),
-        ),
-        (
-            DOCS_DIR / "getting-started/index.md",
-            (
-                "2025-11-25",
-                "Mcp-Session-Id",
-                "GET /mcp",
-                "outputSchema",
-                "structuredContent",
-                "io.modelcontextprotocol/ui",
-                "SkillCatalog",
-            ),
-            (),
-        ),
-        (
-            DOCS_DIR / "getting-started/installation.md",
-            (
-                "2025-11-25",
-                "GET /mcp",
-                "resources/subscribe",
-                "logging/setLevel",
-                "io.modelcontextprotocol/ui",
-                "outputSchema",
-                "structuredContent",
-                "SkillCatalog",
-                "list-skills",
-            ),
-            (),
-        ),
-        (
-            DOCS_DIR / "getting-started/quickstart.md",
-            (
-                "2025-11-25",
-                "Mcp-Session-Id",
-                "text/event-stream",
-                "resources/subscribe",
-                "logging/setLevel",
-                "outputSchema",
-                "structuredContent",
-                "io.modelcontextprotocol/ui",
-                "list-skills",
-            ),
-            (),
-        ),
-        (
-            DOCS_DIR / "security/index.md",
-            (
-                "2025-11-25",
-                "GET /mcp",
-                "Mcp-Session-Id",
-                "MCPSessionStore",
-                "subscription_authorizer",
-                "logging/setLevel",
-                "MCPRequestContext.log",
-            ),
-            (),
-        ),
-        (
-            DOCS_DIR / "reference/index.md",
-            (
-                "SkillCatalog",
-                "SUPPORTED_PROTOCOL_VERSIONS",
-                "MCPLogLevel",
-                "UI_EXTENSION",
-                "type_to_output_schema",
-                "list-skills",
-                "v0.22.3",
-            ),
-            (),
-        ),
-        (
-            DOCS_DIR / "learn/index.md",
-            (
-                '("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26")',
-                "GET /mcp",
-                "Mcp-Session-Id",
-                "io.modelcontextprotocol/ui",
-                "outputSchema",
-                "structuredContent",
-                "logging/setLevel",
-                "listChanged",
-                "list-skills",
+                "create_proxy",
+                "from_openapi",
+                "OutboundURLPolicy",
             ),
             (),
         ),
@@ -672,14 +480,154 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
             (
                 "@mcp_completion",
                 "@mcp.completion",
-                "MCPConfig",
-                "MAX_COMPLETION_VALUES = 100",
                 "Elicit",
                 "Resolve",
                 "ElicitationResponse",
                 "MCPRequestStateConfig",
+                "diagram-elicitation-and-completions.html",
+            ),
+            ("MRTR",),
+        ),
+        (
+            DOCS_DIR / "agents/protocol-bridges.md",
+            (
+                "mcp_to_tools",
+                "agent_to_mcp",
+                "agent_to_a2a",
+                "include_app_only",
+                "visibility",
+            ),
+            ("wraps each handler's underlying callable in a `Tool(handler_fn, name=tool_name)`",),
+        ),
+        (
+            DOCS_DIR / "agents/a2a-protocol.md",
+            (
+                "LitestarA2A",
+                "A2AConfig",
+                "diagram-a2a-interoperability.html",
+            ),
+            ("Starlette", "FastAPI", "Uvicorn"),
+        ),
+        (
+            DOCS_DIR / "queues/mcp-tasks.md",
+            (
+                "mcp_task",
+                "report_progress",
+                "ctx.log",
+                "status_message",
+                "diagram-mcp-tasks-and-queues.html",
+            ),
+            ("InProcessTaskExecutor",),
+        ),
+        (
+            DOCS_DIR / "security/deployment.md",
+            (
+                "litestar_mcp_sessions",
+                "MCPSessionStore",
+                "enable_get_sse",
+                "subscription_authorizer",
+                "RedisBackendConfig",
+                "mcp validate",
+                "diagram-production-deployment.html",
+            ),
+            (
+                'with_namespace("litestar_mcp_sessions")',
+                "Stateless `2026-07-28` & `2025-06-18` Routing",
+                "make conformance",
+            ),
+        ),
+        (
+            DOCS_DIR / "security/oauth.md",
+            (
+                "OAuthAuthConfig",
+                "OAuthProxyConfig",
+                "diagram-auth-and-trust-boundaries.html",
             ),
             (),
+        ),
+        (
+            DOCS_DIR / "security/observability.md",
+            (
+                "TelemetryConfig",
+                "default_log_level",
+                "logging/setLevel",
+                "ctx.log",
+                "validate_mcp_readiness",
+            ),
+            (r"\|",),
+        ),
+        (
+            REPO_ROOT / "README.md",
+            (
+                "uv add litestar-mcp",
+                "pip install litestar-mcp",
+                "LitestarMCP",
+                "a2a",
+                "acp",
+                "oauth",
+                "queues",
+                "google-genai",
+                "opentelemetry",
+            ),
+            ('=== "uv"',),
+        ),
+        (
+            DOCS_DIR / "index.md",
+            (
+                "LitestarMCP",
+                "diagram-request-pipeline.html",
+                "dev-and-testing.md",
+                "acp",
+                "oauth",
+            ),
+            (),
+        ),
+        (
+            ARCHITECTURE_DIR / "reference-examples.md",
+            ("advanced_alchemy", "sqlspec"),
+            ("cloud_run_jwt_dishka.py", "google_iap_dishka.py"),
+        ),
+        (
+            ARCHITECTURE_DIR / "uvx-and-pep723.md",
+            ("uvx", "uv run docs/examples"),
+            ("cloud_run_jwt_dishka.py", "google_iap_dishka.py"),
+        ),
+        (
+            DOCS_DIR / "getting-started/installation.md",
+            (
+                '=== "uv"',
+                '=== "pip"',
+                '=== "pdm"',
+                '=== "poetry"',
+                "a2a",
+                "acp",
+                "google-genai",
+                "oauth",
+                "opentelemetry",
+                "queues",
+                "all",
+            ),
+            (),
+        ),
+        (
+            DOCS_DIR / "getting-started/dev-and-testing.md",
+            (
+                "mcp dev",
+                "mcp inspect",
+                "mcp install",
+                "mcp validate",
+                "MockModelClient",
+            ),
+            (),
+        ),
+        (
+            DOCS_DIR / "reference/index.md",
+            (
+                "v0.23.0",
+                "plugin-and-config.md",
+                "cli.md",
+            ),
+            ("v0.22.3",),
         ),
         (
             DOCS_DIR / "reference/completions-elicitation-and-cli.md",
@@ -695,6 +643,12 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
                 "::: litestar_mcp.mcp.elicitation.Resolve",
                 "::: litestar_mcp.mcp.elicitation.ElicitationResponse",
                 "::: litestar_mcp.mcp.elicitation.ElicitationDeclinedError",
+            ),
+            (),
+        ),
+        (
+            DOCS_DIR / "reference/cli.md",
+            (
                 "::: litestar_mcp.cli.dev.DevServerPlan",
                 "::: litestar_mcp.cli.inspect.InspectReport",
                 "::: litestar_mcp.cli.install.HostTargetSpec",
@@ -713,21 +667,24 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         "marking-routes-guide",
         "prompts-guide",
         "stdio-bridge-guide",
+        "composition-transforms-guide",
+        "proxies-openapi-guide",
+        "completions-and-elicitation-guide",
         "protocol-bridges-guide",
+        "a2a-protocol-guide",
         "mcp-tasks-guide",
-        "queues-deployment-guide",
+        "security-deployment-guide",
+        "security-oauth-guide",
         "security-observability-guide",
         "readme-contracts",
         "docs-index-contracts",
-        "architecture-index-contracts",
-        "getting-started-index",
+        "reference-examples-no-phantom-files",
+        "uvx-guide-no-phantom-files",
         "getting-started-installation",
-        "getting-started-quickstart",
-        "security-index-contracts",
-        "reference-index-contracts",
-        "learn-index-contracts",
-        "completions-and-elicitation-guide",
-        "completions-elicitation-cli-reference",
+        "getting-started-dev-and-testing",
+        "reference-index-version",
+        "completions-elicitation-reference",
+        "cli-models-reference",
     ),
 )
 def test_documentation_pages_cover_contract_tokens(
@@ -742,6 +699,17 @@ def test_documentation_pages_cover_contract_tokens(
     assert missing == [], f"{rel_label} missing required tokens: {missing}"
     present = [token for token in forbidden_tokens if token in text]
     assert present == [], f"{rel_label} contains forbidden tokens: {present}"
+
+
+@pytest.mark.parametrize("nav_page", CH04_GUIDE_PAGES)
+def test_guide_pages_keep_inline_backtick_density_readable(nav_page: "str") -> "None":
+    """Verify guide pages stay below 10 inline code spans per 100 prose words."""
+    raw = (DOCS_DIR / nav_page).read_text(encoding="utf-8")
+    no_code = _FENCED_CODE_RE.sub("", raw)
+    words = len(re.findall(r"\b\w+\b", no_code))
+    ticks = len(_INLINE_CODE_SPAN_RE.findall(no_code))
+    density = (ticks / words * 100.0) if words else 0.0
+    assert density <= 10.0, f"docs/{nav_page} inline backtick density {density:.1f}/100w exceeds 10.0"
 
 
 @pytest.mark.parametrize(

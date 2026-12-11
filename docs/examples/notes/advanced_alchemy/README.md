@@ -72,7 +72,6 @@ self-contained.
   explicit SQL, plus Cloud Run JWT and Google IAP deployment variants.
 - [Reference examples usage page](../../../architecture/reference-examples.md)
 - [`uvx` reference guide](../../../architecture/uvx-and-pep723.md)
-- Foundation spec: `.agents/specs/reference-notes-foundation/spec.md`
 - Auth docs: [`docs/security/authentication.md`](../../../security/authentication.md)
 - Shared contract module: `docs/examples/notes/shared/contracts.py`
 - Shared auth helpers: `docs/examples/notes/shared/auth.py`

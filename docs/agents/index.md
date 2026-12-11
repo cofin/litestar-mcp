@@ -1,51 +1,49 @@
 ---
-title: Agent Framework & A2A Overview
+title: Agents & Protocols
 ---
 
-# Agent Framework & A2A Overview
+# Agents and Protocols
 
-`litestar-mcp` includes a provider-neutral multi-agent runtime, class-based prompt and skill controllers, bidirectional MCP/A2A protocol bridges, and an official Agent-to-Agent (`a2a-sdk` 1.0) transport plugin that run natively inside your Litestar application.
+Use `litestar-mcp` to build tool-calling agents, coordinator-specialist groups, and streaming chat endpoints inside your Litestar app. You can expose those same agents over MCP, A2A 1.0, and ACP without duplicating handlers or schemas.
 
----
+```python title="agent_quickstart.py"
+from litestar import Litestar
+from litestar_mcp import tool
+from litestar_mcp.agent import Agent, AgentChatController, AgentRuntime, GoogleGenAIClient
 
-## Architectural Layers
 
-The agent and interoperability stack is organized into five composable layers:
+@tool
+def lookup_order(order_id: str) -> dict[str, str]:
+    """Return shipment status for an order."""
+    return {"order_id": order_id, "status": "in_transit"}
 
-```mermaid
-flowchart LR
-    Controllers["Chat & Skill Controllers"]
-    Hierarchy["Agent & AgentGroup"]
-    Runtime["AgentRuntime & TurnBudget"]
-    Model["ModelClient (GoogleGenAIClient)"]
-    Bridges["Bridges & LitestarA2A"]
 
-    Controllers --> Runtime
-    Hierarchy --> Runtime
-    Runtime --> Model
-    Bridges <--> Runtime
+support = Agent(
+    name="support",
+    description="Answers customer order questions.",
+    instructions="Check order status before replying.",
+    tools=[lookup_order],
+)
+runtime = AgentRuntime(support, default_model=GoogleGenAIClient())
+app = Litestar(route_handlers=[AgentChatController], plugins=[runtime])
 ```
-
-1. **Controllers (`PromptController`, `SkillController`, `AgentChatController`, `QueuedAgentChatController`)**: Class-based boundaries mirroring Litestar's `Controller` architecture to package domain prompts (`@prompt`), tools (`@tool`), instructions, authorization guards, universal dependency injection (`Provide`, `Dependency`, `FromDishka[T]`, `ToolContext`), and HTTP/SSE turn endpoints.
-2. **Agent Hierarchy (`Agent`, `AgentGroup`, `AgentMessage`)**: Provider-neutral agent specifications and coordinator-specialist trees featuring automatic, `Literal`-typed `transfer_to_agent` handoff tool synthesis and non-mutating specialist isolation.
-3. **Runtime & Model Layer (`AgentRuntime`, `TurnBudget`, `ModelClient`, `GoogleGenAIClient`, `MockModelClient`, `SessionStore`)**: Guarded multi-step execution loops enforcing `TurnBudget` limits (`max_turns`, `max_tool_calls`, `timeout_seconds`), streaming `ModelDelta` chunks from `GoogleGenAIClient` (defaulting to `gemini-3.8-flash` with thought-signature preservation, Vertex AI support, and shared `httpx2.AsyncClient` pooling), persisting transcripts in owner-scoped `MemorySessionStore` or `LitestarStoreSessionStore` backends, and emitting typed `AgentStreamFrame` Server-Sent Events.
-4. **Bidirectional Protocol Bridges (`agent_to_mcp`, `mcp_to_tools`, `discover_mcp_tools`, `agent_to_a2a`)**: Zero-boilerplate adapters connecting marked Litestar MCP routes, remote Streamable HTTP MCP servers (`MCPStreamableHTTPClient`), local `Agent` or `AgentGroup` runtimes, and A2A 1.0 endpoints.
-5. **Official A2A 1.0 Adapter (`LitestarA2A`, `A2AConfig`)**: First-party Litestar plugin wrapping `a2a-sdk` (`>=1.1.4`) `DefaultRequestHandler`, `AgentExecutor`, and `TaskStore` contracts across `/.well-known/agent-card.json` discovery, JSON-RPC 2.0 (`POST /a2a`), and native A2A 1.0 `HTTP+JSON` REST routes with `/{tenant:str}` path parameters and `X-A2A-Tenant` header multi-tenancy.
 
 --8<-- "tools/docs/includes/diagram-agent-runtime-and-bridges.html"
 
----
 
-## Installation
+## Installation and Model Providers
 
-The core `Agent`, `AgentGroup`, `AgentRuntime`, `TurnBudget`, `SessionStore`, `AgentChatController`, `MockModelClient`, and MCP protocol bridges (`agent_to_mcp`, `mcp_to_tools`, `discover_mcp_tools`) ship in the base `litestar-mcp` package. Install the `google-genai` and `a2a` extras to unlock `GoogleGenAIClient` and `LitestarA2A` / `agent_to_a2a`:
+The base `litestar-mcp` package includes the agent runtime, session stores, chat controller, MCP bridges, ACP server and stdio transport, and seven built-in HTTP model providers. Those built-in providers cover Anthropic, OpenAI, Azure OpenAI, OpenAI-compatible servers, OpenRouter, Ollama, and Amazon Bedrock.
+
+Add optional extras when you want the Google Gemini SDK, A2A 1.0 support, ACP WebSocket clients and bridging, or queued background turns:
 
 === "uv"
 
     ```bash
     uv add "litestar-mcp[google-genai]"
     uv add "litestar-mcp[a2a]"
-    uv add "litestar-mcp[google-genai,a2a]"
+    uv add "litestar-mcp[acp]"
+    uv add "litestar-mcp[queues]"
     ```
 
 === "pip"
@@ -53,7 +51,8 @@ The core `Agent`, `AgentGroup`, `AgentRuntime`, `TurnBudget`, `SessionStore`, `A
     ```bash
     pip install "litestar-mcp[google-genai]"
     pip install "litestar-mcp[a2a]"
-    pip install "litestar-mcp[google-genai,a2a]"
+    pip install "litestar-mcp[acp]"
+    pip install "litestar-mcp[queues]"
     ```
 
 === "pdm"
@@ -61,7 +60,8 @@ The core `Agent`, `AgentGroup`, `AgentRuntime`, `TurnBudget`, `SessionStore`, `A
     ```bash
     pdm add "litestar-mcp[google-genai]"
     pdm add "litestar-mcp[a2a]"
-    pdm add "litestar-mcp[google-genai,a2a]"
+    pdm add "litestar-mcp[acp]"
+    pdm add "litestar-mcp[queues]"
     ```
 
 === "poetry"
@@ -69,33 +69,83 @@ The core `Agent`, `AgentGroup`, `AgentRuntime`, `TurnBudget`, `SessionStore`, `A
     ```bash
     poetry add "litestar-mcp[google-genai]"
     poetry add "litestar-mcp[a2a]"
-    poetry add "litestar-mcp[google-genai,a2a]"
+    poetry add "litestar-mcp[acp]"
+    poetry add "litestar-mcp[queues]"
     ```
 
----
-
-## Universal Dependency Injection Across Tools & Skills
-
-Tools decorated with `@tool`, `SkillController` methods, and `PromptController` methods support four dependency injection mechanisms across HTTP routes, MCP `tools/call` / `prompts/get`, and `AgentRuntime` turns:
-
-| Mechanism | Declaration Syntax | Schema Behavior & Resolution |
-| :--- | :--- | :--- |
-| **Litestar Native DI** | `dependencies={"svc": Provide(...)}` on controller, router, app, or `@tool(dependencies=...)` | Excluded from tool JSON Schema; resolved via Litestar `Provide` callables or async generators |
-| **Litestar Dependency Marker** | `svc: Annotated[Service, Dependency(skip_validation=True)]` parameter annotation | Excluded from tool JSON Schema; resolved from the active Litestar dependency graph |
-| **Dishka** | `svc: FromDishka[Service]` parameter annotation on `@tool` or `@prompt` | Excluded from tool JSON Schema; resolved from the active request or application Dishka container |
-| **Custom Resolver Hook** | `ToolContext(container=..., dependency_resolver=...)` | Invokes `dependency_resolver(param_name, type_hint, ctx)` per injected parameter during standalone execution |
-
----
 
 ## Guides in This Section
 
-| Guide | Topics Covered |
-| :--- | :--- |
-| [**Agent Runtime & Turn Budgets**](runtime-and-budgets.md) | `Agent`, `@tool`, `ToolContext`, `AgentRuntime` plugin and `runtime` dependency, `TurnBudget` & `BudgetExceededError`, `ModelClient`, `MockModelClient`, and `GoogleGenAIClient` (`gemini-3.8-flash`) |
-| [**Agent Groups & Handoffs**](groups-and-handoffs.md) | `AgentGroup(coordinator=..., specialists=[...])`, automatic `Literal`-typed `transfer_to_agent` synthesis, non-mutating specialist isolation, and the runnable Coffee Shop example |
-| [**Sessions & SSE Streaming**](sessions-and-streaming.md) | `SessionStore`, `MemorySessionStore`, `LitestarStoreSessionStore`, strict `owner_id` IDOR prevention, `AgentChatController`, `QueuedAgentChatController`, `Last-Event-ID` cursor replay, and `AgentStreamFrame` events |
-| [**Protocol Bridges**](protocol-bridges.md) | Bidirectional interoperability with `agent_to_mcp`, `mcp_to_tools`, `discover_mcp_tools` (`MCPStreamableHTTPClient`), and `agent_to_a2a` |
-| [**A2A 1.0 Protocol & HTTP+JSON**](a2a-protocol.md) | `LitestarA2A`, `A2AConfig`, `/.well-known/agent-card.json` (`ETag`, `Cache-Control`, `agent_card_route_opt`), JSON-RPC 2.0 (`POST /a2a`), `HTTP+JSON` REST routes, `stream_cleanup_timeout`, and `a2a_activated_extensions` |
-| [**Multi-Tenant A2A Routing**](multi-tenancy.md) | `/{tenant:str}` path parameters, `X-A2A-Tenant` header fallback, authoritative `context_builder(request, context)`, principal `user_name` resolution, and owner-scoped `TaskStore` isolation |
-| [**Queued Agent Turns**](../queues/queued-agent-turns.md) | `QueuedAgentChatController`, `QueuedTurnManager`, `PrincipalSnapshot`, `AgentRegistry`, `ChannelsPlugin` history replay, and `Last-Event-ID` SSE resumption |
-| [**Durable DAG Workflows**](../queues/durable-workflows.md) | `DynamicWorkflow`, `WorkflowNode`, in-process `WorkflowEngine`, distributed `DurableWorkflowEngine`, and single-writer `WorkflowStore` |
+<div class="lm-grid">
+  <div class="lm-card">
+    <div>
+      <h3>Agent Runtime and Turn Budgets</h3>
+      <p>Define agents and tools, enforce turn and timeout limits, pick a model provider, and run offline tests.</p>
+    </div>
+    <a href="runtime-and-budgets.md">Runtime &amp; Budgets &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Agent Groups and Handoffs</h3>
+      <p>Route requests from a coordinator to focused specialist agents inside one shared session and budget.</p>
+    </div>
+    <a href="groups-and-handoffs.md">Groups &amp; Handoffs &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Sessions and SSE Streaming</h3>
+      <p>Serve live chat streams over HTTP, isolate user history, and swap in shared session storage.</p>
+    </div>
+    <a href="sessions-and-streaming.md">Sessions &amp; Streaming &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Protocol Bridges</h3>
+      <p>Connect Litestar MCP routes, remote MCP servers, local agents, A2A endpoints, and ACP clients.</p>
+    </div>
+    <a href="protocol-bridges.md">Protocol Bridges &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>A2A Protocol and HTTP+JSON</h3>
+      <p>Expose an A2A 1.0 server with public agent card discovery, JSON-RPC, and REST routes inside Litestar.</p>
+    </div>
+    <a href="a2a-protocol.md">A2A Protocol &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Multi-Tenant A2A Routing</h3>
+      <p>Resolve tenant names from payloads, paths, or headers and enforce owner-scoped task isolation.</p>
+    </div>
+    <a href="multi-tenancy.md">Multi-Tenant Routing &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Agent Client Protocol</h3>
+      <p>Serve editors and terminal clients over ACP WebSocket, stdio, or HTTP, or call external ACP agents.</p>
+    </div>
+    <a href="acp.md">ACP Guide &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Queued Agent Turns</h3>
+      <p>Move long-running agent turns onto background workers with reconnectable SSE stream replay.</p>
+    </div>
+    <a href="../queues/queued-agent-turns.md">Queued Turns &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Durable Workflows</h3>
+      <p>Chain Python functions and agent steps into branching graphs that run in process or on queue workers.</p>
+    </div>
+    <a href="../queues/durable-workflows.md">Durable Workflows &rarr;</a>
+  </div>
+</div>

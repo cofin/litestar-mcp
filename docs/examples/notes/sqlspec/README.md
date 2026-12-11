@@ -104,7 +104,7 @@ Persist Tasks extension records through ``MCPTaskConfig(store=...)`` and
 use a configured ChannelsPlugin when subscription notifications must fan
 out across workers.
 
-See [`docs/queues/deployment.md`](../../../queues/deployment.md) for
+See [`docs/security/deployment.md`](../../../security/deployment.md) for
 the full rationale and platform-specific notes.
 
 ## When to choose SQLSpec over Advanced Alchemy
@@ -125,8 +125,6 @@ the full rationale and platform-specific notes.
   same contract with an ORM-flavored service/repository layer.
 - [Reference examples usage page](../../../architecture/reference-examples.md)
 - [`uvx` reference guide](../../../architecture/uvx-and-pep723.md)
-- Foundation spec: `.agents/specs/reference-notes-foundation/spec.md`
-- Family spec: `.agents/specs/sqlspec-reference-family/spec.md`
 - Auth docs: [`docs/security/authentication.md`](../../../security/authentication.md)
 - Shared contract module: `docs/examples/notes/shared/contracts.py`
 - Shared auth helpers: `docs/examples/notes/shared/auth.py`

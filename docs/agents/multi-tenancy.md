@@ -2,105 +2,62 @@
 title: Multi-Tenant A2A Routing
 ---
 
-# Multi-Tenant A2A Routing
+# Multi-Tenant A2A
 
-`LitestarA2A` supports multi-tenant agent deployments out of the box, combining URL path parameters (`/a2a/{tenant:str}`), payload tenant fields, and the `X-A2A-Tenant` request header with authoritative `context_builder` authorization and owner-scoped `TaskStore` isolation.
+`LitestarA2A` supports multi-tenant deployments by reading tenant identifiers from request payloads, URL paths, or HTTP headers. Pair tenant routing with a `context_builder` callback and an owner-scoped task store so tenants stay isolated across every call.
+
+```python title="a2a_http_json_multitenant.py"
+--8<-- "docs/examples/snippets/a2a_http_json_multitenant.py:example"
+```
+
+Select the **A2A: Multi-Tenant Lanes** tab below to trace how tenant routing and isolation work end to end:
 
 --8<-- "tools/docs/includes/diagram-a2a-interoperability.html"
 
 ---
 
-## Tenant Resolution Precedence
+## Resolution Order
 
-On every incoming JSON-RPC or `HTTP+JSON` request, `_JsonRpcTransport._resolve_tenant` resolves the initial `ServerCallContext.tenant` string using the precedence order `request payload > /{tenant:str} URL path > X-A2A-Tenant header`:
+On every JSON-RPC or HTTP+JSON request, the plugin checks three sources in order to populate `context.tenant`:
 
-```mermaid
-flowchart LR
-    Payload["Request Payload (params.tenant)"]
-    Path["URL Path (/a2a/{tenant:str}/...)"]
-    Header["HTTP Header (X-A2A-Tenant)"]
-    Builder["A2AConfig.context_builder"]
-    Store["Owner-Scoped TaskStore"]
-
-    Payload --> Builder
-    Path --> Builder
-    Header --> Builder
-    Builder --> Store
-```
-
-1. **Explicit Request Payload (`params.tenant`)**: If the parsed A2A protobuf request message carries a non-empty `tenant` field (for example `SendMessageRequest.tenant` or `GetTaskRequest.tenant`), that value is used first.
-2. **URL Path Parameter (`request.path_params["tenant"]`)**: Every route mounted by `LitestarA2A` registers both a base path and a tenant-parameterized path:
-   - JSON-RPC 2.0: `POST /a2a` and `POST /a2a/{tenant:str}`
-   - `HTTP+JSON` REST: `POST /a2a/{tenant:str}/message:send`, `POST /a2a/{tenant:str}/message:stream`, `GET /a2a/{tenant:str}/tasks`, `GET /a2a/{tenant:str}/tasks/{id}`, `POST /a2a/{tenant:str}/tasks/{id}:cancel`, `POST /a2a/{tenant:str}/tasks/{id}:subscribe`, and push notification config routes.
-   You can also configure `A2AConfig(path="/{tenant:str}/a2a")` if your deployment places the tenant prefix at the root of the URL hierarchy.
-3. **Fallback HTTP Header (`A2AConfig.tenant_header`)**: When neither the payload nor the URL path specifies a tenant, `LitestarA2A` reads the header named by `A2AConfig.tenant_header` (default `"X-A2A-Tenant"`). Set `tenant_header=None` to disable header fallback.
+1. **Request payload**: A non-empty tenant field inside the parsed A2A request message takes top priority.
+2. **URL path parameter**: Every JSON-RPC and HTTP+JSON route also mounts a tenant-prefixed variant such as `/a2a/{tenant}`. You can also place the tenant prefix at the root with `A2AConfig(path="/{tenant:str}/a2a")`.
+3. **Fallback HTTP header**: When neither the payload nor the URL includes a tenant, the plugin checks the header named by `tenant_header` (default X-A2A-Tenant). Set it to None to turn off header fallback.
 
 ---
 
-## Authoritative Context Builder Validation
+## Context Builder
 
-A tenant string supplied in a URL path, header, or payload is an **untrusted claim** until verified against the caller's authenticated identity. Configure `A2AConfig(context_builder=...)` to validate tenant membership and enrich `ServerCallContext`:
+A tenant value sent in a URL, header, or payload is an untrusted claim until your app checks it against the signed-in caller. Register `A2AConfig(context_builder=...)` to verify tenant access before any A2A handler runs.
 
-```python title="docs/examples/snippets/a2a_http_json_multitenant.py"
---8<-- "docs/examples/snippets/a2a_http_json_multitenant.py:example"
-```
+Before calling your callback, the plugin populates `context.user` from the Litestar request user, sets `context.tenant` to the candidate tenant, and collects requested extensions. Your callback may be sync or async and returns the authoritative `ServerCallContext`.
 
-### Prepared ServerCallContext Contract
+After the callback returns, the plugin never overwrites the tenant, user, or state values with raw request data. If your callback raises a Litestar authorization or permission exception, clients receive that HTTP status and its headers directly.
 
-Before invoking `context_builder(request, context)`, `LitestarA2A` populates `context` with:
-
-| `ServerCallContext` Property | Initial Value |
-| :--- | :--- |
-| `context.user` | `_LitestarUser(request.scope.get("user"))` wrapping the Litestar principal |
-| `context.tenant` | Candidate tenant string resolved from payload, `path_params["tenant"]`, or `X-A2A-Tenant` |
-| `context.requested_extensions` | Set of extension URIs parsed from `A2A-Extensions` request headers |
-| `context.state["auth"]` | `request.scope.get("auth")` |
-| `context.state["headers"]` | `dict(request.headers)` |
-| `context.state["litestar_state"]` | `request.scope.get("state", {})` |
-| `context.state["method"]` | Canonical A2A 1.0 method name (for example `"SendMessage"`, `"GetTask"`, `"CancelTask"`) |
-| `context.state["request_id"]` | JSON-RPC request ID (or `None` on `HTTP+JSON` REST calls) |
-
-`context_builder` may return the updated `ServerCallContext` synchronously or asynchronously. The returned `ServerCallContext` is authoritative: `LitestarA2A` never overwrites `context.tenant`, `context.user`, or `context.state` with raw request values after `context_builder` runs. If `context_builder` raises a Litestar `HTTPException` (such as `NotAuthorizedException` or `PermissionDeniedException`), `LitestarA2A` propagates the HTTP status and response headers directly to the client.
+See [A2A, Bridges & Transports API](../reference/a2a-and-bridges.md) for full configuration details.
 
 ---
 
-## Principal User Name Resolution & Collision Guard
+## User Identity and Stores
 
-The A2A SDK's owner-scoped stores (`InMemoryTaskStore` and `InMemoryPushNotificationConfigStore`) identify callers through `context.user.is_authenticated` and `context.user.user_name`.
+The A2A SDK identifies task and push-config owners using the authenticated user's `user_name` attribute. The plugin wraps the Litestar request user and checks `id`, `sub`, and `username` in order to populate that field.
 
-`LitestarA2A` wraps `request.scope.get("user")` in `_LitestarUser`, which resolves `user_name` by inspecting the principal (whether an object or a `dict`) for the first non-null attribute or key in:
+If a request is authenticated but none of those attributes exist, the user name would be empty and authenticated callers could collide with anonymous tasks. To avoid cross-user leaks, the plugin raises a runtime error unless your callback assigns a custom A2A user with a non-empty name.
 
-1. `id`
-2. `sub`
-3. `username`
-
-If `user.is_authenticated` is `True` (which defaults to `True` whenever `request.scope.get("user")` is not `None`, unless the principal defines `is_authenticated = False`) **and** none of `id`, `sub`, or `username` is present on the principal, `user.user_name` would be empty `""`—causing all authenticated users to share the anonymous task owner key. To prevent cross-user data leakage, `LitestarA2A` raises a `RuntimeError` (`InternalError` on the wire) unless your `context_builder` assigns a custom `a2a.auth.user.User` with a non-empty `user_name` to `context.user`.
-
----
-
-## Owner-Scoped TaskStore Isolation
-
-In a multi-tenant deployment, tenant and principal isolation must hold across every task lifecycle operation (`SendMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask`, and push notification config CRUD).
-
-The reference application in `docs/examples/a2a_application/main.py` demonstrates production-grade tenant and principal scoping with the official `a2a-sdk`:
-
-### Authentication Middleware, Context Builder, and Owner Resolver
+The reference app in `docs/examples/a2a_application/main.py` shows a complete setup with workspace authorization and owner-scoped stores:
 
 ```python title="docs/examples/a2a_application/main.py"
 --8<-- "docs/examples/a2a_application/main.py:82:125"
 ```
 
-- **`authorize_context`**: Calls `await request.user.authorize_workspace(context.tenant)` so any request naming an unauthorized workspace fails with `PermissionDeniedException` (`HTTP 403`) before reaching `DefaultRequestHandler`.
-- **`resolve_owner`**: Encodes `[context.tenant, context.user.user_name]` as a compact JSON array (`json.dumps([context.tenant, context.user.user_name], separators=(",", ":"))`). Using structured JSON serialization prevents delimiter-collision attacks where a tenant named `"alpha:alice"` and user `"bob"` could otherwise collide with tenant `"alpha"` and user `"alice:bob"`.
-
-### Wiring Scoped Stores and Executor Lifetimes
+Pass the same `owner_resolver` function to both the task store and the push notification config store:
 
 ```python title="docs/examples/a2a_application/main.py"
 --8<-- "docs/examples/a2a_application/main.py:226:278"
 ```
 
-Key architectural invariants for multi-tenant `TaskStore` implementations:
+Follow three practices when building multi-tenant A2A stores:
 
-- **Share `owner_resolver` Across Task and Push Stores**: Pass the exact same `owner_resolver=resolve_owner` function to both `InMemoryTaskStore` and `InMemoryPushNotificationConfigStore` so push notification configurations are bound to the same `(tenant, user_name)` boundary as tasks.
-- **Globally Unique Task IDs & Immutable Ownership**: Because `DefaultRequestHandler` tracks active in-flight tasks and push dispatch globally by `task_id`, custom persistent `TaskStore` backends must enforce globally unique task IDs and immutable `(tenant, user_name)` ownership across all tenants.
-- **Live Cancellation & Subscription Checks**: From `a2a-sdk>=1.1.4`, `DefaultRequestHandler` verifies task existence in the owner-scoped `task_store` before attaching to an active task queue for `CancelTask` or `SubscribeToTask`, ensuring a caller in Tenant B cannot cancel or subscribe to an in-flight task created by Tenant A.
+- **Use unambiguous owner keys**: Encoding the tenant and user name as a JSON array avoids key collisions when names contain colons.
+- **Share one owner resolver**: Pass the exact same resolver to both `TaskStore` and `PushNotificationConfigStore` so webhooks follow the same tenant boundary as tasks.
+- **Keep task IDs globally unique**: Because active streams and push dispatches look up tasks by ID, persistent stores must enforce globally unique IDs and immutable tenant-user ownership. Task lookups check ownership before allowing cancel or subscribe calls.

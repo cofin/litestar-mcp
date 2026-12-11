@@ -1,12 +1,12 @@
 ---
-title: Completions, Elicitation & CLI API
+title: Completions & Elicitation API
 ---
 
-# Completions, Elicitation & CLI API
+# Completions & Elicitation API
 
-API reference for pluggable `completion/complete` callbacks (`CompletionRef`, `CompletionArgument`, `CompletionContext`, `CompletionResult`, `CompletionRegistration`, `CompletionRegistry`, `@mcp_completion`, `normalize_completion_result`), declarative MRTR form and URL elicitation (`Elicit`, `Resolve`, `ElicitationResponse`, `ElicitationDeclinedError`), and the developer-experience CLI planning and reporting models (`DevServerPlan`, `InspectReport`, `HostTargetSpec`, `InstallPlan`, `InstallResult`).
+API reference for pluggable `completion/complete` callbacks and declarative form and URL elicitation types. CLI planning and reporting models live on [CLI Reference](cli.md).
 
-For usage examples and runtime patterns, see [Completions & Declarative Elicitation](../learn/completions-and-elicitation.md) and [CLI Reference](cli.md).
+For usage guides, see [Completions & Declarative Elicitation](../learn/completions-and-elicitation.md).
 
 ## Pluggable Completions
 
@@ -37,15 +37,3 @@ For usage examples and runtime patterns, see [Completions & Declarative Elicitat
 ::: litestar_mcp.mcp.elicitation.ElicitationResponse
 
 ::: litestar_mcp.mcp.elicitation.ElicitationDeclinedError
-
-## CLI Developer Experience Models
-
-::: litestar_mcp.cli.dev.DevServerPlan
-
-::: litestar_mcp.cli.inspect.InspectReport
-
-::: litestar_mcp.cli.install.HostTargetSpec
-
-::: litestar_mcp.cli.install.InstallPlan
-
-::: litestar_mcp.cli.install.InstallResult

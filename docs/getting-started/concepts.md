@@ -2,74 +2,89 @@
 title: Core Architectural Concepts
 ---
 
-# Core Architectural Concepts
+# Core Concepts
 
-`litestar-mcp` is architected as a native Litestar plugin rather than a sidecar server. Every MCP primitive compiles from your Litestar route handlers and controllers, and every execution request flows through Litestar's internal ASGI pipeline.
+`litestar-mcp` runs as a Litestar plugin rather than a separate sidecar process. Your route handlers define both the HTTP API and the MCP catalog, and every tool call executes inside Litestar.
 
 ---
 
-## Internal ASGI Dispatch Pipeline
+## Request Pipeline
 
-When an MCP client invokes `tools/call` or `prompts/get` on `/mcp` (or over `litestar mcp stdio`), `MCPHandlerService` constructs a synthetic ASGI scope and dispatches it directly through the host `Litestar` application:
+When a client calls a tool or prompt over HTTP or stdio, the MCP router builds an in-memory ASGI request and dispatches it through your Litestar app:
 
 --8<-- "tools/docs/includes/diagram-request-pipeline.html"
 
-This design provides four structural guarantees:
+This design keeps four behaviors consistent across HTTP and MCP traffic:
 
-1. **Single Security Boundary**: Authentication middleware, `MCPConfig.guards`, controller guards, and handler guards execute on MCP invocations identically to HTTP requests.
-2. **Zero Loopback Overhead**: Dispatch happens in-memory via the ASGI callable without opening a loopback TCP socket or serializing headers over the network.
-3. **Full Lifecycle Fidelity**: `before_request`, `after_request`, `after_response`, exception handlers, and OpenTelemetry spans run around every tool and prompt call.
-4. **Header & Identity Forwarding**: Authorization headers, `request.user`, `request.auth`, `litestar-security` `SecurityContext`, and trace contexts propagate automatically from `/mcp` into the target handler scope.
+1. **One security boundary**: Authentication middleware, app guards, and route guards run on every MCP call.
+2. **In-memory dispatch**: Calls stay in process without opening loopback network sockets.
+3. **Full request lifecycle**: Lifecycle hooks, validation, exception handlers, and tracing wrap every invocation.
+4. **Automatic identity forwarding**: Authorization headers, user state, and trace context carry into the target route.
 
 ---
 
-## Plugin Registration & Ordering
+## Plugin Ordering
 
-Register `LitestarMCP` in your application's `plugins` list:
+Place `LitestarMCP` after any plugin that adds tags, wraps routes, or registers dependencies so tool discovery sees the final handler metadata:
 
-```python title="docs/examples/snippets/framework_litestar.py"
---8<-- "docs/examples/snippets/framework_litestar.py:example"
+```python title="plugin_order.py"
+from litestar import Litestar, get
+from litestar.config.app import AppConfig
+from litestar.plugins import InitPluginProtocol
+from litestar_mcp import LitestarMCP
+
+
+class TaggingPlugin(InitPluginProtocol):
+    def on_app_init(self, app_config: AppConfig) -> AppConfig:
+        app_config.tags.append("public")
+        return app_config
+
+
+@get("/items", mcp_tool="list_items")
+async def list_items() -> list[str]:
+    """Return available item names."""
+    return ["espresso", "latte"]
+
+
+app = Litestar(
+    route_handlers=[list_items],
+    plugins=[TaggingPlugin(), LitestarMCP()],
+)
 ```
 
-!!! important "Register `LitestarMCP` after route-mutating plugins"
-    `LitestarMCP` discovers marked routes during `on_app_init`. If your application uses plugins that wrap or mutate route handlers (such as Dishka's `setup_dishka`, serialization plugins, or security plugins), register `LitestarMCP` after them (or call `setup_dishka(container, app)` on the constructed app) so their metadata is visible when the MCP `Registry` compiles schemas.
+!!! important "Order matters during startup"
+    Tool discovery runs inside `on_app_init`. Register security, serialization, and DI plugins before `LitestarMCP` so their route metadata is visible when schemas are built.
 
 ---
 
-## Universal Dependency Injection
+## Dependency Injection
 
-`litestar-mcp` supports five dependency injection mechanisms across route handlers, `PromptController`, `SkillController`, and `@mcp.tool()` functions. Internal DI parameters are automatically stripped from the public MCP JSON Schema so LLM clients only see user-supplied arguments:
+Internal dependencies are stripped from the public MCP JSON Schema so model clients only see user arguments:
 
-| DI Pattern | Where Used | Schema Visibility | Runtime Resolution |
-| :--- | :--- | :--- | :--- |
-| **Litestar `Provide(...)`** | `dependencies={"svc": Provide(fn)}` on app, router, controller, or route | Stripped if return type is an internal service; included if provider takes user query/body arguments | Resolved by Litestar's native dependency graph per request |
-| **Dishka `FromDishka[T]`** | Route handlers, `PromptController`, `SkillController`, background tasks | Always stripped from public MCP tool/prompt JSON Schema | Resolved from the active Dishka `Scope.REQUEST` container (including rehydrated worker scopes in `QueueTaskExecutor` and `DurableWorkflowEngine`) |
-| **Litestar `Dependency(skip_validation=True)`** | `svc: MyService = Dependency(skip_validation=True)` on route handlers, `PromptController`, or `SkillController` | Stripped when resolved from internal `Provide` dependencies | Resolved by Litestar's native dependency graph per request |
-| **`Request` & `State`** | `request: Request` and `state: State` parameters | Always stripped from public MCP JSON Schemas | Resolved from the internal ASGI scope |
-| **`ToolContext`** | `ctx: ToolContext` parameter on any MCP tool handler | Always stripped from public MCP tool JSON Schema | Injected by `MCPHandlerService` and `MCPTaskExecutor`; provides `ctx.user`, `ctx.tenant_id`, `ctx.roles`, `ctx.scopes`, `ctx.session_id`, and `ctx.turn_id` (use `get_mcp_request_context().report_progress(...)` and `MCPInputRequiredResult` inside MCP tool handlers) |
-
----
-
-## OpenAPI Integration
-
-- **Marked Routes in OpenAPI**: Routes marked with `mcp_tool`, `mcp_resource`, or `mcp_prompt` remain normal Litestar handlers and appear in your application's OpenAPI documentation unless you set `include_in_schema=False` on the route decorator.
-- **The `/mcp` Transport Route**: The `/mcp` JSON-RPC endpoint itself is excluded from OpenAPI by default (`MCPConfig.include_in_schema=False`). Set `MCPConfig(include_in_schema=True)` if you want `/mcp` listed in your OpenAPI specification.
-- **Built-in `litestar://openapi` Resource**: `LitestarMCP` automatically registers the `litestar://openapi` resource URI, allowing MCP clients to read your application's live OpenAPI schema via `resources/read`.
-
----
-
-## Tag and Operation Filtering
-
-Use `MCPConfig` filtering options to expose a subset of marked routes on `/mcp` without modifying individual route decorators:
-
-| `MCPConfig` Field | Type | Behavior |
+| Pattern | Schema Visibility | Runtime Resolution |
 | :--- | :--- | :--- |
-| `include_tags` | `list[str] or None` | Only expose marked handlers that carry at least one matching Litestar `tags=[...]` entry |
-| `exclude_tags` | `list[str] or None` | Hide any marked handler carrying a matching tag (takes precedence over `include_tags`) |
-| `include_operations` | `list[str] or None` | Only expose marked handlers whose MCP tool/resource name or `operation_id` is in this set |
-| `exclude_operations` | `list[str] or None` | Hide any marked handler whose MCP name or `operation_id` is in this set (takes precedence over `include_operations`) |
+| Litestar `Provide` | Stripped for internal services; kept when the provider reads user inputs | Resolved by Litestar per request |
+| Dishka `FromDishka` | Always stripped from public schemas | Resolved from the request container, including queue workers |
+| Litestar `Dependency` | Stripped when backed by an internal provider | Resolved by Litestar per request |
+| `Request` and `State` | Always stripped from public schemas | Provided from the in-memory ASGI request |
+| `ToolContext` | Always stripped from public schemas | Injected by the MCP router and task execution with user, tenant, roles, scopes, and session IDs |
 
-Filters apply consistently across discovery (`tools/list`, `resources/list`, `resources/templates/list`) and direct invocation (`tools/call`, `resources/read`).
+See the [Core & Observability Reference](../reference/core-and-observability.md) for the full `ToolContext` API.
+
+---
+
+## OpenAPI and Filtering
+
+Marked routes remain normal Litestar endpoints and stay visible in OpenAPI unless you pass `include_in_schema=False`. The `/mcp` route itself is hidden from OpenAPI by default, and your live OpenAPI document is exposed as the built-in `litestar://openapi` resource.
+
+You can narrow the exposed MCP catalog in `MCPConfig` without editing route decorators:
+
+| Option | Behavior |
+| :--- | :--- |
+| `include_tags` | Expose only handlers carrying at least one listed tag |
+| `exclude_tags` | Hide handlers carrying any listed tag |
+| `include_operations` | Expose only listed tool names or operation IDs |
+| `exclude_operations` | Hide listed tool names or operation IDs |
 
 !!! warning "Filtering is not access control"
-    Tag and operation filters shape the public MCP catalog at startup. For per-user or per-tenant authorization, use Litestar authentication middleware, `MCPConfig(guards=[...])`, or first-party `litestar-security` route options (`MCPConfig(route_opt={"auth": required(...)})`).
+    Tag and operation filters shape catalog discovery at startup. For caller or tenant permissions, configure authentication and guards as shown in [Security & Operations](../security/index.md).

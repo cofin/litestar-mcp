@@ -1,0 +1,247 @@
+<div class="lm-diagram lm-diag lm-diag--composition">
+  <style>
+    #lm-comp-t1:checked ~ .lm-diag-tabs label[for="lm-comp-t1"],
+    #lm-comp-t2:checked ~ .lm-diag-tabs label[for="lm-comp-t2"],
+    #lm-comp-t3:checked ~ .lm-diag-tabs label[for="lm-comp-t3"] {
+      border-color: var(--lm-diag-tab-active-border);
+      background: var(--lm-diag-tab-active-bg);
+      color: var(--lm-diag-blue);
+    }
+    #lm-comp-t1:focus-visible ~ .lm-diag-tabs label[for="lm-comp-t1"],
+    #lm-comp-t2:focus-visible ~ .lm-diag-tabs label[for="lm-comp-t2"],
+    #lm-comp-t3:focus-visible ~ .lm-diag-tabs label[for="lm-comp-t3"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
+    }
+    #lm-comp-t1:checked ~ .lm-diag-panels .lm-comp-p1,
+    #lm-comp-t2:checked ~ .lm-diag-panels .lm-comp-p2,
+    #lm-comp-t3:checked ~ .lm-diag-panels .lm-comp-p3 {
+      display: block;
+    }
+  </style>
+
+  <input class="lm-diag-radio" type="radio" name="lm-comp-mode" id="lm-comp-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-comp-mode" id="lm-comp-t2" />
+  <input class="lm-diag-radio" type="radio" name="lm-comp-mode" id="lm-comp-t3" />
+
+  <div class="lm-diag-tabs" role="tablist" aria-label="Server composition, transforms, and Code Mode">
+    <label class="lm-diag-tab" for="lm-comp-t1">Combine Sources</label>
+    <label class="lm-diag-tab" for="lm-comp-t2">Shape &amp; Filter</label>
+    <label class="lm-diag-tab" for="lm-comp-t3">Direct vs Code Mode</label>
+  </div>
+
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-comp-p1">
+      <svg viewBox="0 0 880 268" role="img" aria-labelledby="lm-comp-title-1 lm-comp-desc-1">
+        <title id="lm-comp-title-1">Combine Four Tool Sources Into One Unified MCP Server</title>
+        <desc id="lm-comp-desc-1">Local Routes, Mounted Servers, Remote Proxies, and OpenAPI Specs funnel together into one unified MCP Server so clients discover and call everything from a single endpoint.</desc>
+        <defs>
+          <marker id="lm-comp-arr-blue-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-comp-arr-violet-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-comp-arr-amber-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-comp-arr-rose-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-rose)" />
+          </marker>
+        </defs>
+
+        <path d="M 284 20 L 516 86 L 516 180 L 284 246 Z" fill="var(--lm-diag-blue-soft)" stroke="none" />
+
+        <g class="lm-node">
+          <rect x="20" y="14" width="254" height="52" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="38" cy="40" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="152" y="36" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Local Routes</text>
+          <text x="152" y="55" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Litestar handlers &amp; DI</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="20" y="76" width="254" height="52" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="38" cy="102" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="152" y="98" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Mounted Server</text>
+          <text x="152" y="117" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Modular sub-servers</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="20" y="138" width="254" height="52" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="38" cy="164" r="4.5" fill="var(--lm-diag-amber)" />
+          <text x="152" y="160" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Remote Proxy</text>
+          <text x="152" y="179" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Upstream MCP servers</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="20" y="200" width="254" height="52" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-rose)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="38" cy="226" r="4.5" fill="var(--lm-diag-rose)" />
+          <text x="152" y="222" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">OpenAPI Spec</text>
+          <text x="152" y="241" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Existing REST services</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="526" y="56" width="334" height="154" rx="14" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <circle class="lm-pulse" cx="546" cy="78" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="693" y="86" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Unified MCP Server</text>
+          <text x="693" y="110" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Single /mcp Endpoint</text>
+          <text x="693" y="136" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">One catalog of tools &amp; resources</text>
+          <text x="693" y="156" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Shared auth, guards &amp; tracing</text>
+          <rect x="593" y="172" width="200" height="24" rx="12" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-emerald)" stroke-width="1.2" />
+          <text x="693" y="188" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Clients see one server</text>
+        </g>
+
+        <path class="lm-flow-forward" d="M 274 40 C 390 40, 418 110, 520 110" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-comp-arr-blue-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 274 40 C 390 40, 418 110, 520 110');" />
+
+        <path class="lm-flow-forward" d="M 274 102 C 390 102, 418 125, 520 125" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-comp-arr-violet-1)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-violet)" style="offset-path: path('M 274 102 C 390 102, 418 125, 520 125');" />
+
+        <path class="lm-flow-forward" d="M 274 164 C 390 164, 418 141, 520 141" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-comp-arr-amber-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 274 164 C 390 164, 418 141, 520 141');" />
+
+        <path class="lm-flow-forward" d="M 274 226 C 390 226, 418 156, 520 156" fill="none" stroke="var(--lm-diag-rose)" stroke-width="2.2" marker-end="url(#lm-comp-arr-rose-1)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-rose)" style="offset-path: path('M 274 226 C 390 226, 418 156, 520 156');" />
+      </svg>
+      <p class="lm-diag-caption">Combine local routes, mounted sub-servers, remote proxies, and OpenAPI specs behind one unified MCP catalog.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-comp-p2">
+      <svg viewBox="0 0 880 262" role="img" aria-labelledby="lm-comp-title-2 lm-comp-desc-2">
+        <title id="lm-comp-title-2">Layered Transform Lenses Between Sources and Client</title>
+        <desc id="lm-comp-desc-2">Tools and resources pass from Sources through translucent Namespace, Visibility and Version, and Rename or Transform lenses toward the Client when listing, while incoming tool calls flow back left through the same lenses in reverse.</desc>
+        <defs>
+          <marker id="lm-comp-arr-blue-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-comp-arr-emerald-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <rect x="296" y="4" width="288" height="24" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.2" />
+        <text x="440" y="20" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Catalog listing flows right</text>
+
+        <g class="lm-node">
+          <rect x="18" y="68" width="134" height="118" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <text x="85" y="106" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Sources</text>
+          <text x="85" y="132" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Raw tools &amp;</text>
+          <text x="85" y="150" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">resources</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="206" y="38" width="138" height="178" rx="26" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="1.6" />
+          <text x="275" y="68" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Namespace</text>
+          <text x="275" y="88" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Lens</text>
+          <text x="275" y="196" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Adds prefixes</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="371" y="38" width="138" height="178" rx="26" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.6" />
+          <text x="440" y="68" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Visibility</text>
+          <text x="440" y="88" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">&amp; Version Lens</text>
+          <text x="440" y="196" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Filters &amp; pins</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="536" y="38" width="138" height="178" rx="26" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.6" />
+          <text x="605" y="68" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Transform</text>
+          <text x="605" y="88" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Rename Lens</text>
+          <text x="605" y="196" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Shapes inputs</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="728" y="68" width="134" height="118" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="744" cy="86" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="795" y="106" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Client</text>
+          <text x="795" y="132" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Sees shaped</text>
+          <text x="795" y="150" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">catalog only</text>
+        </g>
+
+        <path class="lm-flow-forward" d="M 152 114 L 722 114" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.4" marker-end="url(#lm-comp-arr-blue-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 152 114 L 722 114');" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-blue)" style="offset-path: path('M 152 114 L 722 114');" />
+
+        <path class="lm-flow-forward" d="M 728 148 L 158 148" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.4" marker-end="url(#lm-comp-arr-emerald-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 728 148 L 158 148');" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 728 148 L 158 148');" />
+
+        <rect x="296" y="228" width="288" height="24" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.2" />
+        <text x="440" y="244" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Incoming calls route back left</text>
+      </svg>
+      <p class="lm-diag-caption">Translucent transform lenses reshape what clients see on listing and automatically translate incoming calls back to each source.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-comp-p3">
+      <svg viewBox="0 0 880 264" role="img" aria-labelledby="lm-comp-title-3 lm-comp-desc-3">
+        <title id="lm-comp-title-3">Direct Tool Catalog Compared With Code Mode</title>
+        <desc id="lm-comp-desc-3">A split comparison contrasts Direct Catalog with 50 or more tools loaded upfront and many round-trips against Code Mode with 3 meta-tools that search, load a schema, and run one sandboxed script.</desc>
+        <defs>
+          <marker id="lm-comp-arr-rose-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-rose)" />
+          </marker>
+          <marker id="lm-comp-arr-emerald-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <g class="lm-node">
+          <rect x="18" y="18" width="394" height="228" rx="14" fill="var(--lm-diag-card)" stroke="var(--lm-diag-rose)" stroke-width="1.8" />
+          <rect x="34" y="32" width="112" height="24" rx="12" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="1.2" />
+          <text x="90" y="48" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12" font-weight="600">Direct Mode</text>
+          <text x="215" y="82" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Direct Catalog (50+ Tools)</text>
+          <text x="215" y="104" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">All schemas in prompt, many round-trips</text>
+
+          <rect x="36" y="124" width="124" height="54" rx="10" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="1.3" />
+          <text x="98" y="147" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="700">50+ Schemas</text>
+          <text x="98" y="167" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Loaded upfront</text>
+
+          <path class="lm-flow-forward" d="M 160 138 L 244 138" fill="none" stroke="var(--lm-diag-rose)" stroke-width="1.8" marker-end="url(#lm-comp-arr-rose-3)" />
+          <circle r="4" class="lm-packet" fill="var(--lm-diag-rose)" style="offset-path: path('M 160 138 L 244 138');" />
+          <path class="lm-flow-forward" d="M 250 151 L 166 151" fill="none" stroke="var(--lm-diag-rose)" stroke-width="1.8" marker-end="url(#lm-comp-arr-rose-3)" />
+          <path class="lm-flow-forward" d="M 160 164 L 244 164" fill="none" stroke="var(--lm-diag-rose)" stroke-width="1.8" marker-end="url(#lm-comp-arr-rose-3)" />
+          <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-rose)" style="offset-path: path('M 160 164 L 244 164');" />
+
+          <rect x="250" y="124" width="144" height="54" rx="10" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="1.3" />
+          <text x="322" y="147" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="700">Many Trips</text>
+          <text x="322" y="167" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">One call per turn</text>
+
+          <text x="215" y="216" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12" font-weight="600">High token load &amp; multi-turn chatter</text>
+        </g>
+
+        <rect x="422" y="114" width="36" height="36" rx="18" fill="var(--lm-diag-card)" stroke="var(--lm-diag-border)" stroke-width="1.5" />
+        <text x="440" y="137" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12.5" font-weight="700">vs</text>
+
+        <g class="lm-node">
+          <rect x="468" y="18" width="394" height="228" rx="14" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2.2" />
+          <rect x="484" y="32" width="116" height="24" rx="12" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-emerald)" stroke-width="1.2" />
+          <text x="542" y="48" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Code Mode</text>
+          <circle class="lm-pulse" cx="842" cy="44" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="665" y="82" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Code Mode (3 Meta-Tools)</text>
+          <text x="665" y="104" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Search, load needed schemas &amp; chain calls</text>
+
+          <rect x="480" y="124" width="88" height="54" rx="10" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-emerald)" stroke-width="1.4" />
+          <text x="524" y="147" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="700">Search</text>
+          <text x="524" y="167" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Find tools</text>
+
+          <path class="lm-flow-forward" d="M 568 151 L 606 151" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2" marker-end="url(#lm-comp-arr-emerald-3)" />
+          <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 568 151 L 606 151');" />
+
+          <rect x="612" y="124" width="102" height="54" rx="10" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-emerald)" stroke-width="1.4" />
+          <text x="663" y="147" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="700">Load Schema</text>
+          <text x="663" y="167" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">On demand</text>
+
+          <path class="lm-flow-forward" d="M 714 151 L 750 151" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2" marker-end="url(#lm-comp-arr-emerald-3)" />
+          <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 714 151 L 750 151');" />
+
+          <rect x="756" y="124" width="94" height="54" rx="10" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-emerald)" stroke-width="1.4" />
+          <text x="803" y="147" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="700">One Script</text>
+          <text x="803" y="167" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Sandboxed</text>
+
+          <text x="665" y="216" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Compact prompts &amp; single-turn execution</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Code Mode replaces dozens of upfront schemas with three meta-tools so agents search, load schemas, and run one sandboxed script.</p>
+    </div>
+  </div>
+</div>

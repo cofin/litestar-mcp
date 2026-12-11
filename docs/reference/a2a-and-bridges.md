@@ -2,19 +2,19 @@
 title: A2A 1.0, Protocol Bridges & Transports API
 ---
 
-# A2A 1.0, Protocol Bridges & Transports API
+# A2A, Bridges, and Transports
 
-API reference for the Agent-to-Agent (A2A 1.0) protocol plugin (`A2AConfig`, `LitestarA2A`), bidirectional MCP and A2A protocol bridges (`agent_to_mcp`, `mcp_to_tools`, `discover_mcp_tools`, `agent_to_a2a`), in-process `stdio` serving (`MCPStdioContext`, `ASGIStreamingTransport`, `run_stdio_async`, `run_stdio`), the stdio-to-HTTP proxy bridge (`run_stdio_streamable_http_bridge`, `run_bridge`), and `MCPStreamableHTTPClient`.
+API reference for the A2A 1.0 plugin, MCP and A2A protocol bridges, in-process stdio runners, the stdio-to-HTTP bridge, and the Streamable HTTP client.
 
-For architectural guides, see [Protocol Bridges](../agents/protocol-bridges.md), [A2A 1.0 Protocol & HTTP+JSON Binding](../agents/a2a-protocol.md), [Multi-Tenant A2A Routing](../agents/multi-tenancy.md), and [Stdio, HTTP Bridge & Tool Spec](../learn/stdio-and-bridge.md).
+For guides, see [Protocol Bridges](../agents/protocol-bridges.md), [A2A Protocol & HTTP+JSON](../agents/a2a-protocol.md), [Multi-Tenant A2A Routing](../agents/multi-tenancy.md), and [Stdio, HTTP Bridge & Tool Spec](../learn/stdio-and-bridge.md).
 
-## A2A 1.0 Plugin & Configuration
+## A2A Plugin
 
 ::: litestar_mcp.a2a.config.A2AConfig
 
 ::: litestar_mcp.a2a.plugin.LitestarA2A
 
-## Bidirectional Protocol Bridges
+## Protocol Bridges
 
 ::: litestar_mcp.agent.bridges.mcp.agent_to_mcp
 
@@ -24,7 +24,7 @@ For architectural guides, see [Protocol Bridges](../agents/protocol-bridges.md),
 
 ::: litestar_mcp.agent.bridges.a2a.agent_to_a2a
 
-## In-Process Stdio Transport
+## Stdio Transport
 
 ::: litestar_mcp.mcp.stdio.MCPStdioContext
 
@@ -34,7 +34,7 @@ For architectural guides, see [Protocol Bridges](../agents/protocol-bridges.md),
 
 ::: litestar_mcp.mcp.stdio.run_stdio
 
-## Stdio-to-Streamable HTTP Bridge
+## HTTP Bridge
 
 ::: litestar_mcp.mcp.bridge.run_stdio_streamable_http_bridge
 
