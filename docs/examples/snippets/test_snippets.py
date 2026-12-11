@@ -16,7 +16,12 @@ from litestar import Litestar
 from litestar.testing import AsyncTestClient
 
 import docs.examples.snippets as snippets_pkg
-from docs.examples.snippets import auth_middleware, mcp_apps_and_structured, skills_prompts_and_catalog
+from docs.examples.snippets import (
+    auth_middleware,
+    completions_and_elicitation,
+    mcp_apps_and_structured,
+    skills_prompts_and_catalog,
+)
 from litestar_mcp import MCPConfig
 from litestar_mcp.mcp.routes import MCP_NAME_FIELDS
 
@@ -256,3 +261,64 @@ async def test_auth_middleware_snippet_enforces_api_key_and_propagates_user() ->
         )
         assert call_result["isError"] is False
         assert call_result["structuredContent"] == {"user": "demo-user", "roles": ["reader"]}
+
+
+@pytest.mark.anyio
+async def test_completions_and_elicitation_snippet() -> None:
+    """Exercise completion/complete and a two-round declarative Elicit tools/call on the snippet app."""
+    app = completions_and_elicitation.build()
+    form_meta = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+
+    async with AsyncTestClient(app) as client:
+        discover = await _post_mcp(client, "server/discover")
+        assert discover["capabilities"]["completions"] == {}
+
+        tools_result = await _post_mcp(client, "tools/list")
+        deploy_tool = next(entry for entry in tools_result["tools"] if entry["name"] == "deploy_release")
+        assert list(deploy_tool["inputSchema"]["properties"].keys()) == ["version"]
+
+        completion_result = await _post_mcp(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "release_notes"},
+                "argument": {"name": "environment", "value": "pr"},
+            },
+        )
+        assert completion_result["completion"] == {
+            "values": ["production", "preview"],
+            "total": 2,
+            "hasMore": False,
+        }
+
+        challenge = await _post_mcp(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_release",
+                "arguments": {"version": "1.2.0"},
+                "_meta": form_meta,
+            },
+        )
+        assert challenge["resultType"] == "input_required"
+        assert challenge["inputRequests"]["approval"]["method"] == "elicitation/create"
+        assert challenge["inputRequests"]["approval"]["params"]["message"] == "Approve release?"
+        request_state = challenge["requestState"]
+
+        completed = await _post_mcp(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_release",
+                "arguments": {"version": "1.2.0"},
+                "requestState": request_state,
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True, "note": "ship it"}}},
+                "_meta": form_meta,
+            },
+        )
+        assert completed["isError"] is False
+        assert completed["structuredContent"] == {
+            "version": "1.2.0",
+            "approved": True,
+            "note": "ship it",
+        }

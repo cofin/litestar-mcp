@@ -37,6 +37,7 @@ from litestar_mcp.mcp.content import (
 )
 from litestar_mcp.mcp.executor import _is_json_media_type, require_internal_dispatch
 from litestar_mcp.mcp.plugin import LitestarMCP
+from litestar_mcp.mcp.service import MCP_PROTOCOL_VERSION
 from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio
 from litestar_mcp.mcp.ui.a2ui import A2UI_MIME_TYPE, A2UI_URI_SCHEME
 from litestar_mcp.utils import classify_resource_uri, clean_icons, clean_meta, clean_title
@@ -48,12 +49,14 @@ from litestar_mcp.utils.handler_signature import (
     _unwrap_annotated,
     advertise_parameter,
     extract_di_parameter,
+    has_elicitation_marker,
     normalize_synthesized_handler_signature,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
+    import httpx2
     from litestar.background_tasks import BackgroundTask, BackgroundTasks
     from litestar.config.response_cache import CACHE_FOREVER
     from litestar.datastructures import CacheControlHeader, ETag
@@ -78,6 +81,9 @@ if TYPE_CHECKING:
         TypeEncodersMap,
     )
     from litestar.types.callable_types import OperationIDCreator
+
+    from litestar_mcp.mcp.providers import Provider
+    from litestar_mcp.mcp.transforms import Transform
 
 __all__ = ("MCP",)
 
@@ -180,6 +186,28 @@ def _populate_forced_descriptors(
         forced_opt[meta_key] = copy.deepcopy(meta)
 
 
+def _validate_version(version: "str | None") -> "str | None":
+    """Validate and trim an optional standalone primitive version string."""
+    if version is None:
+        return None
+    raw_version: object = version
+    if not isinstance(raw_version, str):
+        msg = f"version must be a non-empty string, got {type(raw_version).__name__}"
+        raise TypeError(msg)
+    stripped = raw_version.strip()
+    if not stripped:
+        msg = "version must be a non-empty string"
+        raise ValueError(msg)
+    return stripped
+
+
+def _version_path_slug(version: "str") -> "str":
+    """Build a collision-free URL-safe path segment for a normalized version string."""
+    sanitized = _SAFE_SEGMENT_CHARS_RE.sub("-", version).strip("-") or "ver"
+    digest = hashlib.sha256(version.encode("utf-8")).hexdigest()[:6]
+    return f"{sanitized}-{digest}"
+
+
 def _standalone_internal_path(base_path: "str", *parts: "str") -> "str":
     return "/".join((base_path.rstrip("/"), "internal", *parts))
 
@@ -226,7 +254,13 @@ def _normalize_resource_path_segment(seg: "str", uri: "str") -> "str":
     return seg
 
 
-def _standalone_resource_internal_path(base_path: "str", uri: "str", resource_name: "str") -> "str":
+def _standalone_resource_internal_path(
+    base_path: "str",
+    uri: "str",
+    resource_name: "str",
+    *,
+    version: "str | None" = None,
+) -> "str":
     """Build a collision-free internal Litestar route path for a standalone MCP resource."""
     parsed = urllib.parse.urlparse(uri)
     raw_parts = [parsed.scheme] if parsed.scheme else []
@@ -242,6 +276,8 @@ def _standalone_resource_internal_path(base_path: "str", uri: "str", resource_na
             segments.append(f"u-{digest}")
         if needs_qf_digest:
             segments.append(f"qf-{digest}")
+    if version is not None:
+        return _standalone_internal_path(base_path, "resources", "v", _version_path_slug(version), *segments)
     return _standalone_internal_path(base_path, "resources", *segments)
 
 
@@ -389,6 +425,8 @@ class _StandaloneToolSpec(msgspec.Struct, frozen=True):
     injected_endpoint_names: "frozenset[str]"
     request_param_names: "frozenset[str]"
     tool_context_param_names: "frozenset[str]"
+    elicitation_param_names: "frozenset[str]"
+    elicitation_defaults: "dict[str, Any]"
     has_var_keyword: "bool"
 
 
@@ -411,6 +449,14 @@ def _advertise_standalone_parameter(
     return advertised
 
 
+def _read_tool_type_hints(fn: "Callable[..., Any]") -> "dict[str, Any]":
+    """Resolve type hints with extras, falling back to raw annotations on forward-reference failure."""
+    try:
+        return get_type_hints(fn, include_extras=True)
+    except Exception:  # noqa: BLE001
+        return _read_raw_annotations(fn)
+
+
 def _inspect_standalone_tool_signature(
     fn: "Callable[..., Any]",
     *,
@@ -418,11 +464,7 @@ def _inspect_standalone_tool_signature(
     dependencies: "Mapping[str, Any] | None",
 ) -> "_StandaloneToolSpec":
     """Partition a standalone tool signature into Litestar DI, context, and JSON-body parameters."""
-    try:
-        hints = get_type_hints(fn, include_extras=True)
-    except Exception:  # noqa: BLE001
-        hints = _read_raw_annotations(fn)
-
+    hints = _read_tool_type_hints(fn)
     doc_descriptions = _parse_docstring_args(getattr(fn, "__doc__", None))
     explicit_deps = dependencies or {}
     endpoint_params: list[inspect.Parameter] = []
@@ -434,6 +476,8 @@ def _inspect_standalone_tool_signature(
     injected_endpoint_names: set[str] = set()
     request_param_names: set[str] = set()
     tool_context_param_names: set[str] = set()
+    elicitation_param_names: set[str] = set()
+    elicitation_defaults: dict[str, Any] = {}
     has_var_keyword = False
 
     def _keep_injected(pname: "str", default: "Any", endpoint_ann: "Any") -> "None":
@@ -451,7 +495,11 @@ def _inspect_standalone_tool_signature(
             continue
         ann = Any if (raw_ann := hints.get(pname, param.annotation)) is inspect.Parameter.empty else raw_ann
         unwrapped_ann, _ = _unwrap_annotated(ann)
-        if (
+        if has_elicitation_marker(ann):
+            elicitation_param_names.add(pname)
+            if param.default is not inspect.Parameter.empty:
+                elicitation_defaults[pname] = param.default
+        elif (
             di_spec := extract_di_parameter(pname, ann, default=param.default, explicit_dependencies=explicit_deps)
         ) is not None:
             _keep_injected(
@@ -483,8 +531,26 @@ def _inspect_standalone_tool_signature(
         injected_endpoint_names=frozenset(injected_endpoint_names),
         request_param_names=frozenset(request_param_names),
         tool_context_param_names=frozenset(tool_context_param_names),
+        elicitation_param_names=frozenset(elicitation_param_names),
+        elicitation_defaults=elicitation_defaults,
         has_var_keyword=has_var_keyword,
     )
+
+
+def _inject_standalone_elicitation_kwargs(spec: "_StandaloneToolSpec", call_kwargs: "dict[str, Any]") -> "None":
+    """Populate declarative elicitation kwargs from active `MCPRequestContext` or defaults."""
+    from litestar_mcp.mcp.service import get_mcp_request_context
+
+    mcp_ctx = get_mcp_request_context(default=None)
+    values = getattr(mcp_ctx, "_elicitation_values", None) if mcp_ctx is not None else None
+    for pname in spec.elicitation_param_names:
+        if isinstance(values, Mapping) and pname in values:
+            call_kwargs[pname] = values[pname]
+        elif pname in spec.elicitation_defaults:
+            call_kwargs[pname] = spec.elicitation_defaults[pname]
+        else:
+            msg = f"Elicited parameter {pname!r} was not resolved before tool execution"
+            raise RuntimeError(msg)
 
 
 async def _decode_standalone_tool_kwargs(
@@ -503,7 +569,12 @@ async def _decode_standalone_tool_kwargs(
                 raw_args.update(decoded)
     raw_args.update(kwargs)
 
-    forbidden_names = spec.injected_endpoint_names | spec.request_param_names | spec.tool_context_param_names
+    forbidden_names = (
+        spec.injected_endpoint_names
+        | spec.request_param_names
+        | spec.tool_context_param_names
+        | spec.elicitation_param_names
+    )
     forbidden = [name for name in raw_args if name in forbidden_names]
     if forbidden:
         msg = f"Failed to validate arguments: unexpected injected parameter(s): {', '.join(sorted(forbidden))}"
@@ -533,6 +604,8 @@ async def _decode_standalone_tool_kwargs(
         tool_ctx = ToolContext.from_connection(req) if req is not None else ToolContext()
         for pname in spec.tool_context_param_names:
             call_kwargs[pname] = tool_ctx
+    if spec.elicitation_param_names:
+        _inject_standalone_elicitation_kwargs(spec, call_kwargs)
     return call_kwargs
 
 
@@ -761,6 +834,7 @@ class MCP:
         title: "str | None" = None,
         icons: "Sequence[dict[str, Any]] | None" = None,
         meta: "Mapping[str, Any] | None" = None,
+        version: "str | None" = None,
         **kwargs: "Any",
     ) -> "Callable[[Callable[..., Any]], Callable[..., Any]]":
         """Decorator to register a function as an MCP tool.
@@ -774,16 +848,29 @@ class MCP:
         cleaned_title = clean_title(title)
         cleaned_icons = clean_icons(icons)
         cleaned_meta = clean_meta(meta)
+        cleaned_version = _validate_version(version)
 
         def decorator(fn: "Callable[..., Any]") -> "Callable[..., Any]":
             tool_name = name or fn.__name__
-            path = _standalone_internal_path(self.config.base_path, "tools", tool_name)
+            path = (
+                _standalone_internal_path(
+                    self.config.base_path,
+                    "tools",
+                    "v",
+                    _version_path_slug(cleaned_version),
+                    tool_name,
+                )
+                if cleaned_version is not None
+                else _standalone_internal_path(self.config.base_path, "tools", tool_name)
+            )
             opt_keys = self.config.opt_keys
             forced_opt: dict[str, Any] = {opt_keys.tool: tool_name, "_mcp_synthesized_tool": True}
             if validated_output is not None:
                 forced_opt[opt_keys.output_schema] = (
                     validated_output if isinstance(validated_output, bool) else copy.deepcopy(validated_output)
                 )
+            if cleaned_version is not None:
+                forced_opt[opt_keys.for_field("version", "tool")] = cleaned_version
             _populate_forced_descriptors(
                 forced_opt,
                 title_key=opt_keys.tool_title,
@@ -878,6 +965,7 @@ class MCP:
         title: "str | None" = None,
         icons: "Sequence[dict[str, Any]] | None" = None,
         meta: "Mapping[str, Any] | None" = None,
+        version: "str | None" = None,
         **kwargs: "Any",
     ) -> "Callable[[Callable[..., Any]], Callable[..., Any]]":
         """Decorator to register a function as an MCP resource.
@@ -891,16 +979,24 @@ class MCP:
         cleaned_title = clean_title(title)
         cleaned_icons = clean_icons(icons)
         cleaned_meta = clean_meta(meta)
+        cleaned_version = _validate_version(version)
 
         def decorator(fn: "Callable[..., Any]") -> "Callable[..., Any]":
             resource_name = name or fn.__name__
-            path = _standalone_resource_internal_path(self.config.base_path, uri, resource_name)
+            path = _standalone_resource_internal_path(
+                self.config.base_path,
+                uri,
+                resource_name,
+                version=cleaned_version,
+            )
             opt_keys = self.config.opt_keys
             forced_opt: dict[str, Any] = {opt_keys.resource: resource_name}
             if static_uri is not None:
                 forced_opt[opt_keys.resource_uri] = static_uri
             elif template_uri is not None:
                 forced_opt[opt_keys.resource_template] = template_uri
+            if cleaned_version is not None:
+                forced_opt[opt_keys.for_field("version", "resource")] = cleaned_version
             _populate_forced_descriptors(
                 forced_opt,
                 title_key=opt_keys.resource_title,
@@ -994,6 +1090,7 @@ class MCP:
         arguments: "Sequence[dict[str, Any]] | None" = None,
         icons: "Sequence[dict[str, Any]] | None" = None,
         meta: "Mapping[str, Any] | None" = None,
+        version: "str | None" = None,
         **kwargs: "Any",
     ) -> "Callable[[Callable[..., Any]], Callable[..., Any]]":
         """Decorator to register a function as an MCP prompt.
@@ -1011,14 +1108,27 @@ class MCP:
         )
         cleaned_icons = clean_icons(icons)
         cleaned_meta = clean_meta(meta)
+        cleaned_version = _validate_version(version)
 
         def decorator(fn: "Callable[..., Any]") -> "Callable[..., Any]":
             prompt_name = name or fn.__name__
-            path = _standalone_internal_path(self.config.base_path, "prompts", prompt_name)
+            path = (
+                _standalone_internal_path(
+                    self.config.base_path,
+                    "prompts",
+                    "v",
+                    _version_path_slug(cleaned_version),
+                    prompt_name,
+                )
+                if cleaned_version is not None
+                else _standalone_internal_path(self.config.base_path, "prompts", prompt_name)
+            )
             opt_keys = self.config.opt_keys
             forced_opt: dict[str, Any] = {opt_keys.prompt: prompt_name}
             if cleaned_arguments is not None:
                 forced_opt[opt_keys.prompt_arguments] = copy.deepcopy(cleaned_arguments)
+            if cleaned_version is not None:
+                forced_opt[opt_keys.for_field("version", "prompt")] = cleaned_version
             _populate_forced_descriptors(
                 forced_opt,
                 title_key=opt_keys.prompt_title,
@@ -1056,6 +1166,216 @@ class MCP:
             return fn
 
         return decorator
+
+    def completion(
+        self,
+        handler: "Callable[..., Any] | None" = None,
+        *,
+        prompt: "str | None" = None,
+        resource_template: "str | None" = None,
+        argument: "str | None" = None,
+        dependencies: "Mapping[str, Any] | None" = None,
+    ) -> "Any":
+        """Decorator to register an MCP completion callback on the underlying plugin.
+
+        Supports both bare `@mcp.completion` and parameterized
+        `@mcp.completion(prompt="...", argument="...")` forms.
+
+        Args:
+            handler: Completion callback when used as bare `@mcp.completion`.
+            prompt: Optional prompt name targeted by this completion handler.
+            resource_template: Optional resource template URI targeted by this completion handler.
+            argument: Optional argument name scoped to `prompt` or `resource_template`.
+            dependencies: Optional explicit Litestar dependency overrides for the completion handler.
+
+        Returns:
+            Either the registered handler or a decorator accepting the handler callable.
+        """
+
+        def _register(fn: "Callable[..., Any]") -> "Callable[..., Any]":
+            raw_fn: object = fn
+            if not callable(raw_fn):
+                msg = f"@mcp.completion expected a callable, got {type(raw_fn).__name__}"
+                raise TypeError(msg)
+            self.plugin.register_completion(
+                fn,
+                prompt=prompt,
+                resource_template=resource_template,
+                argument=argument,
+                dependencies=dependencies,
+            )
+            return fn
+
+        if handler is not None:
+            return _register(handler)
+        return _register
+
+    def add_provider(self, provider: "Provider") -> "None":
+        """Register an additional MCP `Provider` on this server.
+
+        Args:
+            provider: Object satisfying the `Provider` protocol.
+        """
+        self.plugin.add_provider(provider)
+
+    def add_transform(self, transform: "Transform") -> "None":
+        """Register an additional reversible `Transform` on this server.
+
+        Args:
+            transform: Object satisfying the `Transform` protocol.
+        """
+        self.plugin.add_transform(transform)
+
+    def mount(
+        self,
+        server: "MCP | LitestarMCP",
+        *,
+        namespace: "str | None" = None,
+        transforms: "Sequence[Transform] | None" = None,
+    ) -> "Provider":
+        """Mount another `MCP` or `LitestarMCP` server onto this server in-process.
+
+        Args:
+            server: Child `MCP` or `LitestarMCP` server instance to compose.
+            namespace: Optional namespace prefix applied as the outermost `Namespace` transform.
+            transforms: Optional ordered transforms applied before any `namespace` prefix.
+
+        Returns:
+            The registered `MountedServerProvider` or `ScopedProvider`.
+
+        Raises:
+            ValueError: If `server` is this server or wraps its plugin, or if `namespace` is invalid.
+            TypeError: If `server` is not an `MCP` or `LitestarMCP` instance, or if `transforms` is invalid.
+        """
+        if server is self:
+            msg = "Cannot mount an MCP server onto itself"
+            raise ValueError(msg)
+        return self.plugin.mount(server, namespace=namespace, transforms=transforms)
+
+    @classmethod
+    def from_openapi(
+        cls,
+        spec: "Mapping[str, Any] | str | bytes | Path",
+        *,
+        name: "str | None" = None,
+        client: "httpx2.AsyncClient | None" = None,
+        base_url: "str | None" = None,
+        allowed_hosts: "Sequence[str] | None" = None,
+        allow_insecure_http: "bool" = False,
+        allow_private_networks: "bool" = False,
+        headers: "Mapping[str, str] | None" = None,
+        timeout: "float" = 30.0,
+        include_operations: "Sequence[str] | None" = None,
+        exclude_operations: "Sequence[str] | None" = None,
+        include_tags: "Sequence[str] | None" = None,
+        exclude_tags: "Sequence[str] | None" = None,
+        config: "MCPConfig | None" = None,
+        **kwargs: "Any",
+    ) -> "MCP":
+        """Create a standalone `MCP` server backed by an imported OpenAPI 3.x specification.
+
+        Args:
+            spec: OpenAPI 3.x mapping, raw JSON/YAML `str` or `bytes`, or local `Path`.
+            name: Optional server and provider name overriding `spec['info']['title']`.
+            client: Optional pre-configured `httpx2.AsyncClient` for outbound API calls.
+            base_url: Explicit target API base URL overriding `spec['servers'][0]['url']`.
+            allowed_hosts: Allowed outbound hostnames or `host:port` entries.
+            allow_insecure_http: Opt-in to allow `http://` target URLs.
+            allow_private_networks: Opt-in to allow loopback and private IP targets.
+            headers: Static HTTP headers sent with outbound API requests.
+            timeout: Positive finite request timeout in seconds.
+            include_operations: Optional allowlist of OpenAPI operation names to expose.
+            exclude_operations: Optional denylist of OpenAPI operation names to omit.
+            include_tags: Optional allowlist of OpenAPI operation tags to expose.
+            exclude_tags: Optional denylist of OpenAPI operation tags to omit.
+            config: Optional `MCPConfig` passed to the constructed `MCP` server.
+            **kwargs: Additional keyword arguments forwarded to `MCP.__init__`.
+
+        Returns:
+            A standalone `MCP` server exposing the imported OpenAPI provider.
+        """
+        from litestar_mcp.mcp.openapi_import import import_openapi
+
+        provider = import_openapi(
+            spec,
+            name=name,
+            client=client,
+            base_url=base_url,
+            allowed_hosts=allowed_hosts,
+            allow_insecure_http=allow_insecure_http,
+            allow_private_networks=allow_private_networks,
+            headers=headers,
+            timeout=timeout,
+            include_operations=include_operations,
+            exclude_operations=exclude_operations,
+            include_tags=include_tags,
+            exclude_tags=exclude_tags,
+        )
+        server_name = name.strip() if isinstance(name, str) and name.strip() else provider.name
+        server = cls(server_name, config=config, **kwargs)
+        server.add_provider(provider)
+        return server
+
+    @classmethod
+    def as_proxy(
+        cls,
+        target: "str | Any",
+        *,
+        name: "str | None" = None,
+        namespace: "str | None" = None,
+        allowed_hosts: "Sequence[str] | None" = None,
+        allow_insecure_http: "bool" = False,
+        allow_private_networks: "bool" = False,
+        url_policy: "Any | None" = None,
+        header_policy: "Any | None" = None,
+        token_provider: "Any | None" = None,
+        protocol_version: "str" = MCP_PROTOCOL_VERSION,
+        timeout: "float" = 30.0,
+        transport: "Any | None" = None,
+        config: "MCPConfig | None" = None,
+        **kwargs: "Any",
+    ) -> "MCP":
+        """Create a standalone `MCP` server proxying a remote MCP server URL or client.
+
+        Args:
+            target: Remote MCP Streamable HTTP endpoint URL or `RemoteMCPClient` instance.
+            name: Optional server and provider name.
+            namespace: Optional namespace prefix applied as the outermost `Namespace` transform.
+            allowed_hosts: Allowed outbound hostnames or `host:port` entries when `url_policy` is `None`.
+            allow_insecure_http: Opt-in to allow `http://` targets when `url_policy` is `None`.
+            allow_private_networks: Opt-in to allow loopback and private IP targets when `url_policy` is `None`.
+            url_policy: Optional explicit `OutboundURLPolicy` overriding shorthand allowlist flags.
+            header_policy: Optional fail-closed `HeaderForwardingPolicy`.
+            token_provider: Optional sync or async callable injecting upstream auth credentials.
+            protocol_version: MCP protocol version used for upstream requests.
+            timeout: Positive finite HTTP timeout in seconds.
+            transport: Optional custom `httpx2.AsyncBaseTransport`.
+            config: Optional `MCPConfig` passed to the constructed `MCP` server.
+            **kwargs: Additional keyword arguments forwarded to `MCP.__init__`.
+
+        Returns:
+            A standalone `MCP` server exposing the configured remote proxy provider.
+        """
+        from litestar_mcp.mcp.proxy import create_proxy
+
+        provider = create_proxy(
+            target,
+            name=name,
+            namespace=namespace,
+            allowed_hosts=allowed_hosts,
+            allow_insecure_http=allow_insecure_http,
+            allow_private_networks=allow_private_networks,
+            url_policy=url_policy,
+            header_policy=header_policy,
+            token_provider=token_provider,
+            protocol_version=protocol_version,
+            timeout=timeout,
+            transport=transport,
+        )
+        server_name = name.strip() if isinstance(name, str) and name.strip() else provider.name
+        server = cls(server_name, config=config, **kwargs)
+        server.add_provider(provider)
+        return server
 
     def run(
         self,

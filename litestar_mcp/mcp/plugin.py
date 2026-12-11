@@ -3,18 +3,21 @@
 import copy
 import inspect
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any, Literal, cast
 
-from litestar import Litestar, Router
+from litestar import Controller, Litestar, Router
 from litestar.di import Provide
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.handlers import BaseRouteHandler
 from litestar.plugins import CLIPlugin, InitPluginProtocol, ReceiveRoutePlugin
+from litestar.types import Empty
 
 from litestar_mcp.core.schema_builder import generate_schema_for_handler, validate_mcp_header_schema
 from litestar_mcp.core.sse import SubscriptionManager
 from litestar_mcp.mcp.cli import mcp_group
 from litestar_mcp.mcp.config import MCPConfig, MCPSkillsConfig, MCPTaskConfig
+from litestar_mcp.mcp.elicitation import extract_elicitation_specs, make_elicitation_dependency
 from litestar_mcp.mcp.prompt_controller import PromptController
 from litestar_mcp.mcp.registry import PromptRegistration, Registry, _same_handler, resolve_descriptor_fields
 from litestar_mcp.mcp.routes import MCPController, validate_mcp_request_headers
@@ -48,7 +51,12 @@ if TYPE_CHECKING:
     from litestar_queues import QueuePlugin
 
     from litestar_mcp.core.tools import Tool
+    from litestar_mcp.mcp.app import MCP
     from litestar_mcp.mcp.auth.proxy import OAuthProxyService
+    from litestar_mcp.mcp.completions import CompletionRegistration
+    from litestar_mcp.mcp.config import MCPOptKeys
+    from litestar_mcp.mcp.providers import Provider
+    from litestar_mcp.mcp.transforms import Transform
 
 __all__ = (
     "TASK_STORE_NAME",
@@ -63,6 +71,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         self,
         config: "MCPConfig | None" = None,
         prompts: "Sequence[Callable[..., Any] | BaseRouteHandler] | None" = None,
+        completions: "Sequence[Any] | None" = None,
     ) -> "None":
         """Initialize the MCP plugin.
 
@@ -70,12 +79,19 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             config: Plugin configuration. Defaults to `MCPConfig()`.
             prompts: Optional sequence of standalone prompt functions
                 decorated with `@mcp_prompt` or `@prompt`.
+            completions: Optional sequence of completion callbacks,
+                `@mcp_completion`-decorated callables, or `CompletionRegistration` objects.
         """
         self._config = config or MCPConfig()
         self._registry = Registry()
         self._app: Litestar | None = None
         self._dynamic_handlers: list[Any] = []
         self._dynamic_handler_routes: dict[tuple[tuple[str, ...], tuple[str, ...]], BaseRouteHandler] = {}
+
+        for provider in self._config.providers:
+            self._registry.add_provider(provider)
+        for transform in self._config.transforms:
+            self._registry.add_transform(transform)
 
         for entry in self._config.prompt_controllers:
             self.register_dynamic_handler(self._coerce_controller_class(entry, PromptController))
@@ -93,7 +109,10 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                     arguments=metadata.get("arguments"),
                     icons=metadata.get("icons"),
                     meta=metadata.get("meta"),
+                    version=metadata.get("version"),
                 )
+        for item in (*self._config.completions, *(completions or ())):
+            self._registry.register_completion(item)
         self._subscription_manager = SubscriptionManager(
             max_streams=self._config.subscription_max_streams,
             queue_capacity=self._config.stream_queue_capacity,
@@ -144,6 +163,107 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         """Get discovered MCP prompts."""
         return self._registry.prompts
 
+    def add_provider(self, provider: "Provider") -> "None":
+        """Register an additional MCP `Provider` on this plugin's registry.
+
+        Args:
+            provider: Object satisfying the `Provider` protocol.
+        """
+        self._registry.add_provider(provider)
+
+    def add_transform(self, transform: "Transform") -> "None":
+        """Register an additional reversible `Transform` on this plugin's registry.
+
+        Args:
+            transform: Object satisfying the `Transform` protocol.
+        """
+        self._registry.add_transform(transform)
+
+    def register_completion(
+        self,
+        handler: "Any",
+        *,
+        prompt: "str | None" = None,
+        resource_template: "str | None" = None,
+        argument: "str | None" = None,
+        dependencies: "Mapping[str, Any] | None" = None,
+    ) -> "tuple[CompletionRegistration, ...]":
+        """Register a completion handler or decorated callable on the plugin registry.
+
+        Args:
+            handler: Callable, `@mcp_completion`-decorated callable, or `CompletionRegistration`.
+            prompt: Optional prompt name to scope completions to.
+            resource_template: Optional resource template URI to scope completions to.
+            argument: Optional argument name within `prompt` or `resource_template`.
+            dependencies: Optional explicit dependency overrides bound to the handler.
+
+        Returns:
+            Tuple of created `CompletionRegistration` entries.
+        """
+        return self._registry.register_completion(
+            handler,
+            prompt=prompt,
+            resource_template=resource_template,
+            argument=argument,
+            dependencies=dependencies,
+        )
+
+    def mount(
+        self,
+        server: "MCP | LitestarMCP",
+        *,
+        namespace: "str | None" = None,
+        transforms: "Sequence[Transform] | None" = None,
+    ) -> "Provider":
+        """Mount another `MCP` or `LitestarMCP` server in-process as a provider.
+
+        Args:
+            server: Child `MCP` or `LitestarMCP` server instance to compose.
+            namespace: Optional namespace prefix applied as the outermost `Namespace` transform.
+            transforms: Optional ordered transforms applied before any `namespace` prefix.
+
+        Returns:
+            The registered `MountedServerProvider` or `ScopedProvider`.
+
+        Raises:
+            ValueError: If `server` is this plugin or wraps this plugin, or if `namespace` is invalid.
+            TypeError: If `server` is not an `MCP` or `LitestarMCP` instance, or if `transforms` is invalid.
+        """
+        if server is self or getattr(server, "plugin", None) is self:
+            msg = "Cannot mount an MCP server onto itself"
+            raise ValueError(msg)
+
+        from litestar_mcp.mcp.providers import MountedServerProvider, ScopedProvider
+
+        raw_transforms: Any = transforms
+        if raw_transforms is not None and isinstance(raw_transforms, (str, bytes)):
+            msg = "transforms must be a sequence of Transform instances, not str or bytes"
+            raise TypeError(msg)
+
+        composed_transforms: list[Transform] = list(transforms) if transforms is not None else []
+        if composed_transforms:
+            from litestar_mcp.mcp.transforms import Transform as TransformProtocol
+
+            for transform in composed_transforms:
+                raw_transform: object = transform
+                if not isinstance(raw_transform, TransformProtocol):
+                    msg = (
+                        f"Every entry in transforms must satisfy the Transform protocol, "
+                        f"got {type(raw_transform).__name__}"
+                    )
+                    raise TypeError(msg)
+        if namespace is not None:
+            from litestar_mcp.mcp.transforms import Namespace
+
+            composed_transforms.append(Namespace(namespace))
+
+        mounted: Provider = MountedServerProvider(server, name=namespace)
+        if composed_transforms:
+            mounted = ScopedProvider(mounted, transforms=composed_transforms, name=mounted.name)
+
+        self._registry.add_provider(mounted)
+        return mounted
+
     def register_dynamic_handler(self, handler: "Any") -> "None":
         """Register a dynamic route handler on the plugin.
 
@@ -172,11 +292,12 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         if handler not in self._dynamic_handlers:
             self._dynamic_handlers.append(handler)
         if self._app is not None:
+            self._discover_mcp_routes([handler], register_primitives=False)
             if not _is_handler_registered(handler, self._app.routes):
                 self._app.register(handler)
             self._discover_mcp_routes([handler])
             if isinstance(handler, BaseRouteHandler) and any(
-                _same_handler(registered, handler) for registered in self._registry.tools.values()
+                _same_handler(registered, handler) for registered in self._registry.versioned_tools.values()
             ):
                 validate_mcp_header_schema(_tool_header_validation_schema(handler))
 
@@ -375,7 +496,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         _logger.debug("Plugin on_startup executing...")
         self._subscription_manager.start()
         self._discover_mcp_routes(all_handlers)
-        for handler in self._registry.tools.values():
+        for handler in self._registry.versioned_tools.values():
             validate_mcp_header_schema(_tool_header_validation_schema(handler))
 
         task_config = self._config.task_config
@@ -425,6 +546,20 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             self._registry.unregister_change_callback(callback)
             delattr(app.state, "mcp_router_invalidation_callback")
             _logger.debug("Unregistered invalidate_router callback from registry")
+        for provider in self._registry.providers:
+            close_fn = getattr(provider, "close", None)
+            if not callable(close_fn):
+                continue
+            try:
+                result = close_fn()
+                if inspect.isawaitable(result):
+                    await result
+            except Exception:
+                _logger.warning(
+                    "Failed to close MCP provider %r during shutdown",
+                    getattr(provider, "name", provider),
+                    exc_info=True,
+                )
         await self._subscription_manager.close_all()
         if self._task_store is not None:
             await self._task_store.close()
@@ -438,6 +573,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 max_ttl_ms=task_config.max_ttl_ms,
                 poll_interval_ms=task_config.poll_interval_ms,
                 status_callback=task_config.status_callback,
+                max_tasks_per_owner=task_config.max_tasks_per_owner,
             )
         return self._task_store
 
@@ -540,49 +676,90 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                     "arguments": fn.opt.get(opt_keys.prompt_arguments),
                     "icons": fn.opt.get(opt_keys.prompt_icons),
                     "meta": fn.opt.get(opt_keys.prompt_meta),
+                    "version": _resolve_handler_version(fn, "prompt", opt_keys, metadata),
                 }
-        elif isinstance(fn, BaseRouteHandler) and isinstance(fn.opt, dict) and opt_keys.prompt_meta in fn.opt:
-            merged_meta: dict[str, Any] = {}
-            dec_meta = clean_meta(metadata.get("meta"))
-            if dec_meta is not None:
-                merged_meta.update(dec_meta)
-            opt_meta = clean_meta(fn.opt.get(opt_keys.prompt_meta))
-            if opt_meta is not None:
-                merged_meta.update(opt_meta)
-            if merged_meta:
-                metadata["meta"] = merged_meta
+        elif isinstance(fn, BaseRouteHandler) and isinstance(fn.opt, dict):
+            if opt_keys.prompt_meta in fn.opt:
+                merged_meta: dict[str, Any] = {}
+                dec_meta = clean_meta(metadata.get("meta"))
+                if dec_meta is not None:
+                    merged_meta.update(dec_meta)
+                opt_meta = clean_meta(fn.opt.get(opt_keys.prompt_meta))
+                if opt_meta is not None:
+                    merged_meta.update(opt_meta)
+                if merged_meta:
+                    metadata["meta"] = merged_meta
+            resolved_version = _resolve_handler_version(fn, "prompt", opt_keys, metadata)
+            if resolved_version is not None:
+                metadata["version"] = resolved_version
         if metadata.get("type") != "prompt":
             msg = f"Function {fn!r} is not decorated with @mcp_prompt"
             raise ValueError(msg)
         return callable_fn, metadata
 
-    def _discover_mcp_routes(self, route_handlers: "Sequence[Any]") -> "None":
+    def _discover_mcp_routes(
+        self,
+        route_handlers: "Sequence[Any]",
+        *,
+        register_primitives: "bool" = True,
+    ) -> "None":
         """Discover routes marked for MCP exposure via opt attribute or decorators."""
         for handler in route_handlers:
             if isinstance(handler, type) and issubclass(handler, PromptController):
-                self._discover_mcp_routes(handler().get_route_handlers())
+                self._discover_mcp_routes(handler().get_route_handlers(), register_primitives=register_primitives)
                 continue
             if isinstance(handler, PromptController):
-                self._discover_mcp_routes(handler.get_route_handlers())
+                self._discover_mcp_routes(handler.get_route_handlers(), register_primitives=register_primitives)
                 continue
             if isinstance(handler, BaseRouteHandler):
                 if _is_options_only_handler(handler):
                     continue
                 fn = get_handler_function(handler)
                 metadata_entries = get_all_mcp_metadata(handler) or get_all_mcp_metadata(fn)
-                self._propagate_skill_tool_descriptors(handler, metadata_entries)
-                for metadata in metadata_entries:
-                    self._register_from_metadata(handler, metadata)
-                if handler.opt:
-                    self._register_from_opt(handler)
+                if register_primitives:
+                    self._propagate_skill_tool_descriptors(handler, metadata_entries)
+                if self._is_tool_handler(handler, metadata_entries):
+                    _attach_elicitation_dependencies(handler)
+                if register_primitives:
+                    for metadata in metadata_entries:
+                        self._register_from_metadata(handler, metadata)
+                    if handler.opt:
+                        self._register_from_opt(handler)
+            elif isinstance(handler, type) and issubclass(handler, Controller):
+                self._attach_controller_elicitation_dependencies(handler)
+            elif isinstance(handler, Controller):
+                self._attach_controller_elicitation_dependencies(type(handler))
 
             child_handlers = getattr(handler, "route_handlers", None)
             if isinstance(child_handlers, (list, tuple)):
-                self._discover_mcp_routes(cast("Any", child_handlers))
+                self._discover_mcp_routes(cast("Any", child_handlers), register_primitives=register_primitives)
 
             nested_routes = getattr(handler, "routes", None)
             if isinstance(nested_routes, (list, tuple)):
-                self._discover_mcp_routes(cast("Any", nested_routes))
+                self._discover_mcp_routes(cast("Any", nested_routes), register_primitives=register_primitives)
+
+    def _is_tool_handler(
+        self,
+        handler: "BaseRouteHandler",
+        metadata_entries: "Sequence[Mapping[str, Any]]",
+    ) -> "bool":
+        """Return whether `handler` is exposed as an MCP tool via metadata or `handler.opt`."""
+        if any(entry.get("type") == "tool" for entry in metadata_entries):
+            return True
+        return bool(handler.opt) and self._opt_name(handler, self._config.opt_keys.tool) is not None
+
+    def _attach_controller_elicitation_dependencies(self, controller_cls: "type[Controller]") -> "None":
+        """Attach elicitation dependencies to tool methods declared on a `Controller` class."""
+        for cls in controller_cls.__mro__:
+            if cls in (Controller, object):
+                continue
+            for member in vars(cls).values():
+                if not isinstance(member, BaseRouteHandler) or _is_options_only_handler(member):
+                    continue
+                fn = get_handler_function(member)
+                metadata_entries = get_all_mcp_metadata(member) or get_all_mcp_metadata(fn)
+                if self._is_tool_handler(member, metadata_entries):
+                    _attach_elicitation_dependencies(member)
 
     def _propagate_skill_tool_descriptors(
         self,
@@ -629,12 +806,14 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
 
     def _register_from_metadata(self, handler: BaseRouteHandler, metadata: dict[str, Any]) -> None:
         """Register MCP handler from extracted metadata."""
+        opt_keys = self._config.opt_keys
         if metadata["type"] == "tool":
-            self._registry.register_tool(metadata["name"], handler)
+            version = _resolve_handler_version(handler, "tool", opt_keys, metadata)
+            self._registry.register_tool(metadata["name"], handler, version=version)
         elif metadata["type"] == "resource":
             handler_opt = handler.opt or {}
-            uri_key = self._config.opt_keys.resource_uri
-            template_key = self._config.opt_keys.resource_template
+            uri_key = opt_keys.resource_uri
+            template_key = opt_keys.resource_template
             dec_uri = metadata.get("resource_uri")
             dec_template = metadata.get("resource_template")
             opt_uri = handler_opt.get(uri_key)
@@ -649,11 +828,12 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 uri=effective_uri,
                 uri_template=effective_template,
             )
+            version = _resolve_handler_version(handler, "resource", opt_keys, metadata)
             if template_uri is not None:
                 title, icons, meta = resolve_descriptor_fields(
                     handler,
                     kind="resource",
-                    opt_keys=self._config.opt_keys,
+                    opt_keys=opt_keys,
                     metadata=metadata,
                 )
                 self._registry.register_resource_template(
@@ -663,9 +843,10 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                     title=title,
                     icons=icons,
                     meta=meta,
+                    version=version,
                 )
             else:
-                self._registry.register_resource(metadata["name"], handler)
+                self._registry.register_resource(metadata["name"], handler, version=version)
         elif metadata["type"] == "prompt":
             owner = (
                 getattr(get_handler_function(handler), "__self__", None)
@@ -681,9 +862,10 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             title, icons, meta = resolve_descriptor_fields(
                 handler,
                 kind="prompt",
-                opt_keys=self._config.opt_keys,
+                opt_keys=opt_keys,
                 metadata=metadata,
             )
+            version = _resolve_handler_version(handler, "prompt", opt_keys, metadata)
             self._registry.register_prompt_handler(
                 prompt_name,
                 handler,
@@ -693,6 +875,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 icons=icons,
                 meta=meta,
                 instructions=instructions,
+                version=version,
             )
 
     def _register_from_opt(self, handler: BaseRouteHandler) -> None:
@@ -700,7 +883,8 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         opt_keys = self._config.opt_keys
         tool_name = self._opt_name(handler, opt_keys.tool)
         if tool_name is not None:
-            self._registry.register_tool(tool_name, handler)
+            tool_version = _resolve_handler_version(handler, "tool", opt_keys)
+            self._registry.register_tool(tool_name, handler, version=tool_version)
         resource_name = self._opt_name(handler, opt_keys.resource)
         if resource_name is not None:
             uri_key = opt_keys.resource_uri
@@ -724,6 +908,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 uri=effective_uri,
                 uri_template=effective_template,
             )
+            resource_version = _resolve_handler_version(handler, "resource", opt_keys, dec_meta)
             if template_uri is not None:
                 title, icons, meta = resolve_descriptor_fields(handler, kind="resource", opt_keys=opt_keys)
                 self._registry.register_resource_template(
@@ -733,9 +918,10 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                     title=title,
                     icons=icons,
                     meta=meta,
+                    version=resource_version,
                 )
             else:
-                self._registry.register_resource(resource_name, handler)
+                self._registry.register_resource(resource_name, handler, version=resource_version)
         raw_name = self._opt_name(handler, opt_keys.prompt)
         if raw_name is not None:
             owner = (
@@ -750,6 +936,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 prompt_name = raw_name
                 instructions = None
             title, icons, meta = resolve_descriptor_fields(handler, kind="prompt", opt_keys=opt_keys)
+            prompt_version = _resolve_handler_version(handler, "prompt", opt_keys)
             self._registry.register_prompt_handler(
                 prompt_name,
                 handler,
@@ -759,6 +946,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 icons=icons,
                 meta=meta,
                 instructions=instructions,
+                version=prompt_version,
             )
 
     @staticmethod
@@ -775,6 +963,50 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             stripped = value.strip()
             return stripped or None
         return None
+
+
+def _attach_elicitation_dependencies(handler: "BaseRouteHandler") -> "None":
+    """Attach Litestar `Provide` wrappers for declarative `Elicit` and `Resolve` parameters."""
+    handler_opt = getattr(handler, "opt", None) or {}
+    if handler_opt.get("_mcp_synthesized_tool") or handler_opt.get("_mcp_typed_tool_parameters"):
+        return
+    specs = extract_elicitation_specs(get_handler_function(handler))
+    if not specs:
+        return
+    deps: dict[str, Any] = dict(handler.dependencies or {})
+    for spec in specs:
+        deps.setdefault(
+            spec.python_name,
+            Provide(
+                make_elicitation_dependency(spec.python_name, default=spec.default),
+                sync_to_thread=False,
+            ),
+        )
+    handler.dependencies = deps
+    if getattr(handler, "_resolved_dependencies", Empty) is not Empty:
+        setattr(handler, "_resolved_dependencies", Empty)
+
+
+def _resolve_handler_version(
+    handler: "BaseRouteHandler",
+    kind: "Literal['tool', 'resource', 'prompt']",
+    opt_keys: "MCPOptKeys",
+    metadata: "Mapping[str, Any] | None" = None,
+) -> "str | None":
+    """Resolve a primitive version string with role-opt, shared-opt, then metadata precedence."""
+    raw_opt = getattr(handler, "opt", None)
+    handler_opt: Mapping[str, Any] = raw_opt if isinstance(raw_opt, Mapping) else {}
+    role_key = opt_keys.for_field("version", kind)
+    if role_key in handler_opt and handler_opt[role_key] is not None:
+        return cast("str", handler_opt[role_key])
+    if opt_keys.version in handler_opt and handler_opt[opt_keys.version] is not None:
+        return cast("str", handler_opt[opt_keys.version])
+    effective_meta = metadata
+    if effective_meta is None:
+        fn = get_handler_function(handler)
+        effective_meta = get_mcp_metadata(handler, kind=kind) or get_mcp_metadata(fn, kind=kind) or {}
+    raw_meta_version = effective_meta.get("version")
+    return cast("str", raw_meta_version) if raw_meta_version is not None else None
 
 
 def _tool_header_validation_schema(handler: "BaseRouteHandler") -> "dict[str, Any]":

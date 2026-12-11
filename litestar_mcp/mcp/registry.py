@@ -5,11 +5,12 @@ import inspect
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from litestar.handlers import BaseRouteHandler  # noqa: TC002
 
 from litestar_mcp.core.schema_builder import cached_output_schema_for_handler, unwrap_root_object_schema
+from litestar_mcp.mcp.completions import CompletionRegistration, CompletionRegistry
 from litestar_mcp.mcp.content import PromptMessage
 from litestar_mcp.mcp.ui.a2ui import A2UI_EXTENSION
 from litestar_mcp.utils import (
@@ -35,6 +36,8 @@ if TYPE_CHECKING:
 
     from litestar_mcp.core.sse import SubscriptionManager
     from litestar_mcp.mcp.config import MCPConfig, MCPOptKeys
+    from litestar_mcp.mcp.providers import Provider
+    from litestar_mcp.mcp.transforms import Transform, VersionKey
     from litestar_mcp.utils import Kind
 
 __all__ = (
@@ -51,6 +54,7 @@ __all__ = (
 )
 
 _logger = logging.getLogger(__name__)
+_TEntry = TypeVar("_TEntry")
 
 _PROMPT_CONTENT_REQUIRED_KEYS: "dict[str, frozenset[str]]" = {
     "text": frozenset({"text"}),
@@ -59,6 +63,75 @@ _PROMPT_CONTENT_REQUIRED_KEYS: "dict[str, frozenset[str]]" = {
     "resource_link": frozenset({"uri", "name"}),
     "resource": frozenset({"resource"}),
 }
+
+
+def _normalize_version(version: "str | None") -> "str | None":
+    """Validate and trim an optional primitive version string."""
+    if version is None:
+        return None
+    raw_version: object = version
+    if not isinstance(raw_version, str):
+        msg = f"version must be a non-empty string, got {type(raw_version).__name__}"
+        raise TypeError(msg)
+    stripped = raw_version.strip()
+    if not stripped:
+        msg = "version must be a non-empty string"
+        raise ValueError(msg)
+    return stripped
+
+
+def _version_rank(version: "str | None") -> "tuple[int, VersionKey, str]":
+    """Compute a comparison rank placing `None` < opaque strings < valid SemVer strings."""
+    empty_semver: VersionKey = (0, 0, 0, 0, ())
+    if version is None:
+        return (0, empty_semver, "")
+    from litestar_mcp.mcp.transforms import parse_version_key
+
+    try:
+        parsed = parse_version_key(version)
+    except ValueError:
+        return (1, empty_semver, version)
+    return (2, parsed, "")
+
+
+def _select_active_version(
+    versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]",
+    name: "str",
+) -> "_TEntry | None":
+    """Select the active registration for `name`, preferring the highest semantic version."""
+    candidates = [(ver, entry) for (entry_name, ver), entry in versioned_bucket.items() if entry_name == name]
+    if not candidates:
+        return None
+    if len(candidates) == 1:
+        return candidates[0][1]
+    best_ver, best_entry = candidates[0]
+    best_rank = _version_rank(best_ver)
+    for ver, entry in candidates[1:]:
+        rank = _version_rank(ver)
+        if rank > best_rank:
+            best_ver = ver
+            best_entry = entry
+            best_rank = rank
+    return best_entry
+
+
+def _sync_active_entry(
+    flat_bucket: "dict[str, _TEntry]",
+    versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]",
+    name: "str",
+) -> "None":
+    """Update `flat_bucket[name]` with the highest-ranked version currently in `versioned_bucket`."""
+    active = _select_active_version(versioned_bucket, name)
+    if active is not None:
+        flat_bucket[name] = active
+
+
+def _log_overwrite(kind_label: "str", name: "str", version: "str | None") -> "None":
+    """Emit a warning when replacing an existing registration for `(name, version)`."""
+    if version is None:
+        _logger.warning("Overwriting existing %s registration: %s", kind_label, name)
+    else:
+        _logger.warning("Overwriting existing %s registration: %s (version=%s)", kind_label, name, version)
 
 
 def _same_handler(left: "BaseRouteHandler", right: "BaseRouteHandler") -> "bool":
@@ -90,11 +163,14 @@ class ResourceTemplate:
     """Optional list of icon objects for UI display."""
     meta: "dict[str, Any] | None" = field(default=None, hash=False)
     """Optional MCP `_meta` descriptor mapping emitted in list and read responses."""
+    version: "str | None" = None
+    """Optional primitive version identifier."""
 
     def __post_init__(self) -> "None":
         object.__setattr__(self, "title", clean_title(self.title))
         object.__setattr__(self, "icons", clean_icons(self.icons))
         object.__setattr__(self, "meta", clean_meta(self.meta))
+        object.__setattr__(self, "version", _normalize_version(self.version))
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,6 +202,8 @@ class PromptRegistration:
     """Optional MCP `_meta` descriptor mapping emitted in `prompts/list`."""
     instructions: "str | None" = None
     """Optional grounding instructions prepended to rendered prompt messages."""
+    version: "str | None" = None
+    """Optional primitive version identifier."""
 
     def __post_init__(self) -> "None":
         if self.fn is not None and self.handler is not None:
@@ -137,6 +215,7 @@ class PromptRegistration:
         object.__setattr__(self, "title", clean_title(self.title))
         object.__setattr__(self, "icons", clean_icons(self.icons))
         object.__setattr__(self, "meta", clean_meta(self.meta))
+        object.__setattr__(self, "version", _normalize_version(self.version))
 
     def get_arguments(self) -> "list[dict[str, Any]]":
         """Return prompt arguments, introspecting from signature if needed.
@@ -538,6 +617,13 @@ class Registry:
         self._resources: dict[str, BaseRouteHandler] = {}
         self._templates: dict[str, ResourceTemplate] = {}
         self._prompts: dict[str, PromptRegistration] = {}
+        self._completions: CompletionRegistry = CompletionRegistry()
+        self._versioned_tools: dict[tuple[str, str | None], BaseRouteHandler] = {}
+        self._versioned_resources: dict[tuple[str, str | None], BaseRouteHandler] = {}
+        self._versioned_templates: dict[tuple[str, str | None], ResourceTemplate] = {}
+        self._versioned_prompts: dict[tuple[str, str | None], PromptRegistration] = {}
+        self._providers: list[Provider] = []
+        self._transforms: list[Transform] = []
         self._subscription_manager: SubscriptionManager | None = None
         self._change_callbacks: list[Callable[[], None]] = []
         self._skills_list_changed_enabled: bool = True
@@ -597,43 +683,274 @@ class Registry:
         return self._tools
 
     @property
+    def versioned_tools(self) -> "dict[tuple[str, str | None], BaseRouteHandler]":
+        """Get all registered tool versions keyed by `(name, version)`."""
+        return self._versioned_tools
+
+    @property
     def resources(self) -> "dict[str, BaseRouteHandler]":
         """Get registered resources."""
         return self._resources
 
+    @property
+    def versioned_resources(self) -> "dict[tuple[str, str | None], BaseRouteHandler]":
+        """Get all registered resource versions keyed by `(name, version)`."""
+        return self._versioned_resources
+
+    @property
+    def versioned_templates(self) -> "dict[tuple[str, str | None], ResourceTemplate]":
+        """Get all registered resource template versions keyed by `(name, version)`."""
+        return self._versioned_templates
+
+    @property
+    def versioned_prompts(self) -> "dict[tuple[str, str | None], PromptRegistration]":
+        """Get all registered prompt versions keyed by `(name, version)`."""
+        return self._versioned_prompts
+
+    @property
+    def providers(self) -> "tuple[Provider, ...]":
+        """Get registered providers in composition order."""
+        return tuple(self._providers)
+
+    @property
+    def transforms(self) -> "tuple[Transform, ...]":
+        """Get registered transforms in inner-to-outer order."""
+        return tuple(self._transforms)
+
+    @property
+    def has_pipeline(self) -> "bool":
+        """Return whether provider/transform composition or versioned primitive dispatch is active."""
+        if self._providers or self._transforms:
+            return True
+        return (
+            any(version is not None for _, version in self._versioned_tools)
+            or any(version is not None for _, version in self._versioned_resources)
+            or any(version is not None for _, version in self._versioned_templates)
+            or any(version is not None for _, version in self._versioned_prompts)
+        )
+
+    def add_provider(self, provider: "Provider") -> "None":
+        """Register an additional MCP `Provider` and notify change listeners.
+
+        Args:
+            provider: Object satisfying the `Provider` protocol.
+
+        Raises:
+            TypeError: If `provider` does not satisfy the `Provider` protocol.
+        """
+        from litestar_mcp.mcp.providers import Provider
+
+        raw_provider: object = provider
+        if not isinstance(raw_provider, Provider):
+            msg = f"provider must satisfy the Provider protocol, got {type(raw_provider).__name__}"
+            raise TypeError(msg)
+        self._providers.append(raw_provider)
+        self._trigger_change()
+
+    def remove_provider(self, provider: "Provider") -> "bool":
+        """Remove a registered `Provider` and notify change listeners if removed.
+
+        Args:
+            provider: The provider instance to remove.
+
+        Returns:
+            `True` if the provider was present and removed, `False` otherwise.
+        """
+        for index, existing in enumerate(self._providers):
+            if existing is provider:
+                del self._providers[index]
+                self._trigger_change()
+                return True
+        if provider in self._providers:
+            self._providers.remove(provider)
+            self._trigger_change()
+            return True
+        return False
+
+    def add_transform(self, transform: "Transform") -> "None":
+        """Register an additional MCP `Transform` and notify change listeners.
+
+        Args:
+            transform: Object satisfying the `Transform` protocol.
+
+        Raises:
+            TypeError: If `transform` does not satisfy the `Transform` protocol.
+        """
+        from litestar_mcp.mcp.transforms import Transform
+
+        raw_transform: object = transform
+        if not isinstance(raw_transform, Transform):
+            msg = f"transform must satisfy the Transform protocol, got {type(raw_transform).__name__}"
+            raise TypeError(msg)
+        self._transforms.append(raw_transform)
+        self._trigger_change()
+
+    def remove_transform(self, transform: "Transform") -> "bool":
+        """Remove a registered `Transform` and notify change listeners if removed.
+
+        Args:
+            transform: The transform instance to remove.
+
+        Returns:
+            `True` if the transform was present and removed, `False` otherwise.
+        """
+        for index, existing in enumerate(self._transforms):
+            if existing is transform:
+                del self._transforms[index]
+                self._trigger_change()
+                return True
+        if transform in self._transforms:
+            self._transforms.remove(transform)
+            self._trigger_change()
+            return True
+        return False
+
+    def resolve_versioned_tool(
+        self,
+        name: "str",
+        version: "str | None" = None,
+        *,
+        exact_version: "bool" = False,
+    ) -> "BaseRouteHandler | None":
+        """Resolve a registered tool handler by logical name and optional version.
+
+        Args:
+            name: Logical tool name.
+            version: Optional version identifier. When provided, only the exact
+                `(name, version)` entry matches.
+            exact_version: When `True` and `version` is `None`, match only the
+                unversioned `(name, None)` entry without falling back.
+
+        Returns:
+            Matching `BaseRouteHandler` or `None` when not registered.
+        """
+        if version is not None or exact_version:
+            return self._versioned_tools.get((name, _normalize_version(version)))
+        return self._tools.get(name)
+
+    def resolve_versioned_resource(
+        self,
+        name: "str",
+        version: "str | None" = None,
+        *,
+        exact_version: "bool" = False,
+    ) -> "BaseRouteHandler | None":
+        """Resolve a registered resource handler by logical name and optional version.
+
+        Args:
+            name: Logical resource name.
+            version: Optional version identifier. When provided, only the exact
+                `(name, version)` entry matches.
+            exact_version: When `True` and `version` is `None`, match only the
+                unversioned `(name, None)` entry without falling back.
+
+        Returns:
+            Matching `BaseRouteHandler` or `None` when not registered.
+        """
+        if version is not None or exact_version:
+            return self._versioned_resources.get((name, _normalize_version(version)))
+        return self._resources.get(name)
+
+    def resolve_versioned_template(
+        self,
+        name: "str",
+        version: "str | None" = None,
+        *,
+        exact_version: "bool" = False,
+    ) -> "ResourceTemplate | None":
+        """Resolve a registered resource template by logical name and optional version.
+
+        Args:
+            name: Logical resource template name.
+            version: Optional version identifier. When provided, only the exact
+                `(name, version)` entry matches.
+            exact_version: When `True` and `version` is `None`, match only the
+                unversioned `(name, None)` entry without falling back.
+
+        Returns:
+            Matching `ResourceTemplate` or `None` when not registered.
+        """
+        if version is not None or exact_version:
+            return self._versioned_templates.get((name, _normalize_version(version)))
+        return self._templates.get(name)
+
+    def resolve_versioned_prompt(
+        self,
+        name: "str",
+        version: "str | None" = None,
+        *,
+        exact_version: "bool" = False,
+    ) -> "PromptRegistration | None":
+        """Resolve a registered prompt by logical name and optional version.
+
+        Args:
+            name: Logical prompt name.
+            version: Optional version identifier. When provided, only the exact
+                `(name, version)` entry matches.
+            exact_version: When `True` and `version` is `None`, match only the
+                unversioned `(name, None)` entry without falling back.
+
+        Returns:
+            Matching `PromptRegistration` or `None` when not registered.
+        """
+        if version is not None or exact_version:
+            return self._versioned_prompts.get((name, _normalize_version(version)))
+        return self._prompts.get(name)
+
     def _register_handler(
         self,
-        bucket: "dict[str, BaseRouteHandler]",
+        flat_bucket: "dict[str, BaseRouteHandler]",
+        versioned_bucket: "dict[tuple[str, str | None], BaseRouteHandler]",
         kind_label: "str",
         name: "str",
         handler: "BaseRouteHandler",
+        *,
+        version: "str | None" = None,
     ) -> "None":
-        existing = bucket.get(name)
+        normalized_version = _normalize_version(version)
+        key = (name, normalized_version)
+        existing = versioned_bucket.get(key)
         if existing is not None and _same_handler(existing, handler):
-            bucket[name] = handler
+            versioned_bucket[key] = handler
+            _sync_active_entry(flat_bucket, versioned_bucket, name)
             return
         if existing is not None:
-            _logger.warning("Overwriting existing %s registration: %s", kind_label, name)
-        bucket[name] = handler
+            _log_overwrite(kind_label, name, normalized_version)
+        versioned_bucket[key] = handler
+        _sync_active_entry(flat_bucket, versioned_bucket, name)
         self._trigger_change()
 
-    def register_tool(self, name: "str", handler: "BaseRouteHandler") -> "None":
+    def register_tool(
+        self,
+        name: "str",
+        handler: "BaseRouteHandler",
+        *,
+        version: "str | None" = None,
+    ) -> "None":
         """Register a tool.
 
         Args:
             name: The tool name.
             handler: The route handler.
+            version: Optional primitive version identifier.
         """
-        self._register_handler(self._tools, "tool", name, handler)
+        self._register_handler(self._tools, self._versioned_tools, "tool", name, handler, version=version)
 
-    def register_resource(self, name: "str", handler: "BaseRouteHandler") -> "None":
+    def register_resource(
+        self,
+        name: "str",
+        handler: "BaseRouteHandler",
+        *,
+        version: "str | None" = None,
+    ) -> "None":
         """Register a resource.
 
         Args:
             name: The resource name.
             handler: The route handler.
+            version: Optional primitive version identifier.
         """
-        self._register_handler(self._resources, "resource", name, handler)
+        self._register_handler(self._resources, self._versioned_resources, "resource", name, handler, version=version)
 
     @property
     def templates(self) -> "dict[str, ResourceTemplate]":
@@ -649,6 +966,7 @@ class Registry:
         title: "str | None" = None,
         icons: "list[dict[str, Any]] | None" = None,
         meta: "dict[str, Any] | None" = None,
+        version: "str | None" = None,
     ) -> "None":
         """Register an RFC 6570 Level 1 URI template for a resource.
 
@@ -660,43 +978,86 @@ class Registry:
             title: Optional human-readable display title.
             icons: Optional list of icon objects for UI display.
             meta: Optional MCP `_meta` descriptor mapping.
+            version: Optional primitive version identifier.
         """
         parse_template(template)
+        normalized_version = _normalize_version(version)
         cleaned_title = clean_title(title)
         cleaned_icons = clean_icons(icons)
         cleaned_meta = clean_meta(meta)
-        existing = self._templates.get(name)
+        key = (name, normalized_version)
+        existing = self._versioned_templates.get(key)
         if existing is not None and _same_handler(existing.handler, handler) and existing.template == template:
             merged_meta: dict[str, Any] = {}
             if existing.meta:
                 merged_meta.update(copy.deepcopy(existing.meta))
             if cleaned_meta:
                 merged_meta.update(cleaned_meta)
-            self._templates[name] = ResourceTemplate(
+            self._versioned_templates[key] = ResourceTemplate(
                 name=name,
                 template=template,
                 handler=handler,
                 title=cleaned_title or existing.title,
                 icons=cleaned_icons or existing.icons,
                 meta=merged_meta or None,
+                version=normalized_version,
             )
+            _sync_active_entry(self._templates, self._versioned_templates, name)
             return
-        if name in self._templates:
-            _logger.warning("Overwriting existing resource template registration: %s", name)
-        self._templates[name] = ResourceTemplate(
+        if existing is not None:
+            _log_overwrite("resource template", name, normalized_version)
+        self._versioned_templates[key] = ResourceTemplate(
             name=name,
             template=template,
             handler=handler,
             title=cleaned_title,
             icons=cleaned_icons,
             meta=cleaned_meta,
+            version=normalized_version,
         )
+        _sync_active_entry(self._templates, self._versioned_templates, name)
         self._trigger_change()
 
     @property
     def prompts(self) -> "dict[str, PromptRegistration]":
         """Get registered prompts."""
         return self._prompts
+
+    @property
+    def completions(self) -> "CompletionRegistry":
+        """Get the completion handler registry."""
+        return self._completions
+
+    def register_completion(
+        self,
+        handler: "CompletionRegistration | Callable[..., Any]",
+        *,
+        prompt: "str | None" = None,
+        resource_template: "str | None" = None,
+        argument: "str | None" = None,
+        dependencies: "Mapping[str, Any] | None" = None,
+    ) -> "tuple[CompletionRegistration, ...]":
+        """Register a completion callback or decorated callable and notify listeners.
+
+        Args:
+            handler: Callable, `@mcp_completion`-decorated callable, or `CompletionRegistration`.
+            prompt: Optional prompt name to scope completions to.
+            resource_template: Optional resource template URI to scope completions to.
+            argument: Optional argument name within `prompt` or `resource_template`.
+            dependencies: Optional explicit dependency overrides bound to the handler.
+
+        Returns:
+            Tuple of created `CompletionRegistration` entries.
+        """
+        registrations = self._completions.register(
+            handler,
+            prompt=prompt,
+            resource_template=resource_template,
+            argument=argument,
+            dependencies=dependencies,
+        )
+        self._trigger_change()
+        return registrations
 
     def register_prompt(
         self,
@@ -708,6 +1069,7 @@ class Registry:
         arguments: "list[dict[str, Any]] | None" = None,
         icons: "list[dict[str, Any]] | None" = None,
         meta: "dict[str, Any] | None" = None,
+        version: "str | None" = None,
     ) -> "None":
         """Register a standalone prompt function.
 
@@ -720,23 +1082,50 @@ class Registry:
                 from the function signature.
             icons: Optional list of icon objects for UI display.
             meta: Optional MCP `_meta` descriptor mapping emitted in `prompts/list`.
+            version: Optional primitive version identifier.
         """
-        if name in self._prompts:
-            _logger.warning("Overwriting existing prompt registration: %s", name)
+        normalized_version = _normalize_version(version)
+        key = (name, normalized_version)
         desc = description
         if desc is None:
             doc = getattr(fn, "__doc__", None)
             if isinstance(doc, str) and doc.strip():
                 desc = doc.strip()
-        self._prompts[name] = PromptRegistration(
+        cleaned_title = clean_title(title)
+        cleaned_icons = clean_icons(icons)
+        cleaned_meta = clean_meta(meta)
+        existing = self._versioned_prompts.get(key)
+        if existing is not None and existing.fn is fn:
+            keep_meta: dict[str, Any] = {}
+            if existing.meta:
+                keep_meta.update(copy.deepcopy(existing.meta))
+            if cleaned_meta:
+                keep_meta.update(cleaned_meta)
+            self._versioned_prompts[key] = PromptRegistration(
+                name=name,
+                fn=fn,
+                title=cleaned_title or existing.title,
+                description=desc if desc is not None else existing.description,
+                arguments=arguments if arguments is not None else existing.arguments,
+                icons=cleaned_icons or existing.icons,
+                meta=keep_meta or None,
+                version=normalized_version,
+            )
+            _sync_active_entry(self._prompts, self._versioned_prompts, name)
+            return
+        if existing is not None:
+            _log_overwrite("prompt", name, normalized_version)
+        self._versioned_prompts[key] = PromptRegistration(
             name=name,
             fn=fn,
-            title=clean_title(title),
+            title=cleaned_title,
             description=desc,
             arguments=arguments,
-            icons=clean_icons(icons),
-            meta=clean_meta(meta),
+            icons=cleaned_icons,
+            meta=cleaned_meta,
+            version=normalized_version,
         )
+        _sync_active_entry(self._prompts, self._versioned_prompts, name)
         self._trigger_change()
 
     def register_prompt_handler(
@@ -750,6 +1139,7 @@ class Registry:
         icons: "list[dict[str, Any]] | None" = None,
         meta: "dict[str, Any] | None" = None,
         instructions: "str | None" = None,
+        version: "str | None" = None,
     ) -> "None":
         """Register a route-handler-based prompt.
 
@@ -772,12 +1162,14 @@ class Registry:
             icons: Optional list of icon objects for UI display.
             meta: Optional MCP `_meta` descriptor mapping emitted in `prompts/list`.
             instructions: Grounding instructions prepended to prompt output.
+            version: Optional primitive version identifier.
         """
         fn = get_handler_function(handler)
         metadata = get_mcp_metadata(handler, kind="prompt") or get_mcp_metadata(fn, kind="prompt") or {}
         desc = description if description is not None else metadata.get("description")
         resolved_title = clean_title(title) or clean_title(metadata.get("title"))
         resolved_icons = clean_icons(icons) or clean_icons(metadata.get("icons"))
+        resolved_version = _normalize_version(version if version is not None else metadata.get("version"))
         merged_meta: dict[str, Any] = {}
         dec_meta = clean_meta(metadata.get("meta"))
         if dec_meta is not None:
@@ -787,14 +1179,15 @@ class Registry:
             merged_meta.update(explicit_meta)
         final_meta = merged_meta or None
 
-        existing = self._prompts.get(name)
+        key = (name, resolved_version)
+        existing = self._versioned_prompts.get(key)
         if existing is not None and existing.handler is not None and _same_handler(existing.handler, handler):
             keep_meta: dict[str, Any] = {}
             if existing.meta:
                 keep_meta.update(copy.deepcopy(existing.meta))
             if final_meta:
                 keep_meta.update(final_meta)
-            self._prompts[name] = PromptRegistration(
+            self._versioned_prompts[key] = PromptRegistration(
                 name=name,
                 handler=handler,
                 title=resolved_title or existing.title,
@@ -803,11 +1196,13 @@ class Registry:
                 icons=resolved_icons or existing.icons,
                 meta=keep_meta or None,
                 instructions=instructions if instructions is not None else existing.instructions,
+                version=resolved_version,
             )
+            _sync_active_entry(self._prompts, self._versioned_prompts, name)
             return
         if existing is not None:
-            _logger.warning("Overwriting existing prompt registration: %s", name)
-        self._prompts[name] = PromptRegistration(
+            _log_overwrite("prompt", name, resolved_version)
+        self._versioned_prompts[key] = PromptRegistration(
             name=name,
             handler=handler,
             title=resolved_title,
@@ -816,7 +1211,9 @@ class Registry:
             icons=resolved_icons,
             meta=final_meta,
             instructions=instructions,
+            version=resolved_version,
         )
+        _sync_active_entry(self._prompts, self._versioned_prompts, name)
         self._trigger_change()
 
     async def publish_notification(

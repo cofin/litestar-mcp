@@ -249,9 +249,10 @@ class RequestStateManager:
         if record.confirmation_id is not None:
             confirmation = accepted.get("confirmation")
             if (
-                confirmation is None
+                not isinstance(confirmation, dict)
                 or confirmation.get("action") != "accept"
-                or (confirmation.get("content", {}).get("confirm") is not True)
+                or not isinstance(confirmation.get("content"), dict)
+                or confirmation["content"].get("confirm") is not True
             ):
                 raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Tool confirmation required"))
         return msgspec.structs.replace(record, requests=outstanding, responses=accepted)
@@ -288,8 +289,9 @@ class RequestStateManager:
             raise _invalid_continuation()
         match method:
             case "elicitation/create":
-                valid = response.get("action") in ("accept", "decline", "cancel") and isinstance(
-                    response.get("content", {}), dict
+                content = response.get("content")
+                valid = response.get("action") in ("accept", "decline", "cancel") and (
+                    content is None or isinstance(content, dict)
                 )
             case "roots/list":
                 roots = response.get("roots")

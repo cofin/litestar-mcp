@@ -36,6 +36,7 @@ from litestar_mcp.utils.handler_signature import (
     _unwrap_all_annotated_metadata,
     extract_di_parameter,
     has_dishka_parameters,
+    has_elicitation_marker,
 )
 
 _logger = logging.getLogger(__name__)
@@ -483,6 +484,10 @@ class Tool:
                 injected[param.name] = _resolve_injector(hint)
                 continue
 
+            if has_elicitation_marker(hint):
+                injected[param.name] = _make_elicitation_injector(param.name, param.default)
+                continue
+
             di_spec = extract_di_parameter(
                 param.name,
                 hint,
@@ -675,6 +680,28 @@ def _resolve_injector(hint: "Any") -> "Callable[[ToolContext], Any]":
     if isinstance(unwrapped, type) and issubclass(unwrapped, ASGIConnection):
         return lambda ctx: ctx.request
     return lambda ctx: ctx
+
+
+def _make_elicitation_injector(
+    param_name: "str",
+    default: "Any" = inspect.Parameter.empty,
+) -> "Callable[[ToolContext], Any]":
+    """Build a tool-context injector reading resolved declarative elicitation values."""
+
+    def _inject_elicitation(_ctx: "ToolContext") -> "Any":
+        from litestar_mcp.mcp.service import get_mcp_request_context
+
+        mcp_ctx = get_mcp_request_context(default=None)
+        if mcp_ctx is not None:
+            values = getattr(mcp_ctx, "_elicitation_values", None)
+            if isinstance(values, Mapping) and param_name in values:
+                return values[param_name]
+        if default is not inspect.Parameter.empty:
+            return default
+        msg = f"Elicited parameter {param_name!r} was not resolved before tool execution"
+        raise RuntimeError(msg)
+
+    return _inject_elicitation
 
 
 async def _resolve_di_parameters(

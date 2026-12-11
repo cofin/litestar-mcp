@@ -352,6 +352,7 @@ def mcp_tool(
     task_support: "str | bool | None" = None,
     task_input_before_start: "bool" = False,
     queue: "str | bool | None" = None,
+    version: "str | None" = None,
 ) -> "Callable[[F], F]":
     """Decorator to mark a route handler as an MCP tool.
 
@@ -392,6 +393,7 @@ def mcp_tool(
         queue: Optional target ``litestar-queues`` queue name for this tool,
             or ``False`` / ``"in_process"`` to force in-process background task
             execution.
+        version: Optional non-empty version identifier stored in tool metadata.
 
     Returns:
         Decorator function that adds MCP metadata to the handler.
@@ -414,6 +416,7 @@ def mcp_tool(
         ``handler.opt``.
     """
     validated_output_schema = _validate_output_schema_value(output_schema)
+    validated_version = _validate_version(version)
 
     def decorator(fn: "F") -> "F":
         metadata: dict[str, Any] = {"type": "tool", "name": name or _callable_name(fn)}
@@ -426,6 +429,7 @@ def mcp_tool(
                 "when_to_use": when_to_use,
                 "returns": returns,
                 "input_schema": copy.deepcopy(dict(input_schema)) if input_schema is not None else None,
+                "version": validated_version,
             },
         )
         if validated_output_schema is not None:
@@ -469,6 +473,7 @@ def mcp_resource(
     agent_instructions: "str | None" = None,
     when_to_use: "str | None" = None,
     returns: "str | None" = None,
+    version: "str | None" = None,
 ) -> "Callable[[F], F]":
     """Decorator to mark a route handler as an MCP resource.
 
@@ -498,6 +503,7 @@ def mcp_resource(
             `## When to use` section.
         returns: Optional return-shape hint rendered as the `## Returns`
             section.
+        version: Optional non-empty version identifier stored in resource metadata.
 
     Returns:
         Decorator function that adds MCP metadata to the handler.
@@ -524,6 +530,7 @@ def mcp_resource(
         metadata to the registry.
     """
     static_uri, template_uri = classify_resource_uri(uri=uri, uri_template=uri_template)
+    validated_version = _validate_version(version)
 
     def decorator(fn: "F") -> "F":
         metadata: dict[str, Any] = {"type": "resource", "name": name or _callable_name(fn)}
@@ -537,6 +544,7 @@ def mcp_resource(
                 "agent_instructions": agent_instructions,
                 "when_to_use": when_to_use,
                 "returns": returns,
+                "version": validated_version,
             },
         )
         _apply_descriptor_metadata(metadata, title=title, icons=icons, meta=meta)
@@ -554,6 +562,7 @@ def mcp_prompt(
     arguments: "list[dict[str, Any]] | None" = None,
     icons: "Sequence[dict[str, Any]] | None" = None,
     meta: "Mapping[str, Any] | None" = None,
+    version: "str | None" = None,
 ) -> "Callable[[F], F]":
     r"""Decorator to mark a callable as an MCP prompt template.
 
@@ -586,6 +595,7 @@ def mcp_prompt(
             a dict with ``src`` (URL), ``mimeType``, and optionally ``sizes``
             per the MCP spec.
         meta: Optional MCP `_meta` descriptor mapping emitted in `prompts/list`.
+        version: Optional non-empty version identifier stored in prompt metadata.
 
     Returns:
         Decorator function that adds MCP metadata to the callable.
@@ -601,12 +611,18 @@ def mcp_prompt(
         ```
     """
 
+    validated_version = _validate_version(version)
+
     def decorator(fn: "F") -> "F":
         metadata: dict[str, Any] = {"type": "prompt", "name": name or _callable_name(fn)}
         _apply_descriptor_metadata(metadata, title=title, icons=icons, meta=meta)
         _apply_non_none_fields(
             metadata,
-            {"description": description, "arguments": copy.deepcopy(arguments) if arguments is not None else None},
+            {
+                "description": description,
+                "arguments": copy.deepcopy(arguments) if arguments is not None else None,
+                "version": validated_version,
+            },
         )
         _REGISTRY.set(fn, metadata, kind="prompt")
         return fn
@@ -1240,6 +1256,20 @@ def _validate_tool_queue(queue: "object") -> "str | bool":
         msg = "queue must be a non-empty queue name string, 'in_process', or False"
         raise ValueError(msg)
     return queue
+
+
+def _validate_version(version: "str | None") -> "str | None":
+    if version is None:
+        return None
+    raw_version: object = version
+    if not isinstance(raw_version, str):
+        msg = f"version must be a non-empty string, got {type(raw_version).__name__}"
+        raise TypeError(msg)
+    stripped = raw_version.strip()
+    if not stripped:
+        msg = "version must be a non-empty string"
+        raise ValueError(msg)
+    return stripped
 
 
 def clean_title(value: "Any") -> "str | None":

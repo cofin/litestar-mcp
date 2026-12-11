@@ -16,6 +16,7 @@ import weakref
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar, cast, get_type_hints, overload
 
 import anyio
@@ -36,6 +37,7 @@ from litestar_mcp.core.jsonrpc import (
 from litestar_mcp.core.schema_builder import _apply_annotation_metas, cached_schema_for_handler
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.sse import LOG_LEVEL_SEVERITY, log_level_allows, validate_log_level
+from litestar_mcp.mcp.completions import CompletionArgument, CompletionContext, CompletionRef
 from litestar_mcp.mcp.config import SUPPORTED_PROTOCOL_VERSIONS, UI_EXTENSION, UI_MIME_TYPE
 from litestar_mcp.mcp.content import (
     MCPBlobResource,
@@ -47,6 +49,7 @@ from litestar_mcp.mcp.content import (
     is_content_block,
     normalize_content_blocks,
 )
+from litestar_mcp.mcp.elicitation import ElicitationDeclinedError, resolve_declarative_elicitations
 from litestar_mcp.mcp.error_mapping import (
     mcp_error_for_prompt_execution,
     mcp_error_for_resource_not_found,
@@ -67,6 +70,8 @@ from litestar_mcp.mcp.registry import (
     PromptRegistration,
     Registry,
     _normalize_prompt_result,
+    _normalize_version,
+    _version_rank,
     apply_prompt_instructions,
     evaluate_subscription_authorizer,
     is_model_visible_tool_meta,
@@ -84,6 +89,7 @@ from litestar_mcp.mcp.tasks import (
     PrincipalProxy,
     TaskLookupError,
     TaskRecord,
+    TaskStateError,
     ToolTaskCall,
     extract_principal_snapshot,
     rehydrate_security_scope,
@@ -118,13 +124,21 @@ from litestar_mcp.utils.handler_signature import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable
+    from collections.abc import Awaitable, Callable, Sequence
 
     from litestar import Litestar
     from litestar.handlers import BaseRouteHandler
 
     from litestar_mcp.core.jsonrpc import JSONRPCRouter
     from litestar_mcp.mcp.config import MCPConfig
+    from litestar_mcp.mcp.providers import (
+        LocalProvider,
+        PromptDescriptor,
+        Provider,
+        ResourceDescriptor,
+        ResourceTemplateDescriptor,
+        ToolDescriptor,
+    )
     from litestar_mcp.mcp.registry import ResourceTemplate
     from litestar_mcp.mcp.skills import Skill, SkillCatalog
 
@@ -422,6 +436,7 @@ class MCPRequestContext:
     """Synchronized A2UI surface data model extracted from `params._meta["org.a2ui/rendererDataModel"]`."""
     _confirmation_available: bool = False
     _confirmed_action: str | None = None
+    _elicitation_values: "Mapping[str, Any] | None" = None
 
     def __post_init__(self) -> "None":
         if self.ui_capabilities is None and isinstance(self.client_capabilities, Mapping):
@@ -1356,6 +1371,8 @@ class MCPHandlerService:
         router.register("prompts/get", lambda params, ctx: service_factory().prompts_get(params, ctx))
         if task_enabled:
             router.register("tasks/get", lambda params, ctx: service_factory().tasks_get(params, ctx))
+            router.register("tasks/list", lambda params, ctx: service_factory().tasks_list(params, ctx))
+            router.register("tasks/result", lambda params, ctx: service_factory().tasks_result(params, ctx))
             router.register("tasks/update", lambda params, ctx: service_factory().tasks_update(params, ctx))
             router.register("tasks/cancel", lambda params, ctx: service_factory().tasks_cancel(params, ctx))
         if skill_catalog is not None:
@@ -1366,6 +1383,81 @@ class MCPHandlerService:
                     "resources/directory/read",
                     lambda params, ctx: service_factory().resources_directory_read(params, ctx),
                 )
+
+    async def _issue_input_challenge(
+        self,
+        challenge: "MCPInputRequiredResult",
+        *,
+        state_manager: "RequestStateManager | None",
+        binding: "bytes | None",
+        prior_input_responses: "Mapping[str, Any] | None" = None,
+    ) -> "dict[str, Any]":
+        """Issue a protected `RequestStateManager` handle or fall back to an unprotected result."""
+        if state_manager is None:
+            return challenge.to_result()
+        prior_responses = (
+            {
+                key: copy.deepcopy(value)
+                for key, value in prior_input_responses.items()
+                if key not in (challenge.input_requests or {})
+            }
+            if isinstance(prior_input_responses, Mapping)
+            else {}
+        )
+        return await state_manager.issue(
+            RequestStateRecord(
+                expires_at=time.time() + state_manager.config.ttl_seconds,
+                state=challenge.request_state,
+                requests=copy.deepcopy(challenge.input_requests or {}),
+                responses=prior_responses,
+                confirmation_id=challenge.confirmation_id if isinstance(challenge, _ConfirmationRequired) else None,
+            ),
+            binding,
+        )
+
+    async def _resolve_tool_elicitations(
+        self,
+        handler: "BaseRouteHandler",
+        fn: "Callable[..., Any]",
+        tool_args: "dict[str, Any]",
+        context: "MCPRequestContext",
+        *,
+        state_manager: "RequestStateManager | None",
+        binding: "bytes | None",
+        output_schema: "dict[str, Any] | None",
+    ) -> "tuple[dict[str, Any] | None, dict[str, Any]]":
+        """Resolve declarative `Elicit`/`Resolve` parameters and return either an early response or resolved values."""
+        handler_opt = getattr(handler, "opt", None) or {}
+        tool_instance = handler_opt.get("_mcp_tool_instance")
+        if tool_instance is not None and callable(getattr(tool_instance, "fn", None)):
+            elicitation_fn = tool_instance.fn
+        elif handler_opt.get("_mcp_synthesized_tool"):
+            elicitation_fn = inspect.unwrap(fn)
+        else:
+            elicitation_fn = fn
+
+        elicit_token = _request_context.set(context)
+        try:
+            challenge, resolved_values = await resolve_declarative_elicitations(elicitation_fn, tool_args, context)
+        except ElicitationDeclinedError as exc:
+            return (
+                _build_tool_result(
+                    {"error": str(exc), "action": exc.action, "parameter": exc.parameter},
+                    is_error=True,
+                    max_blob_bytes=self.config.max_blob_bytes,
+                    output_schema=output_schema,
+                ),
+                {},
+            )
+        finally:
+            _request_context.reset(elicit_token)
+
+        if challenge is not None:
+            return (
+                await self._issue_input_challenge(challenge, state_manager=state_manager, binding=binding),
+                {},
+            )
+        return None, resolved_values
 
     async def _execute_tool_call(
         self,
@@ -1392,14 +1484,30 @@ class MCPHandlerService:
         state_manager = self.request_state if seal_state else None
         binding = state_manager.bind(context, tool_name, tool_args) if state_manager is not None else None
         context._confirmation_available = state_manager is not None  # noqa: SLF001
+
+        early_response, resolved_values = await self._resolve_tool_elicitations(
+            handler,
+            fn,
+            tool_args,
+            context,
+            state_manager=state_manager,
+            binding=binding,
+            output_schema=output_schema,
+        )
+        if early_response is not None:
+            return early_response
+
+        active_context = (
+            replace(context, _elicitation_values=MappingProxyType(resolved_values)) if resolved_values else context
+        )
         try:
-            token = _request_context.set(context)
+            token = _request_context.set(active_context)
             try:
                 result = await execute_tool(
                     handler,
                     self.app_ref,
                     tool_args,
-                    request=context.request,
+                    request=active_context.request,
                     config=self.config,
                     tool_name=tool_name,
                 )
@@ -1423,14 +1531,11 @@ class MCPHandlerService:
             )
 
         if state_manager is not None and isinstance(result, MCPInputRequiredResult):
-            return await state_manager.issue(
-                RequestStateRecord(
-                    expires_at=time.time() + state_manager.config.ttl_seconds,
-                    state=result.request_state,
-                    requests=copy.deepcopy(result.input_requests or {}),
-                    confirmation_id=result.confirmation_id if isinstance(result, _ConfirmationRequired) else None,
-                ),
-                binding,
+            return await self._issue_input_challenge(
+                result,
+                state_manager=state_manager,
+                binding=binding,
+                prior_input_responses=active_context.input_responses,
             )
         built = _build_tool_result(
             result,
@@ -1687,8 +1792,20 @@ class MCPHandlerService:
         }
         if self.config.logging:
             capabilities["logging"] = {}
-        if self.discovered_prompts or (self.skill_catalog is not None and self.skill_catalog.expose_as_prompts):
+        if (
+            self.discovered_prompts
+            or (self.skill_catalog is not None and self.skill_catalog.expose_as_prompts)
+            or (self.registry is not None and bool(self.registry.providers))
+        ):
             capabilities["prompts"] = {"listChanged": True}
+        if self.registry is not None and self.registry.completions.has_handlers:
+            capabilities["completions"] = {}
+        if self.task_config is not None and protocol_version != MCP_PROTOCOL_VERSION:
+            capabilities["tasks"] = {
+                "list": {},
+                "cancel": {},
+                "requests": {"tools": {"call": {}}},
+            }
         extensions: dict[str, Any] = {}
         if self.task_config is not None:
             extensions[TASKS_EXTENSION] = {}
@@ -1914,15 +2031,863 @@ class MCPHandlerService:
             tools.sort(key=lambda entry: entry["name"])
         return tools
 
-    async def tools_list(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
-        """Return a paginated list of registered MCP tools matching active filters."""
-        include_app_only = not (
+    def _has_pipeline(self) -> "bool":
+        """Return whether provider/transform composition or versioned primitive dispatch is active."""
+        return self.registry is not None and self.registry.has_pipeline
+
+    def _include_app_only_tools(self, context: "MCPRequestContext | None") -> "bool":
+        """Return whether SEP-1865 app-only tools should be advertised for `context`."""
+        if context is None:
+            return True
+        return not (
             self.config.filter_app_only_tools
             and context.client_capabilities is not None
             and context.ui_capabilities is None
             and context.a2ui_capabilities is None
         )
-        tools = self.build_tool_entries(include_app_only=include_app_only)
+
+    def _build_local_tool_descriptors(self, context: "MCPRequestContext | None") -> "list[ToolDescriptor]":
+        """Build unpaginated local `ToolDescriptor` entries across all registered tool versions."""
+        from litestar_mcp.mcp.providers import ToolDescriptor
+
+        include_app_only = self._include_app_only_tools(context)
+        if self.registry is not None and self.registry.versioned_tools:
+            tool_items: list[tuple[str, str | None, BaseRouteHandler]] = [
+                (name, version, handler)
+                for (name, version), handler in sorted(
+                    self.registry.versioned_tools.items(),
+                    key=lambda item: (item[0][0], item[0][1] or ""),
+                )
+            ]
+        else:
+            tool_items = [(name, None, handler) for name, handler in sorted(self.discovered_tools.items())]
+
+        descriptors: list[ToolDescriptor] = []
+        discovered_names: set[str] = set()
+        for name, version, handler in tool_items:
+            discovered_names.add(name)
+            tags_set = handler_tags(handler)
+            if not should_include_handler(name, tags_set, self.config):
+                continue
+            fn = get_handler_function(handler)
+            metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
+            title, icons, meta = resolve_descriptor_fields(handler, kind="tool", opt_keys=self.config.opt_keys)
+            if name in A2UI_RESERVED_TOOLS:
+                merged = copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else {}
+                raw_a2ui_ns = merged.get(A2UI_EXTENSION)
+                a2ui_ns = dict(raw_a2ui_ns) if isinstance(raw_a2ui_ns, Mapping) else {}
+                a2ui_ns["visibility"] = ["app"]
+                merged[A2UI_EXTENSION] = a2ui_ns
+                raw_ui_ns = merged.get("ui")
+                ui_ns = dict(raw_ui_ns) if isinstance(raw_ui_ns, Mapping) else {}
+                ui_ns["visibility"] = ["app"]
+                merged["ui"] = ui_ns
+                meta = merged
+            if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
+                continue
+            input_schema = (
+                copy.deepcopy(metadata["input_schema"])
+                if "input_schema" in metadata
+                else copy.deepcopy(cached_schema_for_handler(handler))
+            )
+            output_schema = self._resolve_tool_output_schema(handler, metadata)
+            annotations = resolve_tool_annotations(handler, metadata, self.config)
+            descriptors.append(
+                ToolDescriptor(
+                    name=name,
+                    description=render_description(
+                        handler, fn, kind="tool", fallback_name=name, opt_keys=self.config.opt_keys
+                    ),
+                    input_schema=input_schema,
+                    output_schema=output_schema,
+                    annotations=annotations or None,
+                    title=title,
+                    icons=icons,
+                    meta=meta,
+                    version=version,
+                    tags=tuple(sorted(tags_set)),
+                    source_provider="local",
+                    original_name=name,
+                )
+            )
+
+        reserved_handlers = self._reserved_a2ui_handlers()
+        if reserved_handlers:
+            reserved_schemas = a2ui_reserved_tool_schemas()
+            added_reserved = False
+            for name, reserved_handler in sorted(reserved_handlers.items()):
+                if name in discovered_names or not should_include_handler(name, set(), self.config):
+                    continue
+                meta = a2ui_reserved_tool_meta()
+                if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
+                    continue
+                descriptors.append(
+                    ToolDescriptor(
+                        name=name,
+                        description=inspect.getdoc(reserved_handler)
+                        or _RESERVED_A2UI_TOOL_DESCRIPTIONS.get(name, f"Reserved A2UI tool: {name}"),
+                        input_schema=copy.deepcopy(reserved_schemas[name]),
+                        meta=meta,
+                        tags=(),
+                        source_provider="local",
+                        original_name=name,
+                    )
+                )
+                added_reserved = True
+            if added_reserved:
+                descriptors.sort(key=lambda desc: (desc.name, desc.version or ""))
+        return descriptors
+
+    async def _build_local_resource_descriptors(
+        self,
+        context: "MCPRequestContext | None",
+    ) -> "list[ResourceDescriptor]":
+        """Build unpaginated local `ResourceDescriptor` entries across resources, OpenAPI, and skills."""
+        from litestar_mcp.mcp.providers import ResourceDescriptor
+
+        descriptors: list[ResourceDescriptor] = []
+        if self._openapi_resource_enabled():
+            descriptors.append(
+                ResourceDescriptor(
+                    uri="litestar://openapi",
+                    name="openapi",
+                    description="OpenAPI schema for this Litestar application",
+                    mime_type="application/json",
+                    tags=(),
+                    source_provider="local",
+                    original_uri="litestar://openapi",
+                )
+            )
+        if self.registry is not None and self.registry.versioned_resources:
+            resource_items: list[tuple[str, str | None, BaseRouteHandler]] = [
+                (name, version, handler) for (name, version), handler in self.registry.versioned_resources.items()
+            ]
+        else:
+            resource_items = [(name, None, handler) for name, handler in self.discovered_resources.items()]
+
+        for name, version, handler in resource_items:
+            tags_set = handler_tags(handler)
+            if not should_include_handler(name, tags_set, self.config):
+                continue
+            fn = get_handler_function(handler)
+            uri = _resource_uri(name, handler, self.config)
+            title, icons, meta = resolve_descriptor_fields(handler, kind="resource", opt_keys=self.config.opt_keys)
+            descriptors.append(
+                ResourceDescriptor(
+                    uri=uri,
+                    name=name,
+                    description=render_description(
+                        handler,
+                        fn,
+                        kind="resource",
+                        fallback_name=name,
+                        opt_keys=self.config.opt_keys,
+                    ),
+                    mime_type=_resource_mime_type(handler, self.config, uri=uri),
+                    title=title,
+                    icons=icons,
+                    meta=meta,
+                    version=version,
+                    tags=tuple(sorted(tags_set)),
+                    source_provider="local",
+                    original_uri=uri,
+                )
+            )
+
+        if self.skill_catalog is not None:
+            req = context.request if context is not None else None
+            token = _request_context.set(context) if context is not None else None
+            try:
+                skills = await self.skill_catalog.list_skills(req)
+            finally:
+                if token is not None:
+                    _request_context.reset(token)
+            for skill in skills:
+                if not self._should_include_skill(skill):
+                    continue
+                skill_tags = tuple(sorted(skill.tags))
+                for item in skill.to_resources():
+                    raw_uri = item.get("uri")
+                    if not isinstance(raw_uri, str) or not raw_uri:
+                        continue
+                    raw_icons = item.get("icons")
+                    raw_meta = item.get("_meta")
+                    descriptors.append(
+                        ResourceDescriptor(
+                            uri=raw_uri,
+                            name=str(item.get("name") or raw_uri),
+                            description=str(item.get("description") or ""),
+                            mime_type=str(item.get("mimeType") or "text/plain"),
+                            title=item.get("title") if isinstance(item.get("title"), str) else None,
+                            icons=(
+                                [copy.deepcopy(dict(icon)) for icon in raw_icons if isinstance(icon, Mapping)]
+                                if isinstance(raw_icons, list)
+                                else None
+                            ),
+                            meta=copy.deepcopy(dict(raw_meta)) if isinstance(raw_meta, Mapping) else None,
+                            tags=skill_tags,
+                            source_provider="local",
+                            original_uri=raw_uri,
+                        )
+                    )
+        return descriptors
+
+    def _build_local_template_descriptors(self) -> "list[ResourceTemplateDescriptor]":
+        """Build unpaginated local `ResourceTemplateDescriptor` entries across all template versions."""
+        from litestar_mcp.mcp.providers import ResourceTemplateDescriptor
+
+        if self.registry is None:
+            return []
+        entries = (
+            list(self.registry.versioned_templates.items())
+            if self.registry.versioned_templates
+            else [((name, entry.version), entry) for name, entry in self.registry.templates.items()]
+        )
+        descriptors: list[ResourceTemplateDescriptor] = []
+        for (_, version), entry in entries:
+            tags_set = handler_tags(entry.handler)
+            if not should_include_handler(entry.name, tags_set, self.config):
+                continue
+            fn = get_handler_function(entry.handler)
+            title, icons, meta = resolve_descriptor_fields(
+                entry.handler,
+                kind="resource",
+                opt_keys=self.config.opt_keys,
+                override_source=entry,
+            )
+            descriptors.append(
+                ResourceTemplateDescriptor(
+                    uri_template=entry.template,
+                    name=entry.name,
+                    description=render_description(
+                        entry.handler,
+                        fn,
+                        kind="resource",
+                        fallback_name=entry.name,
+                        opt_keys=self.config.opt_keys,
+                    ),
+                    mime_type=_resource_mime_type(entry.handler, self.config, uri=entry.template),
+                    title=title,
+                    icons=icons,
+                    meta=meta,
+                    version=entry.version if entry.version is not None else version,
+                    tags=tuple(sorted(tags_set)),
+                    source_provider="local",
+                    original_template=entry.template,
+                )
+            )
+        return descriptors
+
+    async def _build_local_prompt_descriptors(
+        self,
+        context: "MCPRequestContext | None",
+    ) -> "list[PromptDescriptor]":
+        """Build unpaginated local `PromptDescriptor` entries across prompts and projected skills."""
+        from litestar_mcp.mcp.providers import PromptDescriptor
+
+        if self.registry is not None and self.registry.versioned_prompts:
+            prompt_items = list(self.registry.versioned_prompts.items())
+        else:
+            prompt_items = [((name, reg.version), reg) for name, reg in self.discovered_prompts.items()]
+
+        descriptors: list[PromptDescriptor] = []
+        registered_names: set[str] = set()
+        for (_, version), registration in prompt_items:
+            registered_names.add(registration.name)
+            if not should_include_prompt(registration, self.config):
+                continue
+            rendered = render_prompt_entry(registration, self.config)
+            tags_set = handler_tags(registration.handler) if registration.handler is not None else set()
+            raw_args = rendered.get("arguments")
+            raw_icons = rendered.get("icons")
+            raw_meta = rendered.get("_meta")
+            descriptors.append(
+                PromptDescriptor(
+                    name=registration.name,
+                    title=rendered.get("title") if isinstance(rendered.get("title"), str) else None,
+                    description=rendered.get("description") if isinstance(rendered.get("description"), str) else None,
+                    arguments=(
+                        [copy.deepcopy(dict(arg)) for arg in raw_args if isinstance(arg, Mapping)]
+                        if isinstance(raw_args, list)
+                        else None
+                    ),
+                    icons=(
+                        [copy.deepcopy(dict(icon)) for icon in raw_icons if isinstance(icon, Mapping)]
+                        if isinstance(raw_icons, list)
+                        else None
+                    ),
+                    meta=copy.deepcopy(dict(raw_meta)) if isinstance(raw_meta, Mapping) else None,
+                    version=registration.version if registration.version is not None else version,
+                    tags=tuple(sorted(tags_set)),
+                    source_provider="local",
+                    original_name=registration.name,
+                )
+            )
+
+        if self.skill_catalog is not None and self.skill_catalog.expose_as_prompts:
+            req = context.request if context is not None else None
+            token = _request_context.set(context) if context is not None else None
+            try:
+                skills = await self.skill_catalog.list_skills(req)
+            finally:
+                if token is not None:
+                    _request_context.reset(token)
+            for skill in skills:
+                if skill.name in registered_names or not self._should_include_skill(skill):
+                    continue
+                descriptors.append(
+                    PromptDescriptor(
+                        name=skill.name,
+                        title=skill.title,
+                        description=skill.description,
+                        icons=[copy.deepcopy(dict(icon)) for icon in skill.icons] if skill.icons else None,
+                        meta=copy.deepcopy(dict(skill.meta)) if skill.meta else None,
+                        tags=tuple(sorted(skill.tags)),
+                        source_provider="local",
+                        original_name=skill.name,
+                    )
+                )
+        return descriptors
+
+    def _resolve_local_tool(
+        self,
+        name: "str",
+        *,
+        version: "str | None" = None,
+        exact_version: "bool" = False,
+    ) -> "tuple[BaseRouteHandler | None, A2UIReservedToolHandler | None]":
+        """Resolve a local tool route handler or reserved A2UI handler honoring `(version, exact_version)`."""
+        handler: BaseRouteHandler | None
+        if self.registry is not None:
+            try:
+                handler = self.registry.resolve_versioned_tool(name, version=version, exact_version=exact_version)
+            except (TypeError, ValueError) as exc:
+                raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
+        else:
+            handler = None if version is not None else self.discovered_tools.get(name)
+
+        if handler is not None:
+            if not should_include_handler(name, handler_tags(handler), self.config):
+                return None, None
+            return handler, None
+
+        if version is None:
+            candidate = self._reserved_a2ui_handlers().get(name)
+            if candidate is not None and should_include_handler(name, set(), self.config):
+                return None, candidate
+        return None, None
+
+    def _resolve_local_static_resource(
+        self,
+        uri: "str",
+        *,
+        target_version: "str | None",
+        exact: "bool",
+    ) -> "BaseRouteHandler | None":
+        """Resolve a local static resource handler matching `uri` and version policy."""
+        if self.registry is not None and self.registry.versioned_resources:
+            res_entries = list(self.registry.versioned_resources.items())
+        else:
+            res_entries = [((name, None), handler) for name, handler in self.discovered_resources.items()]
+
+        if exact:
+            for (name, reg_version), handler in res_entries:
+                if (
+                    reg_version == target_version
+                    and _resource_uri(name, handler, self.config) == uri
+                    and should_include_handler(name, handler_tags(handler), self.config)
+                ):
+                    return handler
+            return None
+
+        matched_static: list[tuple[str | None, BaseRouteHandler]] = [
+            (reg_version, handler)
+            for (name, reg_version), handler in res_entries
+            if _resource_uri(name, handler, self.config) == uri
+            and should_include_handler(name, handler_tags(handler), self.config)
+        ]
+        if not matched_static:
+            return None
+        best_ver, best_handler = matched_static[0]
+        best_rank = _version_rank(best_ver)
+        for reg_version, handler in matched_static[1:]:
+            rank = _version_rank(reg_version)
+            if rank > best_rank:
+                best_ver = reg_version
+                best_handler = handler
+                best_rank = rank
+        return best_handler
+
+    def _resolve_local_template_resource(
+        self,
+        uri: "str",
+        *,
+        target_version: "str | None",
+        exact: "bool",
+    ) -> "tuple[ResourceTemplate, dict[str, str]] | None":
+        """Resolve a local URI template entry and extracted params matching `uri` and version policy."""
+        if self.registry is None:
+            return None
+        template_entries = (
+            list(self.registry.versioned_templates.values())
+            if self.registry.versioned_templates
+            else list(self.registry.templates.values())
+        )
+        if exact:
+            for entry in template_entries:
+                if entry.version != target_version:
+                    continue
+                if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
+                    continue
+                extracted = _safe_match_uri(entry.template, uri)
+                if extracted is not None:
+                    return entry, dict(extracted)
+            return None
+
+        matched_templates: list[tuple[ResourceTemplate, dict[str, str]]] = []
+        for entry in template_entries:
+            if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
+                continue
+            extracted = _safe_match_uri(entry.template, uri)
+            if extracted is not None:
+                matched_templates.append((entry, dict(extracted)))
+        if not matched_templates:
+            return None
+        best_entry, best_extracted = matched_templates[0]
+        best_rank = _version_rank(best_entry.version)
+        for entry, extracted in matched_templates[1:]:
+            rank = _version_rank(entry.version)
+            if rank > best_rank:
+                best_entry = entry
+                best_extracted = extracted
+                best_rank = rank
+        return best_entry, best_extracted
+
+    async def _resolve_local_resource(
+        self,
+        uri: "str",
+        context: "MCPRequestContext",
+        *,
+        version: "str | None" = None,
+        exact_version: "bool" = False,
+    ) -> "tuple[str, Any] | None":
+        """Resolve a local OpenAPI, skill, static resource, or template match honoring `(version, exact_version)`."""
+        exact = version is not None or exact_version
+        if exact:
+            try:
+                target_version = _normalize_version(version)
+            except (TypeError, ValueError) as exc:
+                raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
+        else:
+            target_version = None
+
+        if uri == "litestar://openapi" and self._openapi_resource_enabled() and target_version is None:
+            return ("openapi", None)
+
+        if self.skill_catalog is not None and uri.startswith(SKILL_URI_PREFIX) and target_version is None:
+            token = _request_context.set(context)
+            try:
+                skill_match = await self.skill_catalog.get_file(context.request, uri)
+            finally:
+                _request_context.reset(token)
+            if skill_match is not None and self._should_include_skill(skill_match.skill):
+                return ("skill", skill_match)
+
+        static_handler = self._resolve_local_static_resource(uri, target_version=target_version, exact=exact)
+        if static_handler is not None:
+            return ("static", static_handler)
+
+        template_match = self._resolve_local_template_resource(uri, target_version=target_version, exact=exact)
+        if template_match is not None:
+            return ("template", template_match)
+
+        return None
+
+    async def _read_resolved_local_resource(
+        self,
+        match_kind: "str",
+        payload: "Any",
+        uri: "str",
+        context: "MCPRequestContext",
+    ) -> "dict[str, Any]":
+        """Read a previously resolved local resource match."""
+        if match_kind == "openapi":
+            return {
+                "contents": [
+                    {
+                        "uri": "litestar://openapi",
+                        "mimeType": "application/json",
+                        "text": encode_json(_without_undefined_values(self.app_ref.openapi_schema.to_schema())).decode(
+                            "utf-8"
+                        ),
+                    }
+                ]
+            }
+        if match_kind == "skill":
+            return await self._read_matched_skill_file(uri, payload, context)
+        if match_kind == "static":
+            return await self._read_matched_resource(cast("BaseRouteHandler", payload), {}, uri, context)
+        entry, extracted = cast("tuple[ResourceTemplate, dict[str, str]]", payload)
+        return await self._read_matched_resource(
+            entry.handler,
+            dict(extracted),
+            uri,
+            context,
+            template_entry=entry,
+        )
+
+    async def _resolve_local_prompt(
+        self,
+        name: "str",
+        context: "MCPRequestContext",
+        *,
+        version: "str | None" = None,
+        exact_version: "bool" = False,
+    ) -> "tuple[str, PromptRegistration | None] | None":
+        """Resolve a local registered or skill-projected prompt honoring `(version, exact_version)`."""
+        if self.registry is not None:
+            try:
+                registration = self.registry.resolve_versioned_prompt(
+                    name,
+                    version=version,
+                    exact_version=exact_version,
+                )
+            except (TypeError, ValueError) as exc:
+                raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
+        else:
+            registration = None if version is not None else self.discovered_prompts.get(name)
+
+        if registration is not None:
+            if not should_include_prompt(registration, self.config):
+                return None
+            return ("registration", registration)
+
+        if (
+            version is None
+            and self.skill_catalog is not None
+            and self.skill_catalog.expose_as_prompts
+            and name not in self.discovered_prompts
+        ):
+            skill_uri = f"{SKILL_URI_PREFIX}{name}/SKILL.md"
+            token = _request_context.set(context)
+            try:
+                try:
+                    match = await self.skill_catalog.get_file(context.request, skill_uri)
+                except LookupError:
+                    match = None
+            finally:
+                _request_context.reset(token)
+            if match is not None and self._should_include_skill(match.skill):
+                return ("skill", None)
+        return None
+
+    def _build_local_provider(
+        self,
+        *,
+        raw_params: "dict[str, Any] | None" = None,
+        protected_retry: "bool" = False,
+    ) -> "LocalProvider":
+        """Construct a `LocalProvider` backed by this service's versioned handlers, OpenAPI, and skills."""
+        from litestar_mcp.mcp.providers import LocalProvider
+
+        effective_params = raw_params if raw_params is not None else {}
+
+        async def _list_tools(ctx: "MCPRequestContext | None") -> "list[ToolDescriptor]":
+            return self._build_local_tool_descriptors(ctx)
+
+        async def _call_tool(
+            name: "str",
+            arguments: "dict[str, Any]",
+            ctx: "MCPRequestContext | None",
+            version: "str | None",
+            exact_version: "bool",
+        ) -> "dict[str, Any]":
+            active_ctx = ctx if ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
+            handler, reserved_handler = self._resolve_local_tool(name, version=version, exact_version=exact_version)
+            if handler is None and reserved_handler is None:
+                if protected_retry:
+                    raise _invalid_continuation()
+                raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {name}"))
+            return await self._invoke_local_tool_handler(
+                name,
+                handler,
+                reserved_handler,
+                arguments,
+                active_ctx,
+                params=effective_params,
+                protected_retry=protected_retry,
+            )
+
+        async def _list_resources(ctx: "MCPRequestContext | None") -> "list[ResourceDescriptor]":
+            return await self._build_local_resource_descriptors(ctx)
+
+        async def _list_templates(_ctx: "MCPRequestContext | None") -> "list[ResourceTemplateDescriptor]":
+            return self._build_local_template_descriptors()
+
+        async def _read_resource(
+            uri: "str",
+            ctx: "MCPRequestContext | None",
+            version: "str | None",
+            exact_version: "bool",
+        ) -> "dict[str, Any]":
+            active_ctx = ctx if ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
+            resolved = await self._resolve_local_resource(
+                uri,
+                active_ctx,
+                version=version,
+                exact_version=exact_version,
+            )
+            if resolved is None:
+                raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
+            return await self._read_resolved_local_resource(resolved[0], resolved[1], uri, active_ctx)
+
+        async def _list_prompts(ctx: "MCPRequestContext | None") -> "list[PromptDescriptor]":
+            return await self._build_local_prompt_descriptors(ctx)
+
+        async def _get_prompt(
+            name: "str",
+            arguments: "dict[str, str]",
+            ctx: "MCPRequestContext | None",
+            version: "str | None",
+            exact_version: "bool",
+        ) -> "dict[str, Any]":
+            active_ctx = ctx if ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
+            resolved = await self._resolve_local_prompt(
+                name,
+                active_ctx,
+                version=version,
+                exact_version=exact_version,
+            )
+            if resolved is None:
+                raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {name}"))
+            kind, registration = resolved
+            if kind == "skill" and self.skill_catalog is not None:
+                return await self._get_skill_prompt(
+                    name,
+                    {"name": name, "arguments": arguments},
+                    active_ctx,
+                    self.skill_catalog,
+                )
+            return await self._execute_prompt_registration(
+                cast("PromptRegistration", registration),
+                arguments,
+                active_ctx,
+            )
+
+        return LocalProvider(
+            name="local",
+            list_tools=_list_tools,
+            call_tool=_call_tool,
+            list_resources=_list_resources,
+            list_resource_templates=_list_templates,
+            read_resource=_read_resource,
+            list_prompts=_list_prompts,
+            get_prompt=_get_prompt,
+        )
+
+    async def _collect_raw_tools(
+        self,
+        providers: "Sequence[Provider]",
+        context: "MCPRequestContext | None",
+        *,
+        cache: "dict[int, list[ToolDescriptor]] | None" = None,
+    ) -> "list[ToolDescriptor]":
+        """Collect unpaginated `ToolDescriptor`s across `providers` with first-registered precedence."""
+        collected: list[ToolDescriptor] = []
+        seen_keys: dict[tuple[str, str | None], str] = {}
+        seen_names: dict[str, str] = {}
+        for provider in providers:
+            provider_descs = list(await provider.list_tools(context))
+            if cache is not None:
+                cache[id(provider)] = provider_descs
+            for desc in provider_descs:
+                key = (desc.name, desc.version)
+                owner = seen_keys.get(key)
+                if owner is not None:
+                    _logger.warning(
+                        "Duplicate tool %r (version=%r) from provider %r ignored; provider %r takes precedence",
+                        desc.name,
+                        desc.version,
+                        provider.name,
+                        owner,
+                    )
+                    continue
+                prior_name_owner = seen_names.get(desc.name)
+                if prior_name_owner is not None and prior_name_owner != provider.name:
+                    _logger.warning(
+                        "Duplicate un-namespaced tool %r from provider %r also exposed by provider %r",
+                        desc.name,
+                        provider.name,
+                        prior_name_owner,
+                    )
+                seen_keys[key] = provider.name
+                seen_names.setdefault(desc.name, provider.name)
+                collected.append(desc)
+        return collected
+
+    async def _collect_raw_resources(
+        self,
+        providers: "Sequence[Provider]",
+        context: "MCPRequestContext | None",
+        *,
+        cache: "dict[int, list[ResourceDescriptor]] | None" = None,
+    ) -> "list[ResourceDescriptor]":
+        """Collect unpaginated `ResourceDescriptor`s across `providers` with first-registered precedence."""
+        collected: list[ResourceDescriptor] = []
+        seen_keys: dict[tuple[str, str | None], str] = {}
+        for provider in providers:
+            provider_descs = list(await provider.list_resources(context))
+            if cache is not None:
+                cache[id(provider)] = provider_descs
+            for desc in provider_descs:
+                key = (desc.uri, desc.version)
+                owner = seen_keys.get(key)
+                if owner is not None:
+                    if desc.uri != "litestar://openapi":
+                        _logger.warning(
+                            "Duplicate resource %r (version=%r) from provider %r ignored; provider %r takes precedence",
+                            desc.uri,
+                            desc.version,
+                            provider.name,
+                            owner,
+                        )
+                    continue
+                seen_keys[key] = provider.name
+                collected.append(desc)
+        return collected
+
+    async def _collect_raw_templates(
+        self,
+        providers: "Sequence[Provider]",
+        context: "MCPRequestContext | None",
+        *,
+        cache: "dict[int, list[ResourceTemplateDescriptor]] | None" = None,
+    ) -> "list[ResourceTemplateDescriptor]":
+        """Collect unpaginated `ResourceTemplateDescriptor`s across `providers` with first-registered precedence."""
+        collected: list[ResourceTemplateDescriptor] = []
+        seen_keys: dict[tuple[str, str | None], str] = {}
+        for provider in providers:
+            provider_descs = list(await provider.list_resource_templates(context))
+            if cache is not None:
+                cache[id(provider)] = provider_descs
+            for desc in provider_descs:
+                key = (desc.uri_template, desc.version)
+                owner = seen_keys.get(key)
+                if owner is not None:
+                    _logger.warning(
+                        "Duplicate resource template %r (version=%r) from provider %r ignored; provider %r takes precedence",
+                        desc.uri_template,
+                        desc.version,
+                        provider.name,
+                        owner,
+                    )
+                    continue
+                seen_keys[key] = provider.name
+                collected.append(desc)
+        return collected
+
+    async def _collect_raw_prompts(
+        self,
+        providers: "Sequence[Provider]",
+        context: "MCPRequestContext | None",
+        *,
+        cache: "dict[int, list[PromptDescriptor]] | None" = None,
+    ) -> "list[PromptDescriptor]":
+        """Collect unpaginated `PromptDescriptor`s across `providers` with first-registered precedence."""
+        collected: list[PromptDescriptor] = []
+        seen_keys: dict[tuple[str, str | None], str] = {}
+        for provider in providers:
+            provider_descs = list(await provider.list_prompts(context))
+            if cache is not None:
+                cache[id(provider)] = provider_descs
+            for desc in provider_descs:
+                key = (desc.name, desc.version)
+                owner = seen_keys.get(key)
+                if owner is not None:
+                    _logger.warning(
+                        "Duplicate prompt %r (version=%r) from provider %r ignored; provider %r takes precedence",
+                        desc.name,
+                        desc.version,
+                        provider.name,
+                        owner,
+                    )
+                    continue
+                seen_keys[key] = provider.name
+                collected.append(desc)
+        return collected
+
+    async def collect_tool_descriptors(
+        self,
+        context: "MCPRequestContext | None" = None,
+    ) -> "list[ToolDescriptor]":
+        """Collect unpaginated, transformed `ToolDescriptor`s for the active request context."""
+        local_provider = self._build_local_provider()
+        if self.registry is None or not self.registry.has_pipeline:
+            return list(await local_provider.list_tools(context))
+        providers: list[Provider] = [local_provider, *self.registry.providers]
+        raw = await self._collect_raw_tools(providers, context)
+        if not self.registry.transforms:
+            return raw
+        from litestar_mcp.mcp.transforms import apply_tool_transforms
+
+        return await apply_tool_transforms(self.registry.transforms, raw, context)
+
+    async def collect_resource_descriptors(
+        self,
+        context: "MCPRequestContext | None" = None,
+    ) -> "list[ResourceDescriptor]":
+        """Collect unpaginated, transformed `ResourceDescriptor`s for the active request context."""
+        local_provider = self._build_local_provider()
+        if self.registry is None or not self.registry.has_pipeline:
+            return list(await local_provider.list_resources(context))
+        providers: list[Provider] = [local_provider, *self.registry.providers]
+        raw = await self._collect_raw_resources(providers, context)
+        if not self.registry.transforms:
+            return raw
+        from litestar_mcp.mcp.transforms import apply_resource_transforms
+
+        return await apply_resource_transforms(self.registry.transforms, raw, context)
+
+    async def collect_template_descriptors(
+        self,
+        context: "MCPRequestContext | None" = None,
+    ) -> "list[ResourceTemplateDescriptor]":
+        """Collect unpaginated, transformed `ResourceTemplateDescriptor`s for the active request context."""
+        local_provider = self._build_local_provider()
+        if self.registry is None or not self.registry.has_pipeline:
+            return list(await local_provider.list_resource_templates(context))
+        providers: list[Provider] = [local_provider, *self.registry.providers]
+        raw = await self._collect_raw_templates(providers, context)
+        if not self.registry.transforms:
+            return raw
+        from litestar_mcp.mcp.transforms import apply_template_transforms
+
+        return await apply_template_transforms(self.registry.transforms, raw, context)
+
+    async def collect_prompt_descriptors(
+        self,
+        context: "MCPRequestContext | None" = None,
+    ) -> "list[PromptDescriptor]":
+        """Collect unpaginated, transformed `PromptDescriptor`s for the active request context."""
+        local_provider = self._build_local_provider()
+        if self.registry is None or not self.registry.has_pipeline:
+            return list(await local_provider.list_prompts(context))
+        providers: list[Provider] = [local_provider, *self.registry.providers]
+        raw = await self._collect_raw_prompts(providers, context)
+        if not self.registry.transforms:
+            return raw
+        from litestar_mcp.mcp.transforms import apply_prompt_transforms
+
+        return await apply_prompt_transforms(self.registry.transforms, raw, context)
+
+    async def tools_list(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
+        """Return a paginated list of registered MCP tools matching active filters."""
+        if self._has_pipeline():
+            effective_context = _context_with_frozen_params_meta(params, context)
+            descriptors = await self.collect_tool_descriptors(effective_context)
+            tools = [desc.to_mcp_dict() for desc in descriptors]
+        else:
+            tools = self.build_tool_entries(include_app_only=self._include_app_only_tools(context))
         page, next_cursor = _paginate_list(tools, params, self.config.list_page_size)
         result: dict[str, Any] = {"tools": page}
         if next_cursor is not None:
@@ -1968,6 +2933,24 @@ class MCPHandlerService:
                 raise _invalid_continuation()
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
 
+        if self._has_pipeline() and self.registry is not None:
+            tool_args = params.get("arguments", {})
+            if not isinstance(tool_args, dict):
+                if protected_retry:
+                    raise _invalid_continuation()
+                return _build_tool_result(
+                    {"error": "Tool arguments must be an object"},
+                    is_error=True,
+                    max_blob_bytes=self.config.max_blob_bytes,
+                )
+            return await self._tools_call_pipeline(
+                tool_name,
+                tool_args,
+                params,
+                context,
+                protected_retry=protected_retry,
+            )
+
         handler = self.discovered_tools.get(tool_name)
         reserved_handler: A2UIReservedToolHandler | None = None
         if handler is None:
@@ -1982,6 +2965,122 @@ class MCPHandlerService:
                 raise _invalid_continuation()
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
 
+        tool_args = params.get("arguments", {})
+        if not isinstance(tool_args, dict):
+            if protected_retry:
+                raise _invalid_continuation()
+            return _build_tool_result(
+                {"error": "Tool arguments must be an object"},
+                is_error=True,
+                max_blob_bytes=self.config.max_blob_bytes,
+            )
+
+        return await self._invoke_local_tool_handler(
+            tool_name,
+            handler,
+            reserved_handler,
+            tool_args,
+            context,
+            params=params,
+            protected_retry=protected_retry,
+        )
+
+    async def _tools_call_pipeline(
+        self,
+        tool_name: "str",
+        tool_args: "dict[str, Any]",
+        params: "dict[str, Any]",
+        context: "MCPRequestContext",
+        *,
+        protected_retry: "bool",
+    ) -> "dict[str, Any]":
+        """Execute `tools/call` through the layered `Provider` and `Transform` pipeline."""
+        from litestar_mcp.mcp.providers import _dispatch_provider_tool
+        from litestar_mcp.mcp.transforms import run_tool_call_pipeline
+
+        registry = self.registry
+        if registry is None:
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
+
+        effective_context = _context_with_frozen_params_meta(params, context)
+        local_provider = self._build_local_provider(raw_params=params, protected_retry=protected_retry)
+        external_providers = registry.providers
+        all_providers: list[Provider] = [local_provider, *external_providers]
+        provider_tools_cache: dict[int, list[ToolDescriptor]] = {}
+
+        async def _list_tools(ctx: "MCPRequestContext | None") -> "list[ToolDescriptor]":
+            return await self._collect_raw_tools(all_providers, ctx, cache=provider_tools_cache)
+
+        async def _terminal(
+            resolved_name: "str",
+            resolved_args: "dict[str, Any]",
+            resolved_ctx: "MCPRequestContext | None",
+            selected_version: "str | None",
+            has_selected_version: "bool",
+        ) -> "dict[str, Any]":
+            effective_version, exact_version = _resolve_terminal_version(
+                resolved_ctx,
+                selected_version,
+                has_selected_version,
+            )
+            local_handler, local_reserved = self._resolve_local_tool(
+                resolved_name,
+                version=effective_version,
+                exact_version=exact_version,
+            )
+            if local_handler is not None or local_reserved is not None:
+                return await local_provider.call_tool(
+                    resolved_name,
+                    resolved_args,
+                    resolved_ctx,
+                    version=effective_version,
+                    exact_version=exact_version,
+                )
+
+            for provider in external_providers:
+                cached = provider_tools_cache.get(id(provider))
+                if cached is None:
+                    cached = list(await provider.list_tools(resolved_ctx))
+                    provider_tools_cache[id(provider)] = cached
+                if any(
+                    desc.name == resolved_name and (not exact_version or desc.version == effective_version)
+                    for desc in cached
+                ):
+                    return await _dispatch_provider_tool(
+                        provider,
+                        resolved_name,
+                        resolved_args,
+                        resolved_ctx,
+                        effective_version,
+                        exact_version,
+                    )
+
+            if protected_retry:
+                raise _invalid_continuation()
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {resolved_name}"))
+
+        return await run_tool_call_pipeline(
+            registry.transforms,
+            tool_name,
+            tool_args,
+            effective_context,
+            _terminal,
+            list_tools=_list_tools,
+        )
+
+    async def _invoke_local_tool_handler(
+        self,
+        tool_name: "str",
+        handler: "BaseRouteHandler | None",
+        reserved_handler: "A2UIReservedToolHandler | None",
+        tool_args: "dict[str, Any]",
+        context: "MCPRequestContext",
+        *,
+        params: "dict[str, Any]",
+        protected_retry: "bool",
+    ) -> "dict[str, Any]":
+        """Execute a resolved local route handler or reserved A2UI callback with full Litestar lifecycle."""
+        state_manager = self.request_state
         if tool_name in A2UI_RESERVED_TOOLS:
             self._require_a2ui_tool_capability(tool_name, context)
 
@@ -2017,16 +3116,6 @@ class MCPHandlerService:
                         )
                     )
 
-        tool_args = params.get("arguments", {})
-        if not isinstance(tool_args, dict):
-            if protected_retry:
-                raise _invalid_continuation()
-            return _build_tool_result(
-                {"error": "Tool arguments must be an object"},
-                is_error=True,
-                max_blob_bytes=self.config.max_blob_bytes,
-            )
-
         if handler is None:
             return await self._call_reserved_a2ui_handler(
                 tool_name,
@@ -2036,8 +3125,11 @@ class MCPHandlerService:
             )
 
         task_support = self._resolve_tool_task_support(handler, metadata)
-        extensions = (context.client_capabilities or {}).get("extensions", {})
-        task_capable = isinstance(extensions, dict) and TASKS_EXTENSION in extensions
+        client_caps = context.client_capabilities or {}
+        extensions = client_caps.get("extensions", {})
+        task_capable = isinstance(extensions, Mapping) and TASKS_EXTENSION in extensions
+        if not task_capable and context.protocol_version != MCP_PROTOCOL_VERSION:
+            task_capable = isinstance(client_caps.get("tasks"), Mapping) or isinstance(params.get("task"), Mapping)
         task_store = self.task_store
         tasks_ready = self.task_config is not None and task_store is not None and task_capable
         if task_support == "required" and not tasks_ready:
@@ -2162,7 +3254,17 @@ class MCPHandlerService:
 
     async def resources_list(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Return a paginated list of concrete MCP resources and visible skill files."""
-        resources: list[dict[str, Any]] = []
+        if self._has_pipeline():
+            effective_context = _context_with_frozen_params_meta(params, context)
+            descriptors = await self.collect_resource_descriptors(effective_context)
+            resources = [desc.to_mcp_dict() for desc in descriptors]
+            page, next_cursor = _paginate_list(resources, params, self.config.list_page_size)
+            result: dict[str, Any] = {"resources": page}
+            if next_cursor is not None:
+                result["nextCursor"] = next_cursor
+            return result
+
+        resources = []
         if self._openapi_resource_enabled():
             resources.append(
                 {
@@ -2202,7 +3304,7 @@ class MCPHandlerService:
             finally:
                 _request_context.reset(token)
         page, next_cursor = _paginate_list(resources, params, self.config.list_page_size)
-        result: dict[str, Any] = {"resources": page}
+        result = {"resources": page}
         if next_cursor is not None:
             result["nextCursor"] = next_cursor
         return result
@@ -2213,6 +3315,16 @@ class MCPHandlerService:
         """Return a paginated list of registered RFC 6570 resource URI templates."""
         if self.registry is None:
             return {"resourceTemplates": []}
+        if self._has_pipeline():
+            effective_context = _context_with_frozen_params_meta(params, context)
+            descriptors = await self.collect_template_descriptors(effective_context)
+            templates = [desc.to_mcp_dict() for desc in descriptors]
+            page, next_cursor = _paginate_list(templates, params, self.config.list_page_size)
+            result: dict[str, Any] = {"resourceTemplates": page}
+            if next_cursor is not None:
+                result["nextCursor"] = next_cursor
+            return result
+
         templates = []
         for entry in self.registry.templates.values():
             if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
@@ -2239,16 +3351,164 @@ class MCPHandlerService:
             _apply_descriptor_fields(template_entry, title=title, icons=icons, meta=meta)
             templates.append(template_entry)
         page, next_cursor = _paginate_list(templates, params, self.config.list_page_size)
-        result: dict[str, Any] = {"resourceTemplates": page}
+        result = {"resourceTemplates": page}
         if next_cursor is not None:
             result["nextCursor"] = next_cursor
         return result
+
+    async def _read_matched_skill_file(
+        self,
+        uri: "str",
+        match: "Any",
+        context: "MCPRequestContext",
+    ) -> "dict[str, Any]":
+        """Read and encode one matched skill file from `self.skill_catalog`."""
+        catalog = self.skill_catalog
+        if catalog is None:
+            raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
+        skill_file = match.file
+        token = _request_context.set(context)
+        try:
+            if not _is_text_media_type(skill_file.mime_type):
+                try:
+                    enforce_blob_size(skill_file.size, max_blob_bytes=self.config.max_blob_bytes)
+                except ValueError as exc:
+                    raise JSONRPCErrorException(mcp_error_for_resource_read(exc, detail=str(exc))) from exc
+            try:
+                body = await catalog.read_file(context.request, match)
+            except SkillIntegrityError as exc:
+                _logger.exception("Skill file integrity check failed: %s", uri)
+                raise JSONRPCErrorException(mcp_error_for_resource_read(exc)) from exc
+            except LookupError as exc:
+                raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri)) from exc
+            except OSError as exc:
+                _logger.exception("Skill file read failed: %s", uri)
+                raise JSONRPCErrorException(mcp_error_for_skill_file_unreadable(uri)) from exc
+        finally:
+            _request_context.reset(token)
+        try:
+            content = _resource_content_from_bytes(
+                uri, body, mime_type=skill_file.mime_type, max_blob_bytes=self.config.max_blob_bytes
+            )
+        except ValueError as exc:
+            raise JSONRPCErrorException(mcp_error_for_resource_read(exc, detail=str(exc))) from exc
+        meta = (
+            skill_file.meta
+            if skill_file.meta is not None
+            else (match.skill.meta if skill_file.relative_path == "SKILL.md" else None)
+        )
+        if meta:
+            content["_meta"] = copy.deepcopy(dict(meta))
+        return {"contents": [content]}
+
+    async def _resources_read_pipeline(
+        self,
+        uri: "str",
+        params: "dict[str, Any]",
+        context: "MCPRequestContext",
+    ) -> "dict[str, Any]":
+        """Execute `resources/read` through the layered `Provider` and `Transform` pipeline."""
+        from litestar_mcp.mcp.providers import _dispatch_provider_resource
+        from litestar_mcp.mcp.transforms import run_resource_read_pipeline
+
+        registry = self.registry
+        if registry is None:
+            raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
+
+        effective_context = _context_with_frozen_params_meta(params, context)
+        local_provider = self._build_local_provider()
+        external_providers = registry.providers
+        all_providers: list[Provider] = [local_provider, *external_providers]
+        provider_resources_cache: dict[int, list[ResourceDescriptor]] = {}
+        provider_templates_cache: dict[int, list[ResourceTemplateDescriptor]] = {}
+
+        async def _list_resources(ctx: "MCPRequestContext | None") -> "list[ResourceDescriptor]":
+            return await self._collect_raw_resources(all_providers, ctx, cache=provider_resources_cache)
+
+        async def _list_templates(ctx: "MCPRequestContext | None") -> "list[ResourceTemplateDescriptor]":
+            return await self._collect_raw_templates(all_providers, ctx, cache=provider_templates_cache)
+
+        async def _terminal(
+            resolved_uri: "str",
+            resolved_ctx: "MCPRequestContext | None",
+            selected_version: "str | None",
+            has_selected_version: "bool",
+        ) -> "dict[str, Any]":
+            effective_version, exact_version = _resolve_terminal_version(
+                resolved_ctx,
+                selected_version,
+                has_selected_version,
+            )
+            active_ctx = (
+                resolved_ctx if resolved_ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
+            )
+            local_match = await self._resolve_local_resource(
+                resolved_uri,
+                active_ctx,
+                version=effective_version,
+                exact_version=exact_version,
+            )
+            if local_match is not None:
+                return await local_provider.read_resource(
+                    resolved_uri,
+                    active_ctx,
+                    version=effective_version,
+                    exact_version=exact_version,
+                )
+
+            for provider in external_providers:
+                cached_res = provider_resources_cache.get(id(provider))
+                if cached_res is None:
+                    cached_res = list(await provider.list_resources(resolved_ctx))
+                    provider_resources_cache[id(provider)] = cached_res
+                if any(
+                    desc.uri == resolved_uri and (not exact_version or desc.version == effective_version)
+                    for desc in cached_res
+                ):
+                    return await _dispatch_provider_resource(
+                        provider,
+                        resolved_uri,
+                        resolved_ctx,
+                        effective_version,
+                        exact_version,
+                    )
+
+                cached_tpl = provider_templates_cache.get(id(provider))
+                if cached_tpl is None:
+                    cached_tpl = list(await provider.list_resource_templates(resolved_ctx))
+                    provider_templates_cache[id(provider)] = cached_tpl
+                if any(
+                    _safe_match_uri(desc.uri_template, resolved_uri) is not None
+                    and (not exact_version or desc.version == effective_version)
+                    for desc in cached_tpl
+                ):
+                    return await _dispatch_provider_resource(
+                        provider,
+                        resolved_uri,
+                        resolved_ctx,
+                        effective_version,
+                        exact_version,
+                    )
+
+            raise JSONRPCErrorException(mcp_error_for_resource_not_found(resolved_uri))
+
+        return await run_resource_read_pipeline(
+            registry.transforms,
+            uri,
+            effective_context,
+            _terminal,
+            list_resources=_list_resources,
+            list_resource_templates=_list_templates,
+        )
 
     async def resources_read(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Read the contents of a concrete resource, skill file, or URI-template resource."""
         uri = params.get("uri", "")
         if not isinstance(uri, str) or not uri:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Invalid resource URI: {uri}"))
+
+        if self._has_pipeline():
+            return await self._resources_read_pipeline(uri, params, context)
 
         if uri == "litestar://openapi" and self._openapi_resource_enabled():
             return {
@@ -2267,40 +3527,11 @@ class MCPHandlerService:
             token = _request_context.set(context)
             try:
                 match = await self.skill_catalog.get_file(context.request, uri)
-                if match is None or not self._should_include_skill(match.skill):
-                    raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
-                skill_file = match.file
-                if not _is_text_media_type(skill_file.mime_type):
-                    try:
-                        enforce_blob_size(skill_file.size, max_blob_bytes=self.config.max_blob_bytes)
-                    except ValueError as exc:
-                        raise JSONRPCErrorException(mcp_error_for_resource_read(exc, detail=str(exc))) from exc
-                try:
-                    body = await self.skill_catalog.read_file(context.request, match)
-                except SkillIntegrityError as exc:
-                    _logger.exception("Skill file integrity check failed: %s", uri)
-                    raise JSONRPCErrorException(mcp_error_for_resource_read(exc)) from exc
-                except LookupError as exc:
-                    raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri)) from exc
-                except OSError as exc:
-                    _logger.exception("Skill file read failed: %s", uri)
-                    raise JSONRPCErrorException(mcp_error_for_skill_file_unreadable(uri)) from exc
             finally:
                 _request_context.reset(token)
-            try:
-                content = _resource_content_from_bytes(
-                    uri, body, mime_type=skill_file.mime_type, max_blob_bytes=self.config.max_blob_bytes
-                )
-            except ValueError as exc:
-                raise JSONRPCErrorException(mcp_error_for_resource_read(exc, detail=str(exc))) from exc
-            meta = (
-                skill_file.meta
-                if skill_file.meta is not None
-                else (match.skill.meta if skill_file.relative_path == "SKILL.md" else None)
-            )
-            if meta:
-                content["_meta"] = copy.deepcopy(dict(meta))
-            return {"contents": [content]}
+            if match is None or not self._should_include_skill(match.skill):
+                raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
+            return await self._read_matched_skill_file(uri, match, context)
 
         resource_match = next(
             (
@@ -2549,10 +3780,128 @@ class MCPHandlerService:
 
     async def completion_complete(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Return argument auto-completion suggestions for prompts or resource templates."""
-        return {"completion": {"values": [], "total": 0, "hasMore": False}}
+        raw_ref = params.get("ref")
+        if not isinstance(raw_ref, Mapping):
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing or invalid param: 'ref'"))
+
+        ref_type = raw_ref.get("type")
+        if ref_type == "ref/prompt":
+            ref_name = raw_ref.get("name")
+            if not isinstance(ref_name, str) or not ref_name.strip() or raw_ref.get("uri") is not None:
+                raise JSONRPCErrorException(
+                    JSONRPCError(code=INVALID_PARAMS, message="Completion ref 'ref/prompt' requires a non-empty 'name'")
+                )
+            ref_obj = CompletionRef(type="ref/prompt", name=ref_name)
+        elif ref_type == "ref/resource":
+            ref_uri = raw_ref.get("uri")
+            if not isinstance(ref_uri, str) or not ref_uri.strip() or raw_ref.get("name") is not None:
+                raise JSONRPCErrorException(
+                    JSONRPCError(
+                        code=INVALID_PARAMS, message="Completion ref 'ref/resource' requires a non-empty 'uri'"
+                    )
+                )
+            ref_obj = CompletionRef(type="ref/resource", uri=ref_uri)
+        else:
+            raise JSONRPCErrorException(
+                JSONRPCError(code=INVALID_PARAMS, message="Unsupported or missing completion 'ref.type'")
+            )
+
+        raw_arg = params.get("argument")
+        if not isinstance(raw_arg, Mapping):
+            raise JSONRPCErrorException(
+                JSONRPCError(code=INVALID_PARAMS, message="Missing or invalid param: 'argument'")
+            )
+        arg_name = raw_arg.get("name")
+        arg_value = raw_arg.get("value")
+        if not isinstance(arg_name, str) or not arg_name.strip() or not isinstance(arg_value, str):
+            raise JSONRPCErrorException(
+                JSONRPCError(
+                    code=INVALID_PARAMS,
+                    message="Completion 'argument' requires a non-empty string 'name' and string 'value'",
+                )
+            )
+        arg_obj = CompletionArgument(name=arg_name, value=arg_value)
+
+        comp_ctx = CompletionContext()
+        if "context" in params and params["context"] is not None:
+            raw_comp_ctx = params["context"]
+            if not isinstance(raw_comp_ctx, Mapping):
+                raise JSONRPCErrorException(
+                    JSONRPCError(code=INVALID_PARAMS, message="Completion 'context' must be an object")
+                )
+            if "arguments" in raw_comp_ctx and raw_comp_ctx["arguments"] is not None:
+                raw_ctx_args = raw_comp_ctx["arguments"]
+                if not isinstance(raw_ctx_args, Mapping) or any(
+                    not isinstance(k, str) or not isinstance(v, str) for k, v in raw_ctx_args.items()
+                ):
+                    raise JSONRPCErrorException(
+                        JSONRPCError(
+                            code=INVALID_PARAMS,
+                            message="Completion 'context.arguments' must map string names to string values",
+                        )
+                    )
+                comp_ctx = CompletionContext(arguments=dict(raw_ctx_args))
+
+        empty_result: dict[str, Any] = {"completion": {"values": [], "total": 0, "hasMore": False}}
+        if ref_obj.type == "ref/prompt":
+            prompt_reg = self.discovered_prompts.get(ref_obj.target)
+            if prompt_reg is not None and not should_include_prompt(prompt_reg, self.config):
+                return empty_result
+        elif self.registry is not None:
+            matching_templates = [
+                entry for entry in self.registry.templates.values() if entry.template == ref_obj.target
+            ]
+            if matching_templates and all(
+                not should_include_handler(entry.name, handler_tags(entry.handler), self.config)
+                for entry in matching_templates
+            ):
+                return empty_result
+
+        if self.registry is None:
+            return empty_result
+
+        registration = self.registry.completions.resolve(ref_obj, arg_obj.name)
+        if registration is None:
+            return empty_result
+
+        token = _request_context.set(context)
+        try:
+            completion_result = await self.registry.completions.invoke(
+                registration,
+                ref=ref_obj,
+                argument=arg_obj,
+                context=comp_ctx,
+                mcp_context=context,
+                app=self.app_ref,
+            )
+        except JSONRPCErrorException:
+            raise
+        except Exception as exc:
+            _logger.exception("Completion handler failed for %s (%s)", ref_obj.target, arg_obj.name)
+            raise JSONRPCErrorException(
+                JSONRPCError(
+                    code=INTERNAL_ERROR,
+                    message="Completion execution failed",
+                    data={"error": type(exc).__name__},
+                )
+            ) from exc
+        finally:
+            _request_context.reset(token)
+
+        return {"completion": completion_result.to_mcp_dict()}
 
     async def prompts_list(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Return a paginated list of registered and projected MCP prompts matching active filters."""
+        if self._has_pipeline():
+            effective_context = _context_with_frozen_params_meta(params, context)
+            descriptors = await self.collect_prompt_descriptors(effective_context)
+            prompts = [desc.to_mcp_dict() for desc in descriptors]
+            page, next_cursor = _paginate_list(prompts, params, self.config.list_page_size)
+            result: dict[str, Any] = {"prompts": page}
+            if next_cursor is not None:
+                result["nextCursor"] = next_cursor
+            return result
+
         prompts = [
             render_prompt_entry(registration, self.config)
             for registration in self.discovered_prompts.values()
@@ -2581,16 +3930,103 @@ class MCPHandlerService:
                     skill_prompt["_meta"] = copy.deepcopy(dict(skill.meta))
                 prompts.append(skill_prompt)
         page, next_cursor = _paginate_list(prompts, params, self.config.list_page_size)
-        result: dict[str, Any] = {"prompts": page}
+        result = {"prompts": page}
         if next_cursor is not None:
             result["nextCursor"] = next_cursor
         return result
+
+    async def _prompts_get_pipeline(
+        self,
+        prompt_name: "str",
+        prompt_args: "dict[str, str]",
+        params: "dict[str, Any]",
+        context: "MCPRequestContext",
+    ) -> "dict[str, Any]":
+        """Execute `prompts/get` through the layered `Provider` and `Transform` pipeline."""
+        from litestar_mcp.mcp.providers import _dispatch_provider_prompt
+        from litestar_mcp.mcp.transforms import run_prompt_get_pipeline
+
+        registry = self.registry
+        if registry is None:
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {prompt_name}"))
+
+        effective_context = _context_with_frozen_params_meta(params, context)
+        local_provider = self._build_local_provider()
+        external_providers = registry.providers
+        all_providers: list[Provider] = [local_provider, *external_providers]
+        provider_prompts_cache: dict[int, list[PromptDescriptor]] = {}
+
+        async def _list_prompts(ctx: "MCPRequestContext | None") -> "list[PromptDescriptor]":
+            return await self._collect_raw_prompts(all_providers, ctx, cache=provider_prompts_cache)
+
+        async def _terminal(
+            resolved_name: "str",
+            resolved_args: "dict[str, str]",
+            resolved_ctx: "MCPRequestContext | None",
+            selected_version: "str | None",
+            has_selected_version: "bool",
+        ) -> "dict[str, Any]":
+            effective_version, exact_version = _resolve_terminal_version(
+                resolved_ctx,
+                selected_version,
+                has_selected_version,
+            )
+            active_ctx = (
+                resolved_ctx if resolved_ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
+            )
+            local_match = await self._resolve_local_prompt(
+                resolved_name,
+                active_ctx,
+                version=effective_version,
+                exact_version=exact_version,
+            )
+            if local_match is not None:
+                return await local_provider.get_prompt(
+                    resolved_name,
+                    resolved_args,
+                    active_ctx,
+                    version=effective_version,
+                    exact_version=exact_version,
+                )
+
+            for provider in external_providers:
+                cached = provider_prompts_cache.get(id(provider))
+                if cached is None:
+                    cached = list(await provider.list_prompts(resolved_ctx))
+                    provider_prompts_cache[id(provider)] = cached
+                if any(
+                    desc.name == resolved_name and (not exact_version or desc.version == effective_version)
+                    for desc in cached
+                ):
+                    return await _dispatch_provider_prompt(
+                        provider,
+                        resolved_name,
+                        resolved_args,
+                        resolved_ctx,
+                        effective_version,
+                        exact_version,
+                    )
+
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {resolved_name}"))
+
+        return await run_prompt_get_pipeline(
+            registry.transforms,
+            prompt_name,
+            prompt_args,
+            effective_context,
+            _terminal,
+            list_prompts=_list_prompts,
+        )
 
     async def prompts_get(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Render a registered or skill-projected MCP prompt with caller-supplied string arguments."""
         prompt_name = params.get("name")
         if not isinstance(prompt_name, str) or not prompt_name:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
+
+        if self._has_pipeline():
+            prompt_args = _validate_prompt_arguments(params.get("arguments", {}))
+            return await self._prompts_get_pipeline(prompt_name, prompt_args, params, context)
 
         registration = self.discovered_prompts.get(prompt_name)
         if registration is None:
@@ -2600,19 +4036,17 @@ class MCPHandlerService:
         if not should_include_prompt(registration, self.config):
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {prompt_name}"))
 
-        prompt_args = params.get("arguments", {})
-        if not isinstance(prompt_args, dict):
-            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Prompt arguments must be an object"))
+        prompt_args = _validate_prompt_arguments(params.get("arguments", {}))
+        return await self._execute_prompt_registration(registration, prompt_args, context)
 
-        for arg_key, arg_val in prompt_args.items():
-            if not isinstance(arg_val, str):
-                raise JSONRPCErrorException(
-                    JSONRPCError(
-                        code=INVALID_PARAMS,
-                        message=f"Argument '{arg_key}' must be a string, got {type(arg_val).__name__}",
-                    )
-                )
-
+    async def _execute_prompt_registration(
+        self,
+        registration: "PromptRegistration",
+        prompt_args: "dict[str, str]",
+        context: "MCPRequestContext",
+    ) -> "dict[str, Any]":
+        """Validate arguments and execute one resolved `PromptRegistration`."""
+        prompt_name = registration.name
         resolved_description = resolve_prompt_description(registration, self.config)
 
         if registration.handler is not None:
@@ -2718,6 +4152,69 @@ class MCPHandlerService:
             return get_result
 
         raise JSONRPCErrorException(JSONRPCError(code=INTERNAL_ERROR, message=f"Prompt has no callable: {prompt_name}"))
+
+    async def tasks_list(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
+        """Return a cursor-paginated list of tasks owned by the authenticated caller on `2025-*`."""
+        if context.protocol_version == MCP_PROTOCOL_VERSION:
+            raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Method not found: tasks/list"))
+        if self.task_store is None:
+            raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Task store not configured"))
+        cursor = params.get("cursor")
+        if cursor is not None and not isinstance(cursor, str):
+            raise JSONRPCErrorException(
+                JSONRPCError(code=INVALID_PARAMS, message="The 'cursor' parameter must be a string")
+            )
+        try:
+            records, next_cursor = await self.task_store.list_tasks(
+                context.owner_id,
+                cursor=cursor,
+                limit=self.config.list_page_size,
+            )
+        except ValueError as exc:
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
+        payload: dict[str, Any] = {"tasks": [record.to_dict() for record in records]}
+        if next_cursor is not None:
+            payload["nextCursor"] = next_cursor
+        return payload
+
+    async def tasks_result(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
+        """Return the terminal `CallToolResult` or stored error for an owned task on `2025-*`."""
+        if context.protocol_version == MCP_PROTOCOL_VERSION:
+            raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Method not found: tasks/result"))
+        if self.task_store is None:
+            raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Task store not configured"))
+        task_id = params.get("taskId")
+        if not isinstance(task_id, str) or not task_id:
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'taskId'"))
+        try:
+            record = await self.task_store.get_result(task_id, context.owner_id)
+        except TaskLookupError as exc:
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
+        except TaskStateError as exc:
+            raise JSONRPCErrorException(
+                JSONRPCError(code=INVALID_PARAMS, message=str(exc), data={"taskId": task_id})
+            ) from exc
+
+        if record.status == "failed":
+            raise JSONRPCErrorException(record.error or JSONRPCError(code=INTERNAL_ERROR, message="Task failed"))
+        if record.status == "cancelled":
+            raise JSONRPCErrorException(
+                JSONRPCError(
+                    code=INVALID_PARAMS,
+                    message="Task was cancelled",
+                    data={"taskId": task_id, "status": "cancelled"},
+                )
+            )
+        result_payload: dict[str, Any] = (
+            copy.deepcopy(dict(record.result)) if isinstance(record.result, Mapping) else {}
+        )
+        result_payload.setdefault("content", [])
+        result_payload.setdefault("isError", False)
+        raw_meta = result_payload.get("_meta")
+        meta_dict: dict[str, Any] = dict(raw_meta) if isinstance(raw_meta, Mapping) else {}
+        meta_dict["io.modelcontextprotocol/related-task"] = {"taskId": task_id}
+        result_payload["_meta"] = meta_dict
+        return result_payload
 
     async def tasks_get(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Retrieve the current status and result of a background MCP task."""
@@ -3119,7 +4616,71 @@ class MCPHandlerService:
         return result
 
 
+def _context_with_frozen_params_meta(
+    params: "Mapping[str, Any]",
+    context: "MCPRequestContext",
+) -> "MCPRequestContext":
+    """Freeze `params['_meta']` onto `context.meta` when `context.meta` is unset."""
+    raw_meta = params.get("_meta")
+    if context.meta is None and isinstance(raw_meta, Mapping):
+        from litestar_mcp.mcp.providers import _freeze_meta
+
+        return replace(context, meta=cast("Mapping[str, Any]", _freeze_meta(raw_meta)))
+    return context
+
+
+def _resolve_terminal_version(
+    context: "MCPRequestContext | None",
+    selected_version: "str | None",
+    has_selected_version: "bool",
+) -> "tuple[str | None, bool]":
+    """Resolve `(effective_version, exact_version)` for terminal provider dispatch."""
+    if has_selected_version:
+        return selected_version, True
+    if context is not None and isinstance(context.meta, Mapping):
+        from litestar_mcp.mcp.providers import VERSION_META_KEY
+
+        if VERSION_META_KEY in context.meta:
+            raw_version = context.meta[VERSION_META_KEY]
+            if not isinstance(raw_version, str) or not raw_version.strip():
+                raise JSONRPCErrorException(
+                    JSONRPCError(
+                        code=INVALID_PARAMS,
+                        message=f"Invalid {VERSION_META_KEY!r} metadata: expected a non-empty string",
+                    )
+                )
+            return raw_version.strip(), True
+    return None, False
+
+
+def _safe_match_uri(template: "str", uri: "str") -> "dict[str, str] | None":
+    """Match `uri` against an RFC 6570 `template`, returning `None` if `template` is invalid."""
+    try:
+        return match_uri(template, uri)
+    except ValueError:
+        return None
+
+
+def _validate_prompt_arguments(raw_args: "Any") -> "dict[str, str]":
+    """Validate that `prompts/get` arguments are a `dict[str, str]` mapping."""
+    if not isinstance(raw_args, dict):
+        raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Prompt arguments must be an object"))
+    validated: dict[str, str] = {}
+    for arg_key, arg_val in raw_args.items():
+        if not isinstance(arg_val, str):
+            raise JSONRPCErrorException(
+                JSONRPCError(
+                    code=INVALID_PARAMS,
+                    message=f"Argument '{arg_key}' must be a string, got {type(arg_val).__name__}",
+                )
+            )
+        validated[str(arg_key)] = arg_val
+    return validated
+
+
 def _require_tasks_capability(context: "MCPRequestContext") -> None:
+    if context.protocol_version != MCP_PROTOCOL_VERSION:
+        return
     extensions = (context.client_capabilities or {}).get("extensions")
     if not isinstance(extensions, dict) or TASKS_EXTENSION not in extensions:
         raise JSONRPCErrorException(

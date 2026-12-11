@@ -1,9 +1,12 @@
 """Unit tests verifying lazy imports and clean package boundary."""
 
+import contextlib
+import importlib
 import importlib.util
 import subprocess
 import sys
 import textwrap
+from collections.abc import Callable, Iterator
 
 import pytest
 
@@ -636,3 +639,434 @@ def test_ui_subpackage_resolves_builder_and_aistudio_lazily_and_rejects_unknown(
         """
     )
     subprocess.run([sys.executable, "-c", script], check=True)  # noqa: S603
+
+
+@contextlib.contextmanager
+def _isolated_sys_modules(predicate: Callable[[str], bool]) -> Iterator[None]:
+    """Pop matching `sys.modules` entries for the block and restore them cleanly in `finally:`."""
+    saved_modules = {mod: sys.modules[mod] for mod in list(sys.modules.keys()) if predicate(mod)}
+    for mod in saved_modules:
+        sys.modules.pop(mod, None)
+    try:
+        yield
+    finally:
+        for mod in list(sys.modules.keys()):
+            if predicate(mod):
+                sys.modules.pop(mod, None)
+        sys.modules.update(saved_modules)
+
+
+def _is_transports_isolation_module(name: str) -> bool:
+    return name in {
+        "litestar_mcp.mcp.transports",
+        "a2a",
+        "websockets",
+        "opentelemetry",
+        "jwt",
+        "cryptography",
+        "google.genai",
+    } or name.startswith(
+        (
+            "litestar_mcp.mcp.transports.",
+            "litestar_mcp.acp",
+            "litestar_mcp.a2a",
+            "a2a.",
+            "websockets.",
+            "opentelemetry.",
+            "jwt.",
+            "cryptography.",
+            "google.genai.",
+        )
+    )
+
+
+def _is_composition_or_transport_isolation_module(name: str) -> bool:
+    return name in {
+        "litestar_mcp",
+        "litestar_mcp.mcp",
+        "litestar_mcp.mcp._network",
+        "litestar_mcp.mcp.providers",
+        "litestar_mcp.mcp.transforms",
+        "litestar_mcp.mcp.codemode",
+        "litestar_mcp.mcp.proxy",
+        "litestar_mcp.mcp.openapi_import",
+        "litestar_mcp.mcp.transports",
+        "a2a",
+        "websockets",
+        "opentelemetry",
+        "jwt",
+        "cryptography",
+        "google.genai",
+    } or name.startswith(
+        (
+            "litestar_mcp.mcp.transports.",
+            "litestar_mcp.acp",
+            "litestar_mcp.a2a",
+            "litestar_mcp.agent",
+            "litestar_mcp.queues",
+            "a2a.",
+            "websockets.",
+            "opentelemetry.",
+            "jwt.",
+            "cryptography.",
+            "google.genai.",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("export_name", "module_path"),
+    [
+        ("BaseMCPClientTransport", "litestar_mcp.mcp.transports.base"),
+        ("ClientGroup", "litestar_mcp.mcp.transports.group"),
+        ("LegacySSEClientTransport", "litestar_mcp.mcp.transports.legacy_sse"),
+        ("LitestarStoreOAuthTokenStorage", "litestar_mcp.mcp.transports.oauth"),
+        ("MCPClientConfigPolicy", "litestar_mcp.mcp.transports.config_loader"),
+        ("MCPClientServerConfig", "litestar_mcp.mcp.transports.config_loader"),
+        ("MCPClientTransport", "litestar_mcp.mcp.transports.base"),
+        ("MCPServersConfig", "litestar_mcp.mcp.transports.config_loader"),
+        ("MemoryOAuthTokenStorage", "litestar_mcp.mcp.transports.oauth"),
+        ("OAuthClientConfig", "litestar_mcp.mcp.transports.oauth"),
+        ("OAuthClientError", "litestar_mcp.mcp.transports.oauth"),
+        ("OAuthClientProvider", "litestar_mcp.mcp.transports.oauth"),
+        ("OAuthTokenSet", "litestar_mcp.mcp.transports.oauth"),
+        ("OAuthTokenStorage", "litestar_mcp.mcp.transports.oauth"),
+        ("StdioClientTransport", "litestar_mcp.mcp.transports.stdio"),
+        ("StdioServerCommandPolicy", "litestar_mcp.mcp.transports.stdio"),
+        ("StreamableHTTPTransport", "litestar_mcp.mcp.transports.streamable_http"),
+        ("ToolNamespaceCollisionError", "litestar_mcp.mcp.transports.group"),
+        ("build_transports_from_config", "litestar_mcp.mcp.transports.config_loader"),
+        ("load_client_group", "litestar_mcp.mcp.transports.config_loader"),
+        ("load_mcp_servers_config", "litestar_mcp.mcp.transports.config_loader"),
+    ],
+)
+def test_transports_package_lazy_exports(export_name: str, module_path: str) -> None:
+    """litestar_mcp.mcp.transports exposes all client exports lazily via __all__, __dir__, and __getattr__."""
+    with _isolated_sys_modules(_is_transports_isolation_module):
+        import litestar_mcp.mcp.transports as transports_pkg
+
+        assert "litestar_mcp.mcp.transports.base" not in sys.modules
+        assert "litestar_mcp.mcp.transports.streamable_http" not in sys.modules
+        assert "litestar_mcp.mcp.transports.stdio" not in sys.modules
+        assert "litestar_mcp.mcp.transports.legacy_sse" not in sys.modules
+        assert "litestar_mcp.mcp.transports.oauth" not in sys.modules
+        assert "litestar_mcp.mcp.transports.group" not in sys.modules
+        assert "litestar_mcp.mcp.transports.config_loader" not in sys.modules
+
+        assert export_name in transports_pkg.__all__
+        assert export_name in dir(transports_pkg)
+
+        resolved = getattr(transports_pkg, export_name)
+        canonical_module = importlib.import_module(module_path)
+        assert resolved is getattr(canonical_module, export_name)
+        assert "litestar_mcp.acp" not in sys.modules
+        assert "a2a" not in sys.modules
+        assert "websockets" not in sys.modules
+        assert "opentelemetry" not in sys.modules
+        assert "jwt" not in sys.modules
+        assert "cryptography" not in sys.modules
+
+
+def test_transports_package_single_export_keeps_siblings_unloaded() -> None:
+    """Resolving StreamableHTTPTransport does not eagerly load stdio, SSE, OAuth, group, or config_loader."""
+    with _isolated_sys_modules(_is_transports_isolation_module):
+        import litestar_mcp.mcp.transports as transports_pkg
+
+        transport_cls = transports_pkg.StreamableHTTPTransport
+        assert transport_cls.__name__ == "StreamableHTTPTransport"
+        assert "litestar_mcp.mcp.transports.streamable_http" in sys.modules
+        assert "litestar_mcp.mcp.transports.stdio" not in sys.modules
+        assert "litestar_mcp.mcp.transports.legacy_sse" not in sys.modules
+        assert "litestar_mcp.mcp.transports.oauth" not in sys.modules
+        assert "litestar_mcp.mcp.transports.group" not in sys.modules
+        assert "litestar_mcp.mcp.transports.config_loader" not in sys.modules
+
+
+@pytest.mark.parametrize("missing_attr", ["Missing", "NonExistentTransport"])
+def test_transports_package_unknown_attribute_raises_attribute_error(missing_attr: str) -> None:
+    """Accessing an unknown attribute on litestar_mcp.mcp.transports raises AttributeError."""
+    import litestar_mcp.mcp.transports as transports_pkg
+
+    with pytest.raises(
+        AttributeError,
+        match=rf"module 'litestar_mcp\.mcp\.transports' has no attribute '{missing_attr}'",
+    ):
+        getattr(transports_pkg, missing_attr)
+
+
+@pytest.mark.parametrize(
+    ("export_name", "module_path"),
+    [
+        ("LocalProvider", "litestar_mcp.mcp.providers"),
+        ("MountedServerProvider", "litestar_mcp.mcp.providers"),
+        ("Namespace", "litestar_mcp.mcp.transforms"),
+        ("OutboundURLPolicy", "litestar_mcp.mcp._network"),
+        ("PipelineCatalog", "litestar_mcp.mcp.transforms"),
+        ("PromptDescriptor", "litestar_mcp.mcp.providers"),
+        ("Provider", "litestar_mcp.mcp.providers"),
+        ("ProxyProvider", "litestar_mcp.mcp.providers"),
+        ("ResourceDescriptor", "litestar_mcp.mcp.providers"),
+        ("ResourceTemplateDescriptor", "litestar_mcp.mcp.providers"),
+        ("ScopedProvider", "litestar_mcp.mcp.providers"),
+        ("ToolDescriptor", "litestar_mcp.mcp.providers"),
+        ("ToolTransform", "litestar_mcp.mcp.transforms"),
+        ("Transform", "litestar_mcp.mcp.transforms"),
+        ("URLPolicyError", "litestar_mcp.mcp._network"),
+        ("VersionFilter", "litestar_mcp.mcp.transforms"),
+        ("Visibility", "litestar_mcp.mcp.transforms"),
+        ("CodeMode", "litestar_mcp.mcp.codemode"),
+        ("CodeModeConfig", "litestar_mcp.mcp.codemode"),
+        ("CodeModeError", "litestar_mcp.mcp.codemode"),
+        ("HeaderForwardingPolicy", "litestar_mcp.mcp.proxy"),
+        ("ProxyConfig", "litestar_mcp.mcp.proxy"),
+        ("create_proxy", "litestar_mcp.mcp.proxy"),
+        ("OpenAPIImportConfig", "litestar_mcp.mcp.openapi_import"),
+        ("OpenAPIProvider", "litestar_mcp.mcp.openapi_import"),
+        ("import_openapi", "litestar_mcp.mcp.openapi_import"),
+        ("ClientGroup", "litestar_mcp.mcp.transports.group"),
+        ("LegacySSEClientTransport", "litestar_mcp.mcp.transports.legacy_sse"),
+        ("MCPClientTransport", "litestar_mcp.mcp.transports.base"),
+        ("OAuthClientConfig", "litestar_mcp.mcp.transports.oauth"),
+        ("OAuthClientProvider", "litestar_mcp.mcp.transports.oauth"),
+        ("StdioClientTransport", "litestar_mcp.mcp.transports.stdio"),
+        ("StreamableHTTPTransport", "litestar_mcp.mcp.transports.streamable_http"),
+        ("load_client_group", "litestar_mcp.mcp.transports.config_loader"),
+        ("load_mcp_servers_config", "litestar_mcp.mcp.transports.config_loader"),
+    ],
+)
+def test_mcp_package_lazy_composition_and_transport_exports(export_name: str, module_path: str) -> None:
+    """litestar_mcp.mcp resolves composition, OpenAPI, and transport exports lazily."""
+    with _isolated_sys_modules(_is_composition_or_transport_isolation_module):
+        import litestar_mcp.mcp as mcp_pkg
+
+        assert "litestar_mcp.mcp._network" not in sys.modules
+        assert "litestar_mcp.mcp.providers" not in sys.modules
+        assert "litestar_mcp.mcp.transforms" not in sys.modules
+        assert "litestar_mcp.mcp.codemode" not in sys.modules
+        assert "litestar_mcp.mcp.proxy" not in sys.modules
+        assert "litestar_mcp.mcp.openapi_import" not in sys.modules
+        assert "litestar_mcp.mcp.transports" not in sys.modules
+
+        assert export_name in mcp_pkg.__all__
+        assert export_name in dir(mcp_pkg)
+
+        resolved = getattr(mcp_pkg, export_name)
+        canonical_module = importlib.import_module(module_path)
+        assert resolved is getattr(canonical_module, export_name)
+        assert "litestar_mcp.acp" not in sys.modules
+        assert "litestar_mcp.a2a" not in sys.modules
+        assert "litestar_mcp.agent" not in sys.modules
+        assert "litestar_mcp.queues" not in sys.modules
+        assert "a2a" not in sys.modules
+        assert "websockets" not in sys.modules
+        assert "opentelemetry" not in sys.modules
+        assert "jwt" not in sys.modules
+        assert "cryptography" not in sys.modules
+
+
+@pytest.mark.parametrize(
+    ("export_name", "module_path"),
+    [
+        ("Provider", "litestar_mcp.mcp.providers"),
+        ("LocalProvider", "litestar_mcp.mcp.providers"),
+        ("MountedServerProvider", "litestar_mcp.mcp.providers"),
+        ("ProxyProvider", "litestar_mcp.mcp.providers"),
+        ("Transform", "litestar_mcp.mcp.transforms"),
+        ("Namespace", "litestar_mcp.mcp.transforms"),
+        ("ToolTransform", "litestar_mcp.mcp.transforms"),
+        ("Visibility", "litestar_mcp.mcp.transforms"),
+        ("VersionFilter", "litestar_mcp.mcp.transforms"),
+        ("CodeMode", "litestar_mcp.mcp.codemode"),
+        ("CodeModeConfig", "litestar_mcp.mcp.codemode"),
+        ("create_proxy", "litestar_mcp.mcp.proxy"),
+        ("OutboundURLPolicy", "litestar_mcp.mcp._network"),
+        ("HeaderForwardingPolicy", "litestar_mcp.mcp.proxy"),
+        ("OpenAPIImportConfig", "litestar_mcp.mcp.openapi_import"),
+        ("OpenAPIProvider", "litestar_mcp.mcp.openapi_import"),
+        ("MCPClientTransport", "litestar_mcp.mcp.transports.base"),
+        ("StreamableHTTPTransport", "litestar_mcp.mcp.transports.streamable_http"),
+        ("StdioClientTransport", "litestar_mcp.mcp.transports.stdio"),
+        ("LegacySSEClientTransport", "litestar_mcp.mcp.transports.legacy_sse"),
+        ("ClientGroup", "litestar_mcp.mcp.transports.group"),
+        ("OAuthClientConfig", "litestar_mcp.mcp.transports.oauth"),
+        ("OAuthClientProvider", "litestar_mcp.mcp.transports.oauth"),
+        ("MCPClientConfigPolicy", "litestar_mcp.mcp.transports.config_loader"),
+        ("load_mcp_servers_config", "litestar_mcp.mcp.transports.config_loader"),
+        ("load_client_group", "litestar_mcp.mcp.transports.config_loader"),
+    ],
+)
+def test_root_package_lazy_composition_and_transport_exports(export_name: str, module_path: str) -> None:
+    """Root litestar_mcp resolves composition, OpenAPI, and transport exports lazily without optional extras."""
+    with _isolated_sys_modules(_is_composition_or_transport_isolation_module):
+        import litestar_mcp
+        import litestar_mcp.mcp
+
+        assert litestar_mcp.mcp is not None
+        assert "litestar_mcp.mcp._network" not in sys.modules
+        assert "litestar_mcp.mcp.providers" not in sys.modules
+        assert "litestar_mcp.mcp.transforms" not in sys.modules
+        assert "litestar_mcp.mcp.codemode" not in sys.modules
+        assert "litestar_mcp.mcp.proxy" not in sys.modules
+        assert "litestar_mcp.mcp.openapi_import" not in sys.modules
+        assert "litestar_mcp.mcp.transports" not in sys.modules
+        assert "litestar_mcp.acp" not in sys.modules
+        assert "litestar_mcp.a2a" not in sys.modules
+        assert "litestar_mcp.agent" not in sys.modules
+        assert "litestar_mcp.queues" not in sys.modules
+        assert "a2a" not in sys.modules
+        assert "websockets" not in sys.modules
+        assert "opentelemetry" not in sys.modules
+
+        assert export_name in litestar_mcp.__all__
+        assert export_name in dir(litestar_mcp)
+
+        resolved = getattr(litestar_mcp, export_name)
+        canonical_module = importlib.import_module(module_path)
+        assert resolved is getattr(canonical_module, export_name)
+        assert "litestar_mcp.acp" not in sys.modules
+        assert "litestar_mcp.a2a" not in sys.modules
+        assert "litestar_mcp.agent" not in sys.modules
+        assert "litestar_mcp.queues" not in sys.modules
+        assert "a2a" not in sys.modules
+        assert "websockets" not in sys.modules
+        assert "opentelemetry" not in sys.modules
+        assert "jwt" not in sys.modules
+        assert "cryptography" not in sys.modules
+
+
+@pytest.mark.parametrize("missing_attr", ["MissingRootExport", "MissingTransport"])
+def test_root_package_unknown_attribute_raises_attribute_error(missing_attr: str) -> None:
+    """Accessing an unknown attribute on root litestar_mcp raises AttributeError."""
+    import litestar_mcp
+
+    with pytest.raises(AttributeError, match=rf"module 'litestar_mcp' has no attribute '{missing_attr}'"):
+        getattr(litestar_mcp, missing_attr)
+
+
+_COMPLETION_AND_ELICITATION_EXPORTS: list[tuple[str, str]] = [
+    ("CompletionArgument", "litestar_mcp.mcp.completions"),
+    ("CompletionContext", "litestar_mcp.mcp.completions"),
+    ("CompletionRef", "litestar_mcp.mcp.completions"),
+    ("CompletionRegistration", "litestar_mcp.mcp.completions"),
+    ("CompletionRegistry", "litestar_mcp.mcp.completions"),
+    ("CompletionResult", "litestar_mcp.mcp.completions"),
+    ("mcp_completion", "litestar_mcp.mcp.completions"),
+    ("Elicit", "litestar_mcp.mcp.elicitation"),
+    ("ElicitationDeclinedError", "litestar_mcp.mcp.elicitation"),
+    ("ElicitationResponse", "litestar_mcp.mcp.elicitation"),
+    ("Resolve", "litestar_mcp.mcp.elicitation"),
+]
+
+
+def _is_completion_or_elicitation_isolation_module(name: str) -> bool:
+    return name in {
+        "litestar_mcp",
+        "litestar_mcp.mcp",
+        "litestar_mcp.mcp.completions",
+        "litestar_mcp.mcp.elicitation",
+        "uvicorn",
+        "granian",
+        "a2a",
+        "websockets",
+        "opentelemetry",
+        "jwt",
+        "cryptography",
+        "google.genai",
+        "pydantic",
+    } or name.startswith(
+        (
+            "litestar_mcp.acp",
+            "litestar_mcp.a2a",
+            "litestar_mcp.queues",
+            "uvicorn.",
+            "granian.",
+            "a2a.",
+            "websockets.",
+            "opentelemetry.",
+            "jwt.",
+            "cryptography.",
+            "google.genai.",
+            "pydantic.",
+        )
+    )
+
+
+@pytest.mark.parametrize(("export_name", "module_path"), _COMPLETION_AND_ELICITATION_EXPORTS)
+def test_mcp_package_lazy_completions_and_elicitation_exports(export_name: str, module_path: str) -> None:
+    """litestar_mcp.mcp exposes completion and elicitation symbols lazily via __all__, __dir__, and __getattr__."""
+    with _isolated_sys_modules(_is_completion_or_elicitation_isolation_module):
+        import litestar_mcp.mcp as mcp_pkg
+
+        assert "litestar_mcp.mcp.completions" not in sys.modules
+        assert "litestar_mcp.mcp.elicitation" not in sys.modules
+        assert export_name in mcp_pkg.__all__
+        assert export_name in dir(mcp_pkg)
+
+        resolved = getattr(mcp_pkg, export_name)
+        canonical_module = importlib.import_module(module_path)
+        assert resolved is getattr(canonical_module, export_name)
+        assert "uvicorn" not in sys.modules
+        assert "granian" not in sys.modules
+        assert "a2a" not in sys.modules
+        assert "litestar_mcp.acp" not in sys.modules
+        assert "websockets" not in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "litestar_mcp.queues" not in sys.modules
+        assert "opentelemetry" not in sys.modules
+        assert "pydantic" not in sys.modules
+
+
+@pytest.mark.parametrize(("export_name", "module_path"), _COMPLETION_AND_ELICITATION_EXPORTS)
+def test_root_package_lazy_completions_and_elicitation_exports(export_name: str, module_path: str) -> None:
+    """Root litestar_mcp resolves completion and elicitation symbols via __getattr__, __dir__, and __all__."""
+    import litestar_mcp
+
+    assert export_name in litestar_mcp.__all__
+    assert export_name in dir(litestar_mcp)
+    resolved = getattr(litestar_mcp, export_name)
+    canonical_module = importlib.import_module(module_path)
+    assert resolved is getattr(canonical_module, export_name)
+
+
+def test_root_import_keeps_optional_extras_and_servers_unloaded() -> None:
+    """Importing litestar_mcp in a clean subprocess never imports optional extras or ASGI servers."""
+    script = (
+        "import sys; import litestar_mcp; "
+        "forbidden = ("
+        "'uvicorn', 'granian', 'a2a', 'litestar_mcp.a2a', 'litestar_mcp.acp', "
+        "'litestar_mcp.queues', 'litestar_mcp.agent', 'websockets', 'google.genai', "
+        "'opentelemetry', 'jwt', 'cryptography'"
+        "); "
+        "loaded = [name for name in forbidden if any(m == name or m.startswith(f'{name}.') for m in sys.modules)]; "
+        "assert not loaded, f'Unexpectedly imported modules: {loaded}'"
+    )
+    subprocess.run([sys.executable, "-c", script], check=True)  # noqa: S603
+
+    completions_and_elicitation_script = textwrap.dedent(
+        """
+        import sys
+        import litestar_mcp
+        for mod in list(sys.modules):
+            if mod in {'litestar_mcp.mcp.completions', 'litestar_mcp.mcp.elicitation'} or mod.startswith(
+                ('litestar_queues', 'pydantic')
+            ):
+                sys.modules.pop(mod, None)
+        import litestar_mcp.mcp.completions
+        import litestar_mcp.mcp.elicitation
+        forbidden = (
+            'uvicorn',
+            'granian',
+            'a2a',
+            'litestar_mcp.a2a',
+            'litestar_mcp.acp',
+            'websockets',
+            'google.genai',
+            'litestar_queues',
+            'opentelemetry',
+            'pydantic',
+        )
+        loaded = [name for name in forbidden if any(m == name or m.startswith(f'{name}.') for m in sys.modules)]
+        assert not loaded, f'Unexpectedly imported modules from completions/elicitation: {loaded}'
+        """
+    )
+    subprocess.run([sys.executable, "-c", completions_and_elicitation_script], check=True)  # noqa: S603

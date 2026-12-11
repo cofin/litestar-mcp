@@ -107,7 +107,15 @@ MCP_NAME_FIELDS = {
     "resources/directory/read": "uri",
 }
 _MODERN_DISALLOWED_METHODS = frozenset(
-    {"initialize", "ping", "resources/subscribe", "resources/unsubscribe", "logging/setLevel"}
+    {
+        "initialize",
+        "ping",
+        "resources/subscribe",
+        "resources/unsubscribe",
+        "logging/setLevel",
+        "tasks/list",
+        "tasks/result",
+    }
 )
 _MODERN_2026_META_KEYS = frozenset(
     {
@@ -340,6 +348,7 @@ class MCPController(Controller):
             rpc_request,
             discovered_tools,
             is_modern_2026=is_modern_2026,
+            has_transforms=bool(registry.transforms),
         )
         if metadata_error is not None:
             return metadata_error
@@ -589,6 +598,7 @@ def _request_metadata_error(
     discovered_tools: "dict[str, Any]",
     *,
     is_modern_2026: "bool | None" = None,
+    has_transforms: "bool" = False,
 ) -> "Response[Any] | None":
     params = rpc_request.params if isinstance(rpc_request.params, dict) else {}
     meta = params.get("_meta")
@@ -678,7 +688,7 @@ def _request_metadata_error(
                 message="Mcp-Name header does not match request parameters",
                 status_code=HTTP_400_BAD_REQUEST,
             )
-    if rpc_request.method != "tools/call":
+    if rpc_request.method != "tools/call" or has_transforms:
         return None
     return _param_header_error(request, rpc_request, discovered_tools)
 
@@ -1057,7 +1067,7 @@ def _build_request_context(
         session_id=session.session_id if session is not None else None,
         log_level=resolved_log_level,
         log_reporter=resolved_log_reporter,
-        meta=_freeze_request_meta(meta) if isinstance(raw_meta, dict) and rpc_request.method == "tools/call" else None,
+        meta=_freeze_request_meta(meta) if isinstance(raw_meta, dict) else None,
         a2ui_capabilities=a2ui_capabilities,
         a2ui_data_model=a2ui_data_model,
     )

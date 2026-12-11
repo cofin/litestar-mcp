@@ -5,17 +5,19 @@ import contextlib
 import dataclasses
 import importlib
 import sys
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import quote
 from uuid import uuid4
 
 import msgspec
 from litestar.stores.base import Store
 from litestar.stores.memory import MemoryStore
 
+from litestar_mcp.core._cursor import decode_cursor, encode_cursor
 from litestar_mcp.core.jsonrpc import JSONRPCError
 from litestar_mcp.core.serialization import decode_json, encode_json
 
@@ -237,6 +239,16 @@ class TaskRecord:
         return payload
 
 
+@dataclass(slots=True)
+class _OwnerLockEntry:
+    """Reference-counted per-owner lock preventing premature cleanup while awaited."""
+
+    lock: asyncio.Lock
+    """Asyncio lock serializing index updates for a single owner key."""
+    waiters: int = 0
+    """Count of active or waiting coroutines referencing `lock`."""
+
+
 class MCPTaskStore:
     """Task records backed by a Litestar `Store`.
 
@@ -256,6 +268,8 @@ class MCPTaskStore:
     """Suggested client polling interval in milliseconds advertised on task records."""
     status_callback: Callable[[TaskRecord], Awaitable[None]] | None
     """Optional async callback invoked whenever a task record transitions state."""
+    max_tasks_per_owner: int
+    """Maximum number of task IDs retained in each owner's listing index."""
 
     def __init__(
         self,
@@ -264,13 +278,19 @@ class MCPTaskStore:
         max_ttl_ms: int = 3_600_000,
         poll_interval_ms: int = 1_000,
         status_callback: Callable[[TaskRecord], Awaitable[None]] | None = None,
+        max_tasks_per_owner: int = 1024,
     ) -> None:
+        if isinstance(max_tasks_per_owner, bool) or max_tasks_per_owner <= 0:
+            msg = f"max_tasks_per_owner must be a positive integer, got {max_tasks_per_owner!r}"
+            raise ValueError(msg)
         self.store = store or MemoryStore()
         self.default_ttl_ms = default_ttl_ms
         self.max_ttl_ms = max_ttl_ms
         self.poll_interval_ms = poll_interval_ms
         self.status_callback = status_callback
+        self.max_tasks_per_owner = max_tasks_per_owner
         self._lock = asyncio.Lock()
+        self._owner_locks: dict[str, _OwnerLockEntry] = {}
         self._runners: dict[str, asyncio.Task[Any]] = {}
         self._input_queues: dict[str, asyncio.Queue[dict[str, Any]]] = {}
         self._cancel_events: dict[str, asyncio.Event] = {}
@@ -304,6 +324,7 @@ class MCPTaskStore:
                 self._input_queues[record.task_id] = asyncio.Queue()
                 self._cancel_events[record.task_id] = asyncio.Event()
             await self._save(record)
+        await self._record_owner_index(record.owner_id, record.task_id)
         await self._notify(record)
         return record
 
@@ -367,6 +388,49 @@ class MCPTaskStore:
     async def get(self, task_id: str, owner_id: str | None) -> TaskRecord:
         """Retrieve a task owned by ``owner_id``."""
         return await self._lookup(task_id, owner_id)
+
+    async def get_result(self, task_id: str, owner_id: str | None) -> TaskRecord:
+        """Retrieve a terminal task record owned by ``owner_id``."""
+        record = await self.get(task_id, owner_id)
+        if not record.is_terminal():
+            msg = f"Task is not completed (status={record.status})"
+            raise TaskStateError(msg)
+        return record
+
+    async def list_tasks(
+        self,
+        owner_id: str | None,
+        *,
+        cursor: str | None = None,
+        limit: int = 100,
+    ) -> tuple[list[TaskRecord], str | None]:
+        """List live tasks owned by ``owner_id`` in newest-first order with cursor pagination."""
+        if isinstance(limit, bool) or limit <= 0:
+            msg = f"limit must be a positive integer, got {limit!r}"
+            raise ValueError(msg)
+        offset = decode_cursor(cursor) if cursor else 0
+        index_key = self._owner_index_key(owner_id)
+        indexed_ids = await self._load_owner_index(index_key)
+        live: list[TaskRecord] = []
+        stale_ids: set[str] = set()
+        for task_id in indexed_ids:
+            record = await self.peek(task_id)
+            if record is not None and record.owner_id == owner_id:
+                live.append(record)
+            else:
+                stale_ids.add(task_id)
+        if stale_ids:
+            async with self._owner_lock(index_key):
+                current_ids = await self._load_owner_index(index_key)
+                pruned_ids = [item for item in current_ids if item not in stale_ids]
+                if len(pruned_ids) != len(current_ids):
+                    if pruned_ids:
+                        await self.store.set(index_key, encode_json(pruned_ids), expires_in=self._index_expires_in())
+                    else:
+                        await self.store.delete(index_key)
+        page = live[offset : offset + limit]
+        next_cursor = encode_cursor(offset + limit) if (offset + limit) < len(live) else None
+        return page, next_cursor
 
     async def update_status_message(self, task_id: str, status_message: str) -> TaskRecord | None:
         """Update status_message on an active non-terminal task without altering its lifecycle state."""
@@ -565,6 +629,46 @@ class MCPTaskStore:
     @staticmethod
     def _key(task_id: str) -> str:
         return f"mcp-task:{task_id}"
+
+    @staticmethod
+    def _owner_index_key(owner_id: str | None) -> str:
+        if owner_id is None:
+            return "mcp-task-index:anonymous"
+        return f"mcp-task-index:owner:{quote(owner_id, safe='')}"
+
+    def _index_expires_in(self) -> int | None:
+        if self.max_ttl_ms == 0:
+            return None
+        return max(1, (self.max_ttl_ms + 999) // 1000)
+
+    @contextlib.asynccontextmanager
+    async def _owner_lock(self, index_key: str) -> AsyncIterator[None]:
+        entry = self._owner_locks.get(index_key)
+        if entry is None:
+            entry = _OwnerLockEntry(lock=asyncio.Lock())
+            self._owner_locks[index_key] = entry
+        entry.waiters += 1
+        try:
+            async with entry.lock:
+                yield
+        finally:
+            entry.waiters -= 1
+            if entry.waiters == 0 and self._owner_locks.get(index_key) is entry:
+                self._owner_locks.pop(index_key, None)
+
+    async def _load_owner_index(self, index_key: str) -> list[str]:
+        raw = await self.store.get(index_key)
+        if raw is None:
+            return []
+        return list(decode_json(raw, target_type=list[str]))
+
+    async def _record_owner_index(self, owner_id: str | None, task_id: str) -> None:
+        index_key = self._owner_index_key(owner_id)
+        async with self._owner_lock(index_key):
+            existing = await self._load_owner_index(index_key)
+            updated = [task_id, *[item for item in existing if item != task_id]]
+            ids = updated[: self.max_tasks_per_owner]
+            await self.store.set(index_key, encode_json(ids), expires_in=self._index_expires_in())
 
 
 def _encode_record(record: TaskRecord) -> bytes:

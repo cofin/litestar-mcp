@@ -42,6 +42,9 @@ nav = [
     "learn/discovery.md",
     "learn/stdio-and-bridge.md",
     "learn/generative-ui-and-aistudio.md",
+    "learn/composition-and-openapi.md",
+    "learn/multi-transport-client.md",
+    "learn/completions-and-elicitation.md",
   ] },
   { "Tasks, Queues & Workflows" = [
     "queues/index.md",
@@ -79,6 +82,9 @@ nav = [
     "reference/acp.md",
     "reference/core-and-observability.md",
     "reference/oauth-and-middleware.md",
+    "reference/composition-and-openapi.md",
+    "reference/multi-transport-clients.md",
+    "reference/completions-elicitation-and-cli.md",
     "reference/cli.md",
     "reference/contributing.md",
     "changelog.md",
@@ -157,7 +163,7 @@ merge_init_into_class = false
 modernize_annotations = true
 annotations_path = "brief"
 preload_modules = ["litestar_mcp"]
-separate_signature = true
+separate_signature = false
 show_bases = true
 show_category_heading = false
 show_if_no_docstring = true
@@ -169,7 +175,7 @@ show_root_heading = true
 show_root_toc_entry = true
 show_signature_annotations = false
 show_source = false
-show_symbol_type_heading = true
+show_symbol_type_heading = false
 show_symbol_type_toc = false
 signature_crossrefs = true
 summary = { attributes = true, functions = false, classes = false, modules = false }
@@ -194,7 +200,7 @@ emoji_index = "zensical.extensions.emoji.twemoji"
 emoji_generator = "zensical.extensions.emoji.to_svg"
 
 [project.markdown_extensions.pymdownx.highlight]
-anchor_linenums = true
+anchor_linenums = false
 line_spans = "__span"
 pygments_lang_class = true
 

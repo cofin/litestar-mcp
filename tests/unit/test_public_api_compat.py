@@ -11,18 +11,26 @@ from litestar_mcp.mcp.tasks import MCPTaskStore
 
 
 def test_mcp_task_config_field_order_backward_compatibility() -> None:
-    """v0.14 fields must remain an ordered prefix of MCPTaskConfig, with executor appended."""
+    """v0.14 fields must remain an ordered prefix of MCPTaskConfig, followed by executor and owner quota."""
     expected_prefix = ["store", "default_ttl_ms", "max_ttl_ms", "poll_interval_ms", "status_callback"]
     fields = [field.name for field in dataclasses.fields(MCPTaskConfig)]
     assert fields[: len(expected_prefix)] == expected_prefix
-    assert fields[len(expected_prefix) :] == ["executor"]
+    assert fields[len(expected_prefix) :] == ["executor", "max_tasks_per_owner"]
 
 
 def test_mcp_task_store_init_parameters_compatibility() -> None:
-    """MCPTaskStore.__init__ parameters must match v0.14 exactly without dead queue stubs."""
+    """MCPTaskStore.__init__ parameters must keep v0.14 leading parameters with optional owner quota appended."""
     sig = inspect.signature(MCPTaskStore.__init__)
     params = list(sig.parameters.keys())
-    assert params == ["self", "store", "default_ttl_ms", "max_ttl_ms", "poll_interval_ms", "status_callback"]
+    assert params == [
+        "self",
+        "store",
+        "default_ttl_ms",
+        "max_ttl_ms",
+        "poll_interval_ms",
+        "status_callback",
+        "max_tasks_per_owner",
+    ]
 
 
 def test_root_exports_skill_catalog() -> None:

@@ -43,6 +43,7 @@ __all__ = (
     "get_advertised_handler_parameters",
     "get_typed_tool_parameters",
     "has_dishka_parameters",
+    "has_elicitation_marker",
     "iter_dependency_input_parameters",
     "normalize_synthesized_handler_signature",
     "parameter_aliases",
@@ -210,6 +211,12 @@ def _unwrap_all_annotated_metadata(annotation: "Any") -> "tuple[Any, list[Any]]"
         if len(non_none) == 1:
             return _unwrap_all_annotated_metadata(non_none[0])
     return annotation, []
+
+
+def has_elicitation_marker(annotation: "Any") -> "bool":
+    """Return whether `annotation` carries a declarative `Elicit` or `Resolve` marker."""
+    _, metas = _unwrap_all_annotated_metadata(annotation)
+    return any(getattr(meta, "__mcp_elicitation_marker__", False) is True for meta in metas)
 
 
 @dataclass(frozen=True, slots=True)
@@ -510,6 +517,8 @@ def get_advertised_handler_parameters(
         raw_annotation = getattr(definition, "raw", getattr(definition, "annotation", Any))
         default_value = getattr(definition, "default", inspect.Parameter.empty)
         if extract_di_parameter(name, raw_annotation, default=default_value) is not None:
+            continue
+        if has_elicitation_marker(raw_annotation):
             continue
         wire_name = handler_aliases.get(name, name)
         description = doc_descriptions.get(name) or doc_descriptions.get(wire_name)
@@ -912,7 +921,7 @@ def _resolve_bodyless_data_annotation(
     if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) or "data" in path_param_names:
         return None
     di_spec = extract_di_parameter("data", ann, default=param.default, explicit_dependencies=explicit_deps)
-    if di_spec is not None or _is_context_or_connection_type(ann):
+    if di_spec is not None or _is_context_or_connection_type(ann) or has_elicitation_marker(ann):
         return None
     base_ann = Any if ann is inspect.Parameter.empty or isinstance(ann, str) else ann
     inner_type, metas = _unwrap_all_annotated_metadata(base_ann)
@@ -996,6 +1005,7 @@ def _resolve_synthesized_parameter_annotation(
         or ann is inspect.Parameter.empty
         or isinstance(ann, str)
         or _has_litestar_kwarg_marker(ann)
+        or has_elicitation_marker(ann)
     ):
         return None
 

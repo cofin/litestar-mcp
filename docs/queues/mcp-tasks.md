@@ -28,6 +28,7 @@ When tasks are enabled, `LitestarMCP` advertises `"extensions": {"io.modelcontex
 | `poll_interval_ms` | `int` | `1_000` | Suggested polling cadence in milliseconds advertised as `pollIntervalMs` on serialized `TaskRecord` payloads. Must be positive. |
 | `status_callback` | `Callable[[TaskRecord], Awaitable[None]] or None` | `None` | Optional async callback invoked on every task state transition (`working`, `input_required`, `completed`, `failed`, `cancelled`) before `LitestarMCP` publishes a `notifications/tasks` event. |
 | `executor` | `MCPTaskExecutor or Literal["in_process"] or bool or None` | `None` | Runner for task-augmented tool calls outside the creating request. `None` selects `QueueTaskExecutor` with a compatible `QueuePlugin` and the built-in in-process runner on apps without `QueuePlugin`. Pass `"in_process"` or `False` to select in-process execution explicitly. |
+| `max_tasks_per_owner` | `int` | `1024` | Maximum number of task identifiers retained per owner in the `MCPTaskStore` owner-listing index (`MCPTaskStore.list_tasks`). Must be positive. |
 
 ---
 
@@ -119,6 +120,18 @@ All task methods require the caller to advertise `extensions["io.modelcontextpro
 | `notifications/tasks` *(server notification)* | `subscriptions/listen` or `GET /mcp` SSE / `status_callback` | Task state and `statusMessage` transitions invoke `MCPTaskConfig.status_callback(record)` and publish `"notifications/tasks"` with `record.to_dict()` to active `2026-07-28` `subscriptions/listen` (`taskIds`) streams and owner-matched `2025-*` `GET /mcp` SSE streams. |
 | `tasks/update` | `{"taskId": "<id>", "inputResponses": {...}}` | Supplies answers to pending `inputRequests` while `status == "input_required"`. When all outstanding keys are answered, transitions the task to `working`, wakes the local runner or calls `executor.resume(call)`, and returns `{}`. |
 | `tasks/cancel` | `{"taskId": "<id>"}` | Requests cooperative cancellation of a non-terminal task (`working` or `input_required`) and returns `{}`. The task transitions to `status="cancelled"` once the in-process runner or distributed queue worker acknowledges cancellation. |
+
+### Protocol Era Compatibility for Task Listing and Results
+
+`litestar-mcp` enforces different task retrieval and listing semantics depending on the negotiated protocol version:
+
+| Protocol Era | `tasks/get`, `tasks/update`, `tasks/cancel` | `tasks/list` | `tasks/result` |
+| :--- | :--- | :--- | :--- |
+| **`2026-07-28` (SEP-2663)** | Supported (`tasks/get` returns both status and terminal `result` or `error`) | Returns JSON-RPC `-32601` (`METHOD_NOT_FOUND`) | Returns JSON-RPC `-32601` (`METHOD_NOT_FOUND`) |
+| **`2025-*` (`2025-11-25`, `2025-06-18`, `2025-03-26`)** | Supported | Supported via `MCPTaskStore.list_tasks` with owner-indexed cursor pagination | Supported via `MCPTaskStore.get_result` for terminal `CallToolResult` retrieval |
+
+- **Owner-Indexed Cursor Pagination (`MCPTaskStore.list_tasks`)**: On `2025-*` sessions, `tasks/list` accepts an optional `"cursor"` (`str`) and delegates to `await MCPTaskStore.list_tasks(owner_id, cursor=cursor, limit=config.list_page_size)`. Tasks are indexed per `owner_id` in newest-first order up to `MCPTaskConfig.max_tasks_per_owner` (`1024` by default), expired or foreign records are pruned automatically, and responses return `{"tasks": [...]}` with `"nextCursor"` when more pages exist. On `2026-07-28`, `tasks/list` always returns `-32601`.
+- **Terminal Result Retrieval (`MCPTaskStore.get_result`)**: On `2025-*` sessions, `tasks/result` requires `"taskId"` and calls `await MCPTaskStore.get_result(task_id, owner_id)`. Calling `tasks/result` while the task is still `working` or `input_required` raises `TaskStateError` and returns JSON-RPC `-32602` (`INVALID_PARAMS`). When `completed`, `tasks/result` returns the terminal `CallToolResult` (`content`, `isError`) annotated with `_meta["io.modelcontextprotocol/related-task"] = {"taskId": task_id}`; `failed` tasks raise the stored `record.error` (`JSONRPCError`), and `cancelled` tasks return `-32602`. On `2026-07-28`, `tasks/result` always returns `-32601` because `tasks/get` embeds the terminal payload directly.
 
 ---
 

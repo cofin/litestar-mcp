@@ -31,6 +31,7 @@ from litestar_mcp.mcp.registry import (
 )
 from litestar_mcp.mcp.service import _validate_tool_arguments
 from litestar_mcp.mcp.skill_controller import SkillController
+from litestar_mcp.mcp.transports.base import MCPClientTransport
 from litestar_mcp.utils import (
     clean_icons,
     clean_meta,
@@ -92,12 +93,25 @@ def agent_to_mcp(agent_or_group: Agent | AgentGroup, path: str = "/mcp") -> Lite
 
 
 def mcp_to_tools(
-    client: MCPStreamableHTTPClient | LitestarMCP | Any,
+    client: MCPStreamableHTTPClient | MCPClientTransport | LitestarMCP | Any,
     *,
     tools: Sequence[Any] | None = None,
     include_app_only: bool = False,
 ) -> list[Tool]:
-    """Convert remote tools discovered from an MCP client or LitestarMCP plugin into callable Tool instances."""
+    """Convert remote tools from an MCP client, transport, ClientGroup, or LitestarMCP plugin into Tools.
+
+    Args:
+        client: An `MCPStreamableHTTPClient`, any `MCPClientTransport` (including
+            `StreamableHTTPTransport`, `StdioClientTransport`, `LegacySSEClientTransport`,
+            and `ClientGroup`), a local `LitestarMCP` plugin, or a compatible duck-typed client.
+        tools: Optional explicit sequence of remote tool descriptors. When omitted, reads
+            cached descriptors from `client.tools`.
+        include_app_only: When `True`, include SEP-1865 app-only tools whose `_meta.ui.visibility`
+            omits `"model"`.
+
+    Returns:
+        List of executable `Tool` instances backed by `client`.
+    """
     if isinstance(client, LitestarMCP):
         return _collect_litestar_mcp_tools(client, include_app_only=include_app_only)
 
@@ -131,19 +145,40 @@ def mcp_to_tools(
 
 
 async def discover_mcp_tools(
-    client_or_url: MCPStreamableHTTPClient | httpx2.AsyncClient | str,
+    client_or_url: MCPStreamableHTTPClient | MCPClientTransport | httpx2.AsyncClient | str,
     *,
     url: str = "/mcp",
     include_app_only: bool = False,
+    initialize: bool = False,
 ) -> list[Tool]:
-    """Asynchronously discover tools from a remote MCP HTTP endpoint using httpx2 and wrap them as Tools."""
-    if isinstance(client_or_url, MCPStreamableHTTPClient):
+    """Asynchronously discover tools from an MCP client, transport, ClientGroup, httpx2 client, or URL.
+
+    Caller-owned `MCPStreamableHTTPClient`, `MCPClientTransport`, `ClientGroup`, and
+    `httpx2.AsyncClient` instances are never closed by this helper because the returned `Tool`
+    instances invoke `client.call_tool(...)` on later turns.
+
+    Args:
+        client_or_url: An `MCPStreamableHTTPClient`, any `MCPClientTransport` (including
+            `StreamableHTTPTransport`, `StdioClientTransport`, `LegacySSEClientTransport`,
+            and `ClientGroup`), an `httpx2.AsyncClient`, or an MCP Streamable HTTP URL string.
+        url: Endpoint path or URL used when `client_or_url` is an `httpx2.AsyncClient`.
+        include_app_only: When `True`, include SEP-1865 app-only tools whose `_meta.ui.visibility`
+            omits `"model"`.
+        initialize: When `True`, run `await client.initialize()` before listing tools.
+
+    Returns:
+        List of executable `Tool` instances wrapping discovered model-visible tools.
+    """
+    client: MCPStreamableHTTPClient | MCPClientTransport
+    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport)):
         client = client_or_url
     elif isinstance(client_or_url, httpx2.AsyncClient):
         client = MCPStreamableHTTPClient(endpoint=url, client=client_or_url)
     else:
         client = MCPStreamableHTTPClient(endpoint=client_or_url)
 
+    if initialize:
+        await client.initialize()
     raw_tools = await client.list_tools()
     return mcp_to_tools(client, tools=raw_tools, include_app_only=include_app_only)
 
