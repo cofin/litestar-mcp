@@ -1,13 +1,32 @@
-# ruff: noqa: N818, PLR0911
+# ruff: noqa: N818
 """JSON-RPC 2.0 message routing for MCP."""
 
 import logging
-from collections.abc import Callable, Coroutine
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from litestar_mcp.mcp.service import MCPRequestContext
+
+__all__ = (
+    "INTERNAL_ERROR",
+    "INVALID_PARAMS",
+    "INVALID_REQUEST",
+    "METHOD_NOT_FOUND",
+    "PARSE_ERROR",
+    "DispatchNext",
+    "JSONRPCError",
+    "JSONRPCErrorException",
+    "JSONRPCMiddleware",
+    "JSONRPCRequest",
+    "JSONRPCRouter",
+    "MethodHandler",
+    "error_response",
+    "parse_request",
+)
 
 _logger = logging.getLogger(__name__)
 _MAX_METHOD_REFLECTION_LEN = 128
@@ -62,6 +81,28 @@ class JSONRPCRequest:
 
 
 MethodHandler = Callable[[dict[str, Any], "MCPRequestContext"], Coroutine[Any, Any, dict[str, Any]]]
+DispatchNext = Callable[["JSONRPCRequest", "MCPRequestContext"], Awaitable["dict[str, Any] | None"]]
+
+
+@runtime_checkable
+class JSONRPCMiddleware(Protocol):
+    """Async middleware wrapping `JSONRPCRouter.dispatch`."""
+
+    async def __call__(
+        self,
+        request: "JSONRPCRequest",
+        context: "MCPRequestContext",
+        call_next: "DispatchNext",
+    ) -> "dict[str, Any] | None":
+        """Intercept a JSON-RPC request and delegate to `call_next`."""
+        ...
+
+
+def _wrap_middleware(middleware: "JSONRPCMiddleware", call_next: "DispatchNext") -> "DispatchNext":
+    async def _step(request: "JSONRPCRequest", context: "MCPRequestContext") -> "dict[str, Any] | None":
+        return await middleware(request, context, call_next)
+
+    return _step
 
 
 class JSONRPCRouter:
@@ -70,13 +111,23 @@ class JSONRPCRouter:
     Handlers are async callables that accept a params dict and return a result dict.
     """
 
-    def __init__(self) -> "None":
+    def __init__(self, *, middleware: "Sequence[JSONRPCMiddleware]" = ()) -> "None":
         self._methods: dict[str, MethodHandler] = {}
+        self._middleware: list[JSONRPCMiddleware] = list(middleware)
 
     @property
     def methods(self) -> "dict[str, MethodHandler]":
         """Get registered methods."""
         return self._methods
+
+    @property
+    def middleware(self) -> "tuple[JSONRPCMiddleware, ...]":
+        """Return registered JSON-RPC middleware in outer-to-inner execution order."""
+        return tuple(self._middleware)
+
+    def add_middleware(self, middleware: "JSONRPCMiddleware") -> "None":
+        """Append a middleware callable to the end of the dispatch pipeline."""
+        self._middleware.append(middleware)
 
     def register(self, method: "str", handler: "MethodHandler") -> "None":
         """Register a handler for a JSON-RPC method.
@@ -90,10 +141,10 @@ class JSONRPCRouter:
     async def dispatch(
         self, request: "JSONRPCRequest", request_context: "MCPRequestContext"
     ) -> "dict[str, Any] | None":
-        """Dispatch a JSON-RPC request to the appropriate handler.
+        """Dispatch a JSON-RPC request through the middleware pipeline to the handler.
 
-        Any uncaught handler exception becomes ``INTERNAL_ERROR``; the message
-        stays in the server log while the wire payload carries only the
+        Any uncaught handler or middleware exception becomes ``INTERNAL_ERROR``; the
+        message stays in the server log while the wire payload carries only the
         exception type so connection strings, paths, or other internal details
         are never disclosed.
 
@@ -104,18 +155,27 @@ class JSONRPCRouter:
         Returns:
             A JSON-RPC response dict, or None for notifications.
         """
-        handler = self._methods.get(request.method)
-        if handler is None:
-            if request.is_notification:
+
+        async def _invoke_method(req: "JSONRPCRequest", ctx: "MCPRequestContext") -> "dict[str, Any] | None":
+            handler = self._methods.get(req.method)
+            if handler is None:
+                if req.is_notification:
+                    return None
+                reflected_method = req.method[:_MAX_METHOD_REFLECTION_LEN]
+                raise JSONRPCErrorException(
+                    JSONRPCError(code=METHOD_NOT_FOUND, message=f"Method not found: {reflected_method}")
+                )
+            result = await handler(req.params, ctx)
+            if req.is_notification:
                 return None
-            reflected_method = request.method[:_MAX_METHOD_REFLECTION_LEN]
-            return _error_response(
-                request.id,
-                JSONRPCError(code=METHOD_NOT_FOUND, message=f"Method not found: {reflected_method}"),
-            )
+            return _success_response(req.id, result)
+
+        chain: DispatchNext = _invoke_method
+        for middleware in reversed(self._middleware):
+            chain = _wrap_middleware(middleware, chain)
 
         try:
-            result = await handler(request.params, request_context)
+            return await chain(request, request_context)
         except JSONRPCErrorException as exc:
             if request.is_notification:
                 return None
@@ -132,10 +192,6 @@ class JSONRPCRouter:
                     data={"error": type(exc).__name__},
                 ),
             )
-        else:
-            if request.is_notification:
-                return None
-            return _success_response(request.id, result)
 
 
 class JSONRPCErrorException(Exception):

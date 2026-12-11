@@ -38,6 +38,7 @@ from litestar_mcp.mcp.content import (
 from litestar_mcp.mcp.executor import _is_json_media_type, require_internal_dispatch
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio
+from litestar_mcp.mcp.ui.a2ui import A2UI_MIME_TYPE, A2UI_URI_SCHEME
 from litestar_mcp.utils import classify_resource_uri, clean_icons, clean_meta, clean_title
 from litestar_mcp.utils.handler_signature import (
     AdvertisedHandlerParameter,
@@ -916,6 +917,8 @@ class MCP:
                 configured_mime: str | None = mime_type
             elif isinstance(raw_route_mime, str) and raw_route_mime:
                 configured_mime = raw_route_mime
+            elif uri.lower().startswith(A2UI_URI_SCHEME):
+                configured_mime = A2UI_MIME_TYPE
             else:
                 configured_mime = _default_resource_mime_type_for_callable(fn)
 

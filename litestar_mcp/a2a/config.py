@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+from litestar_mcp.a2a.a2ui import A2AA2UIConfig, normalize_a2a_a2ui_config
 from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT, validate_stream_cleanup_timeout
 
 if TYPE_CHECKING:
@@ -56,9 +57,12 @@ class A2AConfig:
     """`Cache-Control` `max-age` for the agent card, in seconds. Must not be negative."""
     stream_cleanup_timeout: float = DEFAULT_STREAM_CLEANUP_TIMEOUT
     """Seconds to wait for producer cleanup after a response ends."""
+    a2ui: "bool | A2AA2UIConfig | None" = None
+    """Optional A2UI v1.0 A2A extension configuration (`True` enables defaults, `A2AA2UIConfig` customizes catalogs and required status)."""
 
     def __post_init__(self) -> None:
         validate_stream_cleanup_timeout(self.stream_cleanup_timeout)
+        normalize_a2a_a2ui_config(self.a2ui)
         for name, value in (("path", self.path), ("agent_card_path", self.agent_card_path)):
             if not value.startswith("/"):
                 msg = f"{name} must start with '/'"
@@ -68,3 +72,8 @@ class A2AConfig:
         if self.agent_card_max_age < 0:
             msg = f"agent_card_max_age must not be negative, got {self.agent_card_max_age}"
             raise ValueError(msg)
+
+    @property
+    def a2ui_config(self) -> "A2AA2UIConfig | None":
+        """Return the normalized A2UI v1.0 A2A extension configuration, if enabled."""
+        return normalize_a2a_a2ui_config(self.a2ui)

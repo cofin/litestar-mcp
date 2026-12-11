@@ -34,7 +34,7 @@ COMMAND_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
         "Specification & Schema Export",
         "Commands for exporting deterministic MCP tool manifests and validating description length bounds in CI pipelines.",
-        ("export-tool-spec",),
+        ("export-tool-spec", "export-aistudio", "validate"),
     ),
     (
         "Discovery & Interactive Execution",

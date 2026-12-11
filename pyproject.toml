@@ -49,8 +49,9 @@ Source = "https://github.com/cofin/litestar-mcp"
 [project.optional-dependencies]
 a2a = ["a2a-sdk>=1.1.4", "protobuf>=5.29.5"]
 acp = ["websockets>=15.0"]
-all = ["a2a-sdk>=1.1.4", "google-genai>=2.29.0", "litestar-queues>=0.13.0", "opentelemetry-api>=1.20.0", "protobuf>=5.29.5", "websockets>=15.0"]
+all = ["a2a-sdk>=1.1.4", "google-genai>=2.29.0", "litestar-queues>=0.13.0", "opentelemetry-api>=1.20.0", "protobuf>=5.29.5", "pyjwt[crypto]>=2.10.1", "websockets>=15.0"]
 google-genai = ["google-genai>=2.29.0"]
+oauth = ["pyjwt[crypto]>=2.10.1"]
 opentelemetry = ["opentelemetry-api>=1.20.0"]
 queues = ["litestar-queues>=0.13.0"]
 

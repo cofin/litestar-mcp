@@ -7,7 +7,36 @@ except ImportError as exc:  # pragma: no cover - exercised by clean-wheel smoke 
 
     raise MissingDependencyError(package="a2a-sdk", extra="a2a") from exc
 
+from litestar_mcp.a2a.a2ui import (
+    A2UI_A2A_EXTENSION,
+    A2UI_A2A_MIME_TYPE,
+    X_A2A_EXTENSION_HEADER,
+    A2AA2UIConfig,
+    attach_a2ui_extension,
+    build_a2ui_agent_extension,
+    decode_a2ui_data_part,
+    encode_a2ui_data_part,
+    extract_a2a_a2ui_capabilities,
+    extract_a2a_a2ui_data_model,
+    is_a2ui_data_part,
+    parse_a2a_extension_headers,
+)
 from litestar_mcp.a2a.config import A2AConfig
 from litestar_mcp.a2a.plugin import LitestarA2A
 
-__all__ = ("A2AConfig", "LitestarA2A")
+__all__ = (
+    "A2UI_A2A_EXTENSION",
+    "A2UI_A2A_MIME_TYPE",
+    "X_A2A_EXTENSION_HEADER",
+    "A2AA2UIConfig",
+    "A2AConfig",
+    "LitestarA2A",
+    "attach_a2ui_extension",
+    "build_a2ui_agent_extension",
+    "decode_a2ui_data_part",
+    "encode_a2ui_data_part",
+    "extract_a2a_a2ui_capabilities",
+    "extract_a2a_a2ui_data_model",
+    "is_a2ui_data_part",
+    "parse_a2a_extension_headers",
+)

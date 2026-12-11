@@ -51,6 +51,7 @@ from litestar_mcp.mcp.service import (
 )
 from litestar_mcp.mcp.skills import SkillCatalog  # noqa: TC001
 from litestar_mcp.mcp.tasks import MCPTaskStore  # noqa: TC001
+from litestar_mcp.mcp.ui.a2ui import extract_a2ui_renderer_capabilities, extract_a2ui_renderer_data_model
 from litestar_mcp.utils import get_handler_function, get_mcp_metadata
 from litestar_mcp.utils.handler_signature import (
     get_advertised_handler_parameters,
@@ -80,6 +81,7 @@ __all__ = (
     "MCPController",
     "decode_mcp_header_value",
     "encode_mcp_header_value",
+    "validate_mcp_request_headers",
 )
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
@@ -171,7 +173,7 @@ class MCPController(Controller):
         registry: "NamedDependency[Registry]",
     ) -> "Response[Any]":
         """Open a server-initiated SSE notification stream for pre-`2026-07-28` MCP clients."""
-        header_error = _validate_host(request, config) or _validate_origin(request, config)
+        header_error = validate_mcp_request_headers(request, config)
         if header_error is not None:
             return header_error
         header_version = _header_protocol_version(request)
@@ -248,7 +250,7 @@ class MCPController(Controller):
         registry: "NamedDependency[Registry]",
     ) -> "Response[Any]":
         """Terminate an active `2025-*` MCP session or acknowledge stateless termination."""
-        header_error = _validate_host(request, config) or _validate_origin(request, config)
+        header_error = validate_mcp_request_headers(request, config)
         if header_error is not None:
             return header_error
         header_version = _header_protocol_version(request)
@@ -290,7 +292,7 @@ class MCPController(Controller):
         skill_catalog: "NamedDependency[SkillCatalog | None]" = None,
     ) -> "Response[Any]":
         """Validate and dispatch one MCP JSON-RPC request or notification."""
-        header_error = _validate_host(request, config) or _validate_origin(request, config)
+        header_error = validate_mcp_request_headers(request, config)
         if header_error is not None:
             return header_error
         try:
@@ -514,6 +516,14 @@ def _host_matches_pattern(host: "str", pattern: "str") -> "bool":
         return False
     port = host[len(prefix) :]
     return bool(port) and port.isascii() and port.isdigit()
+
+
+def validate_mcp_request_headers(
+    request: "Request[Any, Any, Any]",
+    config: "MCPConfig",
+) -> "Response[Any] | None":
+    """Validate inbound MCP `Host` and `Origin` headers against `MCPConfig` allowlists."""
+    return _validate_host(request, config) or _validate_origin(request, config)
 
 
 def _validate_host(request: "Request[Any, Any, Any]", config: "MCPConfig") -> "Response[Any] | None":
@@ -778,6 +788,9 @@ def _request_subject(request: "Request[Any, Any, Any]") -> "str | None":
         if isinstance(sub, str) and sub.strip():
             return sub.strip()
     elif auth is not None:
+        auth_subject = _non_empty_subject(getattr(auth, "subject", None))
+        if auth_subject is not None:
+            return auth_subject
         principal_subject = _extract_subject_from_identity(getattr(auth, "principal", None))
         if principal_subject is not None:
             return principal_subject
@@ -990,19 +1003,25 @@ def _build_request_context(
             client_info = dict(session.client_info)
         else:
             client_info = None
-    client_id = client_info.get("name") if isinstance(client_info, dict) else None
+    raw_name = client_info.get("name") if isinstance(client_info, dict) else None
+    client_id = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
     raw_caps = meta.get("io.modelcontextprotocol/clientCapabilities")
+    top_caps = params.get("capabilities")
+    request_caps = raw_caps if isinstance(raw_caps, dict) else (top_caps if isinstance(top_caps, dict) else None)
+    session_caps = session.client_capabilities if session is not None else None
     client_capabilities: dict[str, Any] | None
-    if isinstance(raw_caps, dict):
-        client_capabilities = raw_caps
+    if request_caps is not None:
+        client_capabilities = request_caps
+    elif session_caps is not None:
+        client_capabilities = dict(session_caps)
     else:
-        top_caps = params.get("capabilities")
-        if isinstance(top_caps, dict):
-            client_capabilities = top_caps
-        elif session is not None and session.client_capabilities is not None:
-            client_capabilities = dict(session.client_capabilities)
-        else:
-            client_capabilities = None
+        client_capabilities = None
+    a2ui_capabilities = extract_a2ui_renderer_capabilities(
+        meta=meta,
+        client_capabilities=request_caps,
+        session_capabilities=session_caps,
+    )
+    a2ui_data_model = extract_a2ui_renderer_data_model(meta)
     header_version = _header_protocol_version(request)
     body_version = meta.get("io.modelcontextprotocol/protocolVersion")
     if isinstance(body_version, str) and body_version:
@@ -1024,7 +1043,7 @@ def _build_request_context(
         log_reporter=log_reporter,
     )
 
-    return MCPRequestContext(
+    context = MCPRequestContext(
         client_id=client_id or "anonymous",
         owner_id=owner_id,
         request=request,
@@ -1039,7 +1058,11 @@ def _build_request_context(
         log_level=resolved_log_level,
         log_reporter=resolved_log_reporter,
         meta=_freeze_request_meta(meta) if isinstance(raw_meta, dict) and rpc_request.method == "tools/call" else None,
+        a2ui_capabilities=a2ui_capabilities,
+        a2ui_data_model=a2ui_data_model,
     )
+    setattr(context, "cache_scope", config.cache_scope)
+    return context
 
 
 def _ensure_router(
@@ -1053,7 +1076,14 @@ def _ensure_router(
     skill_catalog: "SkillCatalog | None",
 ) -> "JSONRPCRouter":
     if not hasattr(app.state, "mcp_router"):
-        built = JSONRPCRouter()
+        middlewares: list[Any] = list(config.middleware)
+        if config.telemetry is not None and config.telemetry.enable_spans:
+            from litestar_mcp.mcp.middleware import TelemetryMiddleware
+
+            if not any(isinstance(mw, TelemetryMiddleware) for mw in middlewares):
+                middlewares.insert(0, TelemetryMiddleware(telemetry=config.telemetry))
+
+        built = JSONRPCRouter(middleware=middlewares)
 
         def service() -> "MCPHandlerService":
             return MCPHandlerService(

@@ -1,8 +1,23 @@
 """Unit tests for OpenTelemetry observability and SpanManager."""
 
+import asyncio
 from typing import Any
 
-from litestar_mcp.core.observability import SpanManager, TelemetryConfig
+import pytest
+
+from litestar_mcp.core import observability
+from litestar_mcp.core.observability import (
+    JSONRPC_PROTOCOL_VERSION,
+    JSONRPC_REQUEST_ID,
+    MCP_METHOD_NAME,
+    MCP_PROMPT_NAME,
+    MCP_PROTOCOL_VERSION,
+    MCP_RESOURCE_URI,
+    MCP_SESSION_ID,
+    SpanManager,
+    TelemetryConfig,
+    semantics,
+)
 from litestar_mcp.core.observability.semantics import (
     GEN_AI_AGENT_NAME,
     GEN_AI_CONVERSATION_ID,
@@ -15,6 +30,36 @@ from litestar_mcp.core.observability.semantics import (
     LITESTAR_MCP_AGENT_GROUP,
     LITESTAR_MCP_TURN_ID,
 )
+
+
+class _MockSpan:
+    def __init__(self, name: str, attributes: dict[str, Any]) -> None:
+        self.name = name
+        self.attributes = dict(attributes)
+        self.ended = False
+        self.exceptions: list[Exception] = []
+
+    def end(self) -> None:
+        self.ended = True
+
+    def record_exception(self, exc: Exception) -> None:
+        self.exceptions.append(exc)
+
+    def set_status(self, status: Any) -> None:
+        pass
+
+    def set_attribute(self, key: str, value: Any) -> None:
+        self.attributes[key] = value
+
+
+class _MockTracer:
+    def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+        return _MockSpan(name, attributes)
+
+
+class _MockProvider:
+    def get_tracer(self, name: str) -> _MockTracer:
+        return _MockTracer()
 
 
 def test_span_manager_disabled_by_default() -> None:
@@ -115,3 +160,157 @@ def test_span_manager_enabled_with_mock_tracer() -> None:
     assert tool_span.attributes[GEN_AI_TOOL_CALL_ID] == "call-1"
     manager.end_span(tool_span)
     assert tool_span.ended
+
+
+@pytest.mark.parametrize(
+    ("name", "expected_value"),
+    [
+        ("MCP_METHOD_NAME", "mcp.method.name"),
+        ("MCP_PROTOCOL_VERSION", "mcp.protocol.version"),
+        ("MCP_SESSION_ID", "mcp.session.id"),
+        ("MCP_RESOURCE_URI", "mcp.resource.uri"),
+        ("MCP_PROMPT_NAME", "mcp.prompt.name"),
+        ("JSONRPC_PROTOCOL_VERSION", "jsonrpc.protocol.version"),
+        ("JSONRPC_REQUEST_ID", "jsonrpc.request.id"),
+        ("JSONRPC_ERROR_CODE", "jsonrpc.error.code"),
+    ],
+)
+def test_mcp_and_jsonrpc_semantic_constants_exported(name: str, expected_value: str) -> None:
+    """All eight MCP and JSON-RPC semantic constants are exported in semantics and observability."""
+    assert name in semantics.__all__
+    assert name in observability.__all__
+    assert getattr(semantics, name) == expected_value
+    assert getattr(observability, name) == expected_value
+
+
+def test_start_mcp_span_noop_when_disabled() -> None:
+    """SpanManager.start_mcp_span returns None when spans are disabled."""
+    manager = SpanManager(TelemetryConfig())
+    assert manager.start_mcp_span("tools/call", tool_name="x") is None
+
+
+@pytest.mark.parametrize(
+    ("method", "kwargs", "expected_name", "expected_attrs"),
+    [
+        (
+            "tools/call",
+            {"tool_name": "calculator", "request_id": 0},
+            "tools/call calculator",
+            {
+                "service.name": "litestar-mcp-test",
+                MCP_METHOD_NAME: "tools/call",
+                JSONRPC_PROTOCOL_VERSION: "2.0",
+                JSONRPC_REQUEST_ID: "0",
+                GEN_AI_TOOL_NAME: "calculator",
+                GEN_AI_OPERATION_NAME: "execute_tool",
+            },
+        ),
+        (
+            "resources/read",
+            {"resource_uri": "file:///docs/readme.md", "session_id": "sess-abc"},
+            "resources/read",
+            {
+                "service.name": "litestar-mcp-test",
+                MCP_METHOD_NAME: "resources/read",
+                JSONRPC_PROTOCOL_VERSION: "2.0",
+                MCP_RESOURCE_URI: "file:///docs/readme.md",
+                MCP_SESSION_ID: "sess-abc",
+            },
+        ),
+        (
+            "prompts/get",
+            {"prompt_name": "summarize"},
+            "prompts/get summarize",
+            {
+                "service.name": "litestar-mcp-test",
+                MCP_METHOD_NAME: "prompts/get",
+                JSONRPC_PROTOCOL_VERSION: "2.0",
+                MCP_PROMPT_NAME: "summarize",
+            },
+        ),
+        (
+            "tools/list",
+            {"protocol_version": "2026-07-28", "attributes": {"custom.flag": True}},
+            "tools/list",
+            {
+                "service.name": "litestar-mcp-test",
+                MCP_METHOD_NAME: "tools/list",
+                JSONRPC_PROTOCOL_VERSION: "2.0",
+                MCP_PROTOCOL_VERSION: "2026-07-28",
+                "custom.flag": True,
+            },
+        ),
+    ],
+)
+def test_start_mcp_span_populates_mcp_and_jsonrpc_attributes(
+    method: str,
+    kwargs: dict[str, Any],
+    expected_name: str,
+    expected_attrs: dict[str, Any],
+) -> None:
+    """SpanManager.start_mcp_span populates MCP and JSON-RPC semantic attributes."""
+    config = TelemetryConfig(
+        enable_spans=True,
+        provider_factory=_MockProvider,
+        resource_attributes={"service.name": "litestar-mcp-test"},
+    )
+    manager = SpanManager(config)
+    span = manager.start_mcp_span(method, **kwargs)
+    assert span is not None
+    assert span.name == expected_name
+    assert span.attributes == expected_attrs
+    manager.end_span(span)
+    assert span.ended
+
+
+def test_start_mcp_span_omits_high_cardinality_resource_uri_from_span_name() -> None:
+    """SpanManager.start_mcp_span omits resource_uri from span_name while retaining mcp.resource.uri."""
+    recorded: list[_MockSpan] = []
+
+    class RecordingTracer:
+        def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+            span = _MockSpan(name, attributes)
+            recorded.append(span)
+            return span
+
+    class RecordingProvider:
+        def get_tracer(self, name: str) -> RecordingTracer:
+            return RecordingTracer()
+
+    manager = SpanManager(TelemetryConfig(enable_spans=True, provider_factory=RecordingProvider))
+    sensitive_uri = "file:///users/alice/secrets.json?token=xyz"
+    span = manager.start_mcp_span("resources/read", resource_uri=sensitive_uri)
+
+    assert span is not None
+    assert len(recorded) == 1
+    assert recorded[0].name == "resources/read"
+    assert sensitive_uri not in recorded[0].name
+    assert recorded[0].attributes[MCP_RESOURCE_URI] == sensitive_uri
+    manager.end_span(span)
+
+
+def test_span_context_manager_closes_span_on_cancelled_error() -> None:
+    """SpanManager.span closes the active span in a finally block on asyncio.CancelledError."""
+    recorded: list[_MockSpan] = []
+
+    class RecordingTracer:
+        def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+            span = _MockSpan(name, attributes)
+            recorded.append(span)
+            return span
+
+    class RecordingProvider:
+        def get_tracer(self, name: str) -> RecordingTracer:
+            return RecordingTracer()
+
+    manager = SpanManager(TelemetryConfig(enable_spans=True, provider_factory=RecordingProvider))
+
+    def _cancel() -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError), manager.span("work.item"):
+        _cancel()
+
+    assert len(recorded) == 1
+    assert recorded[0].ended is True
+    assert recorded[0].exceptions == []

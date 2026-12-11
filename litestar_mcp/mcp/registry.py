@@ -11,6 +11,7 @@ from litestar.handlers import BaseRouteHandler  # noqa: TC002
 
 from litestar_mcp.core.schema_builder import cached_output_schema_for_handler, unwrap_root_object_schema
 from litestar_mcp.mcp.content import PromptMessage
+from litestar_mcp.mcp.ui.a2ui import A2UI_EXTENSION
 from litestar_mcp.utils import (
     clean_icons,
     clean_meta,
@@ -324,19 +325,27 @@ def resolve_descriptor_fields(
     return title, icons, (merged_meta or None)
 
 
-def is_model_visible_tool_meta(meta: "Mapping[str, Any] | None", *, include_app_only: "bool" = False) -> "bool":
-    """Return whether a tool descriptor is visible to models under SEP-1865 `_meta.ui.visibility`."""
-    if include_app_only or not isinstance(meta, Mapping):
+def _visibility_allows_model(namespace_meta: "Any") -> "bool":
+    """Return whether a single UI metadata namespace allows model visibility."""
+    if (
+        not isinstance(namespace_meta, Mapping)
+        or "visibility" not in namespace_meta
+        or namespace_meta.get("visibility") is None
+    ):
         return True
-    ui: Any = meta.get("ui")
-    if not isinstance(ui, Mapping) or "visibility" not in ui or ui.get("visibility") is None:
-        return True
-    visibility: Any = ui.get("visibility")
+    visibility: Any = namespace_meta.get("visibility")
     if isinstance(visibility, str):
         return visibility == "model"
-    if isinstance(visibility, Sequence) and not isinstance(visibility, bytes):
+    if isinstance(visibility, Sequence) and not isinstance(visibility, (bytes, bytearray)):
         return "model" in visibility
     return False
+
+
+def is_model_visible_tool_meta(meta: "Mapping[str, Any] | None", *, include_app_only: "bool" = False) -> "bool":
+    """Return whether a tool descriptor is visible to models across SEP-1865 `_meta.ui` and A2UI `_meta["org.a2ui/ui"]`."""
+    if include_app_only or not isinstance(meta, Mapping):
+        return True
+    return _visibility_allows_model(meta.get("ui")) and _visibility_allows_model(meta.get(A2UI_EXTENSION))
 
 
 def _normalize_prompt_result(result: "Any") -> "list[dict[str, Any]]":

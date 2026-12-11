@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 import anyio
 from a2a.auth.user import User
-from a2a.extensions.common import HTTP_EXTENSION_HEADER, get_requested_extensions
+from a2a.extensions.common import HTTP_EXTENSION_HEADER
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.context import ServerCallContext
 from a2a.server.jsonrpc_models import (
@@ -60,6 +60,14 @@ from litestar.plugins import InitPluginProtocol
 from litestar.response import ServerSentEvent, ServerSentEventMessage
 from litestar.status_codes import HTTP_204_NO_CONTENT, HTTP_304_NOT_MODIFIED, HTTP_404_NOT_FOUND
 
+from litestar_mcp.a2a.a2ui import (
+    A2UI_A2A_EXTENSION,
+    X_A2A_EXTENSION_HEADER,
+    attach_a2ui_extension,
+    extract_a2a_a2ui_capabilities,
+    extract_a2a_a2ui_data_model,
+    parse_a2a_extension_headers,
+)
 from litestar_mcp.a2a.config import A2AConfig
 from litestar_mcp.core._streaming import StreamCleanupMiddleware, prefetch_stream, start_stream
 from litestar_mcp.core.serialization import to_json
@@ -118,6 +126,15 @@ def _header_values(request: "Request[Any, Any, Any]", name: "str") -> "list[str]
     return list(request.headers.getall(name)) if name in request.headers else []
 
 
+def _requested_extensions_for_request(request: "Request[Any, Any, Any]") -> "set[str]":
+    """Parse requested A2A extension URIs from both `A2A-Extensions` and `X-A2A-Extensions` headers."""
+    values = [
+        *_header_values(request, HTTP_EXTENSION_HEADER),
+        *_header_values(request, X_A2A_EXTENSION_HEADER),
+    ]
+    return parse_a2a_extension_headers(values)
+
+
 def _default_context_builder(request: "Request[Any, Any, Any]") -> "ServerCallContext":
     scope = request.scope
     headers = dict(request.headers)
@@ -125,7 +142,7 @@ def _default_context_builder(request: "Request[Any, Any, Any]") -> "ServerCallCo
     return ServerCallContext(
         state={"auth": scope.get("auth"), "headers": headers, "litestar_state": litestar_state},
         user=_LitestarUser(scope.get("user")),
-        requested_extensions=get_requested_extensions(_header_values(request, HTTP_EXTENSION_HEADER)),
+        requested_extensions=_requested_extensions_for_request(request),
     )
 
 
@@ -246,7 +263,7 @@ class _JsonRpcTransport:
         if any(not uri or any(char == "," or not "!" <= char <= "~" for char in uri) for uri in activated):
             msg = "Activated extension URI is not safe for a response header"
             raise ValueError(msg)
-        requested = get_requested_extensions(_header_values(request, HTTP_EXTENSION_HEADER))
+        requested = _requested_extensions_for_request(request)
         if not activated <= requested & self._advertised_extensions:
             msg = "Activated extensions must be requested and advertised"
             raise ValueError(msg)
@@ -266,6 +283,21 @@ class _JsonRpcTransport:
         requested = set(context.requested_extensions)
         if not self._required_extensions <= requested:
             raise ExtensionSupportRequiredError
+        if isinstance(params, SendMessageRequest) and params.HasField("message"):
+            a2ui_caps = extract_a2a_a2ui_capabilities(params.message)
+            if a2ui_caps is not None:
+                context.state["a2ui_renderer_capabilities"] = a2ui_caps
+            a2ui_data_model = extract_a2a_a2ui_data_model(params.message)
+            if a2ui_data_model is not None:
+                context.state["a2ui_renderer_data_model"] = a2ui_data_model
+        if (
+            self.config.a2ui_config is not None
+            and A2UI_A2A_EXTENSION in self._advertised_extensions
+            and A2UI_A2A_EXTENSION in requested
+        ):
+            activated = context.state.setdefault("a2a_activated_extensions", set())
+            if isinstance(activated, set):
+                activated.add(A2UI_A2A_EXTENSION)
         if self.config.context_builder is not None:
             result = self.config.context_builder(request, context)
             context = await result if isawaitable(result) else result
@@ -792,14 +824,23 @@ class LitestarA2A(InitPluginProtocol):
                 wrapped in ``DefaultRequestHandler`` with an ``InMemoryTaskStore``.
             config: Route and protocol configuration. Defaults to ``A2AConfig()``.
         """
-        self.agent_card = agent_card
+        self.config = config or A2AConfig()
+        effective_card = (
+            attach_a2ui_extension(agent_card, self.config.a2ui_config)
+            if self.config.a2ui_config is not None
+            else agent_card
+        )
+        self.agent_card = effective_card
         self.request_handler: RequestHandler = (
-            DefaultRequestHandler(agent_executor=request_handler, task_store=InMemoryTaskStore(), agent_card=agent_card)
+            DefaultRequestHandler(
+                agent_executor=request_handler,
+                task_store=InMemoryTaskStore(),
+                agent_card=effective_card,
+            )
             if isinstance(request_handler, AgentExecutor)
             else request_handler
         )
-        self.config = config or A2AConfig()
-        _validate_card(agent_card, self.config.path)
+        _validate_card(effective_card, self.config.path)
 
     def _build_http_json_handlers(
         self,

@@ -10,17 +10,26 @@ from litestar import Request  # noqa: TC002
 from litestar.stores.base import Store  # noqa: TC002
 
 from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT, validate_stream_cleanup_timeout
+from litestar_mcp.core.observability.config import TelemetryConfig
 from litestar_mcp.core.sse import LOG_LEVEL_SEVERITY, MCP_LOG_LEVELS, MCPLogLevel, validate_log_level
+from litestar_mcp.mcp.auth.models import OAuthAuthConfig
 from litestar_mcp.mcp.request_state import MCPRequestStateConfig
 from litestar_mcp.mcp.skills import SkillSource
 from litestar_mcp.mcp.tasks import MCPTaskExecutor  # noqa: TC001
+from litestar_mcp.mcp.ui.a2ui import A2UI_EXTENSION, A2UI_MIME_TYPE, A2UIConfig, normalize_a2ui_config
+
+if TYPE_CHECKING:
+    from litestar_mcp.core.jsonrpc import JSONRPCMiddleware
 
 __all__ = (
+    "A2UI_EXTENSION",
+    "A2UI_MIME_TYPE",
     "LOG_LEVEL_SEVERITY",
     "MCP_LOG_LEVELS",
     "SUPPORTED_PROTOCOL_VERSIONS",
     "UI_EXTENSION",
     "UI_MIME_TYPE",
+    "A2UIConfig",
     "AfterToolCallHook",
     "BeforeToolCallHook",
     "MCPConfig",
@@ -29,6 +38,7 @@ __all__ = (
     "MCPRequestStateConfig",
     "MCPSkillsConfig",
     "MCPTaskConfig",
+    "normalize_a2ui_config",
     "normalize_task_config",
     "validate_log_level",
 )
@@ -344,6 +354,8 @@ class MCPConfig:
     """Automatically synthesize `outputSchema` from tool return annotations when no explicit override is set."""
     ui_mime_types: "Sequence[str] | None" = None
     """Optional explicit sequence of MIME types advertised under `capabilities.extensions["io.modelcontextprotocol/ui"].mimeTypes`; `None` auto-detects from registered UI resources, and `()` disables advertisement."""
+    a2ui: "bool | A2UIConfig | None" = None
+    """Optional A2UI v1.0 extension configuration (`None` auto-detects from registered `a2ui://` resources and `_meta["org.a2ui/ui"]` tools, `True` enables defaults, `False` disables advertisement)."""
     enable_get_sse: "bool" = True
     """Whether to serve server-initiated `GET` SSE notification streams on `base_path` for pre-`2026-07-28` MCP clients."""
     session_ttl_seconds: "float" = 3600.0
@@ -362,6 +374,18 @@ class MCPConfig:
     """Maximum number of resource subscriptions stored per session and filter entries accepted per `subscriptions/listen` request."""
     tool_request_state: "MCPRequestStateConfig | None" = None
     """Protect inline tool continuations with expiring, single-use server state when configured."""
+    oauth: "OAuthAuthConfig | None" = None
+    """Optional OAuth 2.1 resource server, RFC 9728 metadata, and proxy configuration."""
+    if TYPE_CHECKING:
+        middleware: "Sequence[JSONRPCMiddleware]" = ()
+        """Ordered sequence of async JSON-RPC middleware wrapping `JSONRPCRouter.dispatch`."""
+        telemetry: "TelemetryConfig | None" = None
+        """Optional OpenTelemetry span configuration automatically wired via `TelemetryMiddleware` when enabled."""
+    else:
+        middleware: "Sequence[Any]" = ()
+        """Ordered sequence of async JSON-RPC middleware wrapping `JSONRPCRouter.dispatch`."""
+        telemetry: "Any | None" = None
+        """Optional OpenTelemetry span configuration automatically wired via `TelemetryMiddleware` when enabled."""
 
     def __post_init__(self) -> "None":
         validate_stream_cleanup_timeout(self.stream_cleanup_timeout)
@@ -420,9 +444,22 @@ class MCPConfig:
             raise ValueError(msg)
         if self.allowed_hosts is not None:
             _validate_allowed_hosts(self.allowed_hosts)
+        raw_oauth: object = self.oauth
+        if raw_oauth is not None and not isinstance(raw_oauth, OAuthAuthConfig):
+            msg = f"oauth must be an OAuthAuthConfig instance or None, got {type(raw_oauth).__name__}"
+            raise TypeError(msg)
+        self.middleware = _normalize_middleware(self.middleware)
+        _validate_telemetry(self.telemetry)
         if self.tasks is True:
             self.tasks = MCPTaskConfig()
+        if self.a2ui is not None:
+            normalize_a2ui_config(self.a2ui)
         self.ui_mime_types = _normalize_ui_mime_types(self.ui_mime_types)
+
+    @property
+    def a2ui_config(self) -> "A2UIConfig | None":
+        """Return the normalized A2UI v1.0 configuration, or `None` when using auto-detection."""
+        return normalize_a2ui_config(self.a2ui)
 
     @property
     def task_config(self) -> "MCPTaskConfig | None":
@@ -456,3 +493,24 @@ def _normalize_ui_mime_types(value: "object") -> "tuple[str, ...] | None":
             raise ValueError(msg)
         normalized.append(item.strip())
     return tuple(dict.fromkeys(normalized))
+
+
+def _normalize_middleware(value: "object") -> "tuple[Any, ...]":
+    """Validate that `middleware` is a sequence of callable JSON-RPC middleware objects."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        msg = "middleware must be a sequence of callable JSONRPCMiddleware instances, not a single string or bytes"
+        raise TypeError(msg)
+    normalized: list[Any] = []
+    for item in cast("Sequence[object]", value):
+        if not callable(item):
+            msg = f"Every entry in middleware must be callable, got {type(item).__name__}"
+            raise TypeError(msg)
+        normalized.append(item)
+    return tuple(normalized)
+
+
+def _validate_telemetry(value: "object") -> "None":
+    """Validate that `telemetry` is a `TelemetryConfig` instance or `None`."""
+    if value is not None and not isinstance(value, TelemetryConfig):
+        msg = f"telemetry must be a TelemetryConfig instance or None, got {type(value).__name__}"
+        raise TypeError(msg)

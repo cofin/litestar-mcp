@@ -1,6 +1,7 @@
 """Litestar MCP Plugin implementation."""
 
 import copy
+import inspect
 import logging
 from typing import TYPE_CHECKING, Any, cast
 
@@ -16,7 +17,7 @@ from litestar_mcp.mcp.cli import mcp_group
 from litestar_mcp.mcp.config import MCPConfig, MCPSkillsConfig, MCPTaskConfig
 from litestar_mcp.mcp.prompt_controller import PromptController
 from litestar_mcp.mcp.registry import PromptRegistration, Registry, _same_handler, resolve_descriptor_fields
-from litestar_mcp.mcp.routes import MCPController
+from litestar_mcp.mcp.routes import MCPController, validate_mcp_request_headers
 from litestar_mcp.mcp.service import MCPHandlerService
 from litestar_mcp.mcp.skill_controller import SkillController
 from litestar_mcp.mcp.skills import SkillCatalog
@@ -41,11 +42,13 @@ if TYPE_CHECKING:
 
     from click import Group
     from litestar.config.app import AppConfig
+    from litestar.connection import ASGIConnection
     from litestar.routes import BaseRoute
-    from litestar.types import Guard
+    from litestar.types import ASGIApp, Guard
     from litestar_queues import QueuePlugin
 
     from litestar_mcp.core.tools import Tool
+    from litestar_mcp.mcp.auth.proxy import OAuthProxyService
 
 __all__ = (
     "TASK_STORE_NAME",
@@ -97,6 +100,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             channels=self._config.subscription_channels,
         )
         self._task_store: MCPTaskStore | None = None
+        self._oauth_proxy_service: OAuthProxyService | None = None
         if self._config.task_config is not None:
             self._ensure_task_store(self._config.task_config)
         self._skill_catalog: SkillCatalog | None = (
@@ -263,6 +267,13 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         self._discover_mcp_routes(self._dynamic_handlers)
         self._registry.set_subscription_manager(self._subscription_manager)
         self._configure_task_runtime(app_config)
+        store_binders: list[Any] = [mw for mw in self._config.middleware if callable(getattr(mw, "bind_store", None))]
+        if store_binders:
+            from litestar_mcp.mcp._middleware_policies import MCP_CACHE_STORE_NAME
+
+            cache_store = resolve_app_store(app_config, MCP_CACHE_STORE_NAME)
+            for mw in store_binders:
+                mw.bind_store(cache_store)
 
         def provide_mcp_config() -> "MCPConfig":
             return self._config
@@ -294,7 +305,49 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             },
         }
         if self._config.guards is not None:
-            router_kwargs["guards"] = self._config.guards
+            if self._config.oauth is not None:
+                router_kwargs["guards"] = [_wrap_oauth_guard(guard) for guard in self._config.guards]
+            else:
+                router_kwargs["guards"] = self._config.guards
+        oauth_config = self._config.oauth
+        if oauth_config is not None:
+            from litestar_mcp.mcp.auth import (
+                OAUTH_PROXY_STORE_NAME,
+                MCPOAuthMiddleware,
+                OAuthProxyService,
+                build_oauth_proxy_router,
+                build_protected_resource_metadata_router,
+            )
+
+            mcp_config = self._config
+            oauth_middleware = MCPOAuthMiddleware(
+                oauth_config,
+                base_path=mcp_config.base_path,
+                header_validator=lambda req: validate_mcp_request_headers(req, mcp_config),
+            )
+            router_kwargs["middleware"] = [_wrap_oauth_middleware(oauth_middleware)]
+            app_config.route_handlers.append(
+                build_protected_resource_metadata_router(
+                    oauth_config,
+                    base_path=mcp_config.base_path,
+                    include_in_schema=mcp_config.include_in_schema,
+                )
+            )
+            if oauth_config.proxy is not None:
+                proxy_store = oauth_config.proxy.store or resolve_app_store(
+                    app_config,
+                    OAUTH_PROXY_STORE_NAME,
+                )
+                self._oauth_proxy_service = OAuthProxyService(
+                    oauth_config.proxy,
+                    store=proxy_store,
+                )
+                app_config.route_handlers.append(
+                    build_oauth_proxy_router(
+                        self._oauth_proxy_service,
+                        include_in_schema=mcp_config.include_in_schema,
+                    )
+                )
         router_opt: dict[str, Any] = dict(self._config.route_opt) if self._config.route_opt is not None else {}
         if self._config.auth is not None:
             router_opt["auth"] = self._config.auth
@@ -350,11 +403,15 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             )
             executor.bind(runtime)
 
+        invalidators: list[Any] = [mw for mw in self._config.middleware if callable(getattr(mw, "invalidate", None))]
+
         def invalidate_router() -> "None":
             _logger.debug("invalidate_router callback triggered")
             if hasattr(app.state, "mcp_router"):
                 _logger.debug("Deleting mcp_router from app state")
                 delattr(app.state, "mcp_router")
+            for mw in invalidators:
+                mw.invalidate()
 
         self._registry.register_change_callback(invalidate_router)
         app.state.mcp_router_invalidation_callback = invalidate_router
@@ -768,6 +825,31 @@ def _is_handler_registered(dyn_handler: "Any", route_handlers: "Sequence[Any]") 
             return True
 
     return False
+
+
+def _wrap_oauth_middleware(middleware: "Any") -> "Callable[[ASGIApp], ASGIApp]":
+    """Wrap an ASGI middleware instance so Litestar router deepcopy skips unpicklable lock or client state."""
+
+    def _apply(app: "ASGIApp") -> "ASGIApp":
+        return cast("ASGIApp", middleware(app))
+
+    return _apply
+
+
+def _wrap_oauth_guard(guard: "Guard") -> "Guard":
+    """Wrap an MCP route guard so `OPTIONS` preflight requests skip guard enforcement."""
+
+    async def _guard(
+        connection: "ASGIConnection[Any, Any, Any, Any]",
+        route_handler: "BaseRouteHandler",
+    ) -> "None":
+        if getattr(connection, "method", None) == "OPTIONS":
+            return
+        result = guard(connection, route_handler)
+        if inspect.isawaitable(result):
+            await result
+
+    return _guard
 
 
 def _find_queue_plugin(app_config: "AppConfig") -> "QueuePlugin | None":

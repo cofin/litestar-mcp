@@ -20,6 +20,7 @@ from litestar.constants import RESERVED_KWARGS
 from litestar.exceptions import SerializationException
 from rich.console import Console
 from rich.json import JSON
+from rich.text import Text
 
 from litestar_mcp.core.serialization import decode_json, format_json
 from litestar_mcp.mcp import bridge as bridge_transport
@@ -27,6 +28,7 @@ from litestar_mcp.mcp import stdio as stdio_transport
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME
 from litestar_mcp.mcp.executor import NotCallableInCLIContextError, execute_tool
 from litestar_mcp.mcp.service import MCPHandlerService, _validate_tool_arguments
+from litestar_mcp.mcp.validator import MAX_MCP_TOOL_NAME_LENGTH, validate_mcp_readiness
 from litestar_mcp.utils import (
     get_handler_function,
     handler_tags,
@@ -53,16 +55,19 @@ if TYPE_CHECKING:
 
     from litestar_mcp.mcp.bridge import TokenProvider
     from litestar_mcp.mcp.plugin import LitestarMCP
+    from litestar_mcp.mcp.validator import ReadinessReport
     from litestar_mcp.utils.handler_signature import AdvertisedHandlerParameter
 
 __all__ = (
     "ToolExecutor",
+    "export_aistudio",
     "export_tool_spec",
     "get_mcp_plugin",
     "list_resources",
     "list_skills",
     "list_tools",
     "mcp_group",
+    "validate_command",
 )
 
 _EntryT = TypeVar("_EntryT")
@@ -349,6 +354,175 @@ def export_tool_spec(
         Path(output_path).write_text(rendered + "\n", encoding="utf-8")
     else:
         click.echo(rendered)
+
+
+@mcp_group.command(name="export-aistudio")  # type: ignore[untyped-decorator]
+@click.option(
+    "--output",
+    "-o",
+    "output_path",
+    type=click.Path(path_type=Path),
+    required=True,
+    help="Target directory or .zip archive path for the exported Google AI Studio Build project.",
+)
+@click.option(
+    "--format",
+    "output_format",
+    type=click.Choice(["auto", "dir", "zip"], case_sensitive=False),
+    default="auto",
+    show_default=True,
+    help="Export output format (auto infers zip when --output ends with .zip).",
+)
+@click.option(
+    "--app-name",
+    default=None,
+    help="Optional display name override for metadata.json and package.json.",
+)
+@click.option(
+    "--description",
+    default=None,
+    help="Optional description override for metadata.json and README.md.",
+)
+@click.option(
+    "--overwrite/--no-overwrite",
+    default=False,
+    show_default=True,
+    help="Overwrite an existing archive or write into a non-empty directory.",
+)
+def export_aistudio(
+    ctx: "click.Context",
+    output_path: "Path",
+    output_format: "str",
+    app_name: "str | None",
+    description: "str | None",
+    overwrite: "bool",
+) -> "None":
+    """Export a Google AI Studio Build compatible React/Vite project from this MCP app."""
+    from litestar_mcp.mcp.ui.aistudio import AIStudioExportConfig, export_aistudio_project
+
+    app = _get_ctx_app(ctx)
+    export_config = AIStudioExportConfig(app_name=app_name, description=description)
+    try:
+        result = export_aistudio_project(
+            app,
+            output_path,
+            output_format=cast("Literal['auto', 'dir', 'zip']", output_format.lower()),
+            config=export_config,
+            overwrite=overwrite,
+        )
+    except (FileExistsError, IsADirectoryError, ValueError, RuntimeError) as exc:
+        raise click.ClickException(str(exc)) from exc
+
+    click.echo(
+        f"Exported AI Studio Build project ({result.output_format}) to {result.output_path}: "
+        f"{len(result.files_written)} file(s), {result.tool_count} tool(s), "
+        f"{result.resource_count} resource(s), {result.surface_count} surface(s)."
+    )
+
+
+@mcp_group.command(name="validate")  # type: ignore[untyped-decorator]
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    default=False,
+    help="Emit the readiness report as formatted JSON.",
+)
+@click.option(
+    "--strict",
+    is_flag=True,
+    default=False,
+    help="Treat readiness warnings as errors and exit non-zero.",
+)
+@click.option(
+    "--require-oauth",
+    is_flag=True,
+    default=False,
+    help="Fail validation when MCPConfig.oauth is not configured.",
+)
+@click.option(
+    "--require-annotations",
+    is_flag=True,
+    default=False,
+    help="Fail validation when any tool omits core ToolAnnotations hints.",
+)
+@click.option(
+    "--max-tool-name-length",
+    type=int,
+    default=MAX_MCP_TOOL_NAME_LENGTH,
+    show_default=True,
+    help="Maximum allowed tool name length in characters.",
+)
+@click.option(
+    "--max-tool-description-length",
+    type=int,
+    default=None,
+    help="Override maximum tool description length in characters.",
+)
+@click.option(
+    "--max-param-description-length",
+    type=int,
+    default=None,
+    help="Override maximum input parameter description length in characters.",
+)
+@click.option(
+    "--max-output-field-description-length",
+    type=int,
+    default=None,
+    help="Override maximum output field description length in characters.",
+)
+def validate_command(
+    ctx: "click.Context",
+    as_json: "bool",
+    strict: "bool",
+    require_oauth: "bool",
+    require_annotations: "bool",
+    max_tool_name_length: "int",
+    max_tool_description_length: "int | None",
+    max_param_description_length: "int | None",
+    max_output_field_description_length: "int | None",
+) -> "None":
+    """Validate MCP tool schemas, annotations, description bounds, and OAuth readiness."""
+    app = _get_ctx_app(ctx)
+    plugin = _get_ctx_plugin(ctx)
+    report = validate_mcp_readiness(
+        app,
+        plugin=plugin,
+        strict=strict,
+        require_oauth=require_oauth,
+        max_tool_name_length=max_tool_name_length,
+        max_tool_description_length=max_tool_description_length,
+        max_param_description_length=max_param_description_length,
+        max_output_field_description_length=max_output_field_description_length,
+        require_annotations=require_annotations,
+    )
+    if as_json:
+        click.echo(format_json(report.to_dict(), indent=2))
+    else:
+        _render_readiness_summary(report)
+    if not report.ok:
+        ctx.exit(1)
+
+
+def _render_readiness_summary(report: "ReadinessReport") -> "None":
+    console = Console()
+    status_line = Text()
+    status_line.append("PASS" if report.ok else "FAIL", style="bold green" if report.ok else "bold red")
+    oauth_label = "configured" if report.oauth_configured else "not configured"
+    status_line.append(
+        f" MCP readiness: {report.tool_count} tool(s), OAuth {oauth_label}, "
+        f"{len(report.errors)} error(s), {len(report.warnings)} warning(s)."
+    )
+    console.print(status_line)
+    for issue in report.issues:
+        level = "ERROR" if issue.severity == "error" else "WARNING"
+        style = "bold red" if issue.severity == "error" else "yellow"
+        issue_line = Text()
+        issue_line.append(f"[{level}]", style=style)
+        issue_line.append(f" {issue.code} ({issue.target}): {issue.message}")
+        console.print(issue_line)
+        if issue.remediation:
+            console.print(Text(f"  remediation: {issue.remediation}", style="dim"))
 
 
 @mcp_group.command(name="bridge")  # type: ignore[untyped-decorator]
