@@ -4,68 +4,92 @@ title: Getting Started
 
 # Getting Started with Litestar MCP
 
-`litestar-mcp` provides three composable entry points depending on whether you are augmenting an existing Litestar API, authoring a standalone MCP server, or orchestrating multi-agent workflows and A2A 1.0 services.
+Use `litestar-mcp` to expose an existing Litestar API over MCP, write a standalone MCP server, or run multi-agent services inside Litestar.
 
 ---
 
-## Entry-Point Decision Matrix
+## Pick Your Path
 
-| Entry Point | Primary Class | Best For | Key Capabilities |
-| :--- | :--- | :--- | :--- |
-| **Litestar Plugin** | `LitestarMCP(MCPConfig(...))` | Existing Litestar applications and REST APIs | Exposes marked routes (`mcp_tool`, `mcp_resource`, `mcp_prompt`), opt-in `outputSchema` and automatic `structuredContent`, `SEP-1865` MCP Apps (`io.modelcontextprotocol/ui`), `PromptController`, `SkillController`, and `SkillCatalog` (`MCPSkillsConfig`) over dual-mode `/mcp` (`2026-07-28` and `2025-11-25` with `Mcp-Session-Id` and `GET /mcp` SSE) and `litestar mcp stdio` while sharing middleware, guards, and DI |
-| **Standalone Wrapper** | `MCP("server-name")` | Dedicated MCP servers and local stdio utilities | Declarative `@mcp.tool(output_schema=...)`, `@mcp.resource("ui://...")` (`io.modelcontextprotocol/ui`), and `@mcp.prompt()` decorators serving `2026-07-28` and `2025-11-25` via `.run(transport="streamable-http")` or `.run(transport="stdio")` with full access to `.app` |
-| **Agent & A2A Runtime** | `AgentRuntime` & `LitestarA2A` | Multi-agent orchestration, durable DAGs, and A2A 1.0 endpoints | `Agent`, `AgentGroup`, `TurnBudget`, `GoogleGenAIClient` (`gemini-3.8-flash`), `DurableWorkflowEngine`, visibility-aware `mcp_to_tools`, and A2A 1.0 JSON-RPC + `HTTP+JSON` REST routes |
+Start with the guide that matches what you are building today:
+
+1. **Expose an existing API**: Follow the [5-Minute Quickstart](quickstart.md), then read [Marking Routes](../learn/marking-routes.md).
+2. **Build a standalone server**: Use the [Standalone MCP App](standalone.md) guide for a dedicated tool server.
+3. **Connect to remote MCP servers**: Read [Multi-Transport Client](../learn/multi-transport-client.md) to call upstream tools from Python.
+4. **Secure with OAuth and deploy**: Configure [OAuth 2.1](../security/oauth.md) and plan rollouts with [Deployment](../security/deployment.md).
+5. **Build agents, A2A, and ACP services**: Start with [Agents & Protocols](../agents/index.md).
 
 ---
 
-## Quick Comparison
+## Entry Points at a Glance
 
-=== "LitestarMCP Plugin"
+| Style | Primary Class | Best For |
+| :--- | :--- | :--- |
+| **Litestar Plugin** | `LitestarMCP` | Exposing routes from an existing Litestar app while keeping shared auth, guards, and dependency injection |
+| **Standalone Wrapper** | `MCP` | Dedicated MCP servers and local stdio tools authored with decorators |
+| **Agent Runtime** | `AgentRuntime` | Multi-turn agents, specialist handoffs, streaming chat, and A2A or ACP endpoints |
 
-    ```python title="docs/examples/snippets/configuration_minimal.py"
-    --8<-- "docs/examples/snippets/configuration_minimal.py:example"
+=== "Litestar Plugin"
+
+    ```python title="framework_litestar.py"
+    --8<-- "docs/examples/snippets/framework_litestar.py:example"
     ```
 
 === "Standalone MCP Wrapper"
 
-    ```python title="docs/examples/snippets/standalone_minimal.py"
+    ```python title="standalone_minimal.py"
     --8<-- "docs/examples/snippets/standalone_minimal.py:example"
     ```
 
 ---
 
-## Guided Learning Tracks
+## Guides in This Section
 
 <div class="lm-grid">
   <div class="lm-card">
     <div>
-      <h3>Installation &amp; Extras</h3>
-      <p>Install base <code>litestar-mcp</code> or enable optional extras for <code>queues</code>, <code>a2a</code>, <code>google-genai</code>, and <code>opentelemetry</code> with <code>uv</code>, <code>pip</code>, <code>pdm</code>, or <code>poetry</code>.</p>
+      <h3>Installation and Extras</h3>
+      <p>Install the base package and add optional extras for queues, OAuth, tracing, A2A, ACP, or Gemini models.</p>
     </div>
     <a href="installation/">Installation &amp; Extras &rarr;</a>
   </div>
 
   <div class="lm-card">
     <div>
-      <h3>5-Minute Quickstart</h3>
-      <p>Attach <code>LitestarMCP</code> to a Litestar app, expose typed tools (<code>outputSchema</code> and <code>structuredContent</code>), <code>ui://</code> MCP Apps, prompts, and <code>litestar://openapi</code>, inspect skills from the CLI, and test with <code>2026-07-28</code> and <code>2025-11-25</code> (<code>Mcp-Session-Id</code>, <code>GET /mcp</code> SSE, <code>resources/subscribe</code>, <code>logging/setLevel</code>) requests.</p>
+      <h3>Five-Minute Quickstart</h3>
+      <p>Attach the plugin to a Litestar app, mark two routes, start the dev server, and run a tool from the terminal.</p>
     </div>
     <a href="quickstart/">5-Minute Quickstart &rarr;</a>
   </div>
 
   <div class="lm-card">
     <div>
-      <h3>Standalone MCP Application</h3>
-      <p>Build a declarative MCP server with <code>@mcp.tool()</code>, <code>@mcp.resource()</code>, and <code>@mcp.prompt()</code> and run it over Streamable HTTP or in-process stdio with <code>MCPStdioContext</code>.</p>
+      <h3>Standalone MCP App</h3>
+      <p>Author a dedicated server with tool, resource, and prompt decorators and serve it over HTTP or stdio.</p>
     </div>
     <a href="standalone/">Standalone MCP App &rarr;</a>
   </div>
 
   <div class="lm-card">
     <div>
-      <h3>Core Architectural Concepts</h3>
-      <p>Understand internal ASGI dispatch, plugin ordering, universal dependency injection (<code>Provide</code>, <code>Dependency</code>, <code>FromDishka[T]</code>, <code>ToolContext</code>), and tag filtering.</p>
+      <h3>Core Concepts</h3>
+      <p>See how in-memory ASGI dispatch, plugin ordering, dependency injection, and tag filtering work together.</p>
     </div>
     <a href="concepts/">Core Concepts &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Local Dev and Testing</h3>
+      <p>Run the live-reload inspector, validate schemas, register desktop hosts, and test tools and agents in pytest.</p>
+    </div>
+    <a href="dev-and-testing/">Local Dev &amp; Testing &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3>Architecture and Examples</h3>
+      <p>Explore interactive subsystem diagrams, the ten-variant Notes reference apps, and single-file uv scripts.</p>
+    </div>
+    <a href="../architecture/">Architecture &amp; Examples &rarr;</a>
   </div>
 </div>

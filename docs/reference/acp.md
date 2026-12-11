@@ -2,11 +2,11 @@
 title: Agent Client Protocol (ACP) API
 ---
 
-# Agent Client Protocol (ACP) API
+# Agent Client Protocol API
 
-API reference for the Agent Client Protocol (`litestar_mcp.acp`) plugin, configuration, service, Streamable HTTP connection manager, outbound client, workspace handlers, WebSocket proxy controller, and bidirectional protocol bridges (`litestar_mcp.agent.bridges.acp`).
+API reference for the `litestar_mcp.acp` plugin, configuration, service, Streamable HTTP connection manager, outbound client, workspace handlers, WebSocket proxy, and ACP protocol bridges.
 
-For conceptual guides and runnable examples, see [Agent Client Protocol (ACP)](../agents/acp.md) and [Protocol Bridges](../agents/protocol-bridges.md).
+For guides and runnable examples, see [Agent Client Protocol](../agents/acp.md) and [Protocol Bridges](../agents/protocol-bridges.md).
 
 ## Plugin and Configuration
 
@@ -16,7 +16,7 @@ For conceptual guides and runnable examples, see [Agent Client Protocol (ACP)](.
 
 ::: litestar_mcp.acp.plugin.LitestarACP
 
-## Service and Streamable HTTP Transport
+## Service and HTTP Transport
 
 ::: litestar_mcp.acp.service.ACPService
 

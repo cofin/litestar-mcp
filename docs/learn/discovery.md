@@ -1,51 +1,33 @@
-# Discovery & Dual-Mode Streamable HTTP
+---
+title: Discovery & Streamable HTTP
+---
 
-`LitestarMCP` serves a dual-mode Streamable HTTP transport on a single configurable endpoint (`MCPConfig.base_path`, defaulting to `/mcp`) that negotiates stateless `2026-07-28` discovery alongside session-aware `2025-11-25`, `2025-06-18`, and `2025-03-26` handshakes out of the box:
+# Discovery and Streamable HTTP
 
-```python
-SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
-    "2026-07-28",
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-)
-```
+`LitestarMCP` serves one Streamable HTTP endpoint (default `/mcp`) that handles both stateless 2026-07-28 discovery and session-backed 2025-11-25, 2025-06-18, and 2025-03-26 clients.
 
-```python title="docs/examples/snippets/discovery_endpoints.py"
+```python title="discovery_endpoints.py"
 --8<-- "docs/examples/snippets/discovery_endpoints.py:example"
 ```
 
-## Comparing Stateless 2026-07-28 and Session-Aware 2025 Streamable HTTP
+## Stateless vs Sessions
 
-Both protocol families share the same `/mcp` route and internal ASGI execution pipeline, while separating stateless `2026-07-28` header-verified calls from `Mcp-Session-Id` Streamable HTTP sessions:
+Both protocol families share the same endpoint and in-memory ASGI dispatch pipeline, while handling capability discovery and server notifications differently:
 
-| Feature | MCP `2026-07-28` (Stateless Discovery + SEP-2575) | MCP `2025-11-25`, `2025-06-18` & `2025-03-26` (Session-Aware Handshake) |
+| Behavior | Stateless 2026-07-28 | Session-Aware 2025-11-25, 2025-06-18, 2025-03-26 |
 | :--- | :--- | :--- |
-| **Capability Discovery Method** | `server/discover` (stateless, cacheable `POST /mcp`, zero `Mcp-Session-Id`) | `initialize` issuing `Mcp-Session-Id` (`MCPSessionStore`, `MCPConfig.session_ttl_seconds`) followed by `notifications/initialized` |
-| **`initialize` and `ping` Behavior** | Rejected with HTTP `404 Not Found` and JSON-RPC `METHOD_NOT_FOUND` (`-32601`) when `2026-07-28` headers or `_meta` are present | Handled natively (`initialize` returns `protocolVersion`, `capabilities`, `serverInfo`, `instructions`; `ping` returns `{}`) |
-| **Server-Initiated SSE Stream** | `POST /mcp` (`subscriptions/listen` with camelCase notification filters) | `GET /mcp` with `Accept: text/event-stream` and `Mcp-Session-Id` (`MCPConfig.enable_get_sse = True`) |
-| **Resource Subscriptions & Logging Level** | `subscriptions/listen` (`resourceSubscriptions`, `logLevel`) and per-request `params._meta["io.modelcontextprotocol/logLevel"]` | Session-scoped `resources/subscribe`, `resources/unsubscribe`, and `logging/setLevel` persisted on `MCPSession` |
-| **Client notifications (`notifications/*`)** | Not used; subscriptions use `POST /mcp` (`subscriptions/listen`) | JSON-RPC notifications without an `id` field return HTTP `202 Accepted` with an empty body |
-| **Session Termination (`DELETE /mcp`)** | Stateless no-op returning HTTP `204 No Content` | Deletes the `Mcp-Session-Id` record, closes bound SSE streams, and returns HTTP `204 No Content` |
-| **Required Request `_meta`** | `params._meta["io.modelcontextprotocol/protocolVersion"]` and `params._meta["io.modelcontextprotocol/clientCapabilities"]` (plus optional `params._meta["io.modelcontextprotocol/logLevel"]`) | Optional (`params.protocolVersion`, `params.capabilities`, `params.clientInfo` passed on `initialize`) |
-| **Required HTTP Routing Headers (SEP-2575)** | `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name` (for named targets), and `Mcp-Param-*` (for header-annotated tool fields) | `Mcp-Session-Id` after `initialize` (plus optional `MCP-Protocol-Version`) |
+| Discovery | `server/discover` over stateless POST | `initialize` issuing `Mcp-Session-Id`, then initialized notification |
+| Server SSE stream | POST `subscriptions/listen` with event filters | HTTP GET with SSE Accept header and session ID |
+| Subscriptions | Filtered URIs and list flags on the listen stream | Session-scoped `resources/subscribe` and unsubscribe calls |
+| Log level | Per-request log level metadata | Session-scoped `logging/setLevel` calls |
+| Session teardown | HTTP DELETE returns 204 no-op | HTTP DELETE deletes the session, closes SSE, and returns 204 |
+| Routing headers | `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, `Mcp-Param-*` | Session ID header after handshake, optional protocol version |
 
-## Stateless 2026-07-28 Discovery (server/discover) & SEP-2575 Headers
+## Testing with Curl
 
-When a client communicates using MCP `2026-07-28`—indicated by calling `server/discover`, sending `MCP-Protocol-Version: 2026-07-28`, sending `Mcp-Method` / `Mcp-Name`, or including `io.modelcontextprotocol/*` keys in `params._meta`—`MCPController` enforces the full stateless `2026-07-28` and SEP-2575 contract:
+Send a stateless discovery call with routing headers for 2026-07-28, or initialize a session and open a server event stream for 2025-11-25:
 
-1. **Mandatory `params._meta` Envelope**: Every request must carry `params._meta["io.modelcontextprotocol/protocolVersion"]` (matching the `MCP-Protocol-Version` header) and `params._meta["io.modelcontextprotocol/clientCapabilities"]` (a JSON object). Clients may also supply per-request `params._meta["io.modelcontextprotocol/logLevel"]` to adjust RFC 5424 server log emission without stateful session storage.
-2. **`Mcp-Method` Header**: Must exactly match the JSON-RPC `method` field (`server/discover`, `tools/list`, `tools/call`, `resources/read`, etc.).
-3. **`Mcp-Name` Header**: Required on target-addressed methods, and must match the target parameter in `params`:
-   - `tools/call` -> `params.name`
-   - `resources/read` -> `params.uri`
-   - `prompts/get` -> `params.name`
-   - `tasks/get`, `tasks/update`, `tasks/cancel` -> `params.taskId`
-   - `skills/get`, `resources/directory/read` -> `params.uri`
-4. **`Mcp-Param-<Custom-Name>` Headers**: When a tool input property declares `x-mcp-header` (via `Parameter(..., extra={"x-mcp-header": "Tenant-Id"})` or explicit `input_schema`), the client must mirror that argument's value in the `Mcp-Param-<Custom-Name>` HTTP header. Non-ASCII header values can use the MCP Base64 sentinel encoding `=?base64?<payload>?=` (`decode_mcp_header_value`).
-5. **`initialize` and `ping` Rejection**: Sending `initialize` or `ping` with `2026-07-28` headers or `_meta` returns HTTP `404 Not Found` with JSON-RPC `METHOD_NOT_FOUND` (`-32601`).
-
-=== "2026-07-28 (server/discover)"
+=== "2026-07-28 (Stateless Discovery)"
 
     ```bash
     curl -sS -X POST http://127.0.0.1:8000/mcp \
@@ -67,7 +49,7 @@ When a client communicates using MCP `2026-07-28`—indicated by calling `server
       }'
     ```
 
-=== "2025-11-25 (initialize and GET SSE)"
+=== "2025-11-25 (Session Handshake and SSE)"
 
     ```bash
     curl -sSi -X POST http://127.0.0.1:8000/mcp \
@@ -80,7 +62,7 @@ When a client communicates using MCP `2026-07-28`—indicated by calling `server
         "params": {
           "protocolVersion": "2025-11-25",
           "capabilities": {},
-          "clientInfo": {"name": "claude-code", "version": "1.0"}
+          "clientInfo": {"name": "inspector", "version": "1.0"}
         }
       }'
 
@@ -90,56 +72,45 @@ When a client communicates using MCP `2026-07-28`—indicated by calling `server
       -H "Mcp-Session-Id: <session-id-from-initialize>"
     ```
 
-=== "2025-06-18 (initialize)"
+## Stateless Mode
 
-    ```bash
-    curl -sS -X POST http://127.0.0.1:8000/mcp \
-      -H "Content-Type: application/json" \
-      -d '{
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {
-          "protocolVersion": "2025-06-18",
-          "capabilities": {},
-          "clientInfo": {"name": "inspector", "version": "1.0"}
-        }
-      }'
-    ```
+Requests using version 2026-07-28 include protocol version and client capabilities in request metadata along with matching HTTP routing headers:
 
-### Protocol Negotiation Error Codes
+- The protocol version header must match the protocol version inside request metadata.
+- The method header must match the JSON-RPC method field.
+- The target name header is required for named calls such as tools, resources, prompts, skills, and task operations.
+- Parameter headers mirror any tool input field annotated with `x-mcp-header`.
 
-| Error Constant | JSON-RPC Code | HTTP Status | Trigger Condition |
-| :--- | :--- | :--- | :--- |
-| `INVALID_PARAMS` | `-32602` | `400 Bad Request` | Missing or non-object `params._meta`, missing `protocolVersion` / `clientCapabilities` in `2026-07-28` mode, invalid `logging/setLevel` threshold, or disallowed `Origin` header (`403 Forbidden`). |
-| `HEADER_MISMATCH` | `-32020` | `400 Bad Request` | `MCP-Protocol-Version`, `Mcp-Method`, `Mcp-Name`, or `Mcp-Param-*` header does not match the JSON-RPC body or bound session version. |
-| `MISSING_REQUIRED_CLIENT_CAPABILITY` | `-32021` | `400 Bad Request` | Tool or task method requires a client capability not declared in `clientCapabilities` (error `data.requiredCapabilities` lists the required capabilities). |
-| `UNSUPPORTED_PROTOCOL_VERSION` | `-32022` | `400 Bad Request` | `protocolVersion` is not in `SUPPORTED_PROTOCOL_VERSIONS` (error `data.supportedVersions` lists `["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"]`). |
-| `METHOD_NOT_FOUND` | `-32601` | `404 Not Found` | Unknown JSON-RPC method, or `initialize` / `ping` invoked with `2026-07-28` metadata/headers. |
+Calling initialize or ping with 2026-07-28 headers returns HTTP 404 with a method-not-found error. For live server events, clients open a `text/event-stream` response through POST subscriptions with filter flags and URI lists.
 
-## Session-Aware 2025-11-25, 2025-06-18, and 2025-03-26 Lifecycle
+## Session Mode
 
-Clients targeting `"2025-11-25"`, `"2025-06-18"`, or `"2025-03-26"` (such as Claude Code, Cursor, VS Code, MCP Inspector, or standard Streamable HTTP SDKs) use session-backed Streamable HTTP on `/mcp` without SEP-2575 routing headers:
+Clients targeting 2025-11-25, 2025-06-18, or 2025-03-26 negotiate capabilities through initialize. The server saves an owner-bound session record expiring after `session_ttl_seconds` (default 3600 seconds) and returns the session ID header.
 
-1. **`POST /mcp` (`initialize`) & `Mcp-Session-Id`**: Negotiates `protocolVersion` (echoing `"2025-11-25"`, `"2025-06-18"`, or `"2025-03-26"` when requested, or defaulting unrecognized `initialize` versions cleanly to `"2025-11-25"`), persists an owner-bound `MCPSession` in `MCPSessionStore` (`"litestar_mcp_sessions"`, expiring after `MCPConfig.session_ttl_seconds = 3600.0`), attaches the `Mcp-Session-Id` response header, and returns `capabilities`, `serverInfo`, and optional `instructions`. Subsequent `2025-*` requests attach `Mcp-Session-Id` (unknown, expired, or cross-principal IDs fail with HTTP `404 Not Found` to avoid leaking session existence).
-2. **`POST /mcp` (`notifications/initialized` and `ping`)**: JSON-RPC notifications without an `"id"` field return HTTP `202 Accepted` with an empty body (`notifications/initialized` with an `"id"` returns `{}`), and `ping` returns `{}`.
-3. **`GET /mcp` Server-Sent Events (`enable_get_sse`)**: When `MCPConfig.enable_get_sse` is `True` (default), sending `GET /mcp` with `Accept: text/event-stream` and a valid `Mcp-Session-Id` opens a long-lived `text/event-stream` channel forwarding session-scoped `notifications/resources/updated`, `notifications/message`, `notifications/progress`, `notifications/tasks`, and catalog `list_changed` events:
+Subsequent requests include that session ID header. Unknown, expired, or cross-user session IDs return HTTP 404 so clients re-initialize without learning whether another user's session exists.
 
-| `GET /mcp` Condition | HTTP Status | Details |
+When `enable_get_sse` is enabled (the default), sending HTTP GET to `/mcp` with `Accept: text/event-stream` and a valid session ID opens a server event stream. That stream delivers resource update events, server log messages, progress updates, task notices, and list-changed events.
+
+| GET Request Condition | HTTP Status | Reason |
 | :--- | :--- | :--- |
-| `enable_get_sse=True`, `Accept` includes `text/event-stream`, valid session and `Origin` | `200 OK` | Opens `text/event-stream` response with periodic `: keepalive` frames (`MCPConfig.subscription_keepalive_seconds`). |
-| `enable_get_sse=False` or no `Accept` header sent | `405 Method Not Allowed` | Clean Streamable HTTP probe response indicating `GET` SSE is disabled or omitted `Accept`. |
-| Explicit `Accept` header omits `text/event-stream` (and `*/*`) | `406 Not Acceptable` | Client explicitly requested a non-SSE media type on the event endpoint. |
-| Disallowed `Origin` or `Host` header | `403 Forbidden` | Enforces `MCPConfig.allowed_origins` and `MCPConfig.allowed_hosts` DNS-rebinding guards. |
-| Unknown, expired, or cross-principal `Mcp-Session-Id` | `404 Not Found` | Enforces session `owner_id` isolation without leaking existence and prompts the client to re-run `initialize`. |
-| Active streams hit `MCPConfig.subscription_max_streams` | `503 Service Unavailable` | Rejects excess concurrent SSE listeners cleanly when backpressure limits are reached. |
+| Valid session, origin, and SSE Accept header | 200 OK | Opens event stream with periodic keepalive frames |
+| Server GET SSE disabled or missing Accept header | 405 Method Not Allowed | Stream endpoint disabled or Accept header omitted |
+| Accept header excludes SSE media type | 406 Not Acceptable | Client requested a non-SSE response format |
+| Disallowed Origin or Host header | 403 Forbidden | Blocked by `allowed_origins` or `allowed_hosts` |
+| Unknown, expired, or wrong-user session ID | 404 Not Found | Session invalid; client should re-initialize |
+| Active streams at `subscription_max_streams` | 503 Service Unavailable | Per-process stream limit reached |
 
-4. **Session Subscriptions & Logging (`resources/subscribe`, `logging/setLevel`)**: Active `2025-*` sessions invoke `resources/subscribe` and `resources/unsubscribe` (gated by `MCPConfig.subscription_authorizer` when configured) to manage per-URI `notifications/resources/updated` feeds, and call `logging/setLevel` to persist their RFC 5424 severity threshold on `MCPSession.log_level`.
-5. **`DELETE /mcp` Session Termination**: Sending `DELETE /mcp` with `Mcp-Session-Id` deletes the session record from `MCPSessionStore`, closes any active SSE streams bound to that session, and returns HTTP `204 No Content` (stateless `DELETE /mcp` without `Mcp-Session-Id` remains a `204 No Content` no-op).
+Sending HTTP DELETE to the endpoint with a session ID deletes the stored session, closes its open SSE streams, and returns HTTP 204.
 
-## Metadata & Well-Known Endpoints
+## Discovery Endpoints
 
-The MCP specification does not publish a `/.well-known/mcp-server.json` document; all MCP capability discovery flows through `POST /mcp` (`server/discover` or `initialize`). When your application integrates complementary discovery protocols, they mount their own well-known routes alongside `/mcp`:
+MCP capability discovery happens over HTTP POST to `/mcp` rather than a static well-known file. Complementary protocols mount their own discovery paths when enabled:
 
-- **OAuth 2.0 Protected Resource Metadata (RFC 9728)**: Served at `/.well-known/oauth-protected-resource` when configured via `litestar-security`'s `ProtectedResourceConfig`—see [First-Party `litestar-security`](../security/litestar-security.md).
-- **A2A 1.0 Agent Card**: Served at `/.well-known/agent-card.json` when the `LitestarA2A` plugin is enabled—see [A2A 1.0 Protocol](../agents/a2a-protocol.md).
+- **OAuth Protected Resource Metadata**: Served at `/.well-known/oauth-protected-resource` when OAuth is enabled. See [OAuth 2.1](../security/oauth.md) and [Litestar Security](../security/litestar-security.md).
+- **A2A Agent Card**: Served at `/.well-known/agent-card.json` when A2A support is enabled. See [A2A Protocol](../agents/a2a-protocol.md).
+
+## Next Steps
+
+- [Stdio and HTTP Bridge](stdio-and-bridge.md): Run the same app over local stdio or bridge a remote HTTP server.
+- [Resources and URI Templates](resources.md): Broadcast resource updates and authorize subscriptions from Python.
+- [Plugin and Configuration Reference](../reference/plugin-and-config.md): Session store, timeout, origin, and host allowlist options.

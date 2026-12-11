@@ -1,193 +1,232 @@
 <div class="lm-diagram lm-diag lm-diag--pipeline">
   <style>
-    .lm-diag--pipeline {
-      --lm-p-surface: var(--md-default-bg-color, #ffffff);
-      --lm-p-card: var(--md-code-bg-color, #f8fafc);
-      --lm-p-border: rgba(148, 163, 184, 0.35);
-      --lm-p-text: var(--md-default-fg-color, #0f172a);
-      --lm-p-muted: var(--md-default-fg-color--light, #475569);
-      --lm-p-blue: #2563eb;
-      --lm-p-amber: #d97706;
-      --lm-p-emerald: #059669;
-      --lm-p-violet: #7c3aed;
-      --lm-p-rose: #e11d48;
-      background: var(--lm-p-surface);
-      border: 1px solid var(--lm-p-border);
-      border-radius: 0.75rem;
-      padding: 1rem;
-      margin: 1.5rem 0;
+    #lm-pipe-t1:checked ~ .lm-diag-tabs label[for="lm-pipe-t1"],
+    #lm-pipe-t2:checked ~ .lm-diag-tabs label[for="lm-pipe-t2"],
+    #lm-pipe-t3:checked ~ .lm-diag-tabs label[for="lm-pipe-t3"] {
+      border-color: var(--lm-diag-tab-active-border);
+      background: var(--lm-diag-tab-active-bg);
+      color: var(--lm-diag-blue);
     }
-    [data-md-color-scheme="slate"] .lm-diag--pipeline {
-      --lm-p-surface: #121521;
-      --lm-p-card: #171b2a;
-      --lm-p-border: rgba(148, 163, 184, 0.24);
-      --lm-p-blue: #60a5fa;
-      --lm-p-amber: #fbbf24;
-      --lm-p-emerald: #34d399;
-      --lm-p-violet: #a78bfa;
-      --lm-p-rose: #fb7185;
+    #lm-pipe-t1:focus-visible ~ .lm-diag-tabs label[for="lm-pipe-t1"],
+    #lm-pipe-t2:focus-visible ~ .lm-diag-tabs label[for="lm-pipe-t2"],
+    #lm-pipe-t3:focus-visible ~ .lm-diag-tabs label[for="lm-pipe-t3"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
     }
-    .lm-diag--pipeline input[type="radio"] {
-      position: absolute;
-      opacity: 0;
-      pointer-events: none;
-    }
-    #lm-pipe-http:checked ~ .lm-diag-tabs label[for="lm-pipe-http"],
-    #lm-pipe-stdio:checked ~ .lm-diag-tabs label[for="lm-pipe-stdio"] {
-      border-color: var(--lm-p-blue);
-      background: rgba(37, 99, 235, 0.14);
-      color: var(--lm-p-blue);
-    }
-    .lm-diag--pipeline .lm-pipe-panel {
-      display: none;
-    }
-    #lm-pipe-http:checked ~ .lm-pipe-panels .lm-panel-http,
-    #lm-pipe-stdio:checked ~ .lm-pipe-panels .lm-panel-stdio {
+    #lm-pipe-t1:checked ~ .lm-diag-panels .lm-pipe-p1,
+    #lm-pipe-t2:checked ~ .lm-diag-panels .lm-pipe-p2,
+    #lm-pipe-t3:checked ~ .lm-diag-panels .lm-pipe-p3 {
       display: block;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .lm-diag--pipeline .lm-flow-forward,
-      .lm-diag--pipeline .lm-flow-reverse,
-      .lm-diag--pipeline .lm-flow-slow,
-      .lm-diag--pipeline .lm-pulse {
-        animation: none !important;
-      }
     }
   </style>
 
-  <input type="radio" name="lm-pipeline-mode" id="lm-pipe-http" checked />
-  <input type="radio" name="lm-pipeline-mode" id="lm-pipe-stdio" />
+  <input class="lm-diag-radio" type="radio" name="lm-pipe-mode" id="lm-pipe-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-pipe-mode" id="lm-pipe-t2" />
+  <input class="lm-diag-radio" type="radio" name="lm-pipe-mode" id="lm-pipe-t3" />
 
-  <div class="lm-diag-tabs" role="tablist" aria-label="MCP Transport and Dispatch Pipeline">
-    <label class="lm-diag-tab" for="lm-pipe-http">Streamable HTTP (2026-07-28, 2025-11-25 &amp; 2025-* Sessions)</label>
-    <label class="lm-diag-tab" for="lm-pipe-stdio">In-Process Stdio &amp; HTTP Bridge</label>
+  <div class="lm-diag-tabs" role="tablist" aria-label="MCP transport and request pipeline">
+    <label class="lm-diag-tab" for="lm-pipe-t1">Web (Streamable HTTP)</label>
+    <label class="lm-diag-tab" for="lm-pipe-t2">Local Process (Stdio)</label>
+    <label class="lm-diag-tab" for="lm-pipe-t3">Remote CLI Bridge</label>
   </div>
 
-  <div class="lm-pipe-panels">
-    <div class="lm-pipe-panel lm-panel-http">
-      <svg viewBox="0 0 920 305" role="img" aria-labelledby="lm-pipe-http-title lm-pipe-http-desc">
-        <title id="lm-pipe-http-title">Streamable HTTP Sessions, SSE, and Internal ASGI Dispatch Pipeline</title>
-        <desc id="lm-pipe-http-desc">JSON-RPC requests and GET /mcp SSE streams (Accept: text/event-stream) arrive at MCPController (/mcp), negotiate stateless 2026-07-28 (server/discover, POST subscriptions/listen) or stateful 2025-11-25, 2025-06-18, and 2025-03-26 (initialize, Mcp-Session-Id via MCPSessionStore, resources/subscribe, RFC 5424 logging/setLevel, DELETE /mcp), and execute handlers through internal ASGI dispatch with MCPRequestContext.log() and SubscriptionManager.</desc>
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-pipe-p1">
+      <svg viewBox="0 0 880 248" role="img" aria-labelledby="lm-pipe-title-1 lm-pipe-desc-1">
+        <title id="lm-pipe-title-1">Web Streamable HTTP In-Process Request Pipeline</title>
+        <desc id="lm-pipe-desc-1">An AI client sends requests over Streamable HTTP to your Litestar application, where the MCP endpoint dispatches in-process through your existing auth, guards, and dependency injection pipeline directly into your route handler and streams typed responses back without an extra network hop.</desc>
+        <defs>
+          <marker id="lm-pipe-arr-blue-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-pipe-arr-emerald-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="16" y="24" width="194" height="176" rx="10" fill="var(--lm-p-card)" stroke="var(--lm-p-blue)" stroke-width="2" />
-        <circle class="lm-pulse" cx="34" cy="44" r="5" fill="var(--lm-p-blue)" />
-        <text x="113" y="48" text-anchor="middle" fill="var(--lm-p-text)" font-size="13" font-weight="700">MCP Client</text>
-        <text x="113" y="70" text-anchor="middle" fill="var(--lm-p-blue)" font-size="10.5" font-family="monospace">POST • GET /mcp • DELETE /mcp</text>
-        <text x="113" y="90" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">2026-07-28: server/discover</text>
-        <text x="113" y="108" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">POST subscriptions/listen SSE</text>
-        <text x="113" y="126" text-anchor="middle" fill="var(--lm-p-muted)" font-size="9.2">2025-*: initialize + Mcp-Session-Id</text>
-        <text x="113" y="144" text-anchor="middle" fill="var(--lm-p-muted)" font-size="9.2">GET /mcp (Accept: text/event-stream)</text>
-        <text x="113" y="162" text-anchor="middle" fill="var(--lm-p-muted)" font-size="9">resources/subscribe • logging/setLevel</text>
-        <text x="113" y="184" text-anchor="middle" fill="var(--lm-p-emerald)" font-size="8.6" font-family="monospace">logLevel _meta &amp; SEP-2575 headers</text>
+        <rect x="224" y="16" width="638" height="168" rx="16" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.5" stroke-dasharray="6 4" />
+        <text x="242" y="40" fill="var(--lm-diag-blue)" font-size="13" font-weight="700">Your Litestar App (In-Process)</text>
+        <rect x="700" y="23" width="146" height="24" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.2" />
+        <text x="773" y="39" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">No network hop</text>
 
-        <line class="lm-flow-forward" x1="210" y1="96" x2="250" y2="96" stroke="var(--lm-p-blue)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="210" y1="128" x2="250" y2="128" stroke="var(--lm-p-emerald)" stroke-width="2" />
+        <g class="lm-node">
+          <rect x="18" y="56" width="156" height="112" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="34" cy="74" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="96" y="82" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">AI Client</text>
+          <text x="96" y="106" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Web &amp; IDE Hosts</text>
+          <text x="96" y="128" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">HTTP requests &amp;</text>
+          <text x="96" y="146" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">live SSE updates</text>
+        </g>
 
-        <rect x="250" y="24" width="204" height="176" rx="10" fill="var(--lm-p-card)" stroke="var(--lm-p-amber)" stroke-width="2" />
-        <text x="352" y="48" text-anchor="middle" fill="var(--lm-p-text)" font-size="13" font-weight="700">MCPController</text>
-        <text x="352" y="70" text-anchor="middle" fill="var(--lm-p-amber)" font-size="10.5" font-family="monospace">MCPHandlerService</text>
-        <text x="352" y="90" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Router Guards, auth &amp; Origin check</text>
-        <text x="352" y="108" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">MCPSessionStore (Mcp-Session-Id TTL)</text>
-        <text x="352" y="126" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">RFC 5424 logging/setLevel state</text>
-        <text x="352" y="144" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">GET /mcp SSE stream &amp; 405 toggle</text>
-        <text x="352" y="162" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">202 Accepted • 204 DELETE /mcp</text>
-        <text x="352" y="184" text-anchor="middle" fill="var(--lm-p-amber)" font-size="9.5" font-family="monospace">2026-07-28 • 2025-11-25 • 2025-06-18</text>
+        <g class="lm-node">
+          <rect x="242" y="56" width="170" height="112" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="327" y="82" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">MCP Endpoint</text>
+          <text x="327" y="106" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">/mcp</text>
+          <text x="327" y="128" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Handles JSON-RPC</text>
+          <text x="327" y="146" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Streams events</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="454" y1="96" x2="494" y2="96" stroke="var(--lm-p-amber)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="454" y1="128" x2="494" y2="128" stroke="var(--lm-p-emerald)" stroke-width="2" />
+        <g class="lm-node">
+          <rect x="454" y="56" width="186" height="112" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.8" />
+          <text x="547" y="82" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">App Pipeline</text>
+          <text x="547" y="106" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Auth, Guards &amp; DI</text>
+          <text x="547" y="128" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Keeps caller identity</text>
+          <text x="547" y="146" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Injects DB &amp; services</text>
+        </g>
 
-        <rect x="494" y="24" width="196" height="176" rx="10" fill="var(--lm-p-card)" stroke="var(--lm-p-violet)" stroke-width="2" />
-        <text x="592" y="48" text-anchor="middle" fill="var(--lm-p-text)" font-size="13" font-weight="700">Internal ASGI Dispatch</text>
-        <text x="592" y="70" text-anchor="middle" fill="var(--lm-p-violet)" font-size="10.5" font-family="monospace">execute_tool / prompt / res</text>
-        <text x="592" y="90" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Forwards Auth &amp; Trace Headers</text>
-        <text x="592" y="108" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Preserves request.user &amp; auth</text>
-        <text x="592" y="126" text-anchor="middle" fill="var(--lm-p-muted)" font-size="9.2">Binds session_id &amp; log_level threshold</text>
-        <text x="592" y="144" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">MCPRequestContext.log() &amp; progress</text>
-        <text x="592" y="162" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">subscription_authorizer enforcement</text>
-        <text x="592" y="184" text-anchor="middle" fill="var(--lm-p-violet)" font-size="9.5" font-family="monospace">Zero TCP Loopback Hop</text>
+        <g class="lm-node">
+          <rect x="682" y="56" width="164" height="112" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="698" cy="74" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="764" y="82" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Route Handler</text>
+          <text x="764" y="106" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Your Python Code</text>
+          <text x="764" y="128" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Runs route logic</text>
+          <text x="764" y="146" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Returns typed data</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="690" y1="96" x2="730" y2="96" stroke="var(--lm-p-violet)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="690" y1="128" x2="730" y2="128" stroke="var(--lm-p-emerald)" stroke-width="2" />
+        <path class="lm-flow-forward" d="M 174 112 L 236 112" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-blue-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 174 112 L 236 112');" />
+        <text x="199" y="99" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Call</text>
 
-        <rect x="730" y="24" width="174" height="176" rx="10" fill="var(--lm-p-card)" stroke="var(--lm-p-emerald)" stroke-width="2" />
-        <circle class="lm-pulse" cx="748" cy="44" r="5" fill="var(--lm-p-emerald)" />
-        <text x="817" y="48" text-anchor="middle" fill="var(--lm-p-text)" font-size="13" font-weight="700">Litestar Handler</text>
-        <text x="817" y="70" text-anchor="middle" fill="var(--lm-p-emerald)" font-size="10.5" font-family="monospace">@get / @post / @mcp_tool</text>
-        <text x="817" y="90" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Middleware &amp; Route Guards</text>
-        <text x="817" y="108" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Provide &amp; FromDishka[T]</text>
-        <text x="817" y="126" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">msgspec DTOs &amp; outputSchema</text>
-        <text x="817" y="144" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">SEP-1865 ui:// HTML resources</text>
-        <text x="817" y="162" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">ctx.log() -&gt; notifications/message</text>
-        <text x="817" y="184" text-anchor="middle" fill="var(--lm-p-emerald)" font-size="9.5" font-family="monospace">before/after_request hooks</text>
+        <path class="lm-flow-forward" d="M 412 112 L 448 112" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-blue-1)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-blue)" style="offset-path: path('M 412 112 L 448 112');" />
 
-        <rect x="16" y="216" width="888" height="70" rx="8" fill="var(--lm-p-card)" stroke="var(--lm-p-border)" stroke-width="1.5" />
-        <text x="460" y="236" text-anchor="middle" fill="var(--lm-p-text)" font-size="12" font-weight="700">Session State, Subscription Fan-Out &amp; Observability Layer</text>
-        <text x="460" y="255" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10.5" font-family="monospace">MCPSessionStore (TTL)  |  SubscriptionManager (owner_id • session_id • subscription_authorizer)</text>
-        <text x="460" y="273" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10.5" font-family="monospace">Registry (Tools • Resources • Prompts • Skills)  |  SpanManager OpenTelemetry (mcp.request • mcp.tool.call)</text>
+        <path class="lm-flow-forward" d="M 640 112 L 676 112" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-blue-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 640 112 L 676 112');" />
+
+        <path class="lm-flow-forward" d="M 764 168 L 764 206 Q 764 212 758 212 L 102 212 Q 96 212 96 206 L 96 174" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-emerald-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 764 168 L 764 206 Q 764 212 758 212 L 102 212 Q 96 212 96 206 L 96 174');" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 764 168 L 764 206 Q 764 212 758 212 L 102 212 Q 96 212 96 206 L 96 174');" />
+        <text x="440" y="234" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Typed Response &amp; Live SSE Updates</text>
       </svg>
+      <p class="lm-diag-caption">Tool calls run inside your Litestar process, reusing every auth guard, dependency, and database pool without an extra network hop.</p>
     </div>
 
-    <div class="lm-pipe-panel lm-panel-stdio">
-      <svg viewBox="0 0 920 305" role="img" aria-labelledby="lm-pipe-stdio-title lm-pipe-stdio-desc">
-        <title id="lm-pipe-stdio-title">In-Process Stdio and Stateful/Stateless HTTP Bridge Pipeline</title>
-        <desc id="lm-pipe-stdio-desc">Desktop MCP clients exchange newline-delimited JSON on stdin/stdout using in-process Litestar.lifespan() execution with MCPStdioContext or the remote HTTP bridge supporting both stateless 2026-07-28 and stateful 2025-11-25 Mcp-Session-Id sessions, GET /mcp SSE notification forwarding, and DELETE /mcp teardown.</desc>
+    <div class="lm-diag-panel lm-panel-fade lm-pipe-p2">
+      <svg viewBox="0 0 880 248" role="img" aria-labelledby="lm-pipe-title-2 lm-pipe-desc-2">
+        <title id="lm-pipe-title-2">Local Process Stdio Execution Pipeline</title>
+        <desc id="lm-pipe-desc-2">A desktop host communicates over stdin and stdout with the Stdio Runner, which starts the Litestar lifespan and caller identity so your existing routes, guards, and database pools run locally with no open network port.</desc>
+        <defs>
+          <marker id="lm-pipe-arr-blue-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-pipe-arr-violet-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-pipe-arr-emerald-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="16" y="24" width="194" height="176" rx="10" fill="var(--lm-p-card)" stroke="var(--lm-p-blue)" stroke-width="2" />
-        <circle class="lm-pulse" cx="34" cy="44" r="5" fill="var(--lm-p-blue)" />
-        <text x="113" y="48" text-anchor="middle" fill="var(--lm-p-text)" font-size="13" font-weight="700">Desktop Host</text>
-        <text x="113" y="70" text-anchor="middle" fill="var(--lm-p-blue)" font-size="10.5" font-family="monospace">stdin / stdout NDJSON</text>
-        <text x="113" y="90" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">IDE &amp; Desktop MCP Clients</text>
-        <text x="113" y="108" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">litestar mcp stdio (in-process)</text>
-        <text x="113" y="126" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">litestar mcp bridge (--endpoint)</text>
-        <text x="113" y="144" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">2026-07-28 or 2025-11-25 frames</text>
-        <text x="113" y="162" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Receives notifications/* on stdout</text>
-        <text x="113" y="184" text-anchor="middle" fill="var(--lm-p-emerald)" font-size="9.5" font-family="monospace">mcp.run(transport="stdio")</text>
+        <g class="lm-node">
+          <rect x="24" y="42" width="230" height="126" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="42" cy="60" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="139" y="68" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Desktop Host</text>
+          <text x="139" y="92" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">stdin / stdout</text>
+          <text x="139" y="118" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Launches app as child process</text>
+          <text x="139" y="138" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Exchanges JSON lines directly</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="210" y1="96" x2="250" y2="96" stroke="var(--lm-p-blue)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="210" y1="128" x2="250" y2="128" stroke="var(--lm-p-emerald)" stroke-width="2" />
+        <g class="lm-node">
+          <rect x="325" y="42" width="230" height="126" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="440" y="68" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Stdio Runner</text>
+          <text x="440" y="92" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Lifespan &amp; Identity</text>
+          <text x="440" y="118" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Boots Litestar lifespan hooks</text>
+          <text x="440" y="138" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Sets local caller context</text>
+        </g>
 
-        <rect x="250" y="24" width="204" height="176" rx="10" fill="var(--lm-p-card)" stroke="var(--lm-p-amber)" stroke-width="2" />
-        <text x="352" y="48" text-anchor="middle" fill="var(--lm-p-text)" font-size="13" font-weight="700">Stdio Lifecycle Adapter</text>
-        <text x="352" y="70" text-anchor="middle" fill="var(--lm-p-amber)" font-size="10.5" font-family="monospace">run_stdio_async()</text>
-        <text x="352" y="90" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Enters Litestar.lifespan()</text>
-        <text x="352" y="108" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Injects MCPStdioContext</text>
-        <text x="352" y="126" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">user • auth • session_id • state</text>
-        <text x="352" y="144" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Streams progress &amp; RFC 5424 logs</text>
-        <text x="352" y="162" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Resource &amp; skill list_changed push</text>
-        <text x="352" y="184" text-anchor="middle" fill="var(--lm-p-amber)" font-size="9.5" font-family="monospace">Bounded shutdown_timeout=5.0s</text>
+        <g class="lm-node">
+          <rect x="626" y="42" width="230" height="126" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="644" cy="60" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="741" y="68" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14.5" font-weight="700">Routes &amp; Pools</text>
+          <text x="741" y="92" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Same DB &amp; Guards</text>
+          <text x="741" y="118" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Full DI &amp; active DB pools</text>
+          <text x="741" y="138" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">No open network port needed</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="454" y1="96" x2="494" y2="96" stroke="var(--lm-p-amber)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="454" y1="128" x2="494" y2="128" stroke="var(--lm-p-emerald)" stroke-width="2" />
+        <path class="lm-flow-forward" d="M 254 92 L 319 92" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-blue-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 254 92 L 319 92');" />
+        <text x="289" y="80" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">stdin</text>
 
-        <rect x="494" y="24" width="196" height="176" rx="10" fill="var(--lm-p-card)" stroke="var(--lm-p-violet)" stroke-width="2" />
-        <text x="592" y="48" text-anchor="middle" fill="var(--lm-p-text)" font-size="13" font-weight="700">ASGI Scope or HTTP Bridge</text>
-        <text x="592" y="70" text-anchor="middle" fill="var(--lm-p-violet)" font-size="10.5" font-family="monospace">stdio.py / bridge.py</text>
-        <text x="592" y="90" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Stateless 2026-07-28 POST relay</text>
-        <text x="592" y="108" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">2025-11-25 Mcp-Session-Id capture</text>
-        <text x="592" y="126" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Background GET /mcp SSE listener</text>
-        <text x="592" y="144" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Forwards SSE notifications to NDJSON</text>
-        <text x="592" y="162" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Clean DELETE /mcp session teardown</text>
-        <text x="592" y="184" text-anchor="middle" fill="var(--lm-p-violet)" font-size="9.5" font-family="monospace">Owner ID: user:&lt;subject&gt;</text>
+        <path class="lm-flow-forward" d="M 325 124 L 260 124" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-emerald-2)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 325 124 L 260 124');" />
+        <text x="289" y="144" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">stdout</text>
 
-        <line class="lm-flow-forward" x1="690" y1="96" x2="730" y2="96" stroke="var(--lm-p-violet)" stroke-width="2.5" />
-        <line class="lm-flow-reverse" x1="690" y1="128" x2="730" y2="128" stroke="var(--lm-p-emerald)" stroke-width="2" />
+        <path class="lm-flow-forward" d="M 555 92 L 620 92" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-violet-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 555 92 L 620 92');" />
+        <text x="590" y="80" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Dispatch</text>
 
-        <rect x="730" y="24" width="174" height="176" rx="10" fill="var(--lm-p-card)" stroke="var(--lm-p-emerald)" stroke-width="2" />
-        <circle class="lm-pulse" cx="748" cy="44" r="5" fill="var(--lm-p-emerald)" />
-        <text x="817" y="48" text-anchor="middle" fill="var(--lm-p-text)" font-size="13" font-weight="700">Application DI</text>
-        <text x="817" y="70" text-anchor="middle" fill="var(--lm-p-emerald)" font-size="10.5" font-family="monospace">Full Litestar Pipeline</text>
-        <text x="817" y="90" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">DB Pools &amp; Stores Active</text>
-        <text x="817" y="108" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Dishka Scope.REQUEST</text>
-        <text x="817" y="126" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Route Guards Enforced</text>
-        <text x="817" y="144" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">SkillCatalog &amp; Registry live</text>
-        <text x="817" y="162" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10">Identical Tool &amp; UI Semantics</text>
-        <text x="817" y="184" text-anchor="middle" fill="var(--lm-p-emerald)" font-size="9.5" font-family="monospace">MCPSessionStore + Tasks active</text>
+        <path class="lm-flow-forward" d="M 626 124 L 561 124" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-emerald-2)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 626 124 L 561 124');" />
+        <text x="590" y="144" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Result</text>
 
-        <rect x="16" y="216" width="888" height="70" rx="8" fill="var(--lm-p-card)" stroke="var(--lm-p-border)" stroke-width="1.5" />
-        <text x="460" y="236" text-anchor="middle" fill="var(--lm-p-text)" font-size="12" font-weight="700">Two CLI Modes: Local In-Process ASGI vs Stateful/Stateless Remote HTTP Bridge</text>
-        <text x="460" y="255" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10.5" font-family="monospace">litestar --app app:app mcp stdio  |  litestar mcp bridge --endpoint https://api.example.com/mcp</text>
-        <text x="460" y="273" text-anchor="middle" fill="var(--lm-p-muted)" font-size="10.5" font-family="monospace">Bridge 2025-11-25 lifecycle: initialize -&gt; Mcp-Session-Id -&gt; GET /mcp SSE forwarder -&gt; DELETE /mcp on EOF</text>
+        <rect x="170" y="192" width="540" height="36" rx="18" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-border)" stroke-width="1.2" />
+        <text x="440" y="215" text-anchor="middle" fill="var(--lm-diag-text)" font-size="12.5" font-weight="600">Same Litestar routes, guards, and pools — zero ports exposed locally</text>
       </svg>
+      <p class="lm-diag-caption">Local stdio mode boots your full Litestar lifespan and runs your exact routes and database pools over standard I/O without opening a port.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-pipe-p3">
+      <svg viewBox="0 0 880 250" role="img" aria-labelledby="lm-pipe-title-3 lm-pipe-desc-3">
+        <title id="lm-pipe-title-3">Remote CLI Bridge Over HTTPS and SSE</title>
+        <desc id="lm-pipe-desc-3">A desktop host talks over local stdio to the Local Bridge CLI, which relays requests over HTTPS and streams server-sent events back from a hosted remote Litestar application.</desc>
+        <defs>
+          <marker id="lm-pipe-arr-blue-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-pipe-arr-emerald-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <g class="lm-node">
+          <rect x="18" y="66" width="186" height="118" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="34" cy="84" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="111" y="92" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Desktop Host</text>
+          <text x="111" y="116" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Stdio Client</text>
+          <text x="111" y="140" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Speaks local stdio</text>
+          <text x="111" y="158" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">No direct HTTP needed</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="266" y="66" width="194" height="118" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="363" y="92" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Local Bridge CLI</text>
+          <text x="363" y="116" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Stdio to Web Relay</text>
+          <text x="363" y="140" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Attaches auth headers</text>
+          <text x="363" y="158" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Forwards live events</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="664" y="66" width="198" height="118" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <circle class="lm-pulse" cx="678" cy="76" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="763" y="98" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Remote Litestar App</text>
+          <text x="763" y="120" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Hosted /mcp</text>
+          <text x="763" y="142" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Enforces real API auth</text>
+          <text x="763" y="160" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Streams SSE updates</text>
+        </g>
+
+        <path class="lm-flow-forward" d="M 204 110 L 260 110" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-blue-3)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 204 110 L 260 110');" />
+        <text x="235" y="98" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">stdin</text>
+
+        <path class="lm-flow-forward" d="M 266 142 L 210 142" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-emerald-3)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 266 142 L 210 142');" />
+        <text x="235" y="162" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">stdout</text>
+
+        <line x1="562" y1="62" x2="562" y2="188" stroke="var(--lm-diag-border)" stroke-width="1.5" stroke-dasharray="4 4" />
+        <rect x="520" y="113" width="84" height="24" rx="12" fill="var(--lm-diag-surface)" stroke="var(--lm-diag-border)" stroke-width="1.2" />
+        <text x="562" y="129" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Network</text>
+
+        <path class="lm-flow-forward" d="M 460 100 Q 562 24 659 98" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-blue-3)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 460 100 Q 562 24 659 98');" />
+        <rect x="492" y="16" width="140" height="24" rx="12" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.2" />
+        <text x="562" y="32" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">HTTPS Requests</text>
+
+        <path class="lm-flow-forward" d="M 664 150 Q 562 224 465 152" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-pipe-arr-emerald-3)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 664 150 Q 562 224 465 152');" />
+        <rect x="488" y="210" width="148" height="24" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="1.2" />
+        <text x="562" y="226" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">SSE &amp; Responses</text>
+      </svg>
+      <p class="lm-diag-caption">Bridge stdio-only desktop apps to a hosted Litestar server over HTTPS and SSE without modifying your server routes.</p>
     </div>
   </div>
 </div>

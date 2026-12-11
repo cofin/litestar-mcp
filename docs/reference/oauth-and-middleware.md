@@ -2,13 +2,13 @@
 title: OAuth 2.1, Middleware & Readiness API
 ---
 
-# OAuth 2.1, Middleware & Readiness API
+# OAuth and Middleware API
 
-API reference for OAuth 2.1 resource server authentication, RFC 9728 metadata discovery, token verifiers, upstream provider presets, and the DCR/CIMD proxy (`litestar_mcp.mcp.auth`), composable JSON-RPC dispatch middleware (`JSONRPCMiddleware`, `MCPMiddleware`, and built-in operational middleware), and remote MCP readiness validation (`litestar_mcp.mcp.validator`).
+API reference for OAuth 2.1 resource server authentication, token verifiers, upstream provider presets, the PKCE proxy, JSON-RPC dispatch middleware, and readiness checks.
 
-For conceptual guides and runnable examples, see [Authentication & OAuth 2.1](../security/authentication.md), [OpenTelemetry & Observability](../security/observability.md), and [Configuration & Route Filtering](../learn/configuration.md).
+For guides, see [OAuth 2.1](../security/oauth.md), [Authentication](../security/authentication.md), [Observability](../security/observability.md), and [Configuration](../learn/configuration.md).
 
-## OAuth 2.1 Configuration and Models
+## OAuth Configuration
 
 ::: litestar_mcp.mcp.auth.models.OAuthAuthConfig
 
@@ -30,7 +30,7 @@ For conceptual guides and runnable examples, see [Authentication & OAuth 2.1](..
 
 ::: litestar_mcp.mcp.auth.verifiers.JWTVerifier
 
-## Upstream OAuth Providers
+## Upstream Providers
 
 ::: litestar_mcp.mcp.auth.providers.UpstreamOAuthProviderConfig
 
@@ -58,7 +58,7 @@ For conceptual guides and runnable examples, see [Authentication & OAuth 2.1](..
 
 ::: litestar_mcp.mcp.auth.routes.build_oauth_proxy_router
 
-## MCP JSON-RPC Middleware
+## JSON-RPC Middleware
 
 ::: litestar_mcp.core.jsonrpc.JSONRPCMiddleware
 
@@ -78,7 +78,7 @@ For conceptual guides and runnable examples, see [Authentication & OAuth 2.1](..
 
 ::: litestar_mcp.mcp.middleware.RetryMiddleware
 
-## Remote MCP Readiness Validator
+## Readiness Validator
 
 ::: litestar_mcp.mcp.validator.ReadinessReport
 

@@ -4,57 +4,50 @@ title: Protocol Bridges
 
 # Protocol Bridges
 
-`litestar_mcp.agent.bridges` provides four bidirectional adapters (`agent_to_mcp`, `mcp_to_tools`, `discover_mcp_tools`, and `agent_to_a2a`) that connect Litestar MCP route handlers, remote Streamable HTTP MCP servers, local `Agent` / `AgentGroup` / `AgentRuntime` instances, and official A2A 1.0 endpoints without duplicating tool schemas or handler logic.
+Bridge helpers connect Litestar MCP routes, remote MCP servers, local agents, and A2A 1.0 endpoints without duplicating handlers or schemas. You can turn marked routes into agent tools, publish an agent over MCP, or expose an agent runtime over A2A in one app.
+
+```python title="protocol_bridges.py"
+--8<-- "docs/examples/snippets/protocol_bridges.py:example"
+```
 
 --8<-- "tools/docs/includes/diagram-agent-runtime-and-bridges.html"
 
 ---
 
-## Bridge Reference Matrix
+## Available Bridges
 
-| Bridge Function | Source | Target | Description |
+Each adapter in `litestar_mcp.agent` converts between two surfaces while preserving tool schemas and caller context:
+
+| Bridge Helper | Input | Output | What It Does |
 | :--- | :--- | :--- | :--- |
-| **`agent_to_mcp(agent_or_group, path="/mcp")`** | `Agent` or `AgentGroup` | `LitestarMCP` plugin | Exposes every unique `Tool` and `SkillController` attached to an `Agent` or `AgentGroup` as an MCP server endpoint while excluding synthetic `transfer_to_agent` handoff tools. |
-| **`mcp_to_tools(client, *, tools=None, include_app_only=False)`** | `LitestarMCP` plugin or `MCPStreamableHTTPClient` | `list[Tool]` | Converts model-visible local MCP tools and route handlers (dispatched via `execute_tool` with full ASGI DI and filtering) or remote MCP tool schemas into callable `Tool` objects for an `Agent`. |
-| **`await discover_mcp_tools(client_or_url, *, url="/mcp", include_app_only=False)`** | `MCPStreamableHTTPClient`, `httpx2.AsyncClient`, or URL `str` | `list[Tool]` | Queries `tools/list` over Streamable HTTP via `MCPStreamableHTTPClient`, filters by `_meta.ui.visibility`, and wraps each model-visible remote tool as an async `Tool.from_schema(...)` callable. |
-| **`agent_to_a2a(agent_or_group, path="/a2a", *, base_url=..., runtime=...)`** | `Agent` or `AgentGroup` (+ `AgentRuntime`) | `LitestarA2A` plugin | Synthesizes an A2A 1.0 `AgentCard` (converting attached `SkillController` instances via `to_agent_skill()`), wraps `AgentRuntime` in an official `a2a-sdk` `AgentExecutor`, and returns a configured `LitestarA2A` plugin. |
+| `agent_to_mcp` | Agent or group | `LitestarMCP` plugin | Publishes an agent's tools and skills over MCP while skipping handoff tools |
+| `mcp_to_tools` | Local plugin or MCP client | List of tools | Wraps model-visible MCP tools as callable agent tools |
+| `discover_mcp_tools` | Remote HTTP client or URL | List of tools | Lists remote Streamable HTTP tools and wraps them for an agent |
+| `agent_to_a2a` | Agent or group plus runtime | `LitestarA2A` plugin | Generates an A2A Agent Card and wraps the runtime as an executor |
+
+For editor and terminal integrations, `litestar_mcp.agent.bridges.acp` also provides `agent_to_acp`, `acp_to_tools`, and `acp_to_a2a`. See [Agent Client Protocol](acp.md) for examples.
 
 ---
 
-## Complete Example: Bridging MCP Routes, AgentRuntime, and A2A 1.0
+## Exposing Agents over MCP
 
-The snippet below demonstrates all three bridge directions in a single self-contained Litestar application:
+Call `agent_to_mcp(agent_or_group, path="/mcp")` to turn an agent or group into a `LitestarMCP` plugin. It collects every attached skill controller and tool across the coordinator and specialists while omitting internal transfer tools.
 
-1. `mcp_to_tools(catalog_mcp)` converts the `@get("/inventory/{sku:str}", mcp_tool="lookup_inventory")` route handler into a `Tool` attached to `inventory_agent`.
-2. `agent_to_mcp(inventory_agent, path="/mcp")` exposes both the bridged `lookup_inventory` tool and `InventorySkillController.check_reorder_threshold` over MCP at `/mcp`.
-3. `agent_to_a2a(inventory_agent, path="/a2a", base_url="https://agents.example.com", runtime=runtime)` mounts the agent's `AgentRuntime` as an A2A 1.0 `AgentExecutor` serving `/.well-known/agent-card.json`, JSON-RPC 2.0 at `/a2a`, and `HTTP+JSON` REST routes.
+To expose a full multi-turn conversation as one MCP tool instead of individual tools, wrap `run_turn` with `@tool`:
 
-```python title="docs/examples/snippets/protocol_bridges.py"
---8<-- "docs/examples/snippets/protocol_bridges.py:example"
-```
-
----
-
-## Exposing Agents Over MCP
-
-`agent_to_mcp(agent_or_group, path="/mcp")` inspects an `Agent` or `AgentGroup` and builds a `LitestarMCP` plugin:
-
-- **Skill Controller Deduplication**: Collects all `SkillController` classes or instances from the agent (or from `group.coordinator` and `group.specialists.values()`) and passes them to `MCPConfig(base_path=path, skill_controllers=skills_list)`.
-- **Tool Registration**: Registers each unique `Tool` in `ag.tool_set` via `plugin.register_tool(t)`. Because `agent_to_mcp` reads `ag.tool_set` rather than `group.tools_for(ag)`, internal `transfer_to_agent` handoff tools are never leaked to external MCP clients.
-
-If you also want to expose a full multi-turn `AgentRuntime` execution as a single composite MCP tool callable via `tools/call`, wrap `runtime.run_turn` with `@tool`:
-
-```python
+```python title="runtime_tool.py"
+from typing import Any
 from litestar_mcp import tool
 from litestar_mcp.agent import AgentRuntime, TurnRequest
 from litestar_mcp.core.context import ToolContext
 
 
-def runtime_as_mcp_tool(runtime: AgentRuntime, *, name: str = "ask_agent", description: str = "Run an agent turn."):
-    """Wrap an AgentRuntime as a single callable Tool for MCP clients."""
+def runtime_as_mcp_tool(runtime: AgentRuntime, *, name: str = "ask_agent") -> Any:
+    """Wrap an agent runtime as one callable MCP tool."""
 
-    @tool(name=name, description=description)
-    async def _invoke(prompt: str, ctx: ToolContext, session_id: str | None = None) -> dict[str, str]:
+    @tool(name=name, description="Run one multi-turn agent request.")
+    async def invoke_agent(prompt: str, ctx: ToolContext, session_id: str | None = None) -> dict[str, str]:
+        """Run a turn with caller context and return summary fields."""
         response = await runtime.run_turn(
             TurnRequest(user_message=prompt, session_id=session_id, context=ctx)
         )
@@ -65,33 +58,29 @@ def runtime_as_mcp_tool(runtime: AgentRuntime, *, name: str = "ask_agent", descr
             "output": response.output,
         }
 
-    return _invoke
+    return invoke_agent
 ```
 
 ---
 
-## Consuming Local & Remote MCP Tools
+## Calling MCP Tools
 
-### Local LitestarMCP Route Handlers and Visibility Filtering
+Passing a `LitestarMCP` plugin to `mcp_to_tools` converts local tools and marked route handlers into agent tools. It respects `should_include_handler` tag and operation filters so hidden routes stay excluded.
 
-When passed a `LitestarMCP` plugin instance, `mcp_to_tools(plugin, *, include_app_only=False)` preserves full MCP visibility, configuration filtering, and ASGI dependency injection:
+Both `mcp_to_tools` and `discover_mcp_tools` check tool UI `visibility` metadata before exposing tools to a model. By default (`include_app_only=False`), UI-only callback tools stay hidden unless you opt in with `include_app_only=True`.
 
-- **SEP-1865 UI Visibility Filtering (`include_app_only=False`)**: Both `mcp_to_tools` and `discover_mcp_tools` inspect `_meta.ui.visibility` (`meta["ui"]["visibility"]`) on every tool descriptor. By default (`include_app_only=False`), only tools visible to `"model"` (or omitting `_meta.ui.visibility`) are exposed to agents; UI-only callback tools declaring `visibility: ["app"]` or `[]` remain excluded unless `include_app_only=True` is passed.
-- **Safe Primitive Collection & `should_include_handler` Filtering**: Inspecting `LitestarMCP` gathers standalone `Tool` registrations, expands `@tool` methods from `SkillController` classes/instances exclusively (skipping `PromptController` registrations and standalone `@mcp_resource` or `@mcp_prompt` endpoints), and enforces `MCPConfig` `should_include_handler` (`include_tags`, `exclude_tags`, `include_operations`, `exclude_operations`) so bridged agents never receive filtered-out operations.
-- **Internal ASGI DI Dispatch (`execute_tool`)**: Once `LitestarMCP` is bound to a `Litestar` app (`plugin._app` and route `ownership_layers`), `mcp_to_tools` builds `Tool.from_schema(...)` wrappers backed by `execute_tool`. Calling the bridged tool inside `AgentRuntime` synthesizes an internal ASGI scope populated from `ToolContext` (`user`, `auth`, `tenant_id`, `session_id`, and `state`), resolving route/controller/router/app `Provide` dependencies, path parameters, `guards`, `type_encoders`, and Dishka `FromDishka[T]` containers identically to `POST /mcp` `tools/call`. When called before app startup (`app is None`), pre-init `LitestarMCP` instances fall back cleanly to wrapping undecorated tool callables until `on_app_init` binds the app.
+Once the plugin is attached to an app, bridged local tools dispatch through `execute_tool`. That internal call builds an ASGI scope carrying the caller's user, auth, tenant, and session state, so Litestar guards, providers, and Dishka containers run the same way they do over HTTP.
 
-### Remote Streamable HTTP Servers and Result Normalization
+To load tools from an external Streamable HTTP server, pass an `MCPStreamableHTTPClient` to `discover_mcp_tools`:
 
-To equip an `Agent` with tools hosted on an external MCP server (or an in-process ASGI app tested over `httpx2.ASGITransport`), use `discover_mcp_tools` with `MCPStreamableHTTPClient` (`litestar_mcp.MCPStreamableHTTPClient`):
-
-```python
+```python title="remote_tools.py"
 import httpx2
-from litestar_mcp import MCPStreamableHTTPClient
+from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.agent import Agent, discover_mcp_tools
 
 
-async def build_remote_equipped_agent(http_client: httpx2.AsyncClient) -> Agent:
-    """Discover tools from a remote Streamable HTTP MCP endpoint and bind them to an Agent."""
+async def build_remote_agent(http_client: httpx2.AsyncClient) -> Agent:
+    """Discover remote MCP tools over HTTP and attach them to an agent."""
     mcp_client = MCPStreamableHTTPClient(
         endpoint="https://mcp.internal.example.com/mcp",
         client=http_client,
@@ -99,36 +88,20 @@ async def build_remote_equipped_agent(http_client: httpx2.AsyncClient) -> Agent:
     remote_tools = await discover_mcp_tools(mcp_client)
     return Agent(
         name="ops_assistant",
-        description="Executes operational queries against remote MCP services.",
-        instructions="Use discovered remote tools to inspect service status.",
+        description="Runs operational queries against remote MCP services.",
+        instructions="Use the discovered tools to inspect service health.",
         tools=remote_tools,
     )
 ```
 
-`discover_mcp_tools` invokes `await client.list_tools()` and delegates to `mcp_to_tools(client, tools=raw_tools, include_app_only=include_app_only)`, constructing a `Tool.from_schema(name=..., description=..., parameters=..., call=...)` for each model-visible remote tool. Both local `execute_tool` executions and remote `await client.call_tool(target_name, kwargs)` responses pass through `litestar_mcp.mcp.content` result normalization—preferring `structuredContent` when present, decoding single JSON text blocks, and preserving multi-block content arrays—and raise `litestar_mcp.mcp.executor.MCPToolErrorResult` whenever `is_error=True` (`isError: true`) so `AgentRuntime` records structured tool failures cleanly with `is_error=True`.
+Local and remote calls both normalize responses through `litestar_mcp.mcp.content`, preferring structured content when available. Failed tool calls raise `litestar_mcp.mcp.executor.MCPToolErrorResult` so the runtime records structured tool errors for the model.
 
 ---
 
-## Adapting AgentRuntime to Official A2A 1.0
+## Exposing Agents over A2A
 
-`agent_to_a2a` (`litestar_mcp.agent.agent_to_a2a`, enabled via `litestar-mcp[a2a]`) bridges an `Agent` or `AgentGroup` and its `AgentRuntime` into an official `a2a-sdk` 1.0 `LitestarA2A` plugin:
+With `litestar-mcp[a2a]` installed, `agent_to_a2a` turns an agent or group into a `LitestarA2A` plugin. It converts attached skill controllers into A2A card skills and mounts both JSON-RPC and HTTP+JSON endpoints.
 
-| Parameter | Type | Default | Description |
-| :--- | :--- | :--- | :--- |
-| `agent_or_group` | `Agent or AgentGroup` | *(required)* | Target `Agent` or `AgentGroup` (uses `group.coordinator` for card metadata). |
-| `path` | `str` | `"/a2a"` | Relative mount path (or absolute URL) for the A2A JSON-RPC and `HTTP+JSON` routes. |
-| `base_url` | `str` | *(required)* | Public base URL combined with `path` to populate `AgentCard.supported_interfaces`. |
-| `runtime` | `AgentRuntime or None` | `None` | `AgentRuntime` executing incoming A2A requests. Defaults to `AgentRuntime(target=agent_or_group)`. |
-| `task_store` | `TaskStore or None` | `None` | Custom A2A `TaskStore`. Defaults to `InMemoryTaskStore(owner_resolver=...)`. |
-| `owner_resolver` | `Callable[[ServerCallContext], str] or None` | `None` | Resolves an owner key from `ServerCallContext` (defaults to `"{tenant}:{user_id}"`). |
-| `security_schemes` / `security_requirements` | `dict` / `list` | `None` | Optional A2A security declarations included on the generated `AgentCard`. |
-| `route_opt` / `agent_card_route_opt` | `dict[str, Any] or None` | `None` | Litestar route `opt` dictionaries forwarded to `A2AConfig`. |
-| `tenant_header` | `str or None` | `"X-A2A-Tenant"` | HTTP fallback header for multi-tenant resolution. |
-| `enable_http_json` | `bool` | `True` | Mount and advertise both `JSONRPC` and `HTTP+JSON` 1.0 interfaces. |
+Incoming A2A requests bind the session ID to the A2A conversation context ID under the caller's owner key. Multi-turn A2A calls that share a context ID automatically continue the same isolated session transcript.
 
-When an A2A client sends a message to the bridged endpoint:
-
-1. `_BridgeAgentExecutor.execute` enqueues an initial `Task(status=TaskStatus(state=TaskState.TASK_STATE_WORKING))` event if `context.current_task is None`.
-2. It resolves the caller's owner key via `owner_resolver(context.call_context)`, constructs a `ToolContext(user={"id": owner_key}, session_id=context.context_id, turn_id=context.task_id)`, and invokes `await runtime.run_turn(TurnRequest(...))`.
-3. Because `session_id` is bound to `context.context_id`, multi-turn A2A conversations sharing a `context_id` automatically resume their owner-isolated transcript in `runtime.sessions`.
-4. The executor emits a `TaskArtifactUpdateEvent(artifact=Artifact(artifact_id="response", parts=[Part(text=turn_res.content)]), last_chunk=True)` followed by `TaskStatusUpdateEvent(status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED))`.
+See [A2A, Bridges & Transports API](../reference/a2a-and-bridges.md) for all bridge parameters and return types.

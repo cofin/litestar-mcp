@@ -1,247 +1,251 @@
 <div class="lm-diagram lm-diag lm-diag--primitives">
   <style>
-    .lm-diag--primitives {
-      --lm-d-surface: var(--md-default-bg-color, #ffffff);
-      --lm-d-card: var(--md-code-bg-color, #f8fafc);
-      --lm-d-border: rgba(148, 163, 184, 0.35);
-      --lm-d-text: var(--md-default-fg-color, #0f172a);
-      --lm-d-muted: var(--md-default-fg-color--light, #475569);
-      --lm-d-blue: #2563eb;
-      --lm-d-amber: #d97706;
-      --lm-d-emerald: #059669;
-      --lm-d-violet: #7c3aed;
-      --lm-d-rose: #e11d48;
-      background: var(--lm-d-surface);
-      border: 1px solid var(--lm-d-border);
-      border-radius: 0.75rem;
-      padding: 1rem;
-      margin: 1.5rem 0;
+    #lm-prim-t1:checked ~ .lm-diag-tabs label[for="lm-prim-t1"],
+    #lm-prim-t2:checked ~ .lm-diag-tabs label[for="lm-prim-t2"],
+    #lm-prim-t3:checked ~ .lm-diag-tabs label[for="lm-prim-t3"],
+    #lm-prim-t4:checked ~ .lm-diag-tabs label[for="lm-prim-t4"] {
+      border-color: var(--lm-diag-tab-active-border);
+      background: var(--lm-diag-tab-active-bg);
+      color: var(--lm-diag-blue);
     }
-    [data-md-color-scheme="slate"] .lm-diag--primitives {
-      --lm-d-surface: #121521;
-      --lm-d-card: #171b2a;
-      --lm-d-border: rgba(148, 163, 184, 0.24);
-      --lm-d-blue: #60a5fa;
-      --lm-d-amber: #fbbf24;
-      --lm-d-emerald: #34d399;
-      --lm-d-violet: #a78bfa;
-      --lm-d-rose: #fb7185;
+    #lm-prim-t1:focus-visible ~ .lm-diag-tabs label[for="lm-prim-t1"],
+    #lm-prim-t2:focus-visible ~ .lm-diag-tabs label[for="lm-prim-t2"],
+    #lm-prim-t3:focus-visible ~ .lm-diag-tabs label[for="lm-prim-t3"],
+    #lm-prim-t4:focus-visible ~ .lm-diag-tabs label[for="lm-prim-t4"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
     }
-    .lm-diag--primitives input[type="radio"] {
-      position: absolute;
-      opacity: 0;
-      pointer-events: none;
-    }
-    #lm-prim-tools:checked ~ .lm-diag-tabs label[for="lm-prim-tools"],
-    #lm-prim-resources:checked ~ .lm-diag-tabs label[for="lm-prim-resources"],
-    #lm-prim-prompts:checked ~ .lm-diag-tabs label[for="lm-prim-prompts"],
-    #lm-prim-skills:checked ~ .lm-diag-tabs label[for="lm-prim-skills"] {
-      border-color: var(--lm-d-blue);
-      background: rgba(37, 99, 235, 0.14);
-      color: var(--lm-d-blue);
-    }
-    .lm-diag--primitives .lm-prim-panel {
-      display: none;
-    }
-    #lm-prim-tools:checked ~ .lm-prim-panels .lm-panel-tools,
-    #lm-prim-resources:checked ~ .lm-prim-panels .lm-panel-resources,
-    #lm-prim-prompts:checked ~ .lm-prim-panels .lm-panel-prompts,
-    #lm-prim-skills:checked ~ .lm-prim-panels .lm-panel-skills {
+    #lm-prim-t1:checked ~ .lm-diag-panels .lm-prim-p1,
+    #lm-prim-t2:checked ~ .lm-diag-panels .lm-prim-p2,
+    #lm-prim-t3:checked ~ .lm-diag-panels .lm-prim-p3,
+    #lm-prim-t4:checked ~ .lm-diag-panels .lm-prim-p4 {
       display: block;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .lm-diag--primitives .lm-flow-forward,
-      .lm-diag--primitives .lm-flow-reverse,
-      .lm-diag--primitives .lm-flow-slow,
-      .lm-diag--primitives .lm-pulse {
-        animation: none !important;
-      }
     }
   </style>
 
-  <input type="radio" name="lm-primitives-mode" id="lm-prim-tools" checked />
-  <input type="radio" name="lm-primitives-mode" id="lm-prim-resources" />
-  <input type="radio" name="lm-primitives-mode" id="lm-prim-prompts" />
-  <input type="radio" name="lm-primitives-mode" id="lm-prim-skills" />
+  <input class="lm-diag-radio" type="radio" name="lm-prim-mode" id="lm-prim-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-prim-mode" id="lm-prim-t2" />
+  <input class="lm-diag-radio" type="radio" name="lm-prim-mode" id="lm-prim-t3" />
+  <input class="lm-diag-radio" type="radio" name="lm-prim-mode" id="lm-prim-t4" />
 
-  <div class="lm-diag-tabs" role="tablist" aria-label="MCP Primitives and Discovery Compilation">
-    <label class="lm-diag-tab" for="lm-prim-tools">Tools &amp; Structured Apps</label>
-    <label class="lm-diag-tab" for="lm-prim-resources">Resources &amp; MCP Apps UI</label>
-    <label class="lm-diag-tab" for="lm-prim-prompts">Prompts &amp; PromptController</label>
-    <label class="lm-diag-tab" for="lm-prim-skills">Agent Skills &amp; SkillCatalog</label>
+  <div class="lm-diag-tabs" role="tablist" aria-label="MCP primitives grouped by who triggers them">
+    <label class="lm-diag-tab" for="lm-prim-t1">Tools (Model Calls)</label>
+    <label class="lm-diag-tab" for="lm-prim-t2">Resources (App Reads)</label>
+    <label class="lm-diag-tab" for="lm-prim-t3">Prompts (User Picks)</label>
+    <label class="lm-diag-tab" for="lm-prim-t4">Skills (On-Demand Guides)</label>
   </div>
 
-  <div class="lm-prim-panels">
-    <div class="lm-prim-panel lm-panel-tools">
-      <svg viewBox="0 0 900 245" role="img" aria-labelledby="lm-prim-tools-title lm-prim-tools-desc">
-        <title id="lm-prim-tools-title">MCP Tools, Structured Output, and SEP-1865 UI Compilation Pipeline</title>
-        <desc id="lm-prim-tools-desc">Litestar routes marked with mcp_tool or @mcp_tool compile signature types, outputSchema (output_schema=True and auto_output_schema), title, icons, and SEP-1865 _meta.ui links into tools/list and execute via tools/call with automatic structuredContent, MCPRequestContext.log(), and report_progress().</desc>
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-prim-p1">
+      <svg viewBox="0 0 880 240" role="img" aria-labelledby="lm-prim-title-1 lm-prim-desc-1">
+        <title id="lm-prim-title-1">MCP Tools Triggered by the Model</title>
+        <desc id="lm-prim-desc-1">Tools are triggered when the model decides to run an action. Marking a Litestar route with mcp_tool=True builds its JSON schema automatically so the AI can call tools such as get_invoice and receive typed results.</desc>
+        <defs>
+          <marker id="lm-prim-arr-blue-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-prim-arr-emerald-1" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="18" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-blue)" stroke-width="2" />
-        <circle class="lm-pulse" cx="38" cy="46" r="5" fill="var(--lm-d-blue)" />
-        <text x="143" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Route Declaration</text>
-        <text x="143" y="74" text-anchor="middle" fill="var(--lm-d-blue)" font-size="11" font-family="monospace">@mcp_tool(...) / mcp_tool=True</text>
-        <text x="143" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">output_schema=True | {...}</text>
-        <text x="143" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">title, icons &amp; meta={"ui": ...}</text>
-        <text x="143" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">SEP-1865 _meta.ui.resourceUri</text>
-        <text x="143" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">annotations={...} &amp; HTTP verb hints</text>
-        <text x="143" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">task=True | "required" | "optional"</text>
-        <text x="143" y="196" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="10" font-family="monospace">MCPConfig(auto_output_schema=True)</text>
+        <text x="140" y="38" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Define Once</text>
+        <text x="440" y="38" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Auto-Discovered</text>
+        <rect x="624" y="14" width="232" height="34" rx="17" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.5" />
+        <circle class="lm-pulse" cx="642" cy="31" r="4.5" fill="var(--lm-diag-blue)" />
+        <text x="746" y="36" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12.5" font-weight="700">Model decides when to run</text>
+        <path class="lm-flow-forward" d="M 740 48 L 740 72" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2" marker-end="url(#lm-prim-arr-blue-1)" />
 
-        <line class="lm-flow-forward" x1="268" y1="120" x2="325" y2="120" stroke="var(--lm-d-blue)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="24" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <text x="140" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Your Route</text>
+          <text x="140" y="134" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">@get(..., mcp_tool=True)</text>
+          <text x="140" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Standard Litestar handler</text>
+          <text x="140" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Type hints describe inputs</text>
+        </g>
 
-        <rect x="325" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-amber)" stroke-width="2" />
-        <text x="450" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Registry Schema Builder</text>
-        <text x="450" y="74" text-anchor="middle" fill="var(--lm-d-amber)" font-size="11" font-family="monospace">Registry.register_tool()</text>
-        <text x="450" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Compiles inputSchema &amp; outputSchema</text>
-        <text x="450" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10">msgspec / Pydantic / dataclass / TypedDict</text>
-        <text x="450" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Strips Dishka &amp; internal DI params</text>
-        <text x="450" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Emits title, icons &amp; _meta.ui fields</text>
-        <text x="450" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Precedence: description &gt; summary &gt; doc</text>
-        <text x="450" y="196" text-anchor="middle" fill="var(--lm-d-amber)" font-size="10" font-family="monospace">litestar mcp export-tool-spec</text>
+        <g class="lm-node">
+          <rect x="324" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="440" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Auto-Built Schema</text>
+          <text x="440" y="134" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Inputs &amp; Outputs</text>
+          <text x="440" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Built from Python types</text>
+          <text x="440" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Hides internal DI params</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="575" y1="120" x2="632" y2="120" stroke="var(--lm-d-emerald)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="624" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <text x="740" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">AI Calls Tool</text>
+          <text x="740" y="134" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">get_invoice</text>
+          <text x="740" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Executes real app route</text>
+          <text x="740" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Returns structured JSON</text>
+        </g>
 
-        <rect x="632" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-emerald)" stroke-width="2" />
-        <circle class="lm-pulse" cx="652" cy="46" r="5" fill="var(--lm-d-emerald)" />
-        <text x="757" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">JSON-RPC Execution</text>
-        <text x="757" y="74" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="11" font-family="monospace">tools/list &amp; tools/call</text>
-        <text x="757" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Dispatches via internal ASGI scope</text>
-        <text x="757" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Automatic structuredContent payloads</text>
-        <text x="757" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">MCPRequestContext.log() (RFC 5424)</text>
-        <text x="757" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">MCPRequestContext.report_progress()</text>
-        <text x="757" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Promotes params.task background runs</text>
-        <text x="757" y="196" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="10" font-family="monospace">isError: true on 4xx/5xx tool errors</text>
+        <path class="lm-flow-forward" d="M 256 145 L 318 145" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-prim-arr-blue-1)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 256 145 L 318 145');" />
+
+        <path class="lm-flow-forward" d="M 556 145 L 618 145" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-prim-arr-emerald-1)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 556 145 L 618 145');" />
       </svg>
+      <p class="lm-diag-caption">Mark any Litestar route as a tool and the model receives a ready-to-call schema backed by your real handler and dependencies.</p>
     </div>
 
-    <div class="lm-prim-panel lm-panel-resources">
-      <svg viewBox="0 0 900 245" role="img" aria-labelledby="lm-prim-res-title lm-prim-res-desc">
-        <title id="lm-prim-res-title">MCP Resources, RFC 6570 URI Templates, and SEP-1865 UI Pipeline</title>
-        <desc id="lm-prim-res-desc">Static resources (uri=) and RFC 6570 {var} templates separate cleanly via classify_resource_uri, advertise SEP-1865 io.modelcontextprotocol/ui and text/html;profile=mcp-app with contents[0]._meta, and deliver live updates via resources/subscribe, unsubscribe, notify_resources_list_changed(), and GET /mcp SSE.</desc>
+    <div class="lm-diag-panel lm-panel-fade lm-prim-p2">
+      <svg viewBox="0 0 880 240" role="img" aria-labelledby="lm-prim-title-2 lm-prim-desc-2">
+        <title id="lm-prim-title-2">MCP Resources Read by the Host App</title>
+        <desc id="lm-prim-desc-2">Resources are triggered when the host application fetches live context. Routes annotated with a resource URI register static and template URIs so apps can read fresh text, JSON, HTML, or binary data.</desc>
+        <defs>
+          <marker id="lm-prim-arr-amber-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-prim-arr-emerald-2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="18" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-amber)" stroke-width="2" />
-        <circle class="lm-pulse" cx="38" cy="46" r="5" fill="var(--lm-d-amber)" />
-        <text x="143" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Resource &amp; UI Opts</text>
-        <text x="143" y="74" text-anchor="middle" fill="var(--lm-d-amber)" font-size="11" font-family="monospace">@mcp_resource(uri="ui://...")</text>
-        <text x="143" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">mcp_resource_uri="ui://reports/view"</text>
-        <text x="143" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">mcp_resource_template="notes://{id}"</text>
-        <text x="143" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">classify_resource_uri (uri= vs {var})</text>
-        <text x="143" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">text/html;profile=mcp-app raw HTML</text>
-        <text x="143" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">title, icons &amp; contents[0]._meta</text>
-        <text x="143" y="196" text-anchor="middle" fill="var(--lm-d-amber)" font-size="10" font-family="monospace">io.modelcontextprotocol/ui</text>
+        <text x="140" y="38" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Define Once</text>
+        <text x="440" y="38" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Auto-Discovered</text>
+        <rect x="612" y="14" width="246" height="34" rx="17" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.5" />
+        <circle class="lm-pulse" cx="632" cy="31" r="4.5" fill="var(--lm-diag-amber)" />
+        <text x="742" y="36" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12.5" font-weight="700">App fetches live context</text>
+        <path class="lm-flow-forward" d="M 740 48 L 740 72" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2" marker-end="url(#lm-prim-arr-amber-2)" />
 
-        <line class="lm-flow-forward" x1="268" y1="120" x2="325" y2="120" stroke="var(--lm-d-amber)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="24" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="140" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Your Route</text>
+          <text x="140" y="134" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600" font-family="var(--md-code-font-family, monospace)">uri="notes://..."</text>
+          <text x="140" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Exposes read-only data</text>
+          <text x="140" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Text, JSON, HTML, or files</text>
+        </g>
 
-        <rect x="325" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-blue)" stroke-width="2" />
-        <text x="450" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">URI Matcher &amp; Subscriptions</text>
-        <text x="450" y="74" text-anchor="middle" fill="var(--lm-d-blue)" font-size="11" font-family="monospace">Registry &amp; SubscriptionManager</text>
-        <text x="450" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Static resources vs RFC 6570 templates</text>
-        <text x="450" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Preserves non-charset MIME profiles</text>
-        <text x="450" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">resources/subscribe &amp; unsubscribe</text>
-        <text x="450" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">notify_resource_updated(uri) + Channels</text>
-        <text x="450" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">notify_resources_list_changed()</text>
-        <text x="450" y="196" text-anchor="middle" fill="var(--lm-d-blue)" font-size="10" font-family="monospace">GET /mcp SSE &amp; subscriptions/listen</text>
+        <g class="lm-node">
+          <rect x="324" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <text x="440" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Static &amp; Template URIs</text>
+          <text x="440" y="134" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">URI Catalog</text>
+          <text x="440" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Separates fixed &amp; dynamic</text>
+          <text x="440" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Supports update alerts</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="575" y1="120" x2="632" y2="120" stroke="var(--lm-d-emerald)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="624" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <text x="740" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">App Reads Data</text>
+          <text x="740" y="134" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Fresh Context</text>
+          <text x="740" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Fetches live app state</text>
+          <text x="740" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Enforces route guards</text>
+        </g>
 
-        <rect x="632" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-emerald)" stroke-width="2" />
-        <circle class="lm-pulse" cx="652" cy="46" r="5" fill="var(--lm-d-emerald)" />
-        <text x="757" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Resource JSON-RPC Surface</text>
-        <text x="757" y="74" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="11" font-family="monospace">resources/read &amp; list</text>
-        <text x="757" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">resources/list (static URIs + _meta)</text>
-        <text x="757" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">resources/templates/list (RFC 6570)</text>
-        <text x="757" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Returns unquoted HTML, text, or blob</text>
-        <text x="757" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Injects contents[0]._meta on read</text>
-        <text x="757" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">notifications/resources/list_changed</text>
-        <text x="757" y="196" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="10" font-family="monospace">notifications/resources/updated</text>
+        <path class="lm-flow-forward" d="M 256 145 L 318 145" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-prim-arr-amber-2)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 256 145 L 318 145');" />
+
+        <path class="lm-flow-forward" d="M 556 145 L 618 145" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-prim-arr-emerald-2)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 556 145 L 618 145');" />
       </svg>
+      <p class="lm-diag-caption">Resources publish read-only data and interactive views behind clean URIs so host apps can pull fresh context on demand.</p>
     </div>
 
-    <div class="lm-prim-panel lm-panel-prompts">
-      <svg viewBox="0 0 900 245" role="img" aria-labelledby="lm-prim-prm-title lm-prim-prm-desc">
-        <title id="lm-prim-prm-title">MCP Prompts, Metadata, and Skill Prompt Projection Pipeline</title>
-        <desc id="lm-prim-prm-desc">Prompts declared via @mcp_prompt(meta=...), @prompt(meta=...), PromptController, route markers, or MCPSkillsConfig(expose_as_prompts=True) emit _meta on prompts/list and resolve Litestar and Dishka DI during prompts/get.</desc>
+    <div class="lm-diag-panel lm-panel-fade lm-prim-p3">
+      <svg viewBox="0 0 880 240" role="img" aria-labelledby="lm-prim-title-3 lm-prim-desc-3">
+        <title id="lm-prim-title-3">MCP Prompts Chosen by the User</title>
+        <desc id="lm-prim-desc-3">Prompts are triggered when a user picks a reusable template. A prompt function or controller exposes named arguments and renders filled chat messages with full dependency injection.</desc>
+        <defs>
+          <marker id="lm-prim-arr-violet-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-prim-arr-emerald-3" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="18" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-violet)" stroke-width="2" />
-        <circle class="lm-pulse" cx="38" cy="46" r="5" fill="var(--lm-d-violet)" />
-        <text x="143" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Prompt Authoring</text>
-        <text x="143" y="74" text-anchor="middle" fill="var(--lm-d-violet)" font-size="11" font-family="monospace">PromptController / @mcp_prompt</text>
-        <text x="143" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">@mcp_prompt(meta=...) / @prompt(meta=...)</text>
-        <text x="143" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Route opt: mcp_prompt &amp; mcp_prompt_meta</text>
-        <text x="143" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">expose_as_prompts=True projection</text>
-        <text x="143" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Universal DI: Provide / FromDishka[T]</text>
-        <text x="143" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Dependency() &amp; Parameter() markers</text>
-        <text x="143" y="196" text-anchor="middle" fill="var(--lm-d-violet)" font-size="10" font-family="monospace">Controller-level guards &amp; _meta</text>
+        <text x="140" y="38" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Define Once</text>
+        <text x="440" y="38" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Auto-Discovered</text>
+        <rect x="614" y="14" width="244" height="34" rx="17" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="1.5" />
+        <circle class="lm-pulse" cx="634" cy="31" r="4.5" fill="var(--lm-diag-violet)" />
+        <text x="742" y="36" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12.5" font-weight="700">User chooses a template</text>
+        <path class="lm-flow-forward" d="M 740 48 L 740 72" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2" marker-end="url(#lm-prim-arr-violet-3)" />
 
-        <line class="lm-flow-forward" x1="268" y1="120" x2="325" y2="120" stroke="var(--lm-d-violet)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="24" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="1.8" />
+          <text x="140" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Prompt Handler</text>
+          <text x="140" y="134" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Function or Controller</text>
+          <text x="140" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Reusable chat templates</text>
+          <text x="140" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Supports DI &amp; route guards</text>
+        </g>
 
-        <rect x="325" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-blue)" stroke-width="2" />
-        <text x="450" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Argument Schema &amp; Metadata</text>
-        <text x="450" y="74" text-anchor="middle" fill="var(--lm-d-blue)" font-size="11" font-family="monospace">PromptArgument &amp; _meta</text>
-        <text x="450" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Excludes DI &amp; Request parameters</text>
-        <text x="450" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Derives required/optional arguments</text>
-        <text x="450" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Parses Google docstring Args table</text>
-        <text x="450" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Advertises title, icons &amp; _meta</text>
-        <text x="450" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Projects visible SkillCatalog entries</text>
-        <text x="450" y="196" text-anchor="middle" fill="var(--lm-d-blue)" font-size="10" font-family="monospace">completion/complete handler</text>
+        <g class="lm-node">
+          <rect x="324" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="1.8" />
+          <text x="440" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Named Arguments</text>
+          <text x="440" y="134" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Typed Parameters</text>
+          <text x="440" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Derived from signature</text>
+          <text x="440" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Optional value completions</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="575" y1="120" x2="632" y2="120" stroke="var(--lm-d-emerald)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="624" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <text x="740" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Filled Chat Messages</text>
+          <text x="740" y="134" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Ready for Conversation</text>
+          <text x="740" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Renders role &amp; content</text>
+          <text x="740" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Starts guided workflows</text>
+        </g>
 
-        <rect x="632" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-emerald)" stroke-width="2" />
-        <circle class="lm-pulse" cx="652" cy="46" r="5" fill="var(--lm-d-emerald)" />
-        <text x="757" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Prompt Message Normalization</text>
-        <text x="757" y="74" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="11" font-family="monospace">prompts/list &amp; prompts/get</text>
-        <text x="757" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Executes within ASGI request scope</text>
-        <text x="757" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Normalizes str, dict, or list[dict]</text>
-        <text x="757" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Renders SKILL.md instructions on get</text>
-        <text x="757" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Produces role + TextContent blocks</text>
-        <text x="757" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Enforces controller &amp; route guards</text>
-        <text x="757" y="196" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="10" font-family="monospace">messages: [{role, content}]</text>
+        <path class="lm-flow-forward" d="M 256 145 L 318 145" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-prim-arr-violet-3)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 256 145 L 318 145');" />
+
+        <path class="lm-flow-forward" d="M 556 145 L 618 145" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-prim-arr-emerald-3)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 556 145 L 618 145');" />
       </svg>
+      <p class="lm-diag-caption">Prompts turn Python functions and controllers into user-selected templates with named arguments and live app context.</p>
     </div>
 
-    <div class="lm-prim-panel lm-panel-skills">
-      <svg viewBox="0 0 900 245" role="img" aria-labelledby="lm-prim-skl-title lm-prim-skl-desc">
-        <title id="lm-prim-skl-title">Agent Skills SEP-2640 and SkillCatalog Pipeline</title>
-        <desc id="lm-prim-skl-desc">MCPSkillsConfig combines paths, SkillSource plugins, SkillController, expose_as_prompts=True, and list_changed=True into request-optional SkillCatalog (app_config.dependencies["skill_catalog"] with internal blank Request fallback), tags and query filtering, skillsListChanged notifications, and litestar mcp list-skills.</desc>
+    <div class="lm-diag-panel lm-panel-fade lm-prim-p4">
+      <svg viewBox="0 0 880 240" role="img" aria-labelledby="lm-prim-title-4 lm-prim-desc-4">
+        <title id="lm-prim-title-4">Agent Skills Loaded On Demand</title>
+        <desc id="lm-prim-desc-4">Skills are loaded by the agent only when needed. Folders or custom sources containing SKILL.md files are indexed into an integrity-checked catalog that delivers step-by-step instructions on request.</desc>
+        <defs>
+          <marker id="lm-prim-arr-rose-4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-rose)" />
+          </marker>
+          <marker id="lm-prim-arr-emerald-4" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1.5 L 8.5 5 L 1 8.5 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
 
-        <rect x="18" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-rose)" stroke-width="2" />
-        <circle class="lm-pulse" cx="38" cy="46" r="5" fill="var(--lm-d-rose)" />
-        <text x="143" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Skill Sources (SEP-2640)</text>
-        <text x="143" y="74" text-anchor="middle" fill="var(--lm-d-rose)" font-size="11" font-family="monospace">MCPSkillsConfig</text>
-        <text x="143" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">paths=[Path("skills")] &amp; sources=[...]</text>
-        <text x="143" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10">expose_as_prompts=True &amp; list_changed=True</text>
-        <text x="143" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">SkillController class discovery</text>
-        <text x="143" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10">Skill.from_content() + title/icons/tags/_meta</text>
-        <text x="143" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">SkillFile.from_content() + SHA-256</text>
-        <text x="143" y="196" text-anchor="middle" fill="var(--lm-d-rose)" font-size="10" font-family="monospace">litestar mcp list-skills</text>
+        <text x="140" y="38" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Define Once</text>
+        <text x="440" y="38" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12" font-weight="600">Auto-Indexed</text>
+        <rect x="614" y="14" width="244" height="34" rx="17" fill="var(--lm-diag-rose-soft)" stroke="var(--lm-diag-rose)" stroke-width="1.5" />
+        <circle class="lm-pulse" cx="634" cy="31" r="4.5" fill="var(--lm-diag-rose)" />
+        <text x="742" y="36" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12.5" font-weight="700">Agent loads when needed</text>
+        <path class="lm-flow-forward" d="M 740 48 L 740 72" fill="none" stroke="var(--lm-diag-rose)" stroke-width="2" marker-end="url(#lm-prim-arr-rose-4)" />
 
-        <line class="lm-flow-forward" x1="268" y1="120" x2="325" y2="120" stroke="var(--lm-d-rose)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="24" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-rose)" stroke-width="1.8" />
+          <text x="140" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">SKILL.md Folder or Source</text>
+          <text x="140" y="134" text-anchor="middle" fill="var(--lm-diag-rose)" font-size="12" font-weight="600">Disk, DB, or Controller</text>
+          <text x="140" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Markdown playbooks &amp;</text>
+          <text x="140" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">supporting files</text>
+        </g>
 
-        <rect x="325" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-amber)" stroke-width="2" />
-        <text x="450" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Request-Optional Catalog</text>
-        <text x="450" y="74" text-anchor="middle" fill="var(--lm-d-amber)" font-size="11" font-family="monospace">SkillCatalog</text>
-        <text x="450" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10" font-family="monospace">app_config.dependencies["skill_catalog"]</text>
-        <text x="450" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Request + DI or internal blank Request</text>
-        <text x="450" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">filter_skills() tags &amp; query matching</text>
-        <text x="450" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">Path traversal &amp; symlink containment</text>
-        <text x="450" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">notify_list_changed() event fan-out</text>
-        <text x="450" y="196" text-anchor="middle" fill="var(--lm-d-amber)" font-size="10" font-family="monospace">io.modelcontextprotocol/skills</text>
+        <g class="lm-node">
+          <rect x="324" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.8" />
+          <text x="440" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Integrity-Checked Catalog</text>
+          <text x="440" y="134" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Safe Discovery</text>
+          <text x="440" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Verifies paths &amp; hashes</text>
+          <text x="440" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Filters by tags or search</text>
+        </g>
 
-        <line class="lm-flow-forward" x1="575" y1="120" x2="632" y2="120" stroke="var(--lm-d-emerald)" stroke-width="2.5" />
+        <g class="lm-node">
+          <rect x="624" y="78" width="232" height="134" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-emerald)" stroke-width="1.8" />
+          <text x="740" y="108" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Step-by-Step Instructions</text>
+          <text x="740" y="134" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">On-Demand Context</text>
+          <text x="740" y="162" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Keeps base prompts small</text>
+          <text x="740" y="182" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Fetches guides only if used</text>
+        </g>
 
-        <rect x="632" y="24" width="250" height="192" rx="12" fill="var(--lm-d-card)" stroke="var(--lm-d-emerald)" stroke-width="2" />
-        <circle class="lm-pulse" cx="652" cy="46" r="5" fill="var(--lm-d-emerald)" />
-        <text x="757" y="50" text-anchor="middle" fill="var(--lm-d-text)" font-size="14" font-weight="700">Discovery &amp; Change Events</text>
-        <text x="757" y="74" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="11" font-family="monospace">skills/* • prompts/* • skill://*</text>
-        <text x="757" y="96" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">skills/list (cursor, tags, query)</text>
-        <text x="757" y="115" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">skills/get (SKILL.md + file manifest)</text>
-        <text x="757" y="134" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">resources/read skill://{name}/{path}</text>
-        <text x="757" y="153" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">prompts/list &amp; get (expose_as_prompts)</text>
-        <text x="757" y="172" text-anchor="middle" fill="var(--lm-d-muted)" font-size="10.5">skillsListChanged capability enabled</text>
-        <text x="757" y="196" text-anchor="middle" fill="var(--lm-d-emerald)" font-size="10" font-family="monospace">notifications/skills/list_changed</text>
+        <path class="lm-flow-forward" d="M 256 145 L 318 145" fill="none" stroke="var(--lm-diag-rose)" stroke-width="2.2" marker-end="url(#lm-prim-arr-rose-4)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-rose)" style="offset-path: path('M 256 145 L 318 145');" />
+
+        <path class="lm-flow-forward" d="M 556 145 L 618 145" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-prim-arr-emerald-4)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 556 145 L 618 145');" />
       </svg>
+      <p class="lm-diag-caption">Skills package domain guides in an integrity-checked catalog that agents load only when a task calls for them.</p>
     </div>
   </div>
 </div>

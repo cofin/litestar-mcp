@@ -1,0 +1,243 @@
+<div class="lm-diagram lm-diag lm-diag--elicitation">
+  <style>
+    #lm-elicit-t1:checked ~ .lm-diag-tabs label[for="lm-elicit-t1"],
+    #lm-elicit-t2:checked ~ .lm-diag-tabs label[for="lm-elicit-t2"],
+    #lm-elicit-t3:checked ~ .lm-diag-tabs label[for="lm-elicit-t3"] {
+      background: var(--lm-diag-tab-active-bg);
+      border-color: var(--lm-diag-tab-active-border);
+      color: var(--lm-diag-blue);
+    }
+    #lm-elicit-t1:focus-visible ~ .lm-diag-tabs label[for="lm-elicit-t1"],
+    #lm-elicit-t2:focus-visible ~ .lm-diag-tabs label[for="lm-elicit-t2"],
+    #lm-elicit-t3:focus-visible ~ .lm-diag-tabs label[for="lm-elicit-t3"] {
+      outline: 2px solid var(--lm-diag-blue);
+      outline-offset: 2px;
+    }
+    #lm-elicit-t1:checked ~ .lm-diag-panels .lm-elicit-p1,
+    #lm-elicit-t2:checked ~ .lm-diag-panels .lm-elicit-p2,
+    #lm-elicit-t3:checked ~ .lm-diag-panels .lm-elicit-p3 {
+      display: block;
+    }
+  </style>
+
+  <input class="lm-diag-radio" type="radio" name="lm-elicit-mode" id="lm-elicit-t1" checked />
+  <input class="lm-diag-radio" type="radio" name="lm-elicit-mode" id="lm-elicit-t2" />
+  <input class="lm-diag-radio" type="radio" name="lm-elicit-mode" id="lm-elicit-t3" />
+
+  <div class="lm-diag-tabs" role="tablist" aria-label="Elicitation and Autocomplete Flows">
+    <label class="lm-diag-tab" for="lm-elicit-t1">In-App Form</label>
+    <label class="lm-diag-tab" for="lm-elicit-t2">Browser Approval</label>
+    <label class="lm-diag-tab" for="lm-elicit-t3">Argument Autocomplete</label>
+  </div>
+
+  <div class="lm-diag-panels">
+    <div class="lm-diag-panel lm-panel-fade lm-elicit-p1">
+      <svg viewBox="0 0 880 268" role="img" aria-labelledby="lm-elicit-title-1 lm-elicit-desc-1">
+        <title id="lm-elicit-title-1">In-App Form Elicitation Pause and Resume Loop</title>
+        <desc id="lm-elicit-desc-1">A circular pause-and-resume loop where the client calls a tool with missing fields, the server pauses and seals state in a signed token while requesting form fields, the user fills the in-app form, the client retries with the signed token and values, and the tool verifies the token and completes.</desc>
+        <defs>
+          <marker id="lm-elicit-1-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-elicit-1-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-elicit-1-arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-elicit-1-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <rect x="334" y="120" width="212" height="28" rx="14" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="1.5" />
+        <text x="440" y="138" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Stateless Pause &amp; Resume</text>
+
+        <path class="lm-flow-forward" d="M 262 63 L 614 63" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-elicit-1-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 262 63 L 614 63');" />
+        <text x="440" y="51" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Calls tool missing required fields</text>
+
+        <path class="lm-flow-forward" d="M 734 104 L 734 160" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.2" marker-end="url(#lm-elicit-1-arr-amber)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-amber)" style="offset-path: path('M 734 104 L 734 160');" />
+        <text x="716" y="136" text-anchor="end" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Asks for form fields</text>
+
+        <path class="lm-flow-forward" d="M 618 205 L 266 205" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-elicit-1-arr-violet)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 618 205 L 266 205');" />
+        <text x="440" y="193" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Client retries with signed token</text>
+
+        <path class="lm-flow-slow" d="M 146 164 L 146 108" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-elicit-1-arr-emerald)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 146 164 L 146 108');" />
+        <text x="164" y="136" text-anchor="start" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Returns final result</text>
+
+        <g class="lm-node">
+          <rect x="34" y="22" width="228" height="82" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <circle class="lm-pulse" cx="54" cy="44" r="4.5" fill="var(--lm-diag-blue)" />
+          <text x="148" y="48" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Client Calls Tool</text>
+          <text x="148" y="70" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Sends initial tool call</text>
+          <text x="148" y="88" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Needs user-supplied inputs</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="618" y="22" width="228" height="82" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <text x="732" y="48" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Pause &amp; Seal State</text>
+          <text x="732" y="70" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Seals call in signed token</text>
+          <text x="732" y="88" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Requests missing form fields</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="618" y="164" width="228" height="82" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <text x="732" y="190" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">User Fills Form</text>
+          <text x="732" y="212" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Host renders inline fields</text>
+          <text x="732" y="230" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">User submits typed answers</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="34" y="164" width="228" height="82" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <circle class="lm-pulse" cx="54" cy="186" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="148" y="190" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Tool Completes</text>
+          <text x="148" y="212" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Verifies signed token</text>
+          <text x="148" y="230" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Runs handler &amp; responds</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Tools pause without holding server memory, seal call state in a signed token, and finish once the user submits the form.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-elicit-p2">
+      <svg viewBox="0 0 880 286" role="img" aria-labelledby="lm-elicit-title-2 lm-elicit-desc-2">
+        <title id="lm-elicit-title-2">Browser Approval Elicitation with External Consent Detour</title>
+        <desc id="lm-elicit-desc-2">The client calls a sensitive tool, the server pauses and seals state while returning an approval URL, the flow detours across a top arc to an external browser consent page where the user approves and obtains an approval token, and the client retries so the tool verifies the grant and completes.</desc>
+        <defs>
+          <marker id="lm-elicit-2-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-elicit-2-arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-amber)" />
+          </marker>
+          <marker id="lm-elicit-2-arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-violet)" />
+          </marker>
+          <marker id="lm-elicit-2-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 234 143 L 642 143" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-elicit-2-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 234 143 L 642 143');" />
+        <text x="440" y="131" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Calls action needing external consent</text>
+
+        <path class="lm-flow-forward" d="M 751 104 Q 751 50 588 50" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2.4" marker-end="url(#lm-elicit-2-arr-amber)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-amber)" style="offset-path: path('M 751 104 Q 751 50 588 50');" />
+        <text x="726" y="38" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Detour to consent URL</text>
+
+        <path class="lm-flow-forward" d="M 296 50 Q 129 50 129 100" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.4" marker-end="url(#lm-elicit-2-arr-violet)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-violet)" style="offset-path: path('M 296 50 Q 129 50 129 100');" />
+        <text x="154" y="38" text-anchor="middle" fill="var(--lm-diag-violet)" font-size="12" font-weight="600">Returns approval token</text>
+
+        <path class="lm-flow-forward" d="M 129 182 Q 129 235 306 235" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-elicit-2-arr-emerald)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 129 182 Q 129 235 306 235');" />
+        <text x="166" y="256" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="12" font-weight="600">Retries with approval token</text>
+
+        <path class="lm-flow-slow" d="M 751 182 Q 751 235 574 235" fill="none" stroke="var(--lm-diag-amber)" stroke-width="2" marker-end="url(#lm-elicit-2-arr-amber)" />
+        <text x="714" y="256" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Matches sealed state</text>
+
+        <g class="lm-node">
+          <rect x="296" y="14" width="288" height="72" rx="12" fill="var(--lm-diag-violet-soft)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <circle class="lm-pulse" cx="314" cy="32" r="4.5" fill="var(--lm-diag-violet)" />
+          <text x="440" y="38" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">External Browser Consent</text>
+          <text x="440" y="58" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">User approves on web page</text>
+          <text x="440" y="75" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Issues signed approval token</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="24" y="104" width="210" height="78" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="129" y="130" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Client Calls Tool</text>
+          <text x="129" y="152" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Triggers sensitive action</text>
+          <text x="129" y="170" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Opens browser consent link</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="646" y="104" width="210" height="78" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <text x="751" y="130" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Pause &amp; Seal State</text>
+          <text x="751" y="152" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Seals call in signed token</text>
+          <text x="751" y="170" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Returns consent URL</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="310" y="198" width="260" height="74" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <circle class="lm-pulse" cx="330" cy="218" r="4.5" fill="var(--lm-diag-emerald)" />
+          <text x="440" y="222" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Tool Completes</text>
+          <text x="440" y="244" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Verifies approval &amp; state</text>
+          <text x="440" y="261" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Runs handler &amp; returns result</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Sensitive approvals detour out to a trusted browser consent page, keeping credentials and confirmation out of the chat stream.</p>
+    </div>
+
+    <div class="lm-diag-panel lm-panel-fade lm-elicit-p3">
+      <svg viewBox="0 0 880 250" role="img" aria-labelledby="lm-elicit-title-3 lm-elicit-desc-3">
+        <title id="lm-elicit-title-3">Live Argument Autocomplete Fan-Out</title>
+        <desc id="lm-elicit-desc-3">As a user types an argument prefix such as env: pr, the completion handler filters live choices and fans out ranked suggestions like prod-us and prod-eu, capped at 100 entries with a flag when more exist.</desc>
+        <defs>
+          <marker id="lm-elicit-3-arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-blue)" />
+          </marker>
+          <marker id="lm-elicit-3-arr-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-emerald)" />
+          </marker>
+          <marker id="lm-elicit-3-arr-violet" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+            <path d="M 1 1 L 9 5 L 1 9 z" fill="var(--lm-diag-violet)" />
+          </marker>
+        </defs>
+
+        <path class="lm-flow-forward" d="M 234 125 L 308 125" fill="none" stroke="var(--lm-diag-blue)" stroke-width="2.2" marker-end="url(#lm-elicit-3-arr-blue)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-blue)" style="offset-path: path('M 234 125 L 308 125');" />
+        <text x="271" y="113" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12" font-weight="600">Prefix</text>
+
+        <path class="lm-flow-forward" d="M 552 106 C 592 106 592 52 630 52" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-elicit-3-arr-emerald)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-emerald)" style="offset-path: path('M 552 106 C 592 106 592 52 630 52');" />
+
+        <path class="lm-flow-forward" d="M 552 125 L 630 125" fill="none" stroke="var(--lm-diag-emerald)" stroke-width="2.2" marker-end="url(#lm-elicit-3-arr-emerald)" />
+        <circle r="4" class="lm-packet lm-packet-delay" fill="var(--lm-diag-emerald)" style="offset-path: path('M 552 125 L 630 125');" />
+
+        <path class="lm-flow-slow" d="M 552 144 C 592 144 592 198 630 198" fill="none" stroke="var(--lm-diag-violet)" stroke-width="2.2" marker-end="url(#lm-elicit-3-arr-violet)" />
+        <circle r="4" class="lm-packet" fill="var(--lm-diag-violet)" style="offset-path: path('M 552 144 C 592 144 592 198 630 198');" />
+
+        <g class="lm-node">
+          <rect x="24" y="72" width="210" height="106" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-blue)" stroke-width="2" />
+          <text x="129" y="98" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">User Types Prefix</text>
+          <rect x="52" y="112" width="154" height="26" rx="6" fill="var(--lm-diag-blue-soft)" stroke="var(--lm-diag-blue)" stroke-width="1.5" />
+          <text x="129" y="129" text-anchor="middle" fill="var(--lm-diag-blue)" font-size="12.5" font-weight="600" font-family="var(--md-code-font-family, monospace)">env: pr...</text>
+          <text x="129" y="160" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Prompt or resource arg</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="312" y="72" width="240" height="106" rx="12" fill="var(--lm-diag-amber-soft)" stroke="var(--lm-diag-amber)" stroke-width="2" />
+          <circle class="lm-pulse" cx="332" cy="92" r="4.5" fill="var(--lm-diag-amber)" />
+          <text x="432" y="98" text-anchor="middle" fill="var(--lm-diag-text)" font-size="14" font-weight="700">Completion Handler</text>
+          <text x="432" y="122" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Filters &amp; ranks live choices</text>
+          <rect x="352" y="138" width="160" height="24" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-amber)" stroke-width="1.5" />
+          <text x="432" y="154" text-anchor="middle" fill="var(--lm-diag-amber)" font-size="12" font-weight="600">Capped at 100 items</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="634" y="24" width="222" height="56" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <text x="745" y="47" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="14" font-weight="700" font-family="var(--md-code-font-family, monospace)">prod-us</text>
+          <text x="745" y="67" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Top live suggestion</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="634" y="97" width="222" height="56" rx="12" fill="var(--lm-diag-emerald-soft)" stroke="var(--lm-diag-emerald)" stroke-width="2" />
+          <text x="745" y="120" text-anchor="middle" fill="var(--lm-diag-emerald)" font-size="14" font-weight="700" font-family="var(--md-code-font-family, monospace)">prod-eu</text>
+          <text x="745" y="140" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Next ranked suggestion</text>
+        </g>
+
+        <g class="lm-node">
+          <rect x="634" y="170" width="222" height="56" rx="12" fill="var(--lm-diag-card)" stroke="var(--lm-diag-violet)" stroke-width="2" />
+          <text x="745" y="193" text-anchor="middle" fill="var(--lm-diag-text)" font-size="13.5" font-weight="700">Bounded Result List</text>
+          <text x="745" y="213" text-anchor="middle" fill="var(--lm-diag-muted)" font-size="12">Signals when more exist</text>
+        </g>
+      </svg>
+      <p class="lm-diag-caption">Completion handlers query your live data on each keystroke and return ranked suggestions capped at 100 items.</p>
+    </div>
+  </div>
+</div>

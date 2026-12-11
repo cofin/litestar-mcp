@@ -74,7 +74,7 @@ full variant matrix and common pitfalls.
 MCP 2026-07-28 POST requests can land on any replica. Use a persistent
 Litestar Store for durable Tasks extension records and an existing
 ChannelsPlugin for cross-worker subscription fan-out. See
-[`docs/queues/deployment.md`](../../queues/deployment.md) for the full
+[`docs/security/deployment.md`](../../security/deployment.md) for the full
 note.
 
 ## Shared contract
@@ -94,4 +94,3 @@ re-implement them.
 - [SQLSpec family README](sqlspec/README.md)
 - [Reference examples usage page](../../architecture/reference-examples.md)
 - [`uvx` reference guide](../../architecture/uvx-and-pep723.md)
-- Foundation spec: `.agents/specs/reference-notes-foundation/spec.md`

@@ -2,227 +2,98 @@
 orphan: true
 ---
 
-# Litestar MCP Plugin Examples
+# Litestar MCP Examples
 
-This directory contains examples demonstrating the Litestar MCP Plugin integration with practical usage patterns.
+This directory contains runnable examples showing how to expose Litestar routes, skills, agents, and A2A services with Litestar MCP.
 
-## Examples Overview
+---
 
-### 📁 hello_world/
+## Included Examples
 
-**Hello World Example**
+- **hello_world**: Minimal plugin setup with regular routes and the built-in OpenAPI MCP resource.
+- **task_manager**: Multi-route task API with CRUD tools and read-only schema resources.
+- **skills_dynamic**: Static and request-aware Agent Skills composed with custom skill sources.
+- **agent**: Multi-turn agent runtime and tool execution examples.
+- **a2a_application**: Authenticated Agent2Agent server with `LitestarA2A` (requires the a2a extra).
+- **acp**: Agent Client Protocol server and bridge examples (requires the acp extra).
+- **notes**: Ten-variant Notes reference app comparing Advanced Alchemy and SQLSpec across DI and auth modes.
 
-- ✅ Minimal MCP plugin setup (just 3 lines!)
-- ✅ Streamable HTTP and JSON-RPC transport
-- ✅ OpenAPI schema access via MCP
-- ✅ Shows how to mark routes for MCP exposure
+---
 
-**Best for**: Getting started, understanding core concepts
+## Install Dependencies
 
-### 📁 task_manager/
+Install `litestar-mcp` and Uvicorn with `uv` or `pip`:
 
-**Task Management API Example**
+```bash
+uv add litestar-mcp uvicorn
+```
 
-- ✅ Multiple MCP tools for CRUD operations
-- ✅ MCP resources for schemas and API info
-- ✅ Mix of GET, POST, and DELETE endpoints
-- ✅ Demonstrates both tools and resources in a practical context
+```bash
+pip install litestar-mcp uvicorn
+```
 
-**Best for**: Learning comprehensive MCP integration patterns
+---
 
-### 📁 skills_dynamic/
+## Running an Example
 
-**Dynamic Request-Aware Skills Example**
+Each example folder includes a runnable `main.py` and a short README. Start with the minimal hello-world app:
 
-- ✅ Composes filesystem skills with a request-scoped `SkillSource`
-- ✅ Constructs skills in memory via `Skill.build` and `SkillFile.from_content`
-- ✅ Filters visible skills per caller using request headers
-- ✅ Serves lazy secondary skill files on demand via `read_file`
+```bash
+cd docs/examples/hello_world/
+uv run python main.py
+```
 
-**Best for**: Serving dynamic or caller-scoped Agent Skills over MCP
-
-### 📁 a2a_application/
-
-**Authenticated A2A Application**
-
-- ✅ Official A2A SDK request handler served by `LitestarA2A`
-- ✅ Bearer authentication with workspace-scoped task and push stores
-- ✅ Agent card, JSON-RPC and streaming responses on native Litestar routes
-- ✅ Executor that owns its service scope beyond the HTTP request
-
-**Best for**: Serving an A2A 1.0 agent from a Litestar app
-
-Needs the `a2a` extra:
+For the A2A example, enable the a2a extra when launching:
 
 ```bash
 uv run --extra a2a --with granian granian --interface asgi docs.examples.a2a_application.main:app
 ```
 
-## Quick Start Guide
+---
 
-### 1. Setup
+## Marking Routes for MCP
 
-All examples require the base dependencies:
-
-```bash
-uv add litestar uvicorn
-```
-
-### 2. Running Examples
-
-Each example directory contains:
-
-- `main.py` - The application code
-- `README.md` - Detailed setup instructions
-
-```bash
-cd docs/examples/hello_world/
-uv run python main.py
-```
-
-## MCP Features Demonstrated
-
-The current implementation provides:
-
-| Feature | Hello World | Task Manager |
-|---------|-------------|--------------|
-| Plugin integration | ✅ | ✅ |
-| OpenAPI resource | ✅ | ✅ |
-| Route marking with kwargs | ✅ | ✅ |
-| MCP endpoints | ✅ | ✅ |
-| Multiple MCP tools | - | ✅ |
-| Multiple MCP resources | - | ✅ |
-| CRUD operations via MCP | - | ✅ |
-
-## How Route Marking Works
-
-Mark your routes to expose them via MCP:
-
-```python
-from litestar import get, post
-from litestar_mcp import LitestarMCP
-
-
-# Expose as MCP tool (executable)
-@get("/users", mcp_tool="list_users")
-async def get_users() -> list[dict]:
-    """List users - executable via MCP."""
-    return [{"id": 1, "name": "Alice"}]
-
-
-# Expose as MCP resource (readable)
-@get("/schema", mcp_resource="user_schema")
-async def get_user_schema() -> dict:
-    """User schema - readable via MCP."""
-    return {"type": "object", "properties": {}}
-
-
-# Regular route - not exposed to MCP
-@get("/health")
-async def health_check() -> dict:
-    return {"status": "ok"}
-
-
-app = Litestar(route_handlers=[get_users, get_user_schema, health_check], plugins=[LitestarMCP()])
-```
-
-## Common MCP Interactions
-
-### Exploring the Application
-
-> **AI**: "What's available in this application?"
->
-> **Response**: *AI can access the OpenAPI resource to understand all endpoints*
-
-### Using Marked Routes
-
-> **AI**: "List the users in the system"
->
-> **Response**: *AI can execute the `list_users` tool if the route was marked with `mcp_tool`*
-
-### Accessing Schemas
-
-> **AI**: "What's the structure of user data?"
->
-> **Response**: *AI can read the `user_schema` resource if the route was marked with `mcp_resource`*
-
-## Development Workflow
-
-### 1. Start Simple
-
-Begin with the hello-world example to understand core concepts:
-
-```bash
-cd docs/examples/hello_world/
-uv run python main.py
-```
-
-### 2. Build Your Own
-
-Use the hello-world example as a template:
+Pass `mcp_tool` or `mcp_resource` directly on your Litestar route decorators and register `LitestarMCP`:
 
 ```python
 from litestar import Litestar, get
 from litestar_mcp import LitestarMCP, MCPConfig
 
 
-# Mark routes you want exposed to MCP
-@get("/data", mcp_tool="get_data")
-async def get_data() -> dict:
-    return {"data": "example"}
+@get("/users", mcp_tool="list_users")
+async def get_users() -> list[dict[str, object]]:
+    """List users via HTTP and MCP."""
+    return [{"id": 1, "name": "Alice"}]
 
 
-@get("/info", mcp_resource="app_info")
-async def get_info() -> dict:
-    return {"name": "My App", "version": "1.0"}
+@get("/users/schema", mcp_resource="user_schema")
+async def get_user_schema() -> dict[str, object]:
+    """Return user schema metadata."""
+    return {"type": "object", "properties": {}}
 
 
-# Configure the plugin
-config = MCPConfig(name="My Application", base_path="/mcp")
+@get("/health")
+async def health_check() -> dict[str, str]:
+    """Regular route not exposed to MCP."""
+    return {"status": "ok"}
 
-app = Litestar(route_handlers=[get_data, get_info], plugins=[LitestarMCP(config)])
-```
 
-## Troubleshooting
-
-### Common Issues
-
-**Import errors**: Make sure you have all dependencies installed
-
-```bash
-uv add litestar uvicorn
-```
-
-**MCP endpoints not working**: Check that the plugin is properly added to your Litestar app
-
-**Routes not appearing in MCP**: Ensure you've marked them with `mcp_tool` or `mcp_resource` kwargs
-
-### Getting Help
-
-1. **Check the transport**: Use `POST http://127.0.0.1:8000/mcp` for MCP JSON-RPC requests
-2. **Check discovery**: Send `server/discover` to `POST http://127.0.0.1:8000/mcp`
-3. **Main documentation**: See the main README.md in the repository root
-
-## Configuration Options
-
-The plugin supports minimal configuration:
-
-```python
-from litestar_mcp import MCPConfig
-
-config = MCPConfig(
-    base_path="/mcp",  # Base path for MCP endpoints
-    include_in_schema=False,  # Include MCP routes in OpenAPI schema
-    name=None,  # Override server name (uses OpenAPI title by default)
+app = Litestar(
+    route_handlers=[get_users, get_user_schema, health_check],
+    plugins=[LitestarMCP(MCPConfig(name="Example App", base_path="/mcp"))],
 )
 ```
 
+---
+
+## Troubleshooting
+
+- **Import errors**: Confirm `litestar-mcp` and any needed extras are installed in your active environment.
+- **Missing MCP routes**: Check that `LitestarMCP` is included in your app plugins list.
+- **Missing tools**: Verify the route decorator carries `mcp_tool` or `mcp_resource`, then check discovery with `litestar mcp list-tools`.
+
+---
+
 ## Next Steps
 
-After working through these examples:
-
-1. **Read the main documentation**: See README.md in the repository root
-2. **Mark your own routes**: Add `mcp_tool` or `mcp_resource` to your endpoints
-3. **Test with AI models**: Use MCP clients to interact with your application
-
-Happy building with Litestar and MCP! 🚀
+See the repository [README](https://github.com/cofin/litestar-mcp#readme) or the published docs at [cofin.github.io/litestar-mcp](https://cofin.github.io/litestar-mcp/) for full guides and API reference.

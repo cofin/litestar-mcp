@@ -2,13 +2,13 @@
 title: Agents, Sessions & Workflows API
 ---
 
-# Agents, Sessions & Workflows API
+# Agents and Workflows API
 
-API reference for `litestar_mcp.agent`: declarative `Agent` and `AgentGroup` specs, `AgentRuntime` and `TurnBudget`, `AgentChatController`, pluggable `SessionStore` implementations (`ANONYMOUS_OWNER`, `MemorySessionStore`, `LitestarStoreSessionStore`), model adapters (`ModelClient`, `GoogleGenAIClient`, `MockModelClient`), SSE `AgentStreamFrame` streaming, and in-process `DynamicWorkflow` / `WorkflowEngine` DAG execution.
+API reference for `litestar_mcp.agent`, covering agent specs, the guarded runtime, HTTP chat streaming, session stores, built-in model providers, and in-process DAG workflows.
 
-For guides and patterns, see [Agent Runtime & Turn Budgets](../agents/runtime-and-budgets.md), [Agent Groups & Handoffs](../agents/groups-and-handoffs.md), [Sessions & SSE Streaming](../agents/sessions-and-streaming.md), and [Durable DAG Workflows](../queues/durable-workflows.md).
+For guides, see [Agent Runtime & Turn Budgets](../agents/runtime-and-budgets.md), [Agent Groups & Handoffs](../agents/groups-and-handoffs.md), [Sessions & SSE Streaming](../agents/sessions-and-streaming.md), and [Durable Workflows](../queues/durable-workflows.md).
 
-## Agent & Group Specifications
+## Agents and Groups
 
 ::: litestar_mcp.agent.spec.Agent
 
@@ -18,7 +18,7 @@ For guides and patterns, see [Agent Runtime & Turn Budgets](../agents/runtime-an
 
 ::: litestar_mcp.agent.spec.ProviderReplay
 
-## Agent Runtime & Turn Budgets
+## Runtime and Budgets
 
 ::: litestar_mcp.agent.runtime.AgentRuntime
 
@@ -30,7 +30,7 @@ For guides and patterns, see [Agent Runtime & Turn Budgets](../agents/runtime-an
 
 ::: litestar_mcp.agent.guards.BudgetExceededError
 
-## HTTP & SSE Chat Controller
+## Chat Controller
 
 ::: litestar_mcp.agent.controller.AgentChatController
 
@@ -52,7 +52,7 @@ For guides and patterns, see [Agent Runtime & Turn Budgets](../agents/runtime-an
 
 ::: litestar_mcp.agent.sessions.LitestarStoreSessionStore
 
-## Model Clients & Streaming Frames
+## Model Clients
 
 ::: litestar_mcp.agent.models.ModelClient
 
@@ -90,11 +90,11 @@ For guides and patterns, see [Agent Runtime & Turn Budgets](../agents/runtime-an
 
 ::: litestar_mcp.agent.providers.bedrock.AwsCredentials
 
-::: litestar_mcp.agent.providers._http.ProviderTransport
+::: litestar_mcp.agent.providers.ProviderTransport
 
-::: litestar_mcp.agent.providers._http.ProviderHTTPError
+::: litestar_mcp.agent.providers.ProviderHTTPError
 
-::: litestar_mcp.agent.providers._http.ProviderStreamError
+::: litestar_mcp.agent.providers.ProviderStreamError
 
 ## DAG Workflows
 

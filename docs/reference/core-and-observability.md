@@ -2,13 +2,13 @@
 title: Core Primitives & Observability API
 ---
 
-# Core Primitives & Observability API
+# Core and Observability API
 
-API reference for protocol-agnostic core primitives (`Tool`, `ToolCall`, `ToolResult`, `ToolArgumentError`, `@tool`, `ToolContext`), OpenTelemetry GenAI observability (`TelemetryConfig`, `SpanManager`), JSON serialization helpers (`encode_json`, `decode_json`, `to_json`, `from_json`), JSON-RPC 2.0 wire types (`JSONRPCRequest`, `JSONRPCError`, `JSONRPCErrorException`), SSE `SubscriptionManager` and RFC 5424 log-level helpers (`MCPLogLevel`, `MCP_LOG_LEVELS`, `LOG_LEVEL_SEVERITY`, `validate_log_level`, `log_level_allows`), the `litestar-mcp` exception hierarchy, schema and metadata helpers (`validate_tool_descriptions`, `get_all_mcp_metadata`, `typed_dict_to_json_schema`, `unwrap_root_object_schema`, `type_to_output_schema`, `generate_output_schema_for_handler`, `cached_output_schema_for_handler`), and internal ASGI scope executors (`execute_tool`, `execute_handler_response`, `blank_http_scope`).
+API reference for shared tool and context primitives, OpenTelemetry tracing, JSON helpers, JSON-RPC wire types, SSE subscriptions and logging, core exceptions, schema builders, and internal ASGI dispatch helpers.
 
-For guides, see [Core Architectural Concepts](../getting-started/concepts.md) and [OpenTelemetry & Observability](../security/observability.md).
+For guides, see [Core Concepts](../getting-started/concepts.md) and [OpenTelemetry & Observability](../security/observability.md).
 
-## Core Tool & Context Primitives
+## Tool and Context
 
 ::: litestar_mcp.core.tools.Tool
 
@@ -22,13 +22,13 @@ For guides, see [Core Architectural Concepts](../getting-started/concepts.md) an
 
 ::: litestar_mcp.core.context.ToolContext
 
-## OpenTelemetry GenAI Observability
+## OpenTelemetry
 
 ::: litestar_mcp.core.observability.config.TelemetryConfig
 
-::: litestar_mcp.core.observability._spans.SpanManager
+::: litestar_mcp.core.observability.SpanManager
 
-## JSON Serialization Helpers
+## JSON Serialization
 
 ::: litestar_mcp.core.serialization.encode_json
 
@@ -38,7 +38,7 @@ For guides, see [Core Architectural Concepts](../getting-started/concepts.md) an
 
 ::: litestar_mcp.core.serialization.from_json
 
-## JSON-RPC 2.0 & Subscription Streams
+## JSON-RPC and Streams
 
 ::: litestar_mcp.core.jsonrpc.JSONRPCRequest
 
@@ -58,7 +58,7 @@ For guides, see [Core Architectural Concepts](../getting-started/concepts.md) an
 
 ::: litestar_mcp.core.sse.log_level_allows
 
-## Core Exceptions & Schema Validation
+## Exceptions and Validation
 
 ::: litestar_mcp.core.exceptions.LitestarMCPError
 
@@ -82,7 +82,7 @@ For guides, see [Core Architectural Concepts](../getting-started/concepts.md) an
 
 ::: litestar_mcp.core.schema_builder.cached_output_schema_for_handler
 
-## Internal ASGI Scope Execution
+## Internal ASGI Execution
 
 ::: litestar_mcp.mcp.executor.execute_tool
 

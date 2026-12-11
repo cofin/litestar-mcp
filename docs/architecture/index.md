@@ -2,108 +2,93 @@
 title: System Architecture & Interactive Diagrams
 ---
 
-# System Architecture & Interactive Diagrams
+# Architecture
 
-`litestar-mcp` unifies Model Context Protocol (MCP) servers, durable background task and DAG workflow execution, multi-agent orchestration, and Agent-to-Agent (A2A 1.0) interoperability inside a single Litestar ASGI lifecycle.
-
-This page collects all six interactive architectural diagrams and links each subsystem to its implementation guide and API reference.
+`litestar-mcp` runs MCP servers, background tasks, durable workflows, multi-agent runtimes, and A2A endpoints inside one Litestar app. Each diagram below shows how a subsystem fits together and links to its guide and API reference.
 
 ---
 
-## Request & Transport Dispatch Pipeline
+## Request Pipeline
 
-`MCPController` mounts `POST /mcp`, `GET /mcp` (with `Accept: text/event-stream`, gated by `MCPConfig.enable_get_sse` and `MCPConfig.allowed_origins`), and `DELETE /mcp` at `MCPConfig.base_path` (default `/mcp`), delegating JSON-RPC framing and negotiation across `SUPPORTED_PROTOCOL_VERSIONS = ("2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26")` to `MCPHandlerService`. Stateless `2026-07-28` requests (`server/discover`, SEP-2575 routing headers, and `POST subscriptions/listen`) remain headerless with respect to session state, while session-aware `2025-11-25`, `2025-06-18`, and `2025-03-26` clients receive an owner-bound `Mcp-Session-Id` (`MCPSessionStore`) on `initialize`, listen on `GET /mcp` SSE streams, manage `resources/subscribe` and `resources/unsubscribe` (honoring `MCPConfig.subscription_authorizer`), adjust RFC 5424 server log verbosity via `logging/setLevel` (`await MCPRequestContext.log(...)` emitting `notifications/message`), call `ping`, and close sessions via `DELETE /mcp`. Terminal tools (`litestar mcp stdio`, `bridge`, `export-tool-spec`, `list-tools`, `list-resources`, `list-skills`, and `run`) reuse the same compiled registry and ASGI lifecycle.
+The mounted `/mcp` endpoint handles both stateless and session-aware Streamable HTTP clients on the same route. Terminal tools such as `stdio`, `bridge`, `inspect`, and `list-tools` reuse the same discovery data and app lifespan.
 
-When a client calls `tools/call` or `prompts/get`, `MCPHandlerService` dispatches an in-memory ASGI request through the host `Litestar` router rather than opening a loopback TCP socket or bypassing the framework. Your authentication middleware, route guards, `Provide` factories, Dishka `FromDishka[T]` providers, DTO validators, lifecycle hooks, and OpenTelemetry spans execute on every invocation.
+When a client calls a tool or prompt, the MCP router dispatches an in-memory ASGI request through Litestar. Your auth middleware, route guards, dependency providers, validation, and tracing run on every call.
 
 --8<-- "tools/docs/includes/diagram-request-pipeline.html"
 
-- **Deep-Dive Guides**: [Core Architectural Concepts](../getting-started/concepts.md) · [Streamable HTTP & Discovery](../learn/discovery.md) · [Stdio & HTTP Bridge](../learn/stdio-and-bridge.md)
-- **API Reference**: [`LitestarMCP` & `MCPConfig`](../reference/plugin-and-config.md)
+- **Guides**: [Core Concepts](../getting-started/concepts.md) · [Streamable HTTP & Discovery](../learn/discovery.md) · [Stdio & HTTP Bridge](../learn/stdio-and-bridge.md)
+- **Reference**: [Plugin & Config](../reference/plugin-and-config.md)
 
 ---
 
-## Primitives & Discovery Compilation
+## Primitives and Discovery
 
-At application startup (`on_app_init`), `LitestarMCP` inspects every registered Litestar route handler, `PromptController`, `SkillController`, and `MCPSkillsConfig` source to populate the central `Registry` and `SkillCatalog`:
+At startup, `LitestarMCP` scans marked route handlers, prompt controllers, skill controllers, and configured skill sources to build the server catalog.
 
-- **Tools**: Compiles route signatures, `msgspec.Struct`, Pydantic, `@dataclass`, and `TypedDict` models, and `Provide` dependencies into JSON Schema 2020-12 via `generate_schema_for_handler` while stripping internal DI parameters (`Request`, `State`, `ToolContext`, and Dishka-resolved types). Synthesizes opt-in `outputSchema` (`MCPConfig.auto_output_schema`, `output_schema=`, `mcp_output_schema`, hoisting root `msgspec.Struct` `$ref` schemas to `"type": "object"`) with automatic `structuredContent` population, infers `mcp_annotations` (`readOnlyHint`, `destructiveHint`, `idempotentHint`) from HTTP verbs, and attaches `SEP-1865` presentation and UI metadata (`UI_EXTENSION = "io.modelcontextprotocol/ui"`, `_meta.ui`, `title`, `icons`).
-- **Resources & Templates**: Separates static custom-scheme URIs (`uri="ui://..."`, `docs://...`, `app://...` in `resources/list`) from parameterized `{var}` RFC 6570 Level 1 templates (`resources/templates/list`), preserves raw non-charset MIME parameters such as `UI_MIME_TYPE = "text/html;profile=mcp-app"` along with `contents[0]._meta`, and manages owner-scoped `resources/subscribe` and `POST subscriptions/listen` notifications gated by `MCPConfig.subscription_authorizer`.
-- **Prompts**: Extracts `PromptArgument` and `_meta` (`meta`) descriptors from route handlers or `PromptController` methods, normalizes return values into MCP message sequences, and optionally projects visible skills into `prompts/list` and `prompts/get` when `MCPSkillsConfig(expose_as_prompts=True)` is set.
-- **Agent Skills (`SEP-2640`)**: Exports `SkillCatalog` at `litestar_mcp.SkillCatalog` with request-optional DI (`skill_catalog`), composing static `SKILL.md` directories (`FilesystemSkillSource`), dynamic request-aware `SkillSource` providers, and `SkillController` endpoints under `io.modelcontextprotocol/skills` (`skills/list` with tag/query filtering, `skills/get`, `notifications/skills/list_changed` when `list_changed=True`), `skill://<name>/...` resources, and `litestar mcp list-skills`.
+Input and output schemas are generated from Python type annotations while internal dependencies stay hidden from clients. Static resources, URI templates, prompts, and Agent Skills compile from the same startup pass.
 
 --8<-- "tools/docs/includes/diagram-primitives-and-discovery.html"
 
-- **Deep-Dive Guides**: [Marking Routes & Decorators](../learn/marking-routes.md) · [Tools & Annotations](../learn/tools.md) · [Resources & Templates](../learn/resources.md) · [Prompts & PromptController](../learn/prompts.md) · [Agent Skills (SEP-2640)](../learn/skills.md)
-- **API Reference**: [Primitives & Skills API](../reference/primitives-and-skills.md)
+- **Guides**: [Marking Routes](../learn/marking-routes.md) · [Tools & Annotations](../learn/tools.md) · [Resources & Templates](../learn/resources.md) · [Prompts](../learn/prompts.md) · [Agent Skills](../learn/skills.md)
+- **Reference**: [Primitives & Skills API](../reference/primitives-and-skills.md)
 
 ---
 
-## MCP Tasks & Distributed Queue Execution
+## Tasks and Queues
 
-The `io.modelcontextprotocol/tasks` capability lets clients request asynchronous execution on any tool by supplying `params.task`. `MCPTaskStore` persists `TaskRecord` state (`status`, `status_message`) alongside private `ToolTaskCall` dispatch metadata (`progress_token`, bound `session_id`, and RFC 5424 `log_level`) in the `litestar_mcp_tasks` store namespace so promoted tasks forward `notifications/progress` and `MCPRequestContext.log()` (`notifications/message`) events across in-process and distributed executors:
+Any tool can run asynchronously as a background MCP task so long operations do not block an HTTP request. Task state, progress updates, and session log levels are stored in a shared Litestar store namespace.
 
-- **`QueueTaskExecutor` (`litestar-mcp[queues]`)** runs MCP Tasks on a `QueuePlugin` without a scoped task dependency provider. MCP selects it by default on such apps, and applications can also pass it to `MCPTaskConfig(executor=...)`. The executor captures a `PrincipalSnapshot` (`request.user`, `request.auth`, `litestar-security` `SecurityContext` scopes/roles, and Dishka `Scope.REQUEST` context) alongside task progress and logging metadata so background worker replicas rehydrate the exact caller identity, stream progress updates, and honor cooperative `tasks/cancel` polling plus multi-round `MCPInputRequiredResult` / `tasks/update` human-in-the-loop resume across distinct replicas.
-- **Built-in In-Process Task Execution (`executor="in_process"`)**: Default zero-dependency task runner in `MCPTaskStore` / `MCPHandlerService` using an in-process AnyIO task group for local development, stdio servers, and single-worker deployments while forwarding `progress_token` and session log streams identically.
+By default, tasks run in process inside an AnyIO task group for local development and single-worker apps. When paired with `litestar-queues`, `QueueTaskExecutor` snapshots caller identity and dispatches work to background replicas with cancellation and multi-turn resume support.
 
 --8<-- "tools/docs/includes/diagram-mcp-tasks-and-queues.html"
 
-- **Deep-Dive Guides**: [MCP Tasks & Human-in-the-Loop](../queues/mcp-tasks.md) · [Distributed Task Queues (`QueueTaskExecutor`)](../queues/distributed-task-queues.md) · [Multi-Replica Deployment](../queues/deployment.md)
-- **API Reference**: [Tasks, Queues & Workflows API](../reference/tasks-and-queues.md)
+- **Guides**: [MCP Tasks](../queues/mcp-tasks.md) · [Distributed Task Queues](../queues/distributed-task-queues.md) · [Multi-Replica Deployment](../security/deployment.md)
+- **Reference**: [Tasks & Queues API](../reference/tasks-and-queues.md)
 
 ---
 
-## Durable DAG Workflows (DurableWorkflowEngine)
+## Durable Workflows
 
-`DynamicWorkflow` defines a Directed Acyclic Graph (DAG) of `WorkflowNode` steps (wrapping either an `Agent` or an async Python callable) with topological wave dependencies and conditional `WorkflowNode(condition=...)` branching.
+`DynamicWorkflow` describes a directed graph of Python callables or agent steps with explicit dependencies and optional branch conditions. The same graph runs in process through `WorkflowEngine` or across worker replicas through `DurableWorkflowEngine`.
 
-The same `DynamicWorkflow` definition runs in-process via `WorkflowEngine` or across distributed worker replicas via `DurableWorkflowEngine` on `litestar-queues`:
-
-- **Conflict-Free Persistence (`WorkflowStore`)**: Persists a write-once `NodeRecord` per completed node (`{prefix}:{run_id}:node:{node_name}`) and a monotonic `WorkflowRun` document in `litestar_mcp_workflows`, preventing sibling fan-in write races.
-- **Forever-Unique Node Scheduling**: Schedules ready nodes with `unique_key="wf-node:{run_id}:{node}"` and `unique_until="forever"`. If a node fails transiently and retries via `litestar-queues`, `DurableWorkflowEngine` releases the reservation with `service.reset_task_identity()` before re-raising.
-- **Self-Rearming Per-Run Watchdog**: Schedules `wf-watchdog:{run_id}:{tick}` tasks that inspect `ready_nodes()` and heal stalled runs if a worker process crashes mid-wave.
+Each completed step writes its own record so parallel branches never overwrite each other. Unique scheduling keys prevent duplicate execution, and a per-run watchdog recovers stalled work after worker restarts.
 
 --8<-- "tools/docs/includes/diagram-durable-workflows.html"
 
-- **Deep-Dive Guides**: [Durable DAG Workflows](../queues/durable-workflows.md) · [Tasks, Queues & Workflows Overview](../queues/index.md)
-- **API Reference**: [`DurableWorkflowEngine` & `WorkflowStore`](../reference/tasks-and-queues.md) · [`DynamicWorkflow` & `WorkflowEngine`](../reference/agents-and-workflows.md)
+- **Guides**: [Durable Workflows](../queues/durable-workflows.md) · [Tasks, Queues & Workflows Overview](../queues/index.md)
+- **Reference**: [Tasks & Queues API](../reference/tasks-and-queues.md) · [Agents & Workflows API](../reference/agents-and-workflows.md)
 
 ---
 
-## Multi-Agent Runtime, Handoffs & Protocol Bridges
+## Agents and Bridges
 
-`AgentRuntime` manages `Agent` and `AgentGroup` execution inside your Litestar application:
+`AgentRuntime` runs single agents and coordinator-specialist groups under clear turn, tool-call, and timeout budgets. Session stores isolate conversation history by caller, and built-in chat controllers stream updates over SSE.
 
-- **`TurnBudget` & `GoogleGenAIClient`**: Enforces per-turn ceilings (`max_turns`, `max_tool_calls`, `timeout_seconds`) while driving `ModelClient` implementations. `GoogleGenAIClient` defaults to `gemini-3.8-flash` and preserves Gemini 3/2.5 `thought_signature` bytes across multi-turn tool calls.
-- **`AgentGroup` Handoffs**: Coordinates a primary agent and specialist sub-agents by injecting a synthetic `Literal`-typed `transfer_to_agent` tool without mutating the underlying `Agent.tools` lists.
-- **Owner-Scoped Sessions & SSE Streaming**: `SessionStore` (`MemorySessionStore` or `LitestarStoreSessionStore`) isolates conversation history by authenticated `owner_id`. `AgentChatController` and `QueuedAgentChatController` expose ready-to-mount REST and Server-Sent Events (SSE) endpoints.
-- **Bidirectional Protocol Bridges**: `agent_to_mcp`, `mcp_to_tools(..., include_app_only=False)`, `discover_mcp_tools(..., include_app_only=False)`, and `agent_to_a2a` connect Litestar routes, remote MCP servers, local agents, and A2A 1.0 endpoints via in-process `execute_tool` ASGI DI dispatch while honoring `MCPConfig` operation/tag filters and `SEP-1865` `_meta.ui.visibility` rules.
+Bidirectional bridges connect Litestar MCP tools, remote MCP servers, local agents, and A2A services while honoring tool visibility and filter settings.
 
 --8<-- "tools/docs/includes/diagram-agent-runtime-and-bridges.html"
 
-- **Deep-Dive Guides**: [Agent Runtime & Turn Budgets](../agents/runtime-and-budgets.md) · [Agent Groups & Handoffs](../agents/groups-and-handoffs.md) · [Sessions & SSE Streaming](../agents/sessions-and-streaming.md) · [Queued Agent Turns](../queues/queued-agent-turns.md) · [Protocol Bridges](../agents/protocol-bridges.md)
-- **API Reference**: [Agents & In-Process Workflows API](../reference/agents-and-workflows.md) · [A2A 1.0 & Protocol Bridges API](../reference/a2a-and-bridges.md)
+- **Guides**: [Agent Runtime & Budgets](../agents/runtime-and-budgets.md) · [Groups & Handoffs](../agents/groups-and-handoffs.md) · [Sessions & Streaming](../agents/sessions-and-streaming.md) · [Queued Agent Turns](../queues/queued-agent-turns.md) · [Protocol Bridges](../agents/protocol-bridges.md)
+- **Reference**: [Agents & Workflows API](../reference/agents-and-workflows.md) · [A2A & Bridges API](../reference/a2a-and-bridges.md)
 
 ---
 
-## A2A 1.0 Interoperability & Multi-Tenancy (LitestarA2A)
+## A2A and Multi-Tenancy
 
-`LitestarA2A` (`litestar-mcp[a2a]`) integrates the official `a2a-sdk` 1.0 runtime (`AgentCard`, `AgentSkill`, `AgentExecutor`, `DefaultRequestHandler`, `TaskStore`, `ServerCallContext`) directly into Litestar:
+`LitestarA2A` mounts the official A2A SDK inside Litestar with both JSON-RPC and REST bindings plus Agent Card discovery. Execution routes and discovery routes accept separate security options so cards can stay public while task endpoints require auth.
 
-- **Dual Transport Bindings**: Serves JSON-RPC 2.0 at `POST /a2a` and, when `enable_http_json=True`, mounts native A2A 1.0 `HTTP+JSON` REST routes (`POST /a2a/message:send`, `POST /a2a/message:stream`, `GET /a2a/tasks`, `GET /a2a/tasks/{id}`, `POST /a2a/tasks/{id}:cancel`, `POST /a2a/tasks/{id}:subscribe`, and push notification config endpoints) while advertising both interfaces in `/.well-known/agent-card.json`.
-- **Split Route Security**: Applies `A2AConfig.route_opt` to execution routes while keeping discovery public (or separately scoped) via `A2AConfig.agent_card_route_opt`.
-- **Multi-Tenant Context Resolution**: Extracts tenant identity with precedence `request payload > /{tenant:str} URL path > X-A2A-Tenant header` and populates `ServerCallContext.tenant` via `A2AConfig.context_builder`.
+Tenant identity resolves in order from the request payload, the URL path parameter, or the tenant HTTP header.
 
 --8<-- "tools/docs/includes/diagram-a2a-interoperability.html"
 
-- **Deep-Dive Guides**: [A2A 1.0 Protocol & HTTP+JSON Binding](../agents/a2a-protocol.md) · [Multi-Tenant A2A Routing](../agents/multi-tenancy.md) · [First-Party `litestar-security` Integration](../security/litestar-security.md)
-- **API Reference**: [`LitestarA2A` & `A2AConfig`](../reference/a2a-and-bridges.md)
+- **Guides**: [A2A Protocol](../agents/a2a-protocol.md) · [Multi-Tenant Routing](../agents/multi-tenancy.md) · [Litestar Security](../security/litestar-security.md)
+- **Reference**: [A2A & Bridges API](../reference/a2a-and-bridges.md)
 
 ---
 
-## Runnable Reference Examples & PEP 723 Single-File Apps
+## Reference Examples
 
-Every subsystem above is accompanied by runnable, pytest-verified reference applications and single-file PEP 723 scripts:
+Every pattern above is backed by runnable reference apps and single-file `uv` scripts:
 
-- **[Reference Examples & Notes Matrix](reference-examples.md)**: Full comparison of the `advanced_alchemy` and `sqlspec` Notes reference application families across 10 database/auth variants (`no_auth`, `jwt_auth`, `cloud_run_jwt`, `google_iap`).
-- **[Single-File `uvx` & PEP 723 Guide](uvx-and-pep723.md)**: Zero-setup execution of standalone `litestar-mcp` scripts using inline PEP 723 dependency metadata, `uv run`, and `litestar mcp bridge`.
+- [Notes Reference Examples Matrix](reference-examples.md): Compare the ten `advanced_alchemy` and `sqlspec` variants across auth modes and dependency injection containers.
+- [Single-File uvx & PEP 723 Guide](uvx-and-pep723.md): Run single-file scripts with inline dependency metadata, `uvx`, and the stdio bridge.

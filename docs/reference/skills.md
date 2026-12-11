@@ -2,13 +2,13 @@
 title: Controllers, Skills & Content API
 ---
 
-# Controllers, Skills & Content API
+# Controllers, Skills, and Content API
 
-API reference for class-based `PromptController` and `SkillController` routers, Agent Skills (`SkillSource`, `FilesystemSkillSource`, `Skill`, `SkillFile` metadata, `SkillIntegrityError`), structured content return types (`MCPToolResult`, `MCPResourceLink`, `MCPBlobResource`, `MCPInputRequiredResult`), registry descriptor records (`ResourceTemplate`, `PromptRegistration`), and `get_mcp_request_context`. For `@mcp_tool`, `@mcp_resource`, `@mcp_prompt`, `SkillCatalog`, `filter_skills`, `Registry`, and `MCPRequestContext`, see [Primitives & Registry API](primitives-and-skills.md).
+API reference for class-based prompt and skill controllers, filesystem Agent Skills models, structured tool content return types, and registry records. See [Primitives & Registry API](primitives-and-skills.md) for decorators and catalog filtering.
 
-For usage guides, see [Prompts & PromptController](../learn/prompts.md) and [Agent Skills (SEP-2640)](../learn/skills.md).
+For usage guides, see [Prompts & PromptController](../learn/prompts.md) and [Agent Skills](../learn/skills.md).
 
-## Class-Based Controllers
+## Controllers
 
 ::: litestar_mcp.mcp.prompt_controller.PromptController
 
@@ -18,7 +18,7 @@ For usage guides, see [Prompts & PromptController](../learn/prompts.md) and [Age
 
 ::: litestar_mcp.mcp.skill_controller.SkillController
 
-## Agent Skills Models & Sources
+## Skills Models and Sources
 
 ::: litestar_mcp.mcp.skills.SkillSource
 
@@ -30,7 +30,7 @@ For usage guides, see [Prompts & PromptController](../learn/prompts.md) and [Age
 
 ::: litestar_mcp.mcp.skills.SkillIntegrityError
 
-## Content Blocks & Return Helpers
+## Content Blocks
 
 ::: litestar_mcp.mcp.content.MCPToolResult
 
@@ -40,7 +40,7 @@ For usage guides, see [Prompts & PromptController](../learn/prompts.md) and [Age
 
 ::: litestar_mcp.mcp.content.MCPInputRequiredResult
 
-## Registry Entries & Context Lookup
+## Registry and Context
 
 ::: litestar_mcp.mcp.registry.ResourceTemplate
 
