@@ -1,7 +1,8 @@
 """Litestar HTTP routes and ASGI middleware for OAuth 2.1 discovery, proxy, and resource protection."""
 
+import logging
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 from litestar import MediaType, Request, Response, Router, get, post
 from litestar.enums import ScopeType
@@ -48,6 +49,7 @@ _REQUIRED_AUTHORIZE_PARAMS = (
 _METADATA_CACHE_HEADERS = {"Cache-Control": "public, max-age=300"}
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 _TOKEN_NO_STORE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
+_logger = logging.getLogger(__name__)
 
 
 def _extract_bearer_token(request: "Request[Any, Any, Any]") -> "str | None":
@@ -214,6 +216,29 @@ def build_protected_resource_metadata_router(
     )
 
 
+def _build_authorization_server_metadata_handler(
+    proxy_service: "OAuthProxyService",
+    *,
+    path: "str",
+    include_in_schema: "bool",
+) -> "Any":
+    @get(
+        path,
+        opt={"exclude_from_auth": True},
+        include_in_schema=include_in_schema,
+        sync_to_thread=False,
+    )
+    def authorization_server_metadata() -> "Response[dict[str, Any]]":
+        return Response(
+            content=proxy_service.authorization_server_metadata(),
+            status_code=HTTP_200_OK,
+            media_type=MediaType.JSON,
+            headers=_METADATA_CACHE_HEADERS,
+        )
+
+    return authorization_server_metadata
+
+
 def build_oauth_proxy_router(
     proxy_service: "OAuthProxyService",
     *,
@@ -229,20 +254,11 @@ def build_oauth_proxy_router(
         Litestar `Router` mounting discovery, authorization, callback, token, and optional DCR routes.
     """
     prefix = proxy_service.config.path_prefix
-
-    @get(
-        "/.well-known/oauth-authorization-server",
-        opt={"exclude_from_auth": True},
+    authorization_server_metadata = _build_authorization_server_metadata_handler(
+        proxy_service,
+        path="/.well-known/oauth-authorization-server",
         include_in_schema=include_in_schema,
-        sync_to_thread=False,
     )
-    def authorization_server_metadata() -> "Response[dict[str, Any]]":
-        return Response(
-            content=proxy_service.authorization_server_metadata(),
-            status_code=HTTP_200_OK,
-            media_type=MediaType.JSON,
-            headers=_METADATA_CACHE_HEADERS,
-        )
 
     @get(
         f"{prefix}/authorize",
@@ -348,6 +364,16 @@ def build_oauth_proxy_router(
         token,
     ]
 
+    base_path_segment = urlsplit(proxy_service.config.base_url).path.strip("/")
+    if base_path_segment:
+        route_handlers.append(
+            _build_authorization_server_metadata_handler(
+                proxy_service,
+                path=f"/.well-known/oauth-authorization-server/{base_path_segment}",
+                include_in_schema=include_in_schema,
+            )
+        )
+
     if proxy_service.config.enable_dcr:
 
         @post(
@@ -436,6 +462,18 @@ async def authenticate_mcp_http_request(
             challenge_error=exc.error,
             challenge_description=exc.description,
             scope=exc.required_scopes or None,
+        )
+    except ValueError as exc:
+        _logger.warning("OAuth token verification failed closed (%s)", type(exc).__name__)
+        description = "Access token is invalid or cannot be verified"
+        return _oauth_challenge_response(
+            status_code=HTTP_401_UNAUTHORIZED,
+            error="invalid_token",
+            error_description=description,
+            resource_metadata=resource_metadata,
+            realm=oauth_config.realm,
+            challenge_error="invalid_token",
+            challenge_description=description,
         )
 
     if verified is None:

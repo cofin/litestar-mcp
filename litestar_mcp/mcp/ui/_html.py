@@ -139,6 +139,7 @@ _RUNTIME_SCRIPT = """
     }
   }
   var rpcSeq = 0;
+  var pendingTargets = {};
 
   function resolvePointer(root, pointer) {
     if (root == null || typeof pointer !== "string") {
@@ -178,7 +179,14 @@ _RUNTIME_SCRIPT = """
     return cur;
   }
 
+  function isForbiddenPointerKey(key) {
+    return key === "__proto__" || key === "constructor" || key === "prototype";
+  }
+
   function setAtPointer(root, pointer, value) {
+    if (!root || typeof root !== "object") {
+      return root;
+    }
     if (!pointer || pointer === "/") {
       if (value && typeof value === "object" && !Array.isArray(value)) {
         return value;
@@ -189,15 +197,23 @@ _RUNTIME_SCRIPT = """
       return root;
     }
     var parts = pointer.slice(1).split("/");
+    var decoded = [];
+    for (var p = 0; p < parts.length; p += 1) {
+      var seg = parts[p].replace(/~1/g, "/").replace(/~0/g, "~");
+      if (isForbiddenPointerKey(seg)) {
+        return root;
+      }
+      decoded.push(seg);
+    }
     var cur = root;
-    for (var i = 0; i < parts.length - 1; i += 1) {
-      var key = parts[i].replace(/~1/g, "/").replace(/~0/g, "~");
-      if (!cur[key] || typeof cur[key] !== "object") {
+    for (var i = 0; i < decoded.length - 1; i += 1) {
+      var key = decoded[i];
+      if (!Object.prototype.hasOwnProperty.call(cur, key) || !cur[key] || typeof cur[key] !== "object") {
         cur[key] = {};
       }
       cur = cur[key];
     }
-    var lastKey = parts[parts.length - 1].replace(/~1/g, "/").replace(/~0/g, "~");
+    var lastKey = decoded[decoded.length - 1];
     cur[lastKey] = value;
     return root;
   }
@@ -306,8 +322,11 @@ _RUNTIME_SCRIPT = """
     }
   }
 
-  function postToolCall(name, args) {
+  function postToolCall(name, args, targetDataPath) {
     rpcSeq += 1;
+    if (targetDataPath) {
+      pendingTargets[String(rpcSeq)] = targetDataPath;
+    }
     if (window.parent && typeof window.parent.postMessage === "function") {
       window.parent.postMessage(
         {
@@ -341,10 +360,11 @@ _RUNTIME_SCRIPT = """
     var actionKind = el.getAttribute("data-a2ui-action");
     if (actionKind === "callMcpTool") {
       var toolName = el.getAttribute("data-mcp-tool") || "";
+      var targetDataPath = el.getAttribute("data-a2ui-target-path") || "";
       var baseArgs = resolveBindings(parseJsonAttr(el, "data-mcp-args"));
       var mergedArgs = Object.assign({}, baseArgs, extraFields || {});
       if (toolName) {
-        postToolCall(toolName, mergedArgs);
+        postToolCall(toolName, mergedArgs, targetDataPath);
       }
     } else if (actionKind === "event") {
       var eventName = el.getAttribute("data-a2ui-event") || "";
@@ -398,6 +418,9 @@ _RUNTIME_SCRIPT = """
   });
 
   window.addEventListener("message", function (event) {
+    if (event.source !== window.parent) {
+      return;
+    }
     var msg = event && event.data;
     if (!msg || typeof msg !== "object") {
       return;
@@ -412,6 +435,33 @@ _RUNTIME_SCRIPT = """
         handleA2uiMessages(a2uiMeta.messages);
       }
       return;
+    }
+    if (Object.prototype.hasOwnProperty.call(msg, "id") && msg.id != null) {
+      var reqKey = String(msg.id);
+      if (msg.error !== undefined) {
+        delete pendingTargets[reqKey];
+        return;
+      }
+      if (msg.result !== undefined) {
+        if (Object.prototype.hasOwnProperty.call(pendingTargets, reqKey)) {
+          var targetPath = pendingTargets[reqKey];
+          delete pendingTargets[reqKey];
+          var targetVal =
+            msg.result &&
+            typeof msg.result === "object" &&
+            msg.result.structuredContent !== undefined &&
+            msg.result.structuredContent !== null
+              ? msg.result.structuredContent
+              : msg.result;
+          applyDataModel(targetPath, targetVal);
+        }
+        var resMeta = msg.result && typeof msg.result === "object" ? msg.result._meta : null;
+        var resA2uiMeta = resMeta && typeof resMeta === "object" ? resMeta["org.a2ui/ui"] : null;
+        if (resA2uiMeta && Array.isArray(resA2uiMeta.messages)) {
+          handleA2uiMessages(resA2uiMeta.messages);
+        }
+        return;
+      }
     }
     if (msg.updateDataModel && typeof msg.updateDataModel === "object") {
       applyDataModel(msg.updateDataModel.path || "/", msg.updateDataModel.value);

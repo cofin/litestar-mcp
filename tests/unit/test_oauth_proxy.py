@@ -188,6 +188,11 @@ def test_authorization_server_metadata_toggles_and_endpoints(
         {"max_cimd_bytes": True},
         {"upstream_client_id": "   "},
         {"allow_loopback_redirects": False, "allowed_redirect_uris": (), "allowed_redirect_hosts": ()},
+        {"base_url": "http://169.254.169.254:8000", "allow_insecure_http": True, "allow_private_networks": False},
+        {"base_url": "http://10.0.0.1:8000", "allow_insecure_http": True, "allow_private_networks": False},
+        {"base_url": "https://[64:ff9b::127.0.0.1]:8443", "allow_private_networks": False},
+        {"base_url": "https://mcp.example.com%2e"},
+        {"base_url": "https://mcp.example.com\\evil"},
     ],
 )
 def test_oauth_proxy_config_validation_rejects_invalid_settings(config_kwargs: dict[str, Any]) -> None:
@@ -202,7 +207,17 @@ def test_oauth_proxy_config_validation_rejects_invalid_settings(config_kwargs: d
         OAuthProxyConfig(**kwargs)
 
 
-def test_oauth_proxy_config_allows_http_loopback_base_url_without_allowing_private_networks() -> None:
+@pytest.mark.parametrize(
+    "loopback_base_url",
+    [
+        "http://127.0.0.1:8000/",
+        "http://localhost:8000/",
+        "http://[::1]:8000/",
+    ],
+)
+def test_oauth_proxy_config_allows_http_loopback_base_url_without_allowing_private_networks(
+    loopback_base_url: str,
+) -> None:
     config = OAuthProxyConfig(
         upstream=oidc_provider(
             issuer="http://127.0.0.1:9000",
@@ -212,14 +227,14 @@ def test_oauth_proxy_config_allows_http_loopback_base_url_without_allowing_priva
         ),
         upstream_client_id="upstream-client-1",
         upstream_client_secret="test-token-placeholder",
-        base_url="http://127.0.0.1:8000/",
+        base_url=loopback_base_url,
         path_prefix="oauth/",
         allow_insecure_http=True,
         allow_private_networks=False,
         allow_loopback_redirects=False,
         allowed_redirect_hosts=("app.example.com",),
     )
-    assert config.base_url == "http://127.0.0.1:8000"
+    assert config.base_url == loopback_base_url.rstrip("/")
     assert config.path_prefix == "/oauth"
     assert config.allow_private_networks is False
 
@@ -303,6 +318,7 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
             upstream_query["code_challenge"],
             auth_method,
         )
+        assert seen_token_requests[0][1]["resource"] == "https://mcp.example.com/mcp"
 
         client_query = {k: v[0] for k, v in parse_qs(urlsplit(client_redirect).query).items()}
         assert client_query["existing"] == "1"
@@ -321,9 +337,12 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
                 "client_id": client_id,
                 "redirect_uri": "http://127.0.0.1:43210/callback?existing=1",
                 "code_verifier": client_verifier,
+                "resource": "https://mcp.example.com/mcp",
             }
         )
         assert tokens["access_token"] == "test-token-placeholder"
+        assert tokens["refresh_token"] != "test-token-placeholder-refresh"
+        assert tokens["refresh_token"].startswith("mcp_rt_")
 
         with pytest.raises(OAuthProxyError) as replay_code_exc:
             await service.exchange_token(
@@ -338,9 +357,11 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
         assert replay_code_exc.value.error == "invalid_grant"
 
     expected_client_key = f"mcp-oauth:client:{hashlib.sha256(client_id.encode('utf-8')).hexdigest()}"
+    expected_refresh_key = f"mcp-oauth:refresh:{hashlib.sha256(tokens['refresh_token'].encode('utf-8')).hexdigest()}"
     assert (expected_client_key, 86_400) in store.set_calls
     assert (f"mcp-oauth:txn:{txn_id}", 300) in store.set_calls
     assert (f"mcp-oauth:code:{proxy_code}", 300) in store.set_calls
+    assert (expected_refresh_key, 86_400) in store.set_calls
 
 
 @pytest.mark.anyio
@@ -491,6 +512,11 @@ async def test_cimd_resolution_caches_client_and_runs_pkce_flow(monkeypatch: pyt
         ("https://127.0.0.1/client.json", "93.184.216.34"),
         ("https://169.254.169.254/latest/meta-data", "93.184.216.34"),
         ("https://[::ffff:127.0.0.1]/client.json", "93.184.216.34"),
+        ("https://[64:ff9b::127.0.0.1]/client.json", "93.184.216.34"),
+        ("https://[64:ff9b:1::10.0.0.1]/client.json", "93.184.216.34"),
+        ("https://rebind.example.com/client.json", "64:ff9b::127.0.0.1"),
+        ("https://client.example.com%2e/client.json", "93.184.216.34"),
+        ("https://client.example.com\\/client.json", "93.184.216.34"),
         ("https://rebind.example.com/client.json", "10.0.0.12"),
         ("https://client.example.com", "93.184.216.34"),
         ("https://client.example.com/", "93.184.216.34"),
@@ -622,6 +648,27 @@ async def test_start_authorization_rejection_matrix(
 
 
 @pytest.mark.anyio
+async def test_start_authorization_rejects_client_without_authorization_code_grant() -> None:
+    service = _make_proxy()
+    dcr = await service.register_client(
+        {
+            "redirect_uris": ["http://127.0.0.1:8080/cb"],
+            "grant_types": ["refresh_token"],
+        }
+    )
+    _, challenge = generate_pkce_pair()
+    with pytest.raises(OAuthProxyError) as exc_info:
+        await service.start_authorization(
+            client_id=dcr["client_id"],
+            redirect_uri="http://127.0.0.1:8080/cb",
+            response_type="code",
+            code_challenge=challenge,
+            code_challenge_method="S256",
+        )
+    assert exc_info.value.error == "unauthorized_client"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize(
     ("upstream_status", "upstream_json", "expected_error"),
     [
@@ -663,6 +710,7 @@ async def test_upstream_token_response_rejection_matrix(
         ("wrong_verifier", "invalid_grant"),
         ("mismatched_redirect_uri", "invalid_grant"),
         ("mismatched_client_id", "invalid_grant"),
+        ("mismatched_resource", "invalid_target"),
         ("unsupported_grant_type", "unsupported_grant_type"),
     ],
 )
@@ -685,6 +733,7 @@ async def test_exchange_token_rejection_matrix(
             response_type="code",
             code_challenge=challenge,
             code_challenge_method="S256",
+            resource="https://mcp.example.com/mcp",
         )
         txn_id = parse_qs(urlsplit(upstream_url).query)["state"][0]
         client_redirect = await service.handle_callback(state=txn_id, code="upstream-code")
@@ -704,6 +753,8 @@ async def test_exchange_token_rejection_matrix(
                 ),
                 "code_verifier": wrong_verifier if case == "wrong_verifier" else verifier,
             }
+            if case == "mismatched_resource":
+                params["resource"] = "https://other.example.com/mcp"
 
         with pytest.raises(OAuthProxyError) as exc_info:
             await service.exchange_token(params)
@@ -711,40 +762,198 @@ async def test_exchange_token_rejection_matrix(
 
 
 @pytest.mark.anyio
-async def test_refresh_token_forwarding_and_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_refresh_token_forwarding_and_rotation(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_dns(monkeypatch)
     seen_forms: list[dict[str, str]] = []
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         form = {k: v[0] for k, v in parse_qs(request.content.decode("utf-8")).items()}
         seen_forms.append(form)
-        if form.get("refresh_token") == "expired-refresh":
+        if form.get("grant_type") == "authorization_code":
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": "test-token-placeholder-initial",
+                    "token_type": "Bearer",
+                    "refresh_token": "upstream-refresh-1",
+                },
+            )
+        if form.get("refresh_token") == "upstream-refresh-1":
+            return httpx2.Response(
+                200,
+                json={
+                    "access_token": "test-token-placeholder-rotated",
+                    "token_type": "Bearer",
+                    "refresh_token": "upstream-refresh-2",
+                },
+            )
+        if form.get("refresh_token") == "upstream-refresh-2":
             return httpx2.Response(200, json={"error": "invalid_grant"})
         return httpx2.Response(200, json={"access_token": "test-token-placeholder-new", "token_type": "Bearer"})
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
         service = _make_proxy(http_client=http_client)
+        client_a = await service.register_client(
+            {
+                "redirect_uris": ["http://127.0.0.1:8080/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            }
+        )
+        verifier, challenge = generate_pkce_pair()
+        upstream_url = await service.start_authorization(
+            client_id=client_a["client_id"],
+            redirect_uri="http://127.0.0.1:8080/cb",
+            response_type="code",
+            code_challenge=challenge,
+            code_challenge_method="S256",
+            resource="https://mcp.example.com/mcp",
+        )
+        txn_id = parse_qs(urlsplit(upstream_url).query)["state"][0]
+        client_redirect = await service.handle_callback(state=txn_id, code="upstream-code-1")
+        proxy_code = parse_qs(urlsplit(client_redirect).query)["code"][0]
+
+        initial_tokens = await service.exchange_token(
+            {
+                "grant_type": "authorization_code",
+                "code": proxy_code,
+                "client_id": client_a["client_id"],
+                "redirect_uri": "http://127.0.0.1:8080/cb",
+                "code_verifier": verifier,
+            }
+        )
+        proxy_refresh_1 = initial_tokens["refresh_token"]
+        assert proxy_refresh_1 != "upstream-refresh-1"
+
         refreshed = await service.exchange_token(
             {
                 "grant_type": "refresh_token",
-                "refresh_token": "test-token-placeholder-refresh",
+                "client_id": client_a["client_id"],
+                "refresh_token": proxy_refresh_1,
                 "scope": "openid",
             }
         )
-        assert refreshed["access_token"] == "test-token-placeholder-new"
-        assert seen_forms[0]["grant_type"] == "refresh_token"
-        assert seen_forms[0]["refresh_token"] == "test-token-placeholder-refresh"
-        assert seen_forms[0]["scope"] == "openid"
-        assert seen_forms[0]["client_id"] == "upstream-client-1"
-        assert seen_forms[0]["client_secret"] == "test-token-placeholder"
+        assert refreshed["access_token"] == "test-token-placeholder-rotated"
+        proxy_refresh_2 = refreshed["refresh_token"]
+        assert proxy_refresh_2 != proxy_refresh_1
+        assert proxy_refresh_2 != "upstream-refresh-2"
+        assert seen_forms[1]["grant_type"] == "refresh_token"
+        assert seen_forms[1]["refresh_token"] == "upstream-refresh-1"
+        assert seen_forms[1]["scope"] == "openid"
+        assert seen_forms[1]["resource"] == "https://mcp.example.com/mcp"
+        assert seen_forms[1]["client_id"] == "upstream-client-1"
+        assert seen_forms[1]["client_secret"] == "test-token-placeholder"
 
-        with pytest.raises(OAuthProxyError) as empty_exc:
-            await service.exchange_token({"grant_type": "refresh_token", "refresh_token": "   "})
-        assert empty_exc.value.error == "invalid_request"
+        with pytest.raises(OAuthProxyError) as old_rotated_exc:
+            await service.exchange_token(
+                {
+                    "grant_type": "refresh_token",
+                    "client_id": client_a["client_id"],
+                    "refresh_token": proxy_refresh_1,
+                }
+            )
+        assert old_rotated_exc.value.error == "invalid_grant"
 
         with pytest.raises(OAuthProxyError) as upstream_err_exc:
-            await service.exchange_token({"grant_type": "refresh_token", "refresh_token": "expired-refresh"})
+            await service.exchange_token(
+                {
+                    "grant_type": "refresh_token",
+                    "client_id": client_a["client_id"],
+                    "refresh_token": proxy_refresh_2,
+                }
+            )
         assert upstream_err_exc.value.error == "invalid_grant"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("case", "expected_error"),
+    [
+        ("missing_client_id", "invalid_client"),
+        ("wrong_client_id", "invalid_grant"),
+        ("unauthorized_grant", "unauthorized_client"),
+        ("blank_refresh_token", "invalid_request"),
+        ("unknown_refresh_token", "invalid_grant"),
+        ("mismatched_resource", "invalid_target"),
+    ],
+)
+async def test_refresh_token_client_binding_rejection_matrix(
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    expected_error: str,
+) -> None:
+    _patch_dns(monkeypatch)
+    transport = httpx2.MockTransport(
+        lambda _request: httpx2.Response(
+            200,
+            json={
+                "access_token": "test-token-placeholder-initial",
+                "token_type": "Bearer",
+                "refresh_token": "upstream-refresh-1",
+            },
+        )
+    )
+    async with httpx2.AsyncClient(transport=transport) as http_client:
+        service = _make_proxy(http_client=http_client)
+        client_a = await service.register_client(
+            {
+                "redirect_uris": ["http://127.0.0.1:8080/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            }
+        )
+        client_b = await service.register_client(
+            {
+                "redirect_uris": ["http://127.0.0.1:8081/cb"],
+                "grant_types": ["authorization_code", "refresh_token"],
+            }
+        )
+        client_no_refresh = await service.register_client(
+            {
+                "redirect_uris": ["http://127.0.0.1:8082/cb"],
+                "grant_types": ["authorization_code"],
+            }
+        )
+
+        verifier, challenge = generate_pkce_pair()
+        upstream_url = await service.start_authorization(
+            client_id=client_a["client_id"],
+            redirect_uri="http://127.0.0.1:8080/cb",
+            response_type="code",
+            code_challenge=challenge,
+            code_challenge_method="S256",
+            resource="https://mcp.example.com/mcp",
+        )
+        txn_id = parse_qs(urlsplit(upstream_url).query)["state"][0]
+        client_redirect = await service.handle_callback(state=txn_id, code="upstream-code-1")
+        proxy_code = parse_qs(urlsplit(client_redirect).query)["code"][0]
+        tokens = await service.exchange_token(
+            {
+                "grant_type": "authorization_code",
+                "code": proxy_code,
+                "client_id": client_a["client_id"],
+                "redirect_uri": "http://127.0.0.1:8080/cb",
+                "code_verifier": verifier,
+            }
+        )
+        proxy_refresh = tokens["refresh_token"]
+
+        params: dict[str, str] = {"grant_type": "refresh_token", "refresh_token": proxy_refresh}
+        if case == "wrong_client_id":
+            params["client_id"] = client_b["client_id"]
+        elif case == "unauthorized_grant":
+            params["client_id"] = client_no_refresh["client_id"]
+        elif case == "blank_refresh_token":
+            params["client_id"] = client_a["client_id"]
+            params["refresh_token"] = "   "
+        elif case == "unknown_refresh_token":
+            params["client_id"] = client_a["client_id"]
+            params["refresh_token"] = "mcp_rt_unknown"
+        elif case == "mismatched_resource":
+            params["client_id"] = client_a["client_id"]
+            params["resource"] = "https://other.example.com/mcp"
+
+        with pytest.raises(OAuthProxyError) as exc_info:
+            await service.exchange_token(params)
+        assert exc_info.value.error == expected_error
 
 
 @pytest.mark.anyio

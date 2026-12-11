@@ -10,7 +10,7 @@ import httpx2
 from litestar.exceptions import SerializationException
 
 from litestar_mcp.core.serialization import decode_json
-from litestar_mcp.mcp.auth.security import resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp.auth.security import _is_loopback_url, resolve_and_validate_url, validate_outbound_url
 
 __all__ = (
     "TokenEndpointAuthMethod",
@@ -84,6 +84,20 @@ def _copy_authorize_params(params: "object") -> "dict[str, str]":
     return copied
 
 
+def _validate_provider_url(
+    url: "str",
+    *,
+    allow_insecure_http: "bool",
+    allow_private_networks: "bool",
+) -> "str":
+    effective_private = allow_private_networks or (allow_insecure_http and _is_loopback_url(url))
+    return validate_outbound_url(
+        url,
+        allow_insecure_http=allow_insecure_http,
+        allow_private_networks=effective_private,
+    )
+
+
 def _validate_optional_url(
     url: "str | None",
     *,
@@ -92,7 +106,7 @@ def _validate_optional_url(
 ) -> "str | None":
     if url is None:
         return None
-    return validate_outbound_url(
+    return _validate_provider_url(
         url,
         allow_insecure_http=allow_insecure_http,
         allow_private_networks=allow_private_networks,
@@ -125,6 +139,8 @@ class UpstreamOAuthProviderConfig:
     """Extra query parameters appended to upstream authorization redirects."""
     allow_insecure_http: bool = False
     """Permit loopback or development `http://` endpoint URLs when explicitly enabled."""
+    allow_private_networks: bool = False
+    """Permit private, loopback, or link-local IP targets when explicitly enabled."""
 
     def __post_init__(self) -> "None":
         if not isinstance(self.name, str) or _contains_control_chars(self.name) or not self.name.strip():
@@ -137,35 +153,35 @@ class UpstreamOAuthProviderConfig:
         normalized_scopes = _normalize_string_sequence(self.scopes_supported, field_name="scopes_supported")
         copied_params = _copy_authorize_params(self.extra_authorize_params)
 
-        normalized_issuer = validate_outbound_url(
+        normalized_issuer = _validate_provider_url(
             self.issuer,
             allow_insecure_http=self.allow_insecure_http,
-            allow_private_networks=self.allow_insecure_http,
+            allow_private_networks=self.allow_private_networks,
         )
-        normalized_authorization = validate_outbound_url(
+        normalized_authorization = _validate_provider_url(
             self.authorization_endpoint,
             allow_insecure_http=self.allow_insecure_http,
-            allow_private_networks=self.allow_insecure_http,
+            allow_private_networks=self.allow_private_networks,
         )
-        normalized_token = validate_outbound_url(
+        normalized_token = _validate_provider_url(
             self.token_endpoint,
             allow_insecure_http=self.allow_insecure_http,
-            allow_private_networks=self.allow_insecure_http,
+            allow_private_networks=self.allow_private_networks,
         )
         normalized_jwks = _validate_optional_url(
             self.jwks_uri,
             allow_insecure_http=self.allow_insecure_http,
-            allow_private_networks=self.allow_insecure_http,
+            allow_private_networks=self.allow_private_networks,
         )
         normalized_revocation = _validate_optional_url(
             self.revocation_endpoint,
             allow_insecure_http=self.allow_insecure_http,
-            allow_private_networks=self.allow_insecure_http,
+            allow_private_networks=self.allow_private_networks,
         )
         normalized_introspection = _validate_optional_url(
             self.introspection_endpoint,
             allow_insecure_http=self.allow_insecure_http,
-            allow_private_networks=self.allow_insecure_http,
+            allow_private_networks=self.allow_private_networks,
         )
 
         object.__setattr__(self, "name", self.name.strip())
@@ -262,6 +278,7 @@ def oidc_provider(
     token_endpoint_auth_method: "TokenEndpointAuthMethod" = _BASIC_AUTH_METHOD,
     name: "str" = "oidc",
     allow_insecure_http: "bool" = False,
+    allow_private_networks: "bool" = False,
 ) -> "UpstreamOAuthProviderConfig":
     """Construct a generic OpenID Connect / OAuth 2.1 upstream provider configuration.
 
@@ -276,6 +293,7 @@ def oidc_provider(
         token_endpoint_auth_method: Client authentication method sent to the token endpoint.
         name: Logical provider identifier.
         allow_insecure_http: Permit loopback or development `http://` URLs when `True`.
+        allow_private_networks: Permit private, loopback, or link-local IP targets when `True`.
 
     Returns:
         Validated `UpstreamOAuthProviderConfig` instance.
@@ -296,6 +314,7 @@ def oidc_provider(
         scopes_supported=normalized_scopes,
         token_endpoint_auth_method=token_endpoint_auth_method,
         allow_insecure_http=allow_insecure_http,
+        allow_private_networks=allow_private_networks,
     )
 
 
@@ -506,4 +525,5 @@ async def discover_oidc_provider(
         scopes_supported=resolved_scopes,
         token_endpoint_auth_method=auth_method,
         allow_insecure_http=allow_insecure_http,
+        allow_private_networks=allow_private_networks,
     )

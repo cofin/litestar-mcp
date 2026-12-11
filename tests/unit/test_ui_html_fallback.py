@@ -491,3 +491,48 @@ def test_register_dual_ui_surface_rejects_invalid_target_and_surface() -> None:
         register_dual_ui_surface(cast("Any", object()), surface)
     with pytest.raises(TypeError, match="UISurface"):
         register_dual_ui_surface(LitestarMCP(), cast("Any", "not-a-surface"))
+
+
+@pytest.mark.parametrize(
+    "expected_snippet",
+    [
+        "if (event.source !== window.parent)",
+        '"__proto__"',
+        '"constructor"',
+        '"prototype"',
+        "Object.prototype.hasOwnProperty.call",
+        "pendingTargets",
+        'el.getAttribute("data-a2ui-target-path")',
+        'resMeta["org.a2ui/ui"]',
+    ],
+)
+def test_html_runtime_script_enforces_security_and_target_path_wiring(expected_snippet: str) -> None:
+    """_RUNTIME_SCRIPT enforces parent-window message origin, prototype-pollution guards, and target-path routing."""
+    rendered = _build_full_surface().to_mcp_app_html()
+    assert expected_snippet in rendered
+
+
+def test_html_renderer_emits_target_data_path_for_button_and_form() -> None:
+    """CallMcpToolAction.target_data_path renders data-a2ui-target-path on buttons and forms."""
+    surface = UISurface(
+        surface_id="target-path-check",
+        data_model={"rows": [], "search": {"q": ""}},
+        root=Column(
+            id="col",
+            children=(
+                Button(
+                    id="btn-load",
+                    label="Load",
+                    action=CallMcpToolAction(name="load_rows", target_data_path="/rows"),
+                ),
+                Form(
+                    id="frm-search",
+                    action=CallMcpToolAction(name="search_rows", target_data_path="/search/results"),
+                    fields=(Input(id="q", name="q", label="Query"),),
+                ),
+            ),
+        ),
+    )
+    rendered = surface.to_mcp_app_html()
+    assert 'data-a2ui-target-path="/rows"' in rendered
+    assert 'data-a2ui-target-path="/search/results"' in rendered

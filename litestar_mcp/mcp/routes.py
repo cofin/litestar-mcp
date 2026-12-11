@@ -1003,7 +1003,8 @@ def _build_request_context(
             client_info = dict(session.client_info)
         else:
             client_info = None
-    client_id = client_info.get("name") if isinstance(client_info, dict) else None
+    raw_name = client_info.get("name") if isinstance(client_info, dict) else None
+    client_id = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
     raw_caps = meta.get("io.modelcontextprotocol/clientCapabilities")
     top_caps = params.get("capabilities")
     request_caps = raw_caps if isinstance(raw_caps, dict) else (top_caps if isinstance(top_caps, dict) else None)
@@ -1042,7 +1043,7 @@ def _build_request_context(
         log_reporter=log_reporter,
     )
 
-    return MCPRequestContext(
+    context = MCPRequestContext(
         client_id=client_id or "anonymous",
         owner_id=owner_id,
         request=request,
@@ -1060,6 +1061,8 @@ def _build_request_context(
         a2ui_capabilities=a2ui_capabilities,
         a2ui_data_model=a2ui_data_model,
     )
+    setattr(context, "cache_scope", config.cache_scope)
+    return context
 
 
 def _ensure_router(

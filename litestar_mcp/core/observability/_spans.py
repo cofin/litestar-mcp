@@ -159,7 +159,7 @@ class SpanManager:
             attrs[MCP_PROMPT_NAME] = prompt_name
         if attributes:
             attrs.update(attributes)
-        target = tool_name or prompt_name or resource_uri
+        target = tool_name or prompt_name
         span_name = f"{method} {target}".strip() if target else method
         return self._start_span(span_name, attrs)
 
@@ -181,6 +181,15 @@ class SpanManager:
             merged.update(attributes)
         return self._start_span(name, merged)
 
+    def record_error(self, span: Any, description: str = "") -> None:
+        """Mark an active span with OpenTelemetry ERROR status without closing it."""
+        if span is None:
+            return
+        with suppress(Exception):
+            if self._status_cls and self._status_code_cls and hasattr(span, "set_status"):
+                status = self._status_cls(self._status_code_cls.ERROR, description)
+                span.set_status(status)
+
     def end_span(self, span: Any, error: Exception | None = None) -> None:
         """Close a span and record errors when provided."""
         if span is None:
@@ -192,9 +201,7 @@ class SpanManager:
                         span.record_exception(error)
                     if hasattr(span, "set_attribute"):
                         span.set_attribute(ERROR_TYPE, type(error).__name__)
-                    if self._status_cls and self._status_code_cls and hasattr(span, "set_status"):
-                        status = self._status_cls(self._status_code_cls.ERROR, str(error))
-                        span.set_status(status)
+                    self.record_error(span, str(error))
         finally:
             with suppress(Exception):
                 span.end()
@@ -203,13 +210,14 @@ class SpanManager:
     def span(self, name: str, attributes: dict[str, Any] | None = None) -> "Iterator[Any]":
         """Context manager for tracing blocks with automatic end and error capture."""
         s = self.start_span(name, attributes)
+        captured_error: Exception | None = None
         try:
             yield s
         except Exception as exc:
-            self.end_span(s, error=exc)
+            captured_error = exc
             raise
-        else:
-            self.end_span(s)
+        finally:
+            self.end_span(s, error=captured_error)
 
     @contextmanager
     def use(self, span: Any) -> "Iterator[Any]":

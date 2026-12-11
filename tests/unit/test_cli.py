@@ -18,7 +18,7 @@ from litestar.params import QueryParameter
 
 from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill, mcp_prompt, mcp_resource, tool
 from litestar_mcp.core.serialization import from_json
-from litestar_mcp.mcp.auth import OAuthAuthConfig, OAuthMetadataConfig, StaticTokenVerifier
+from litestar_mcp.mcp.auth import IntrospectionTokenVerifier, OAuthAuthConfig, OAuthMetadataConfig
 from litestar_mcp.mcp.cli import ToolExecutor, list_resources, list_tools, mcp_group
 from litestar_mcp.utils import validate_tool_descriptions
 
@@ -822,7 +822,11 @@ def test_validate_command_json_and_text_output(cli_runner: CliRunner) -> None:
         return []
 
     oauth_cfg = OAuthAuthConfig(
-        verifier=StaticTokenVerifier({"test-token-placeholder": {"subject": "ci-user"}}),
+        verifier=IntrospectionTokenVerifier(
+            introspection_url="https://auth.example.com/oauth2/introspect",
+            client_id="mcp-server",
+            client_secret="test-secret-placeholder",
+        ),
         metadata=OAuthMetadataConfig(
             resource="https://mcp.example.com/mcp",
             authorization_servers=("https://auth.example.com",),

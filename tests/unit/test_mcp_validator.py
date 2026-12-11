@@ -11,6 +11,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.auth.models import OAuthAuthConfig, OAuthMetadataConfig, VerifiedToken
 from litestar_mcp.mcp.auth.providers import github_oauth_provider
 from litestar_mcp.mcp.auth.proxy import OAuthProxyConfig
+from litestar_mcp.mcp.auth.verifiers import IntrospectionTokenVerifier, JWTVerifier, StaticTokenVerifier
 from litestar_mcp.mcp.validator import (
     MAX_MCP_TOOL_NAME_LENGTH,
     ReadinessReport,
@@ -247,6 +248,7 @@ def test_validate_oauth_readiness_and_full_app_report() -> None:
     assert {(i.code, i.severity) for i in non_loopback_issues} == {
         ("oauth.insecure_resource_url", "error"),
         ("oauth.insecure_auth_server", "error"),
+        ("oauth.metadata_insecure_dev_flag", "warning"),
     }
 
     bad_bearer_stub = SimpleNamespace(
@@ -359,3 +361,65 @@ def test_validate_mcp_readiness_missing_plugin_and_invalid_output_schema() -> No
         "target": "x",
         "message": "too long",
     }
+
+
+@pytest.mark.parametrize(
+    ("verifier_factory", "allow_metadata_insecure_http", "expected_codes"),
+    [
+        (
+            lambda: StaticTokenVerifier({"test-token-placeholder": {"subject": "user-1"}}),
+            False,
+            {("oauth.static_token_verifier", "warning")},
+        ),
+        (
+            _StubVerifier,
+            True,
+            {("oauth.metadata_insecure_dev_flag", "warning")},
+        ),
+        (
+            lambda: IntrospectionTokenVerifier(
+                introspection_url="https://auth.example.com/introspect",
+                allow_insecure_http=True,
+            ),
+            False,
+            {("oauth.verifier_insecure_dev_flag", "warning")},
+        ),
+        (
+            lambda: IntrospectionTokenVerifier(
+                introspection_url="https://auth.example.com/introspect",
+                allow_private_networks=True,
+            ),
+            False,
+            {("oauth.verifier_insecure_dev_flag", "warning")},
+        ),
+        (
+            lambda: JWTVerifier(
+                issuer="https://auth.example.com",
+                audience="https://mcp.example.com/mcp",
+                jwks_uri="https://auth.example.com/.well-known/jwks.json",
+                allow_insecure_http=True,
+            ),
+            False,
+            {("oauth.verifier_insecure_dev_flag", "warning")},
+        ),
+    ],
+)
+def test_validate_oauth_readiness_warns_on_static_verifier_and_dev_flags(
+    verifier_factory: Any,
+    allow_metadata_insecure_http: bool,
+    expected_codes: set[tuple[str, str]],
+) -> None:
+    """validate_oauth_readiness emits warnings for StaticTokenVerifier, metadata.allow_insecure_http, and verifier dev flags."""
+    config = MCPConfig(
+        allowed_hosts=["mcp.example.com"],
+        oauth=OAuthAuthConfig(
+            verifier=verifier_factory(),
+            metadata=OAuthMetadataConfig(
+                resource="https://mcp.example.com/mcp",
+                authorization_servers=["https://auth.example.com"],
+                allow_insecure_http=allow_metadata_insecure_http,
+            ),
+        ),
+    )
+    issues = validate_oauth_readiness(config)
+    assert {(i.code, i.severity) for i in issues} == expected_codes

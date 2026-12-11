@@ -1,5 +1,6 @@
 """Unit tests for OpenTelemetry observability and SpanManager."""
 
+import asyncio
 from typing import Any
 
 import pytest
@@ -207,7 +208,7 @@ def test_start_mcp_span_noop_when_disabled() -> None:
         (
             "resources/read",
             {"resource_uri": "file:///docs/readme.md", "session_id": "sess-abc"},
-            "resources/read file:///docs/readme.md",
+            "resources/read",
             {
                 "service.name": "litestar-mcp-test",
                 MCP_METHOD_NAME: "resources/read",
@@ -260,3 +261,56 @@ def test_start_mcp_span_populates_mcp_and_jsonrpc_attributes(
     assert span.attributes == expected_attrs
     manager.end_span(span)
     assert span.ended
+
+
+def test_start_mcp_span_omits_high_cardinality_resource_uri_from_span_name() -> None:
+    """SpanManager.start_mcp_span omits resource_uri from span_name while retaining mcp.resource.uri."""
+    recorded: list[_MockSpan] = []
+
+    class RecordingTracer:
+        def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+            span = _MockSpan(name, attributes)
+            recorded.append(span)
+            return span
+
+    class RecordingProvider:
+        def get_tracer(self, name: str) -> RecordingTracer:
+            return RecordingTracer()
+
+    manager = SpanManager(TelemetryConfig(enable_spans=True, provider_factory=RecordingProvider))
+    sensitive_uri = "file:///users/alice/secrets.json?token=xyz"
+    span = manager.start_mcp_span("resources/read", resource_uri=sensitive_uri)
+
+    assert span is not None
+    assert len(recorded) == 1
+    assert recorded[0].name == "resources/read"
+    assert sensitive_uri not in recorded[0].name
+    assert recorded[0].attributes[MCP_RESOURCE_URI] == sensitive_uri
+    manager.end_span(span)
+
+
+def test_span_context_manager_closes_span_on_cancelled_error() -> None:
+    """SpanManager.span closes the active span in a finally block on asyncio.CancelledError."""
+    recorded: list[_MockSpan] = []
+
+    class RecordingTracer:
+        def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+            span = _MockSpan(name, attributes)
+            recorded.append(span)
+            return span
+
+    class RecordingProvider:
+        def get_tracer(self, name: str) -> RecordingTracer:
+            return RecordingTracer()
+
+    manager = SpanManager(TelemetryConfig(enable_spans=True, provider_factory=RecordingProvider))
+
+    def _cancel() -> None:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError), manager.span("work.item"):
+        _cancel()
+
+    assert len(recorded) == 1
+    assert recorded[0].ended is True
+    assert recorded[0].exceptions == []

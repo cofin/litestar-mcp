@@ -18,6 +18,7 @@ from litestar_mcp.core.observability import (
     JSONRPC_ERROR_CODE,
     MCP_METHOD_NAME,
     MCP_PROTOCOL_VERSION,
+    MCP_RESOURCE_URI,
     MCP_SESSION_ID,
     TelemetryConfig,
 )
@@ -397,3 +398,139 @@ def test_telemetry_config_does_not_duplicate_explicit_telemetry_middleware() -> 
         assert app.state.mcp_router.middleware == (explicit_mw,)
 
     assert len(provider.tracer.spans) == 1
+
+
+@pytest.mark.parametrize("bad_name", [["x"], {"nested": 1}, 123, "   "])
+def test_non_string_client_info_name_falls_back_to_anonymous(bad_name: Any) -> None:
+    """Non-string or blank clientInfo.name values fall back to 'anonymous' on MCPRequestContext."""
+    observed_client_ids: list[str] = []
+
+    @get("/inspect", mcp_tool="inspect_ctx", sync_to_thread=False)
+    def inspect_ctx() -> dict[str, str]:
+        ctx = get_mcp_request_context()
+        observed_client_ids.append(ctx.client_id)
+        return {"client_id": ctx.client_id}
+
+    app = Litestar(route_handlers=[inspect_ctx], plugins=[LitestarMCP()])
+    with TestClient(app=app) as client:
+        resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "inspect_ctx",
+                    "arguments": {},
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": bad_name},
+                    },
+                },
+            },
+            headers={"MCP-Protocol-Version": "2026-07-28"},
+        )
+        assert resp.status_code == 200
+        assert resp.json()["result"]["structuredContent"] == {"client_id": "anonymous"}
+
+    assert observed_client_ids == ["anonymous"]
+
+
+def test_http_rate_limiting_cannot_be_bypassed_by_rotating_client_info_name() -> None:
+    """Rotating clientInfo.name across HTTP requests shares the same rate-limit bucket."""
+
+    @get("/work-rl", mcp_tool="work_rl", sync_to_thread=False)
+    def work_rl() -> dict[str, bool]:
+        return {"ok": True}
+
+    clock_time = 100.0
+    rate_limiter = RateLimitingMiddleware(rate=1.0, burst=1, clock=lambda: clock_time)
+    app = Litestar(route_handlers=[work_rl], plugins=[LitestarMCP(MCPConfig(middleware=[rate_limiter]))])
+
+    with TestClient(app=app) as client:
+        first = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "work_rl",
+                    "arguments": {},
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": "client-one"},
+                    },
+                },
+            },
+            headers={"MCP-Protocol-Version": "2026-07-28"},
+        ).json()
+        second = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "work_rl",
+                    "arguments": {},
+                    "_meta": {
+                        "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                        "io.modelcontextprotocol/clientInfo": {"name": "client-two"},
+                    },
+                },
+            },
+            headers={"MCP-Protocol-Version": "2026-07-28"},
+        ).json()
+
+    assert first["result"]["structuredContent"] == {"ok": True}
+    assert second["error"]["code"] == INTERNAL_ERROR
+    assert second["error"]["data"]["statusCode"] == 429
+
+
+@pytest.mark.parametrize(("config_scope", "expected_timings"), [("private", 2), ("public", 1)])
+def test_http_public_caching_middleware_respects_mcp_config_cache_scope(
+    config_scope: Any,
+    expected_timings: int,
+) -> None:
+    """Public ResponseCachingMiddleware respects MCPConfig.cache_scope='private' before _finalize_result."""
+
+    @get("/item", mcp_tool="item", sync_to_thread=False)
+    def item() -> dict[str, bool]:
+        return {"ok": True}
+
+    timings: list[str] = []
+    caching_mw = ResponseCachingMiddleware(cache_scope="public", ttl_seconds=60)
+    timing_mw = TimingMiddleware(on_timing=lambda req, _ctx, _dur, _err: timings.append(req.method))
+    config = MCPConfig(cache_scope=config_scope, middleware=[caching_mw, timing_mw])
+    app = Litestar(route_handlers=[item], plugins=[LitestarMCP(config)])
+
+    with TestClient(app=app) as client:
+        first = rpc(client, "tools/list", msg_id=1)
+        second = rpc(client, "tools/list", msg_id=2)
+
+    assert first["result"]["cacheScope"] == config_scope
+    assert second["result"]["cacheScope"] == config_scope
+    assert len(timings) == expected_timings
+
+
+def test_http_telemetry_resources_read_omits_uri_from_span_name() -> None:
+    """TelemetryMiddleware keeps resource URI on mcp.resource.uri attribute and omits it from span name."""
+
+    @get("/secret-doc", mcp_resource="secret_doc", mcp_resource_uri="file:///private/doc.txt", sync_to_thread=False)
+    def secret_doc() -> str:
+        return "contents"
+
+    provider = _RecordingProvider()
+    config = MCPConfig(telemetry=TelemetryConfig(enable_spans=True, provider_factory=lambda: provider))
+    app = Litestar(route_handlers=[secret_doc], plugins=[LitestarMCP(config)])
+
+    with TestClient(app=app) as client:
+        resp = rpc(client, "resources/read", {"uri": "file:///private/doc.txt"}, msg_id=1)
+        assert resp["result"]["contents"][0]["text"] == "contents"
+
+    assert len(provider.tracer.spans) == 1
+    span = provider.tracer.spans[0]
+    assert span.name == "resources/read"
+    assert span.attributes[MCP_RESOURCE_URI] == "file:///private/doc.txt"
+    assert span.ended is True

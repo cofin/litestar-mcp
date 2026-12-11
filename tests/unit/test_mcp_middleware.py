@@ -373,6 +373,86 @@ async def test_timing_middleware_records_duration_on_success_and_failure(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("async_hook", [False, True])
+@pytest.mark.parametrize("raise_jsonrpc", [False, True])
+async def test_timing_middleware_hook_failure_never_masks_result_or_jsonrpc_error(
+    async_hook: bool,
+    raise_jsonrpc: bool,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failing on_timing callback logs a warning and never masks an RPC result or JSONRPCErrorException."""
+
+    def sync_broken_hook(
+        req: JSONRPCRequest,
+        ctx: MCPRequestContext,
+        duration: float,
+        exc: Exception | None,
+    ) -> None:
+        msg = "metrics backend down"
+        raise RuntimeError(msg)
+
+    async def async_broken_hook(
+        req: JSONRPCRequest,
+        ctx: MCPRequestContext,
+        duration: float,
+        exc: Exception | None,
+    ) -> None:
+        msg = "async metrics backend down"
+        raise RuntimeError(msg)
+
+    logger = logging.getLogger("litestar_mcp.test.timing.hook_failure")
+    mw = TimingMiddleware(
+        on_timing=async_broken_hook if async_hook else sync_broken_hook,
+        logger=logger,
+        log_level=logging.INFO,
+    )
+    req = JSONRPCRequest(jsonrpc="2.0", id=21, method="tools/call")
+    ctx = _make_context()
+
+    async def call_next(r: JSONRPCRequest, c: MCPRequestContext) -> dict[str, Any] | None:
+        if raise_jsonrpc:
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Bad input"))
+        return {"jsonrpc": "2.0", "id": 21, "result": {"ok": True}}
+
+    with caplog.at_level(logging.INFO, logger="litestar_mcp.test.timing.hook_failure"):
+        if raise_jsonrpc:
+            with pytest.raises(JSONRPCErrorException) as exc_info:
+                await mw(req, ctx, call_next)
+            assert exc_info.value.error.code == INVALID_PARAMS
+        else:
+            resp = await mw(req, ctx, call_next)
+            assert resp == {"jsonrpc": "2.0", "id": 21, "result": {"ok": True}}
+
+    assert "Timing callback failed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_timing_middleware_tracks_cancellation_separately(caplog: pytest.LogCaptureFixture) -> None:
+    """TimingMiddleware tracks CancelledError in logs without calling on_timing with error=None."""
+    timings: list[tuple[str, float, Exception | None]] = []
+
+    def on_timing(req: JSONRPCRequest, ctx: MCPRequestContext, duration: float, exc: Exception | None) -> None:
+        timings.append((req.method, duration, exc))
+
+    logger = logging.getLogger("litestar_mcp.test.timing.cancel")
+    mw = TimingMiddleware(on_timing=on_timing, logger=logger, log_level=logging.INFO)
+    req = JSONRPCRequest(jsonrpc="2.0", id=22, method="tools/call")
+    ctx = _make_context()
+
+    async def cancelled_next(r: JSONRPCRequest, c: MCPRequestContext) -> dict[str, Any] | None:
+        raise asyncio.CancelledError
+
+    with caplog.at_level(logging.INFO, logger="litestar_mcp.test.timing.cancel"), pytest.raises(asyncio.CancelledError):
+        await mw(req, ctx, cancelled_next)
+
+    assert timings == []
+    assert "CancelledError" in caplog.text
+    timing_records = [rec for rec in caplog.records if getattr(rec, "mcp_request_id", None) == 22]
+    assert len(timing_records) == 1
+    assert getattr(timing_records[0], "error", None) == "CancelledError"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("include_payloads", [False, True])
 async def test_logging_middleware_payload_visibility_and_truncation(
     include_payloads: bool,
@@ -457,7 +537,7 @@ async def test_logging_middleware_logs_failures_and_reraises(caplog: pytest.LogC
         (
             "resources/read",
             {"uri": "file:///docs/guide.md"},
-            "resources/read file:///docs/guide.md",
+            "resources/read",
             {MCP_RESOURCE_URI: "file:///docs/guide.md"},
         ),
         (
@@ -569,9 +649,13 @@ async def test_telemetry_middleware_records_returned_error_dict_and_cancellation
 
     assert len(provider.tracer.spans) == 2
     dict_span, cancel_span = provider.tracer.spans
+    from opentelemetry.trace import StatusCode
+
     assert dict_span.end_count == 1
     assert dict_span.attributes[JSONRPC_ERROR_CODE] == INVALID_PARAMS
     assert dict_span.attributes[ERROR_TYPE] == "JSONRPCError"
+    assert dict_span.status is not None
+    assert dict_span.status.status_code == StatusCode.ERROR
 
     assert cancel_span.end_count == 1
     assert cancel_span.exceptions == []

@@ -105,6 +105,7 @@ def test_oidc_provider_defaults_and_optional_endpoints() -> None:
     assert provider.token_endpoint_auth_method == "client_secret_basic"
     assert provider.extra_authorize_params == {}
     assert provider.allow_insecure_http is False
+    assert provider.allow_private_networks is False
 
 
 @pytest.mark.parametrize(
@@ -121,6 +122,13 @@ def test_oidc_provider_defaults_and_optional_endpoints() -> None:
         {"jwks_uri": "https://localhost/jwks.json"},
         {"name": "   "},
         {"token_endpoint_auth_method": "private_key_jwt"},
+        {"issuer": "https://[64:ff9b::127.0.0.1]"},
+        {"token_endpoint": "https://[64:ff9b:1::10.0.0.1]/token"},
+        {"issuer": "https://idp.example.com%2e/"},
+        {"token_endpoint": "https://idp.example.com\\/token"},
+        {"issuer": "http://169.254.169.254", "allow_insecure_http": True},
+        {"token_endpoint": "http://10.0.0.1/token", "allow_insecure_http": True},
+        {"jwks_uri": "http://192.168.1.1/jwks", "allow_insecure_http": True},
     ],
 )
 def test_oidc_provider_rejects_unsafe_or_invalid_defaults(overrides: dict[str, Any]) -> None:
@@ -139,6 +147,7 @@ def test_oidc_provider_rejects_unsafe_or_invalid_defaults(overrides: dict[str, A
     [
         "http://127.0.0.1:8080",
         "http://localhost:8080",
+        "http://[::1]:8080",
         "http://idp.local.example",
     ],
 )
@@ -156,6 +165,19 @@ def test_oidc_provider_accepts_insecure_http_when_enabled(base_url: str) -> None
     assert provider.authorization_endpoint == f"{base_url}/authorize"
     assert provider.token_endpoint == f"{base_url}/token"
     assert provider.allow_insecure_http is True
+    assert provider.allow_private_networks is False
+
+
+def test_oidc_provider_accepts_private_networks_only_when_explicitly_enabled() -> None:
+    provider = oidc_provider(
+        issuer="http://169.254.169.254:8080",
+        authorization_endpoint="http://10.0.0.1:8080/authorize",
+        token_endpoint="https://[64:ff9b::127.0.0.1]/token",
+        allow_insecure_http=True,
+        allow_private_networks=True,
+    )
+    assert provider.allow_private_networks is True
+    assert provider.issuer == "http://169.254.169.254:8080"
 
 
 def test_upstream_provider_config_is_frozen_and_defensively_copies_extra_params() -> None:
@@ -460,6 +482,38 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
             False,
             "disallowed IP",
         ),
+        (
+            "https://rebind.example.com",
+            "64:ff9b::127.0.0.1",
+            200,
+            b"{}",
+            False,
+            "disallowed IP",
+        ),
+        (
+            "https://rebind.example.com",
+            "64:ff9b:1::10.0.0.1",
+            200,
+            b"{}",
+            False,
+            "disallowed IP",
+        ),
+        (
+            "https://idp.example.com%2e",
+            "93.184.216.34",
+            200,
+            b"{}",
+            False,
+            "netloc",
+        ),
+        (
+            "https://idp.example.com\\evil",
+            "93.184.216.34",
+            200,
+            b"{}",
+            False,
+            "netloc",
+        ),
     ],
 )
 async def test_discover_oidc_provider_failure_cases(
@@ -522,6 +576,7 @@ async def test_discover_oidc_provider_local_dev_and_private_network_controls() -
     assert config.authorization_endpoint == "http://127.0.0.1:8080/authorize"
     assert config.token_endpoint == "http://127.0.0.1:8080/token"
     assert config.allow_insecure_http is True
+    assert config.allow_private_networks is True
 
 
 @pytest.mark.anyio

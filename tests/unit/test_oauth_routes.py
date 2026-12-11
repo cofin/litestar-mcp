@@ -93,6 +93,7 @@ def _make_oauth_config(
 def _make_proxy_service(
     *,
     enable_dcr: bool = True,
+    base_url: str = "https://mcp.example.com",
     upstream_token_payload: dict[str, Any] | None = None,
 ) -> OAuthProxyService:
     payload = upstream_token_payload or {
@@ -120,7 +121,7 @@ def _make_proxy_service(
         upstream=upstream,
         upstream_client_id="upstream-client",
         upstream_client_secret="test-upstream-secret-placeholder",
-        base_url="https://mcp.example.com",
+        base_url=base_url,
         path_prefix="/oauth",
         enable_dcr=enable_dcr,
         allow_private_networks=True,
@@ -274,10 +275,40 @@ def test_oauth_proxy_router_full_authorization_code_flow() -> None:
         token_body = token_resp.json()
         assert token_body["access_token"] == _VALID_TOKEN
         assert token_body["token_type"] == "Bearer"
+        assert token_body["refresh_token"] != "test-refresh-placeholder"
+        assert token_body["refresh_token"].startswith("mcp_rt_")
 
 
-def test_oauth_proxy_router_json_token_exchange_and_dcr_disabled() -> None:
+@pytest.mark.anyio
+async def test_oauth_proxy_router_json_token_exchange_and_dcr_disabled() -> None:
+    from litestar_mcp.core.serialization import encode_json
+    from litestar_mcp.mcp.auth.proxy import RegisteredClient, _ProxyRefreshToken
+
     proxy_service = _make_proxy_service(enable_dcr=False)
+    client_id = "mcp_preexisting"
+    bound_refresh = "mcp_rt_preexisting"
+    await proxy_service.store.set(
+        proxy_service._client_key(client_id),
+        encode_json(
+            RegisteredClient(
+                client_id=client_id,
+                redirect_uris=("http://127.0.0.1/cb",),
+                grant_types=("authorization_code", "refresh_token"),
+            )
+        ),
+        expires_in=3600,
+    )
+    await proxy_service.store.set(
+        proxy_service._refresh_key(bound_refresh),
+        encode_json(
+            _ProxyRefreshToken(
+                client_id=client_id,
+                upstream_refresh_token="test-refresh-placeholder",
+            )
+        ),
+        expires_in=3600,
+    )
+
     router = build_oauth_proxy_router(proxy_service)
     app = Litestar(route_handlers=[router])
 
@@ -286,13 +317,52 @@ def test_oauth_proxy_router_json_token_exchange_and_dcr_disabled() -> None:
         meta = client.get("/.well-known/oauth-authorization-server").json()
         assert "registration_endpoint" not in meta
 
+        unauth_refresh = client.post(
+            "/oauth/token",
+            json={"grant_type": "refresh_token", "refresh_token": bound_refresh},
+        )
+        assert unauth_refresh.status_code == 400
+        assert unauth_refresh.json()["error"] == "invalid_client"
+
         refresh_resp = client.post(
             "/oauth/token",
-            json={"grant_type": "refresh_token", "refresh_token": "test-refresh-placeholder"},
+            json={
+                "grant_type": "refresh_token",
+                "client_id": client_id,
+                "refresh_token": bound_refresh,
+            },
         )
         assert refresh_resp.status_code == 200
         assert refresh_resp.headers.get("cache-control") == "no-store"
         assert refresh_resp.json()["access_token"] == _VALID_TOKEN
+        assert refresh_resp.json()["refresh_token"] == bound_refresh
+
+
+@pytest.mark.parametrize(
+    ("base_url", "scoped_path", "expected_scoped_status"),
+    [
+        ("https://mcp.example.com/tenant/mcp", "/.well-known/oauth-authorization-server/tenant/mcp", 200),
+        ("https://mcp.example.com", "/.well-known/oauth-authorization-server/tenant/mcp", 404),
+    ],
+)
+def test_oauth_proxy_router_mounts_path_scoped_authorization_server_metadata(
+    base_url: str,
+    scoped_path: str,
+    expected_scoped_status: int,
+) -> None:
+    proxy_service = _make_proxy_service(base_url=base_url)
+    app = Litestar(route_handlers=[build_oauth_proxy_router(proxy_service)])
+
+    with TestClient(app=app) as client:
+        root_resp = client.get("/.well-known/oauth-authorization-server")
+        assert root_resp.status_code == 200
+        assert root_resp.headers.get("cache-control") == "public, max-age=300"
+
+        scoped_resp = client.get(scoped_path)
+        assert scoped_resp.status_code == expected_scoped_status
+        if expected_scoped_status == 200:
+            assert scoped_resp.headers.get("cache-control") == "public, max-age=300"
+            assert scoped_resp.json() == root_resp.json()
 
 
 @pytest.mark.parametrize(
@@ -486,6 +556,45 @@ def test_authenticate_mcp_http_request_propagates_token_verification_error() -> 
         assert 'error="insufficient_scope"' in www_auth
         assert 'scope="mcp:admin"' in www_auth
         assert resp.json() == {"error": "insufficient_scope", "error_description": "Token lacks admin scope"}
+
+
+def test_authenticate_mcp_http_request_fails_closed_on_value_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import litestar_mcp.mcp.auth.routes as routes_mod
+
+    secret_token = "test-secret-token-never-log"
+    warning_messages: list[str] = []
+
+    def capture_warning(msg: str, *args: Any, **_kwargs: Any) -> None:
+        warning_messages.append(msg % args if args else msg)
+
+    monkeypatch.setattr(routes_mod._logger, "warning", capture_warning)
+
+    class _ValueErrorVerifier:
+        async def verify_token(self, token: str) -> VerifiedToken | None:
+            msg = f"DNS lookup failed for {token}"
+            raise ValueError(msg)
+
+    oauth_config = _make_oauth_config(verifier=_ValueErrorVerifier(), realm="mcp-realm")
+
+    @post("/mcp")
+    async def endpoint(request: Request[Any, Any, Any]) -> Response[Any]:
+        auth_err = await authenticate_mcp_http_request(request, oauth_config, base_path="/mcp")
+        if auth_err is not None:
+            return auth_err
+        return Response(content={"ok": True}, status_code=200, media_type=MediaType.JSON)
+
+    app = Litestar(route_handlers=[endpoint])
+    with TestClient(app=app) as client:
+        resp = client.post("/mcp", headers={"Authorization": f"Bearer {secret_token}"})
+
+    assert resp.status_code == 401
+    assert resp.headers.get("cache-control") == "no-store"
+    www_auth = resp.headers.get("www-authenticate", "")
+    assert 'error="invalid_token"' in www_auth
+    assert 'resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource/mcp"' in www_auth
+    assert resp.json()["error"] == "invalid_token"
+    assert len(warning_messages) == 1
+    assert secret_token not in warning_messages[0]
 
 
 @pytest.mark.parametrize(

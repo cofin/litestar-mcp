@@ -302,6 +302,8 @@ def validate_a2ui_message(message: "A2UIMessage") -> "A2UIMessage":
         return message
 
     _validate_surface_id(op.surface_id, label=type(op).__name__)
+    if isinstance(op, A2UICreateSurface):
+        _validate_non_empty_str(op.catalog_id, label="A2UICreateSurface.catalog_id")
     if isinstance(op, A2UIUpdateDataModel) and (not isinstance(op.path, str) or not op.path.startswith("/")):
         msg = f"A2UIUpdateDataModel.path must be a JSON Pointer starting with '/', got {op.path!r}"
         raise ValueError(msg)

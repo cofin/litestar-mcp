@@ -10,7 +10,6 @@ from urllib.parse import unquote, urlsplit
 
 import msgspec
 
-from litestar_mcp.core.jsonrpc import JSONRPCErrorException
 from litestar_mcp.core.schema_builder import cached_schema_for_handler
 from litestar_mcp.mcp.registry import resolve_tool_annotations, resolve_tool_output_schema
 from litestar_mcp.utils import (
@@ -934,6 +933,52 @@ def validate_oauth_readiness(
                 )
             )
 
+        if getattr(metadata, "allow_insecure_http", False):
+            issues.append(
+                ValidationIssue(
+                    code="oauth.metadata_insecure_dev_flag",
+                    severity="warning",
+                    target="config.oauth.metadata.allow_insecure_http",
+                    message="OAuthMetadataConfig has allow_insecure_http enabled.",
+                    remediation="Disable allow_insecure_http on OAuthMetadataConfig in production.",
+                )
+            )
+
+        verifier = getattr(oauth, "verifier", None)
+        if verifier is not None:
+            from litestar_mcp.mcp.auth.verifiers import StaticTokenVerifier
+
+            if isinstance(verifier, StaticTokenVerifier):
+                issues.append(
+                    ValidationIssue(
+                        code="oauth.static_token_verifier",
+                        severity="warning",
+                        target="config.oauth.verifier",
+                        message=(
+                            "StaticTokenVerifier is configured; static shared bearer tokens are intended for "
+                            "development or CI."
+                        ),
+                        remediation="Use JWTVerifier or IntrospectionTokenVerifier in production.",
+                    )
+                )
+            if (
+                getattr(verifier, "allow_insecure_http", False)
+                or getattr(verifier, "_allow_insecure_http", False)
+                or getattr(verifier, "allow_private_networks", False)
+                or getattr(verifier, "_allow_private_networks", False)
+            ):
+                issues.append(
+                    ValidationIssue(
+                        code="oauth.verifier_insecure_dev_flag",
+                        severity="warning",
+                        target="config.oauth.verifier",
+                        message="OAuth verifier has allow_insecure_http or allow_private_networks enabled.",
+                        remediation=(
+                            "Disable allow_insecure_http and allow_private_networks on the token verifier in production."
+                        ),
+                    )
+                )
+
         proxy = oauth.proxy
         if proxy is not None:
             if getattr(proxy, "allow_insecure_http", False) or getattr(proxy, "allow_private_networks", False):
@@ -1031,16 +1076,6 @@ def validate_mcp_readiness(
         }
         try:
             output_schema = resolve_tool_output_schema(handler, metadata, config, require_object_root=True)
-        except JSONRPCErrorException as exc:
-            early_issues.append(
-                ValidationIssue(
-                    code="tool.output_schema_invalid",
-                    severity="error",
-                    target=f"{name}.outputSchema",
-                    message=exc.error.message,
-                    remediation="Ensure output_schema resolves to a JSON Schema 2020-12 object schema.",
-                )
-            )
         except (ValueError, TypeError) as exc:
             early_issues.append(
                 ValidationIssue(

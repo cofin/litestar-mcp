@@ -1257,6 +1257,8 @@ function getAtPointer(model: Record<string, unknown>, pointer: string): unknown 
   return current;
 }
 
+const FORBIDDEN_POINTER_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
 function setAtPointer(model: Record<string, unknown>, pointer: string, value: unknown): Record<string, unknown> {
   if (!pointer || pointer === "/") {
     return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -1264,11 +1266,14 @@ function setAtPointer(model: Record<string, unknown>, pointer: string, value: un
       : model;
   }
   const parts = pointer.replace(/^\\//, "").split("/").map(unescapePointer);
+  if (parts.some((part) => FORBIDDEN_POINTER_KEYS.has(part))) {
+    return model;
+  }
   const root: Record<string, unknown> = { ...model };
   let cursor: Record<string, unknown> = root;
   for (let idx = 0; idx < parts.length - 1; idx += 1) {
     const part = parts[idx];
-    const existing = cursor[part];
+    const existing = Object.prototype.hasOwnProperty.call(cursor, part) ? cursor[part] : undefined;
     const next =
       typeof existing === "object" && existing !== null && !Array.isArray(existing)
         ? { ...(existing as Record<string, unknown>) }
@@ -1436,20 +1441,31 @@ export function A2UISurfaceRenderer({
           setStatusMessage(payload.error ?? `Tool call ${toolName} failed`);
           return;
         }
-        if (action.args.targetDataPath) {
-          const targetValue = payload.structuredContent ?? payload;
+        const a2uiMeta = payload._meta?.["org.a2ui/ui"];
+        const metaMessages =
+          a2uiMeta && typeof a2uiMeta === "object" && Array.isArray((a2uiMeta as Record<string, unknown>).messages)
+            ? ((a2uiMeta as Record<string, unknown>).messages as A2UIMessage[])
+            : [];
+        if (action.args.targetDataPath || metaMessages.length > 0) {
           setSurfaces((prev) => {
-            const current = prev[surface.surfaceId];
-            if (!current) {
-              return prev;
+            let next = prev;
+            if (action.args.targetDataPath) {
+              const current = next[surface.surfaceId];
+              if (current) {
+                const targetValue = payload.structuredContent ?? payload;
+                next = {
+                  ...next,
+                  [surface.surfaceId]: {
+                    ...current,
+                    dataModel: setAtPointer(current.dataModel, action.args.targetDataPath, targetValue),
+                  },
+                };
+              }
             }
-            return {
-              ...prev,
-              [surface.surfaceId]: {
-                ...current,
-                dataModel: setAtPointer(current.dataModel, action.args.targetDataPath!, targetValue),
-              },
-            };
+            if (metaMessages.length > 0) {
+              next = applyA2UIMessages(next, metaMessages);
+            }
+            return next;
           });
         }
         setStatusMessage(`Executed ${toolName}`);
@@ -1885,6 +1901,15 @@ function extractA2UIMessages(result: McpToolCallResponse | null): A2UIMessage[] 
         }
       } catch {
         continue;
+      }
+    }
+  }
+  if (collected.length === 0) {
+    const a2uiMeta = result._meta?.["org.a2ui/ui"];
+    if (a2uiMeta && typeof a2uiMeta === "object") {
+      const metaMessages = (a2uiMeta as Record<string, unknown>).messages;
+      if (Array.isArray(metaMessages)) {
+        collected.push(...(metaMessages as A2UIMessage[]));
       }
     }
   }

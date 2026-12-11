@@ -380,3 +380,24 @@ def test_rendered_src_files_have_no_forbidden_browser_or_secret_patterns(src_pat
 def test_a2ui_surface_renderer_supports_all_components_and_iframe_sandbox(expected_token: str) -> None:
     files = render_aistudio_project_files(**_sample_project_inputs())
     assert expected_token in files["src/components/A2UISurfaceRenderer.tsx"]
+
+
+@pytest.mark.parametrize(
+    ("file_path", "expected_snippet"),
+    [
+        ("src/components/A2UISurfaceRenderer.tsx", '"__proto__"'),
+        ("src/components/A2UISurfaceRenderer.tsx", '"constructor"'),
+        ("src/components/A2UISurfaceRenderer.tsx", '"prototype"'),
+        ("src/components/A2UISurfaceRenderer.tsx", "Object.prototype.hasOwnProperty.call"),
+        ("src/components/A2UISurfaceRenderer.tsx", 'payload._meta?.["org.a2ui/ui"]'),
+        ("src/components/A2UISurfaceRenderer.tsx", "applyA2UIMessages(next, metaMessages)"),
+        ("src/components/ToolWorkbench.tsx", 'result._meta?.["org.a2ui/ui"]'),
+        ("src/components/ToolWorkbench.tsx", "Array.isArray(metaMessages)"),
+    ],
+)
+def test_aistudio_templates_include_prototype_guards_and_meta_a2ui_messages(
+    file_path: str,
+    expected_snippet: str,
+) -> None:
+    files = render_aistudio_project_files(**_sample_project_inputs())
+    assert expected_snippet in files[file_path]

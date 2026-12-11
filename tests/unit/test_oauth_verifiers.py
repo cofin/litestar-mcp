@@ -689,3 +689,78 @@ async def test_jwt_verifier_jwks_handles_http_errors_and_ssrf(monkeypatch: pytes
         )
         with pytest.raises(ValueError, match="disallowed IP"):
             await ssrf_verifier.verify_token(token)
+
+
+@pytest.mark.anyio
+async def test_jwt_verifier_throttles_jwks_outage_refresh_attempts(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch_public_dns(monkeypatch)
+    key1, _, jwk1 = _generate_rsa_keypair()
+    key2, _, jwk2 = _generate_ec_keypair()
+    jwk1["kid"] = "key-1"
+    jwk1["use"] = "sig"
+    jwk2["kid"] = "key-2"
+    jwk2["use"] = "sig"
+
+    jwks_available = True
+    jwks_payload = {"keys": [jwk1]}
+    fetch_count = 0
+
+    def handler(_request: httpx2.Request) -> httpx2.Response:
+        nonlocal fetch_count
+        fetch_count += 1
+        if not jwks_available:
+            return httpx2.Response(503, content=b"unavailable")
+        return httpx2.Response(200, content=encode_json(jwks_payload))
+
+    now_monotonic = 1000.0
+    monkeypatch.setattr(time, "monotonic", lambda: now_monotonic)
+
+    token_k1 = _make_rsa_jwt(key1, sub="alice", kid="key-1")
+    token_unknown = _make_rsa_jwt(key1, sub="alice", kid="unknown-kid")
+    token_k2 = jwt.encode(
+        {
+            "sub": "carol",
+            "iss": "https://auth.example.com",
+            "aud": "https://api.example.com/mcp",
+            "exp": int(time.time()) + 300,
+        },
+        key2,
+        algorithm="ES256",
+        headers={"kid": "key-2"},
+    )
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        verifier = JWTVerifier(
+            issuer="https://auth.example.com",
+            audience="https://api.example.com/mcp",
+            jwks_uri="https://auth.example.com/.well-known/jwks.json",
+            jwks_cache_ttl_seconds=300.0,
+            jwks_min_refresh_interval_seconds=10.0,
+            http_client=client,
+        )
+
+        assert await verifier.verify_token(token_k1) is not None
+        assert fetch_count == 1
+
+        jwks_available = False
+        now_monotonic = 1020.0
+        assert await verifier.verify_token(token_unknown) is None
+        assert fetch_count == 2
+
+        now_monotonic = 1021.0
+        assert await verifier.verify_token(token_unknown) is None
+        assert fetch_count == 2
+        assert await verifier.verify_token(token_k1) is not None
+        assert fetch_count == 2
+
+        now_monotonic = 1029.0
+        assert await verifier.verify_token(token_unknown) is None
+        assert fetch_count == 2
+
+        jwks_available = True
+        jwks_payload = {"keys": [jwk1, jwk2]}
+        now_monotonic = 1031.0
+        verified_k2 = await verifier.verify_token(token_k2)
+        assert verified_k2 is not None
+        assert verified_k2.subject == "carol"
+        assert fetch_count == 3

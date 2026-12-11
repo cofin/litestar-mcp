@@ -5,6 +5,7 @@ import hashlib
 import math
 import secrets
 import time
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any, Literal
 
 import anyio
@@ -54,6 +55,31 @@ DEFAULT_RETRYABLE_METHODS: frozenset[str] = DEFAULT_CACHEABLE_METHODS
 """Default read-only MCP JSON-RPC methods safe to retry on transient failures."""
 
 _MAX_RATE_LIMIT_BUCKETS: int = 10_000
+
+
+def _extract_auth_scopes(context: "MCPRequestContext") -> "tuple[str, ...]":
+    if context.request is None:
+        return ()
+    scope = getattr(context.request, "scope", None)
+    if not isinstance(scope, Mapping):
+        return ()
+    auth = scope.get("auth")
+    if auth is None:
+        return ()
+    raw_scopes = getattr(auth, "scopes", None)
+    if raw_scopes is None or isinstance(raw_scopes, (str, bytes)) or not isinstance(raw_scopes, Iterable):
+        return ()
+    return tuple(sorted(str(item) for item in raw_scopes))
+
+
+def _default_rate_limit_key(context: "MCPRequestContext") -> "str":
+    if context.owner_id:
+        return context.owner_id
+    if context.session_id:
+        return context.session_id
+    if context.request is not None and context.request.client is not None and context.request.client.host:
+        return context.request.client.host
+    return "anonymous"
 
 
 class ResponseCachingMiddleware(MCPMiddleware):
@@ -107,19 +133,23 @@ class ResponseCachingMiddleware(MCPMiddleware):
 
     def _build_cache_key(self, request: "JSONRPCRequest", context: "MCPRequestContext") -> "str | None":
         owner_scope = (context.owner_id or "__anonymous__") if self._cache_scope == "private" else "__public__"
+        auth_scopes = _extract_auth_scopes(context) if self._cache_scope == "private" else ()
         if context.client_capabilities is None:
             ui_mode = "none"
         elif context.ui_capabilities is not None:
             ui_mode = "ui"
         else:
             ui_mode = "no_ui"
+        a2ui_mode = "a2ui" if context.a2ui_capabilities is not None else "no_a2ui"
         key_tuple = (
             self._epoch,
             request.method,
             request.params,
             context.protocol_version,
             owner_scope,
+            auth_scopes,
             ui_mode,
+            a2ui_mode,
         )
         try:
             encoded = self._key_encoder.encode(key_tuple)
@@ -128,12 +158,23 @@ class ResponseCachingMiddleware(MCPMiddleware):
         digest = hashlib.sha256(encoded).hexdigest()
         return f"{self._key_prefix}:{digest}"
 
-    def _should_cache_response(self, response: "dict[str, Any] | None") -> "bool":
+    def _should_cache_response(
+        self,
+        response: "dict[str, Any] | None",
+        context: "MCPRequestContext | None" = None,
+    ) -> "bool":
         if not isinstance(response, dict) or "error" in response:
             return False
         if self._cache_scope == "public":
             result = response.get("result")
-            if isinstance(result, dict) and result.get("cacheScope") == "private":
+            result_scope = result.get("cacheScope") if isinstance(result, dict) else None
+            context_scope = getattr(context, "cache_scope", None) if context is not None else None
+            if context_scope is None and context is not None:
+                context_config = getattr(context, "config", None)
+                if context_config is not None:
+                    context_scope = getattr(context_config, "cache_scope", None)
+            effective_scope = result_scope or context_scope
+            if effective_scope == "private":
                 return False
         return True
 
@@ -163,7 +204,7 @@ class ResponseCachingMiddleware(MCPMiddleware):
                 return decoded
 
         response = await call_next(request, context)
-        if self._should_cache_response(response):
+        if self._should_cache_response(response, context):
             try:
                 encoded = encode_json(response)
             except (SerializationException, msgspec.MsgspecError, TypeError, ValueError):
@@ -233,9 +274,7 @@ class RateLimitingMiddleware(MCPMiddleware):
             return await call_next(request, context)
 
         bucket_key = (
-            self._key_func(request, context)
-            if self._key_func is not None
-            else (context.owner_id or context.client_id or "anonymous")
+            self._key_func(request, context) if self._key_func is not None else _default_rate_limit_key(context)
         )
         async with self._lock:
             now = float(self._clock())

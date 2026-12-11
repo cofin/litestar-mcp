@@ -497,6 +497,7 @@ class JWTVerifier:
         "_jwks_cache_ttl_seconds",
         "_jwks_fetched_at",
         "_jwks_keys_by_kid",
+        "_jwks_last_attempt_at",
         "_jwks_lock",
         "_jwks_min_refresh_interval_seconds",
         "_jwks_signing_keys",
@@ -565,6 +566,7 @@ class JWTVerifier:
 
         self._jwks_lock = asyncio.Lock()
         self._jwks_fetched_at: float | None = None
+        self._jwks_last_attempt_at: float | None = None
         self._jwks_keys_by_kid: dict[str, Any] = {}
         self._jwks_signing_keys: tuple[Any, ...] = ()
 
@@ -620,6 +622,7 @@ class JWTVerifier:
         jwks_uri = self._jwks_uri
         if jwks_uri is None:
             return False
+        self._jwks_last_attempt_at = time.monotonic()
         target_url = jwks_uri
         if not self._allow_private_networks:
             target_url = await resolve_and_validate_url(
@@ -664,22 +667,28 @@ class JWTVerifier:
     async def _resolve_jwks_key(self, kid: "str | None") -> "Any | None":
         async with self._jwks_lock:
             now = time.monotonic()
+            can_attempt_refresh = (
+                self._jwks_last_attempt_at is None
+                or (now - self._jwks_last_attempt_at) >= self._jwks_min_refresh_interval_seconds
+            )
             cache_stale = self._jwks_fetched_at is None or (now - self._jwks_fetched_at) >= self._jwks_cache_ttl_seconds
             if cache_stale:
+                if not can_attempt_refresh:
+                    return None
                 refreshed = await self._refresh_jwks_locked()
                 if not refreshed:
                     return None
                 now = time.monotonic()
+                can_attempt_refresh = (
+                    self._jwks_last_attempt_at is None
+                    or (now - self._jwks_last_attempt_at) >= self._jwks_min_refresh_interval_seconds
+                )
 
             key = self._select_cached_key(kid)
             if key is not None:
                 return key
 
-            if (
-                kid is not None
-                and self._jwks_fetched_at is not None
-                and (now - self._jwks_fetched_at) >= self._jwks_min_refresh_interval_seconds
-            ):
+            if kid is not None and self._jwks_fetched_at is not None and can_attempt_refresh:
                 await self._refresh_jwks_locked()
                 return self._select_cached_key(kid)
 

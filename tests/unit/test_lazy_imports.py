@@ -221,6 +221,7 @@ def test_root_import_keeps_oauth_and_pyjwt_lazy(export_name: str) -> None:
         assert "litestar_mcp.mcp.auth.routes" not in sys.modules
         assert "jwt" not in sys.modules
         assert "cryptography" not in sys.modules
+        assert export_name in litestar_mcp.__all__
         assert export_name in dir(litestar_mcp)
 
         resolved = getattr(litestar_mcp, export_name)
@@ -372,6 +373,7 @@ def test_root_import_keeps_middleware_and_otel_lazy(export_name: str) -> None:
         assert "opentelemetry" not in sys.modules
         assert "jwt" not in sys.modules
         assert "cryptography" not in sys.modules
+        assert export_name in litestar_mcp.__all__
         assert export_name in dir(litestar_mcp)
 
         resolved = getattr(litestar_mcp, export_name)
@@ -460,6 +462,7 @@ def test_root_import_keeps_validator_lazy(export_name: str) -> None:
         assert "opentelemetry" not in sys.modules
         assert "jwt" not in sys.modules
         assert "cryptography" not in sys.modules
+        assert export_name in litestar_mcp.__all__
         assert export_name in dir(litestar_mcp)
 
         resolved = getattr(litestar_mcp, export_name)

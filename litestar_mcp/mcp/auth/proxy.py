@@ -19,6 +19,7 @@ from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.auth.providers import TokenEndpointAuthMethod, UpstreamOAuthProviderConfig
 from litestar_mcp.mcp.auth.security import (
+    _is_loopback_url,
     generate_pkce_pair,
     resolve_and_validate_url,
     validate_outbound_url,
@@ -199,8 +200,21 @@ class ProxyAuthCode(msgspec.Struct, frozen=True, kw_only=True):
     """Client PKCE `S256` `code_challenge` verified during token exchange."""
     upstream_token_response: dict[str, Any]
     """Token response JSON payload received from the upstream provider."""
+    resource: str | None = None
+    """Optional RFC 8707 `resource` indicator bound to the authorization request."""
     expires_at: float
     """Unix epoch timestamp after which this authorization code expires."""
+
+
+class _ProxyRefreshToken(msgspec.Struct, frozen=True, kw_only=True):
+    """Persisted binding between a proxy refresh token, downstream client, and upstream token."""
+
+    client_id: str
+    """Downstream OAuth client identifier bound to this refresh token."""
+    upstream_refresh_token: str
+    """Upstream provider refresh token exchanged during refresh."""
+    resource: str | None = None
+    """Optional RFC 8707 `resource` indicator bound to the original authorization."""
 
 
 @dataclass(slots=True, kw_only=True)
@@ -258,10 +272,16 @@ class OAuthProxyConfig:
             msg = "upstream_client_secret must be a string without control characters"
             raise ValueError(msg)
 
+        allow_loopback_http = (
+            isinstance(self.base_url, str)
+            and self.allow_insecure_http
+            and _is_loopback_url(self.base_url)
+            and urlsplit(self.base_url).scheme.lower() == "http"
+        )
         validated_base_url = validate_outbound_url(
             self.base_url,
             allow_insecure_http=self.allow_insecure_http,
-            allow_private_networks=self.allow_insecure_http,
+            allow_private_networks=self.allow_private_networks or allow_loopback_http,
         )
         parsed_base = urlsplit(validated_base_url)
         if parsed_base.query or "?" in validated_base_url:
@@ -479,6 +499,8 @@ class OAuthProxyService:
                 fail validation.
         """
         client = await self.resolve_client(client_id)
+        if "authorization_code" not in client.grant_types:
+            _raise_oauth_error("unauthorized_client", "Client is not authorized for authorization_code grant")
         try:
             validate_redirect_uri(
                 redirect_uri,
@@ -503,8 +525,10 @@ class OAuthProxyService:
 
         if state is not None and (not isinstance(state, str) or _contains_control_chars(state)):
             _raise_oauth_error("invalid_request", "state must not contain control characters")
-        if resource is not None and (not isinstance(resource, str) or _contains_control_chars(resource)):
-            _raise_oauth_error("invalid_request", "resource must not contain control characters")
+        if resource is not None and (
+            not isinstance(resource, str) or _contains_control_chars(resource) or not resource.strip()
+        ):
+            _raise_oauth_error("invalid_request", "resource must be a non-empty string without control characters")
 
         if isinstance(scope, str) and scope.strip():
             scopes = tuple(dict.fromkeys(scope.split()))
@@ -587,14 +611,15 @@ class OAuthProxyService:
             _raise_oauth_error("invalid_request", "Missing authorization code from upstream callback")
 
         proxy_callback_url = f"{issuer}{self._config.path_prefix}/callback"
-        token_payload = await self._post_upstream_token(
-            {
-                "grant_type": "authorization_code",
-                "code": code.strip(),
-                "redirect_uri": proxy_callback_url,
-                "code_verifier": pending.upstream_code_verifier,
-            }
-        )
+        token_form: dict[str, str] = {
+            "grant_type": "authorization_code",
+            "code": code.strip(),
+            "redirect_uri": proxy_callback_url,
+            "code_verifier": pending.upstream_code_verifier,
+        }
+        if pending.resource is not None:
+            token_form["resource"] = pending.resource
+        token_payload = await self._post_upstream_token(token_form)
 
         proxy_code = secrets.token_urlsafe(32)
         auth_code_record = ProxyAuthCode(
@@ -603,6 +628,7 @@ class OAuthProxyService:
             redirect_uri=pending.redirect_uri,
             client_code_challenge=pending.client_code_challenge,
             upstream_token_response=token_payload,
+            resource=pending.resource,
             expires_at=time.time() + self._config.state_ttl_seconds,
         )
         await self._store.set(
@@ -677,22 +703,123 @@ class OAuthProxyService:
         ):
             _raise_oauth_error("invalid_grant", "PKCE code_verifier verification failed")
 
-        return dict(record.upstream_token_response)
+        supplied_resource = params.get("resource")
+        if supplied_resource is not None:
+            if (
+                not isinstance(supplied_resource, str)
+                or _contains_control_chars(supplied_resource)
+                or not supplied_resource.strip()
+            ):
+                _raise_oauth_error("invalid_target", "resource parameter is invalid")
+            if record.resource is not None and not hmac.compare_digest(supplied_resource, record.resource):
+                _raise_oauth_error("invalid_target", "resource does not match authorization request")
+
+        response_payload = dict(record.upstream_token_response)
+        upstream_refresh = response_payload.get("refresh_token")
+        if isinstance(upstream_refresh, str) and upstream_refresh:
+            proxy_refresh = f"mcp_rt_{secrets.token_urlsafe(32)}"
+            await self._store_refresh_token(
+                proxy_refresh,
+                client_id=record.client_id,
+                upstream_refresh_token=upstream_refresh,
+                resource=record.resource,
+            )
+            response_payload["refresh_token"] = proxy_refresh
+        return response_payload
 
     async def _exchange_refresh_token(self, params: "Mapping[str, str]") -> "dict[str, Any]":
+        client_id = params.get("client_id")
+        if not isinstance(client_id, str):
+            _raise_oauth_error("invalid_client", "Missing client_id parameter")
+        client = await self.resolve_client(client_id)
+        if "refresh_token" not in client.grant_types:
+            _raise_oauth_error("unauthorized_client", "Client is not authorized for refresh_token grant")
+
         refresh_token = params.get("refresh_token")
-        if not isinstance(refresh_token, str) or not refresh_token.strip():
-            _raise_oauth_error("invalid_request", "Missing or empty refresh_token parameter")
+        if (
+            not isinstance(refresh_token, str)
+            or not refresh_token.strip()
+            or _contains_control_or_whitespace(refresh_token)
+        ):
+            _raise_oauth_error("invalid_request", "Missing or invalid refresh_token parameter")
+        cleaned_refresh_token = refresh_token.strip()
+
+        refresh_key = self._refresh_key(cleaned_refresh_token)
+        raw_binding = await self._store.get(refresh_key)
+        if raw_binding is None:
+            _raise_oauth_error("invalid_grant", "Refresh token is unknown or expired")
+        try:
+            binding = decode_json(raw_binding, target_type=_ProxyRefreshToken)
+        except (SerializationException, msgspec.MsgspecError, ValueError, TypeError) as exc:
+            _raise_oauth_error("invalid_grant", "Refresh token record is invalid", cause=exc)
+
+        if not hmac.compare_digest(binding.client_id, client.client_id):
+            _raise_oauth_error("invalid_grant", "Refresh token is not bound to this client")
+
+        supplied_resource = params.get("resource")
+        if supplied_resource is not None:
+            if (
+                not isinstance(supplied_resource, str)
+                or _contains_control_chars(supplied_resource)
+                or not supplied_resource.strip()
+            ):
+                _raise_oauth_error("invalid_target", "resource parameter is invalid")
+            if binding.resource is not None and not hmac.compare_digest(supplied_resource, binding.resource):
+                _raise_oauth_error("invalid_target", "resource does not match original authorization")
+        effective_resource = supplied_resource if supplied_resource is not None else binding.resource
 
         form_data: dict[str, str] = {
             "grant_type": "refresh_token",
-            "refresh_token": refresh_token.strip(),
+            "refresh_token": binding.upstream_refresh_token,
         }
         scope = params.get("scope")
         if isinstance(scope, str) and scope.strip():
             form_data["scope"] = scope.strip()
+        if effective_resource is not None:
+            form_data["resource"] = effective_resource
 
-        return await self._post_upstream_token(form_data)
+        upstream_response = await self._post_upstream_token(form_data)
+        response_payload = dict(upstream_response)
+        new_upstream_refresh = response_payload.get("refresh_token")
+        if isinstance(new_upstream_refresh, str) and new_upstream_refresh:
+            if not hmac.compare_digest(new_upstream_refresh, binding.upstream_refresh_token):
+                await self._store.delete(refresh_key)
+                new_proxy_refresh = f"mcp_rt_{secrets.token_urlsafe(32)}"
+                await self._store_refresh_token(
+                    new_proxy_refresh,
+                    client_id=client.client_id,
+                    upstream_refresh_token=new_upstream_refresh,
+                    resource=effective_resource,
+                )
+                response_payload["refresh_token"] = new_proxy_refresh
+            else:
+                await self._store_refresh_token(
+                    cleaned_refresh_token,
+                    client_id=client.client_id,
+                    upstream_refresh_token=new_upstream_refresh,
+                    resource=effective_resource,
+                )
+                response_payload["refresh_token"] = cleaned_refresh_token
+        return response_payload
+
+    async def _store_refresh_token(
+        self,
+        proxy_refresh_token: "str",
+        *,
+        client_id: "str",
+        upstream_refresh_token: "str",
+        resource: "str | None",
+    ) -> "None":
+        record = _ProxyRefreshToken(
+            client_id=client_id,
+            upstream_refresh_token=upstream_refresh_token,
+            resource=resource,
+        )
+        await self._store.set(
+            self._refresh_key(proxy_refresh_token),
+            encode_json(record),
+            expires_in=self._config.client_ttl_seconds,
+        )
 
     async def _consume_pending_authorization(self, state: "str") -> "PendingAuthorization":
         if not isinstance(state, str) or not state or _contains_control_or_whitespace(state):
@@ -1046,3 +1173,8 @@ class OAuthProxyService:
     @staticmethod
     def _code_key(code: "str") -> "str":
         return f"mcp-oauth:code:{code}"
+
+    @staticmethod
+    def _refresh_key(refresh_token: "str") -> "str":
+        digest = hashlib.sha256(refresh_token.encode("utf-8")).hexdigest()
+        return f"mcp-oauth:refresh:{digest}"

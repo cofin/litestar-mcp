@@ -288,27 +288,35 @@ class TimingMiddleware(MCPMiddleware):
         """Measure elapsed dispatch time on both success and failure."""
         start = time.perf_counter()
         captured_exc: Exception | None = None
+        captured_base_exc: BaseException | None = None
         try:
             return await call_next(request, context)
         except Exception as exc:
             captured_exc = exc
             raise
+        except BaseException as exc:
+            captured_base_exc = exc
+            raise
         finally:
             elapsed = max(0.0, time.perf_counter() - start)
-            if self._on_timing is not None:
-                await _maybe_await(self._on_timing(request, context, elapsed, captured_exc))
+            error_obj: BaseException | None = captured_exc if captured_exc is not None else captured_base_exc
+            if self._on_timing is not None and captured_base_exc is None:
+                try:
+                    await _maybe_await(self._on_timing(request, context, elapsed, captured_exc))
+                except Exception:
+                    self._logger.warning("Timing callback failed for MCP %s", request.method, exc_info=True)
             if self._logger.isEnabledFor(self._log_level):
                 self._logger.log(
                     self._log_level,
                     "MCP %s completed in %.6fs%s",
                     request.method,
                     elapsed,
-                    f" ({type(captured_exc).__name__})" if captured_exc is not None else "",
+                    f" ({type(error_obj).__name__})" if error_obj is not None else "",
                     extra={
                         "mcp_method": request.method,
                         "mcp_request_id": request.id,
                         "duration_seconds": elapsed,
-                        "error": type(captured_exc).__name__ if captured_exc is not None else None,
+                        "error": type(error_obj).__name__ if error_obj is not None else None,
                     },
                 )
 
@@ -483,8 +491,9 @@ class TelemetryMiddleware(MCPMiddleware):
         try:
             with self._span_manager.use(span):
                 response = await call_next(request, context)
-                if span is not None and isinstance(response, dict) and "error" in response:
+                if span is not None and isinstance(response, dict) and response.get("error") is not None:
                     error_obj = response.get("error")
+                    error_description = ""
                     if isinstance(error_obj, Mapping):
                         error_code = error_obj.get("code")
                         if (
@@ -493,8 +502,12 @@ class TelemetryMiddleware(MCPMiddleware):
                             and hasattr(span, "set_attribute")
                         ):
                             span.set_attribute(JSONRPC_ERROR_CODE, error_code)
+                        raw_message = error_obj.get("message")
+                        if isinstance(raw_message, str):
+                            error_description = raw_message
                     if hasattr(span, "set_attribute"):
                         span.set_attribute(ERROR_TYPE, "JSONRPCError")
+                    self._span_manager.record_error(span, error_description)
                 return response
         except JSONRPCErrorException as exc:
             if span is not None and hasattr(span, "set_attribute"):

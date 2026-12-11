@@ -32,6 +32,10 @@ _PKCE_MAX_LENGTH = 128
 _PKCE_VERIFIER_RE = re.compile(r"[A-Za-z0-9\-._~]{43,128}")
 _DISALLOWED_REDIRECT_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "blob", "about"})
 _LOOPBACK_REDIRECT_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+_NAT64_NETWORKS = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+)
 
 
 def _contains_control_or_whitespace(value: "str") -> "bool":
@@ -54,6 +58,8 @@ def _parse_ip_literal(hostname: "str") -> "ipaddress.IPv4Address | ipaddress.IPv
 def _is_disallowed_ip(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") -> "bool":
     candidate: ipaddress.IPv4Address | ipaddress.IPv6Address = ip
     if isinstance(ip, ipaddress.IPv6Address):
+        if any(ip in network for network in _NAT64_NETWORKS):
+            return True
         if ip.ipv4_mapped is not None:
             candidate = ip.ipv4_mapped
         else:
@@ -70,6 +76,24 @@ def _is_disallowed_ip(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") -> "b
         or candidate.is_reserved
         or candidate.is_unspecified
     )
+
+
+def _is_loopback_url(url: "str") -> "bool":
+    if not isinstance(url, str) or not url:
+        return False
+    parsed = urlsplit(url)
+    hostname = parsed.hostname
+    if not hostname:
+        return False
+    normalized = hostname.rstrip(".").lower()
+    if normalized == "localhost":
+        return True
+    ip = _parse_ip_literal(hostname)
+    if ip is None:
+        return False
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped.is_loopback
+    return ip.is_loopback
 
 
 def _pkce_s256_challenge(code_verifier: "str") -> "str":
@@ -114,6 +138,9 @@ def validate_outbound_url(
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
         msg = "Outbound URL must not contain userinfo credentials"
         raise ValueError(msg)
+    if "%" in parsed.netloc or "\\" in parsed.netloc:
+        msg = "Outbound URL netloc must not contain '%' or '\\'"
+        raise ValueError(msg)
     hostname = parsed.hostname
     if not hostname:
         msg = "Outbound URL must include a valid host"
@@ -123,9 +150,6 @@ def validate_outbound_url(
         msg = f"Outbound URL contains an invalid port: {port}"
         raise ValueError(msg)
     if not allow_private_networks:
-        if "%" in hostname:
-            msg = f"Outbound URL host {hostname!r} contains a disallowed IPv6 zone identifier"
-            raise ValueError(msg)
         normalized_host = hostname.rstrip(".").lower()
         if normalized_host == "localhost" or normalized_host.endswith(".localhost"):
             msg = f"Outbound URL host {hostname!r} targets a disallowed loopback host"
@@ -234,6 +258,9 @@ def validate_redirect_uri(
         raise ValueError(msg)
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
         msg = "Redirect URI must not contain userinfo credentials"
+        raise ValueError(msg)
+    if "%" in parsed.netloc or "\\" in parsed.netloc:
+        msg = "Redirect URI netloc must not contain '%' or '\\'"
         raise ValueError(msg)
     if parsed.netloc:
         port = parsed.port

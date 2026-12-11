@@ -2,7 +2,8 @@
 
 import asyncio
 from datetime import timedelta
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from litestar.stores.base import Store
@@ -25,6 +26,7 @@ from litestar_mcp.mcp._middleware_policies import (
     ResponseCachingMiddleware,
     RetryMiddleware,
 )
+from litestar_mcp.mcp.auth.models import VerifiedToken
 from litestar_mcp.mcp.middleware import MCPMiddleware
 from litestar_mcp.mcp.service import MCPRequestContext
 
@@ -342,6 +344,140 @@ async def test_response_caching_isolates_ui_mode_and_protocol_version() -> None:
 
 
 @pytest.mark.asyncio
+async def test_response_caching_isolates_a2ui_and_ui_modes() -> None:
+    """Cache keys isolate none, no_ui, ui-only, a2ui-only, and combined ui+a2ui clients."""
+    calls = 0
+
+    async def handle_list(params: dict[str, Any], ctx: MCPRequestContext) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {"index": calls}
+
+    router = JSONRPCRouter(middleware=[ResponseCachingMiddleware()])
+    router.register("tools/list", handle_list)
+
+    r_no_ui = await router.dispatch(
+        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"),
+        _make_context(client_capabilities={}),
+    )
+    r_a2ui_only = await router.dispatch(
+        JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"),
+        MCPRequestContext(
+            client_id="c",
+            owner_id="user:a",
+            client_capabilities={"extensions": {"org.a2ui/client-capabilities": {"supportedCatalogIds": ["v1"]}}},
+            a2ui_capabilities={"supportedCatalogIds": ["v1"]},
+        ),
+    )
+    r_ui_only = await router.dispatch(
+        JSONRPCRequest(jsonrpc="2.0", id=3, method="tools/list"),
+        _make_context(client_capabilities={"extensions": {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html"]}}}),
+    )
+    r_both = await router.dispatch(
+        JSONRPCRequest(jsonrpc="2.0", id=4, method="tools/list"),
+        MCPRequestContext(
+            client_id="c",
+            owner_id="user:a",
+            client_capabilities={
+                "extensions": {
+                    "io.modelcontextprotocol/ui": {"mimeTypes": ["text/html"]},
+                    "org.a2ui/client-capabilities": {"supportedCatalogIds": ["v1"]},
+                }
+            },
+            a2ui_capabilities={"supportedCatalogIds": ["v1"]},
+        ),
+    )
+    r_a2ui_hit = await router.dispatch(
+        JSONRPCRequest(jsonrpc="2.0", id=5, method="tools/list"),
+        MCPRequestContext(
+            client_id="c2",
+            owner_id="user:a",
+            client_capabilities={"extensions": {"org.a2ui/client-capabilities": {"supportedCatalogIds": ["v1"]}}},
+            a2ui_capabilities={"supportedCatalogIds": ["v1"]},
+        ),
+    )
+
+    assert r_no_ui == {"jsonrpc": "2.0", "id": 1, "result": {"index": 1}}
+    assert r_a2ui_only == {"jsonrpc": "2.0", "id": 2, "result": {"index": 2}}
+    assert r_ui_only == {"jsonrpc": "2.0", "id": 3, "result": {"index": 3}}
+    assert r_both == {"jsonrpc": "2.0", "id": 4, "result": {"index": 4}}
+    assert r_a2ui_hit == {"jsonrpc": "2.0", "id": 5, "result": {"index": 2}}
+    assert calls == 4
+
+
+@pytest.mark.asyncio
+async def test_response_caching_isolates_oauth_scopes_for_same_owner() -> None:
+    """Private cache keys isolate distinct OAuth scopes for the same owner_id and normalize scope order."""
+    calls = 0
+
+    async def handle_list(params: dict[str, Any], ctx: MCPRequestContext) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {"call": calls}
+
+    router = JSONRPCRouter(middleware=[ResponseCachingMiddleware(cache_scope="private")])
+    router.register("tools/list", handle_list)
+
+    req_read = SimpleNamespace(scope={"auth": VerifiedToken(subject="user:a", scopes=("mcp:read",))})
+    req_write = SimpleNamespace(scope={"auth": VerifiedToken(subject="user:a", scopes=("mcp:read", "mcp:write"))})
+    req_write_reordered = SimpleNamespace(
+        scope={"auth": VerifiedToken(subject="user:a", scopes=("mcp:write", "mcp:read"))}
+    )
+
+    resp_read = await router.dispatch(
+        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"),
+        MCPRequestContext(client_id="c", owner_id="user:a", request=cast("Any", req_read)),
+    )
+    resp_write = await router.dispatch(
+        JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"),
+        MCPRequestContext(client_id="c", owner_id="user:a", request=cast("Any", req_write)),
+    )
+    resp_write_hit = await router.dispatch(
+        JSONRPCRequest(jsonrpc="2.0", id=3, method="tools/list"),
+        MCPRequestContext(client_id="c", owner_id="user:a", request=cast("Any", req_write_reordered)),
+    )
+
+    assert resp_read == {"jsonrpc": "2.0", "id": 1, "result": {"call": 1}}
+    assert resp_write == {"jsonrpc": "2.0", "id": 2, "result": {"call": 2}}
+    assert resp_write_hit == {"jsonrpc": "2.0", "id": 3, "result": {"call": 2}}
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("context_cache_scope", "expected_calls"), [("private", 2), ("public", 1)])
+async def test_response_caching_public_middleware_respects_context_cache_scope(
+    context_cache_scope: str,
+    expected_calls: int,
+) -> None:
+    """Public ResponseCachingMiddleware skips caching when context.cache_scope is private even before _finalize_result."""
+    calls = 0
+
+    async def handle_list(params: dict[str, Any], ctx: MCPRequestContext) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {"owner": ctx.owner_id, "call": calls}
+
+    router = JSONRPCRouter(middleware=[ResponseCachingMiddleware(cache_scope="public")])
+    router.register("tools/list", handle_list)
+
+    ctx_a = _make_context(owner_id="user:a")
+    setattr(ctx_a, "cache_scope", context_cache_scope)
+    ctx_b = _make_context(owner_id="user:b")
+    setattr(ctx_b, "cache_scope", context_cache_scope)
+
+    first = await router.dispatch(JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"), ctx_a)
+    second = await router.dispatch(JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"), ctx_b)
+
+    assert first == {"jsonrpc": "2.0", "id": 1, "result": {"owner": "user:a", "call": 1}}
+    assert second == {
+        "jsonrpc": "2.0",
+        "id": 2,
+        "result": {"owner": "user:a" if expected_calls == 1 else "user:b", "call": expected_calls},
+    }
+    assert calls == expected_calls
+
+
+@pytest.mark.asyncio
 async def test_response_caching_invalidate_bumps_epoch() -> None:
     """Calling invalidate() forces the next read to miss and invoke the handler."""
     calls = 0
@@ -546,6 +682,59 @@ async def test_rate_limiting_method_filter_and_bucket_eviction() -> None:
         )
     )
     assert len(mw._buckets) <= 10_000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("owner_id", "session_id", "client_host", "expected_bucket_key"),
+    [
+        ("user:1", "sess-1", "198.51.100.10", "user:1"),
+        (None, "sess-1", "198.51.100.10", "sess-1"),
+        (None, None, "198.51.100.10", "198.51.100.10"),
+        (None, None, None, "anonymous"),
+    ],
+)
+async def test_rate_limiting_default_key_precedence_and_client_id_rotation(
+    owner_id: str | None,
+    session_id: str | None,
+    client_host: str | None,
+    expected_bucket_key: str,
+) -> None:
+    """RateLimitingMiddleware keys on owner_id -> session_id -> request.client.host -> anonymous, ignoring client_id."""
+    clock = _FakeClock(initial=10.0)
+    calls = 0
+
+    async def handle_call(params: dict[str, Any], ctx: MCPRequestContext) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {"ok": calls}
+
+    mw = RateLimitingMiddleware(rate=1.0, burst=1, clock=clock)
+    router = JSONRPCRouter(middleware=[mw])
+    router.register("tools/call", handle_call)
+
+    fake_request = SimpleNamespace(client=SimpleNamespace(host=client_host)) if client_host is not None else None
+    ctx_first = MCPRequestContext(
+        client_id="client-a",
+        owner_id=owner_id,
+        session_id=session_id,
+        request=cast("Any", fake_request),
+    )
+    ctx_rotated = MCPRequestContext(
+        client_id="client-b-rotated",
+        owner_id=owner_id,
+        session_id=session_id,
+        request=cast("Any", fake_request),
+    )
+
+    first = await router.dispatch(JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/call"), ctx_first)
+    second = await router.dispatch(JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/call"), ctx_rotated)
+
+    assert first == {"jsonrpc": "2.0", "id": 1, "result": {"ok": 1}}
+    assert second is not None
+    assert second["error"]["data"]["statusCode"] == 429
+    assert list(mw._buckets.keys()) == [expected_bucket_key]
+    assert calls == 1
 
 
 @pytest.mark.parametrize(

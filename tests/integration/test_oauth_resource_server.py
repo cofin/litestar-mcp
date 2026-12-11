@@ -456,6 +456,7 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
                     "access_token": _PROXY_ISSUED_TOKEN,
                     "token_type": "Bearer",
                     "expires_in": 3600,
+                    "refresh_token": "upstream-refresh-placeholder",
                     "scope": "mcp:read mcp:write",
                 },
             )
@@ -524,7 +525,11 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
 
         reg = client.post(
             "/oauth/register",
-            json={"redirect_uris": [redirect_uri], "client_name": "Proxy Integration Client"},
+            json={
+                "redirect_uris": [redirect_uri],
+                "client_name": "Proxy Integration Client",
+                "grant_types": ["authorization_code", "refresh_token"],
+            },
         )
         assert reg.status_code == 201
         client_id = reg.json()["client_id"]
@@ -565,11 +570,27 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
                 "redirect_uri": redirect_uri,
                 "code": proxy_code,
                 "code_verifier": code_verifier,
+                "resource": "https://mcp.example.com/mcp",
             },
         )
         assert tok.status_code == 200
-        access_token = tok.json()["access_token"]
+        tok_body = tok.json()
+        access_token = tok_body["access_token"]
+        proxy_refresh_token = tok_body["refresh_token"]
         assert access_token == _PROXY_ISSUED_TOKEN
+        assert proxy_refresh_token != "upstream-refresh-placeholder"
+        assert proxy_refresh_token.startswith("mcp_rt_")
+
+        good_refresh = client.post(
+            "/oauth/token",
+            data={
+                "grant_type": "refresh_token",
+                "client_id": client_id,
+                "refresh_token": proxy_refresh_token,
+            },
+        )
+        assert good_refresh.status_code == 200
+        assert good_refresh.json()["access_token"] == _PROXY_ISSUED_TOKEN
 
         list_resp = client.post(
             "/mcp",

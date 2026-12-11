@@ -223,6 +223,8 @@ def test_encode_raw_mapping_messages() -> None:
         lambda: A2UIAgentFunctionResponse(function_call_id="c1", value=None, error={"code": "E"}),
         lambda: A2UIMessage(create_surface=A2UICreateSurface(surface_id="")),
         lambda: A2UIMessage(create_surface=A2UICreateSurface(surface_id="   ")),
+        lambda: A2UIMessage(create_surface=A2UICreateSurface(surface_id="s1", catalog_id="")),
+        lambda: A2UIMessage(create_surface=A2UICreateSurface(surface_id="s1", catalog_id="   ")),
         lambda: A2UIMessage(update_data_model=A2UIUpdateDataModel(surface_id="s1", path="items")),
         lambda: A2UIMessage(update_data_model=A2UIUpdateDataModel(surface_id="s1", path="")),
         lambda: A2UIMessage(
@@ -250,6 +252,7 @@ def test_a2ui_model_validation_failures(factory: Any) -> None:
         '[{"createSurface": {"surfaceId": "s1"}}]',
         b'[{"version": "0.9", "deleteSurface": {"surfaceId": "s1"}}]',
         b'[{"version": "1.0"}]',
+        b'[{"version": "1.0", "createSurface": {"surfaceId": "s1", "catalogId": ""}}]',
         b'[{"version": "1.0", "createSurface": {"surfaceId": "s1"}, "deleteSurface": {"surfaceId": "s1"}}]',
         b'[{"version": "1.0", "agentFunctionResponse": {"functionCallId": "c1", "value": 1, "error": {"code": "E"}}}]',
         b'[{"version": "1.0", "updateDataModel": {"surfaceId": "s1", "path": "items"}}]',
