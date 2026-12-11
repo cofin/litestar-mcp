@@ -459,7 +459,7 @@ async def test_namespace_denies_mismatched_calls(
     ],
 )
 def test_tool_transform_validation_errors(kwargs: dict[str, Any], exc_type: type[Exception]) -> None:
-    """`ToolTransform` validates target, rename uniqueness, and hidden-arg disjointness."""
+    """`ToolTransform` validates target, rename uniqueness, and non-overlapping hidden args."""
     with pytest.raises(exc_type):
         ToolTransform(**kwargs)
 
@@ -1339,3 +1339,35 @@ def test_transforms_lazy_codemode_exports_and_import_hygiene(monkeypatch: pytest
         "litestar_mcp.mcp.codemode",
     }
     assert not (imported & forbidden)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("versions", "expected_selected"),
+    [
+        ([("v1", ("public",)), ("v2", ("secret",))], "v1"),
+        ([(None, ("public",)), ("2026-01", ("public",)), ("bad-ver", ("secret",))], "2026-01"),
+        ([("2026-01", ("public",)), ("1.0.0", ("public",)), ("2.0.0", ("secret",))], "1.0.0"),
+    ],
+)
+async def test_visibility_handles_opaque_non_semver_versions(
+    versions: list[tuple[str | None, tuple[str, ...]]],
+    expected_selected: str | None,
+) -> None:
+    """`Visibility` ranks `None < opaque str < valid SemVer` without crashing on opaque versions."""
+    tools = [ToolDescriptor(name="search", version=ver, tags=tags) for ver, tags in versions]
+
+    async def terminal(
+        name: str, args: dict[str, Any], _c: MCPRequestContext | None, ver: str | None, exact: bool
+    ) -> dict[str, Any]:
+        return {"name": name, "version": ver, "exact": exact}
+
+    out = await run_tool_call_pipeline(
+        [Visibility.deny(tags=["secret"])],
+        "search",
+        {},
+        _ctx(),
+        terminal,
+        list_tools=_async_const(tools),
+    )
+    assert out == {"name": "search", "version": expected_selected, "exact": True}

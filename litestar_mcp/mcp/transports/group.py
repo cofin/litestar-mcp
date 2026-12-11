@@ -5,7 +5,7 @@ import copy
 import logging
 import re
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import anyio
 
@@ -17,7 +17,11 @@ from litestar_mcp.mcp.transports.base import MCPClientTransport
 from litestar_mcp.utils import match_uri
 
 if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable, Coroutine, Sequence
+
     from typing_extensions import Self
+
+_T = TypeVar("_T")
 
 __all__ = (
     "ClientGroup",
@@ -89,6 +93,43 @@ def _safe_match_uri(template: "str", uri: "str") -> "bool":
         return False
 
 
+async def _gather_children(coros: "Sequence[Coroutine[Any, Any, _T]]") -> "list[_T]":
+    """Run child coroutines concurrently, cancelling and draining siblings on first failure."""
+    if not coros:
+        return []
+    tasks = [asyncio.create_task(coro) for coro in coros]
+    pending: set[asyncio.Task[_T]] = set(tasks)
+    first_exc: BaseException | None = None
+    try:
+        while pending and first_exc is None:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_EXCEPTION)
+            for task in done:
+                if task.cancelled():
+                    if first_exc is None:
+                        first_exc = asyncio.CancelledError()
+                else:
+                    exc = task.exception()
+                    if exc is not None and first_exc is None:
+                        first_exc = exc
+            if first_exc is not None:
+                for sibling in pending:
+                    sibling.cancel()
+                if pending:
+                    with anyio.CancelScope(shield=True):
+                        await asyncio.gather(*pending, return_exceptions=True)
+    except BaseException:
+        unfinished = [task for task in tasks if not task.done()]
+        for task in unfinished:
+            task.cancel()
+        if unfinished:
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(*unfinished, return_exceptions=True)
+        raise
+    if first_exc is not None:
+        raise first_exc
+    return [task.result() for task in tasks]
+
+
 class ToolNamespaceCollisionError(LitestarMCPError, ValueError):
     """Raised when two servers in a `ClientGroup` produce the same namespaced primitive key."""
 
@@ -100,6 +141,7 @@ class ClientGroup:
         "_clients",
         "_discovered_tools",
         "_entered_servers",
+        "_owned_closeables",
         "_prompt_routes",
         "_prompts_populated",
         "_resource_routes",
@@ -128,6 +170,7 @@ class ClientGroup:
         *,
         separator: "str" = "_",
         strict_collisions: "bool" = True,
+        _owned_closeables: "Sequence[Any]" = (),
     ) -> "None":
         """Initialize `ClientGroup` with validated server names, transports, and collision rules.
 
@@ -167,6 +210,7 @@ class ClientGroup:
         self._clients: dict[str, MCPClientTransport] = validated_clients
         self._separator: str = validated_separator
         self._strict_collisions: bool = strict_collisions
+        self._owned_closeables: tuple[Any, ...] = tuple(_owned_closeables)
         self._entered_servers: list[str] = []
         self._discovered_tools: list[dict[str, Any]] = []
         self._tool_routes: dict[str, tuple[str, str]] = {}
@@ -214,6 +258,7 @@ class ClientGroup:
                             opened_name,
                             exc_info=True,
                         )
+                await self._close_owned_closeables()
             raise
         self._entered_servers = entered
         return self
@@ -225,6 +270,21 @@ class ClientGroup:
     async def close(self) -> "None":
         """Close all child transports inside a shielded cancel scope even if one raises."""
         await self._close_children((None, None, None))
+
+    async def _close_owned_closeables(self) -> "None":
+        """Close owned auxiliary resources such as factory-created `OAuthClientProvider` instances."""
+        for closeable in reversed(self._owned_closeables):
+            close_fn = getattr(closeable, "close", None) or getattr(closeable, "aclose", None)
+            if not callable(close_fn):
+                continue
+            try:
+                await cast("Callable[[], Awaitable[Any]]", close_fn)()
+            except Exception:
+                _logger.warning(
+                    "Failed to close owned resource %r in ClientGroup",
+                    closeable,
+                    exc_info=True,
+                )
 
     async def _close_children(self, exc_info: "tuple[object, ...]") -> "None":
         """Exit entered children or close non-entered children inside a shielded cancel scope."""
@@ -246,6 +306,7 @@ class ClientGroup:
                         server_name,
                         exc_info=True,
                     )
+            await self._close_owned_closeables()
 
     async def initialize(self, *, capabilities: "Mapping[str, Any] | None" = None) -> "dict[str, Any]":
         """Initialize all child transports concurrently and record per-server capabilities and metadata.
@@ -264,8 +325,8 @@ class ClientGroup:
             return {}
 
         names = list(self._clients.keys())
-        raw_results = await asyncio.gather(
-            *(self._clients[name].initialize(capabilities=capabilities) for name in names),
+        raw_results = await _gather_children(
+            [self._clients[name].initialize(capabilities=capabilities) for name in names],
         )
         results: dict[str, Any] = {}
         per_server_caps: dict[str, Any] = {}
@@ -302,7 +363,7 @@ class ClientGroup:
         """Broadcast a JSON-RPC 2.0 notification concurrently to every child client."""
         if not self._clients:
             return
-        await asyncio.gather(*(client.notify(method, params) for client in self._clients.values()))
+        await _gather_children([client.notify(method, params) for client in self._clients.values()])
 
     async def list_tools(self) -> "list[dict[str, Any]]":
         """Aggregate tools from all servers with collision-checked `{server}{separator}{tool}` names.
@@ -314,7 +375,7 @@ class ClientGroup:
             ToolNamespaceCollisionError: If `strict_collisions=True` and two entries share a namespaced name.
         """
         names = list(self._clients.keys())
-        per_server = await asyncio.gather(*(self._clients[name].list_tools() for name in names))
+        per_server = await _gather_children([self._clients[name].list_tools() for name in names])
         aggregated: list[dict[str, Any]] = []
         routes: dict[str, tuple[str, str]] = {}
         for server_name, items in zip(names, per_server, strict=True):
@@ -369,7 +430,7 @@ class ClientGroup:
             ToolNamespaceCollisionError: If `strict_collisions=True` and two entries produce the same URI.
         """
         names = list(self._clients.keys())
-        per_server = await asyncio.gather(*(self._clients[name].list_resources() for name in names))
+        per_server = await _gather_children([self._clients[name].list_resources() for name in names])
         aggregated: list[dict[str, Any]] = []
         routes: dict[str, tuple[str, str]] = {}
         for server_name, items in zip(names, per_server, strict=True):
@@ -407,7 +468,7 @@ class ClientGroup:
             ToolNamespaceCollisionError: If `strict_collisions=True` and two templates collide.
         """
         names = list(self._clients.keys())
-        per_server = await asyncio.gather(*(self._clients[name].list_resource_templates() for name in names))
+        per_server = await _gather_children([self._clients[name].list_resource_templates() for name in names])
         aggregated: list[dict[str, Any]] = []
         seen_templates: dict[str, tuple[str, str]] = {}
         template_routes: list[tuple[str, str, str]] = []
@@ -462,7 +523,7 @@ class ClientGroup:
             ToolNamespaceCollisionError: If `strict_collisions=True` and two prompts share a namespaced name.
         """
         names = list(self._clients.keys())
-        per_server = await asyncio.gather(*(self._clients[name].list_prompts() for name in names))
+        per_server = await _gather_children([self._clients[name].list_prompts() for name in names])
         aggregated: list[dict[str, Any]] = []
         routes: dict[str, tuple[str, str]] = {}
         for server_name, items in zip(names, per_server, strict=True):

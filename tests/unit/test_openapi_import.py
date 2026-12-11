@@ -1028,3 +1028,165 @@ def test_openapi_import_module_source_hygiene() -> None:
     with source_path.open("rb") as handle:
         comments = [tok for tok in tokenize.tokenize(handle.readline) if tok.type == tokenize.COMMENT]
     assert comments == []
+
+
+@pytest.mark.asyncio
+async def test_custom_network_client_still_runs_dns_ssrf_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Custom `httpx2.AsyncClient` using network `AsyncHTTPTransport` still runs `resolve_and_validate_url`."""
+    dns_calls: list[str] = []
+
+    async def _fake_resolve(url: str, *, policy: OutboundURLPolicy | None = None) -> str:
+        dns_calls.append(url)
+        msg = f"DNS check enforced for {url}"
+        raise URLPolicyError(msg)
+
+    monkeypatch.setattr(openapi_import_module, "resolve_and_validate_url", _fake_resolve)
+    async with httpx2.AsyncClient() as network_client:
+        provider = import_openapi(_petstore_v30_spec(), allowed_hosts=("api.example.test",), client=network_client)
+        with pytest.raises(URLPolicyError, match="DNS check enforced"):
+            await provider.call_tool("deletePet", {"pet_id": "1"})
+
+    assert dns_calls == ["https://api.example.test/v1/pets/1"]
+
+
+@pytest.mark.asyncio
+async def test_owned_client_attaches_cookie_stripping_and_clearing_hooks() -> None:
+    """Owned `httpx2.AsyncClient` strips outbound cookies and clears its cookie jar after responses."""
+    provider = import_openapi(_petstore_v30_spec(), allowed_hosts=("api.example.test",))
+    owned = provider._get_client()
+    try:
+        assert len(owned.event_hooks["request"]) == 1
+        assert len(owned.event_hooks["response"]) == 1
+        owned.cookies.set("session", "leak", domain="api.example.test")
+        req = httpx2.Request("GET", "https://api.example.test/v1/pets", headers={"Cookie": "secret=1"})
+        await owned.event_hooks["request"][0](req)
+        assert "cookie" not in req.headers
+        resp = httpx2.Response(200, request=req)
+        await owned.event_hooks["response"][0](resp)
+        assert len(owned.cookies) == 0
+    finally:
+        await provider.close()
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        "/v1/../admin",
+        "/pets/%2e%2e/admin",
+        "/pets/.",
+        "/pets?admin=true",
+        "/pets#fragment",
+        "/pets\\admin",
+    ],
+)
+def test_import_openapi_rejects_unsafe_path_templates(bad_path: str) -> None:
+    r"""OpenAPI `path_template` rejects `..`/`.` segments, `?`, `#`, and `\\` at compile time."""
+    spec: dict[str, Any] = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.example.test/v1"}],
+        "paths": {bad_path: {"get": {"operationId": "badOp"}}},
+    }
+    with pytest.raises(ValueError):
+        import_openapi(spec, allowed_hosts=("api.example.test",))
+
+
+def test_join_base_url_enforces_base_path_prefix() -> None:
+    """`_join_base_url` rejects paths escaping the configured `base_url` path prefix."""
+    with pytest.raises(ValueError, match="escaped"):
+        openapi_import_module._join_base_url("https://api.example.test/v1", "../admin")
+    assert (
+        openapi_import_module._join_base_url("https://api.example.test/v1", "/pets")
+        == "https://api.example.test/v1/pets"
+    )
+
+
+@pytest.mark.parametrize(
+    ("bad_name", "bad_value"),
+    [
+        ("X:Bad", "ok"),
+        ("X Bad", "ok"),
+        (" X-Space", "ok"),
+        ("X-Bad\r\n", "ok"),
+        ("", "ok"),
+        ("X-Good", "val\r\nEvil: 1"),
+    ],
+)
+def test_validate_header_pair_rejects_invalid_header_names_and_values(bad_name: str, bad_value: str) -> None:
+    """`_validate_header_pair` rejects colons, whitespace, and CR/LF/NUL in header names and values."""
+    with pytest.raises(ValueError):
+        openapi_import_module._validate_header_pair(bad_name, bad_value)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "hop_header",
+    ["Connection", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "TE", "Trailers", "Upgrade"],
+)
+async def test_openapi_strips_all_hop_by_hop_headers(hop_header: str) -> None:
+    """OpenAPI dispatch strips RFC 9110 hop-by-hop headers from static and parameter headers."""
+    captured: list[httpx2.Request] = []
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(request)
+        return httpx2.Response(200, json={"ok": True})
+
+    spec: dict[str, Any] = {
+        "openapi": "3.0.3",
+        "servers": [{"url": "https://api.example.test/v1"}],
+        "paths": {
+            "/ping": {
+                "get": {
+                    "operationId": "ping",
+                    "parameters": [
+                        {"name": hop_header, "in": "header", "required": False, "schema": {"type": "string"}}
+                    ],
+                }
+            }
+        },
+    }
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(_handler)) as client:
+        provider = import_openapi(
+            spec,
+            allowed_hosts=("api.example.test",),
+            headers={hop_header: "spoofed"},
+            client=client,
+        )
+        await provider.call_tool("ping", {hop_header: "injected"})
+
+    assert len(captured) == 1
+    assert captured[0].headers.get(hop_header.lower()) not in {"spoofed", "injected"}
+    if hop_header.lower() != "connection":
+        assert hop_header.lower() not in captured[0].headers
+
+
+@pytest.mark.parametrize(
+    "bad_kwargs",
+    [
+        {"allowed_hosts": "api.example.test"},
+        {"allowed_hosts": b"api.example.test"},
+        {"allowed_hosts": ("api.example.test",), "include_operations": "listPets"},
+        {"allowed_hosts": ("api.example.test",), "exclude_operations": "deletePet"},
+        {"allowed_hosts": ("api.example.test",), "include_tags": "pets"},
+        {"allowed_hosts": ("api.example.test",), "exclude_tags": "admin"},
+    ],
+)
+def test_import_openapi_rejects_bare_string_sequences(bad_kwargs: dict[str, Any]) -> None:
+    """`import_openapi` rejects bare `str` or `bytes` for sequence parameters with `TypeError`."""
+    with pytest.raises(TypeError):
+        import_openapi(_petstore_v30_spec(), **bad_kwargs)
+
+
+@pytest.mark.parametrize(
+    "bad_cfg_kwargs",
+    [
+        {"include_operations": "listPets"},
+        {"exclude_operations": b"deletePet"},
+        {"include_tags": "pets"},
+        {"exclude_tags": "admin"},
+        {"include_methods": "GET"},
+    ],
+)
+def test_openapi_config_rejects_bare_string_sequences(bad_cfg_kwargs: dict[str, Any]) -> None:
+    """`OpenAPIImportConfig` rejects bare `str` or `bytes` for sequence parameters with `TypeError`."""
+    with pytest.raises(TypeError):
+        OpenAPIImportConfig(**bad_cfg_kwargs)

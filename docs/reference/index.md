@@ -28,17 +28,33 @@ This reference documents the public Python API, CLI subcommands, and contributor
   <div class="lm-card">
     <div>
       <h3><a href="plugin-and-config.md">Plugin &amp; Configuration</a></h3>
-      <p><code>LitestarMCP</code> plugin lifecycle, standalone <code>MCP</code> wrapper, <code>MCPConfig</code> (<code>auto_output_schema</code>, <code>filter_app_only_tools</code>, <code>ui_mime_types</code>, <code>enable_get_sse</code>, <code>session_ttl_seconds</code>, <code>logging</code>, <code>default_log_level</code>, <code>subscription_authorizer</code>, <code>allowed_hosts</code>, <code>max_subscriptions_per_session</code>, <code>tool_request_state</code>), <code>MCPOptKeys</code> descriptor and schema keys, <code>MCPTaskConfig</code>, <code>MCPSkillsConfig</code> (<code>expose_as_prompts</code>, <code>list_changed</code>), <code>MCPRequestStateConfig</code>, <code>RedisRequestStateStore</code>, <code>confirm_tool_call</code>, tool-call hooks, <code>MCPController</code>, <code>MCPSession</code>, and <code>MCPSessionStore</code>.</p>
+      <p><code>LitestarMCP</code> plugin lifecycle, <code>MCPConfig</code> (<code>auto_output_schema</code>, <code>filter_app_only_tools</code>, <code>ui_mime_types</code>, <code>enable_get_sse</code>, <code>session_ttl_seconds</code>, <code>logging</code>, <code>default_log_level</code>, <code>subscription_authorizer</code>, <code>allowed_hosts</code>, <code>max_subscriptions_per_session</code>, <code>tool_request_state</code>), <code>MCPOptKeys</code> descriptor and schema keys, <code>MCPTaskConfig</code>, <code>MCPSkillsConfig</code> (<code>expose_as_prompts</code>, <code>list_changed</code>), <code>MCPSession</code>, <code>MCPSessionStore</code>, and protocol/session constants.</p>
     </div>
     <a href="plugin-and-config.md">Plugin &amp; Config API &rarr;</a>
   </div>
 
   <div class="lm-card">
     <div>
-      <h3><a href="primitives-and-skills.md">Primitives, Controllers &amp; Skills</a></h3>
-      <p><code>@mcp_tool</code> (<code>output_schema</code>), <code>@mcp_resource</code>, <code>@mcp_prompt</code>, SEP-1865 <code>title</code> / <code>icons</code> / <code>_meta</code> (<code>meta</code>), <code>PromptController</code>, <code>SkillController</code>, Agent Skills (<code>SkillSource</code>, <code>FilesystemSkillSource</code>, top-level <code>SkillCatalog</code>), <code>get_mcp_request_context(default=...)</code>, <code>MCPRequestContext.log()</code> / <code>ui_capabilities</code> / <code>session_id</code>, content blocks, and <code>Registry</code>.</p>
+      <h3><a href="request-state-and-sessions.md">Standalone MCP, Request State &amp; Runtime</a></h3>
+      <p>Standalone <code>MCP</code> application wrapper, <code>MCPRequestStateConfig</code>, <code>MCPRequestStateStore</code>, <code>RequestStateRecord</code>, <code>RedisRequestStateStore</code>, <code>confirm_tool_call</code>, tool-call hooks (<code>BeforeToolCallHook</code>, <code>AfterToolCallHook</code>), Streamable HTTP <code>MCPController</code>, and <code>MCPHandlerService</code>.</p>
     </div>
-    <a href="primitives-and-skills.md">Primitives &amp; Skills API &rarr;</a>
+    <a href="request-state-and-sessions.md">Standalone &amp; Runtime API &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3><a href="primitives-and-skills.md">Primitives &amp; Registry</a></h3>
+      <p><code>@mcp_tool</code> (<code>output_schema</code>), <code>@mcp_resource</code>, <code>@mcp_prompt</code>, SEP-1865 <code>title</code> / <code>icons</code> / <code>_meta</code> (<code>meta</code>), <code>classify_resource_uri</code>, top-level <code>SkillCatalog</code>, <code>filter_skills</code>, <code>Registry</code>, and <code>MCPRequestContext.log()</code> / <code>ui_capabilities</code> / <code>session_id</code>.</p>
+    </div>
+    <a href="primitives-and-skills.md">Primitives &amp; Registry API &rarr;</a>
+  </div>
+
+  <div class="lm-card">
+    <div>
+      <h3><a href="skills.md">Controllers, Skills &amp; Content</a></h3>
+      <p>Class-based <code>PromptController</code> and <code>SkillController</code> routers, <code>@prompt</code>, <code>PromptMessage</code>, Agent Skills (<code>SkillSource</code>, <code>FilesystemSkillSource</code>, <code>Skill</code>, <code>SkillFile</code>, <code>SkillIntegrityError</code>), structured content return types (<code>MCPToolResult</code>, <code>MCPResourceLink</code>, <code>MCPBlobResource</code>, <code>MCPInputRequiredResult</code>), <code>ResourceTemplate</code>, <code>PromptRegistration</code>, and <code>get_mcp_request_context(default=...)</code>.</p>
+    </div>
+    <a href="skills.md">Controllers, Skills &amp; Content API &rarr;</a>
   </div>
 
   <div class="lm-card">

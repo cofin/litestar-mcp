@@ -1,5 +1,6 @@
 """Unit tests for `litestar_mcp.cli.inspect` offline introspection and inspector launcher."""
 
+import re
 import sys
 from pathlib import Path
 from typing import Annotated, Any
@@ -37,6 +38,13 @@ from litestar_mcp.cli.inspect import (
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.mcp.completions import mcp_completion
 from litestar_mcp.mcp.elicitation import Elicit
+
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _normalize_cli_output(output: str) -> str:
+    stripped = _ANSI_CSI_RE.sub("", output).replace("│", " ")
+    return " ".join(stripped.split())
 
 
 class _TaskOutput(msgspec.Struct):
@@ -430,7 +438,7 @@ def test_inspect_command_rejects_json_and_launch_inspector_together() -> None:
     result = runner.invoke(inspect_command, ["--json", "--launch-inspector"], obj=None)
 
     assert result.exit_code == 2
-    assert "cannot be used together" in result.output
+    assert "cannot be used together" in _normalize_cli_output(result.output)
 
 
 def test_inspect_command_launch_inspector_requires_app_path_or_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -440,7 +448,27 @@ def test_inspect_command_launch_inspector_requires_app_path_or_endpoint(monkeypa
     result = runner.invoke(inspect_command, ["--launch-inspector"], obj=None)
 
     assert result.exit_code != 0
-    assert "Application path is required" in result.output
+    assert "Application path is required" in _normalize_cli_output(result.output)
+
+
+def test_inspect_command_launch_inspector_os_error_raises_click_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def raise_missing(_argv: list[str], *, check: bool = False) -> Any:
+        del check
+        msg = "No such file or directory: 'missing-inspector'"
+        raise FileNotFoundError(msg)
+
+    monkeypatch.setattr("litestar_mcp.cli.inspect.subprocess.run", raise_missing)
+
+    runner = CliRunner()
+    result = runner.invoke(
+        inspect_command,
+        ["--launch-inspector", "--endpoint", "http://127.0.0.1:8000/mcp", "--inspector-command", "missing-inspector"],
+        obj=None,
+    )
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, SystemExit)
+    assert "missing-inspector" in _normalize_cli_output(result.output)
 
 
 def test_inspect_command_launch_inspector_executes_without_shell(monkeypatch: pytest.MonkeyPatch) -> None:

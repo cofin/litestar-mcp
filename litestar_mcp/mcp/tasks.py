@@ -133,6 +133,10 @@ class ToolTaskCall(msgspec.Struct, kw_only=True):
     """Optional RFC 5424 severity threshold captured when the task was created."""
     confirmed_action: str | None = None
     """Server-verified confirmation identifier for the admitted initial attempt."""
+    tool_version: str | None = None
+    """Optional resolved primitive version identifier for versioned tool dispatch."""
+    tool_exact_version: bool = False
+    """Whether to resolve `(tool_name, tool_version)` strictly without version fallback."""
 
 
 @dataclass
@@ -256,6 +260,11 @@ class MCPTaskStore:
     and input queues are process-local coordination primitives; production
     deployments use a shared Store for retrieval and a shared notification
     backend for fan-out.
+
+    Note:
+        Owner listing (`mcp-task-index:*`) serializes index read-modify-write
+        updates with a process-local lock and is therefore single-process scoped
+        on shared external stores.
     """
 
     store: Store
@@ -636,9 +645,7 @@ class MCPTaskStore:
             return "mcp-task-index:anonymous"
         return f"mcp-task-index:owner:{quote(owner_id, safe='')}"
 
-    def _index_expires_in(self) -> int | None:
-        if self.max_ttl_ms == 0:
-            return None
+    def _index_expires_in(self) -> int:
         return max(1, (self.max_ttl_ms + 999) // 1000)
 
     @contextlib.asynccontextmanager

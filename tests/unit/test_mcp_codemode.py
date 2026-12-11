@@ -718,6 +718,30 @@ async def test_execute_code_expression_and_control_flow_semantics(code: str, exp
         'call_tool("echo", name="echo")',
         'call_tool("echo", bad=1)',
         '{1: "non-string-key"}',
+        "a = (1, 2)\nfor i in range(40):\n    a = (a, a)\nresult = {a}",
+        "a = [1, 2]\nb = [1, 2]\nfor i in range(40):\n    a = [a, a]\n    b = [b, b]\nresult = (a == b)",
+        "a = 1\nfor i in range(500):\n    a = [a]",
+        "{(1, 2)}",
+        "{(1, 2): 1}",
+        "set([(1, 2)])",
+        "dict([((1, 2), 1)])",
+        '{"a": 1}.get((1, 2))',
+        '(1, 2) in {"a": 1}',
+        "break",
+        "continue",
+        "if True:\n    break",
+        "for i in range(2):\n    pass\nelse:\n    break",
+        "for i in range(2):\n    pass\nelse:\n    continue",
+        '"" * (2 ** 100)',
+        "[] * (2 ** 100)",
+        "() * (2 ** 100)",
+        '"abc".replace("a", "b", 2 ** 100)',
+        '"a,b".split(",", 2 ** 100)',
+        '"a b".split(None, 2 ** 100)',
+        'call_tool("echo", {"x": call_tool("echo", {})})',
+        'call_tool("echo", {"x": len})',
+        'call_tool("echo", {"x": "".strip})',
+        'call_tool("echo", {"x": enumerate([1])})',
     ],
 )
 @pytest.mark.asyncio
@@ -960,3 +984,112 @@ async def test_execute_code_wraps_inner_jsonrpc_error_as_is_error() -> None:
     )
     assert res["isError"] is True
     assert "bad inner arg" in res["content"][0]["text"]
+
+
+@pytest.mark.asyncio
+async def test_get_tool_schema_keeps_highest_ranked_version() -> None:
+    """`get_tool_schema` picks the highest-ranked version across SemVer, opaque, and unversioned tools."""
+    tools = [
+        ToolDescriptor(name="calc", description="unversioned", version=None),
+        ToolDescriptor(name="calc", description="opaque", version="v1"),
+        ToolDescriptor(name="calc", description="v1", version="1.0.0"),
+        ToolDescriptor(name="calc", description="v2", version="2.0.0"),
+        ToolDescriptor(name="calc", description="v1.5", version="1.5.0"),
+    ]
+
+    async def terminal(
+        name: str, args: dict[str, Any], _c: MCPRequestContext | None, _v: str | None, _e: bool
+    ) -> dict[str, Any]:
+        return {"name": name, "args": args}
+
+    res = await run_tool_call_pipeline(
+        [CodeMode()],
+        "get_tool_schema",
+        {"names": ["calc"]},
+        _ctx(),
+        terminal,
+        list_tools=_async_tools(tools),
+    )
+    assert res["isError"] is False
+    calc_schema = res["structuredContent"]["schemas"]["calc"]
+    assert calc_schema["version"] == "2.0.0"
+    assert calc_schema["description"] == "v2"
+
+
+def _make_deep_dag() -> list[Any]:
+    """Build a binary list DAG of depth 40 for comparison DoS regression tests."""
+    node: list[Any] = [1, 2]
+    for _ in range(40):
+        node = [node, node]
+    return node
+
+
+@pytest.mark.asyncio
+async def test_execute_code_rejects_double_await_and_tool_returned_dag_comparisons() -> None:
+    """Re-awaiting a `call_tool` handle and comparing DAGs returned by a tool fail closed."""
+    calls = 0
+    dag_a = _make_deep_dag()
+    dag_b = _make_deep_dag()
+
+    async def terminal(
+        name: str, args: dict[str, Any], _c: MCPRequestContext | None, _v: str | None, _e: bool
+    ) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        if name == "dag":
+            return {"a": dag_a, "b": dag_b}
+        return {"ok": True, "calls": calls}
+
+    tools = [
+        ToolDescriptor(name="echo", description="Echo"),
+        ToolDescriptor(name="dag", description="Return deep DAG"),
+    ]
+
+    double_await_res = await run_tool_call_pipeline(
+        [CodeMode()],
+        "execute_code",
+        {"code": 't = call_tool("echo", {})\na = await t\nb = await t\nresult = [a, b]'},
+        _ctx(),
+        terminal,
+        list_tools=_async_tools(tools),
+    )
+    assert double_await_res["isError"] is True
+    assert "more than once" in double_await_res["content"][0]["text"]
+    assert calls == 1
+
+    dag_cmp_res = await run_tool_call_pipeline(
+        [CodeMode()],
+        "execute_code",
+        {"code": 'd = await call_tool("dag", {})\nresult = (d["a"] == d["b"])'},
+        _ctx(),
+        terminal,
+        list_tools=_async_tools(tools),
+    )
+    assert dag_cmp_res["isError"] is True
+
+
+@pytest.mark.asyncio
+async def test_execute_code_catches_recursion_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`RecursionError` raised during AST evaluation is caught as `isError: True`."""
+
+    async def _boom(_self: Any, _tree: Any) -> Any:
+        msg = "simulated recursion depth overflow"
+        raise RecursionError(msg)
+
+    monkeypatch.setattr(codemode_mod._ASTSandboxEvaluator, "execute", _boom)
+
+    async def terminal(
+        name: str, args: dict[str, Any], _c: MCPRequestContext | None, _v: str | None, _e: bool
+    ) -> dict[str, Any]:
+        return {"name": name, "args": args}
+
+    res = await run_tool_call_pipeline(
+        [CodeMode()],
+        "execute_code",
+        {"code": "1 + 1"},
+        _ctx(),
+        terminal,
+        list_tools=_async_tools([]),
+    )
+    assert res["isError"] is True
+    assert "recursion" in res["content"][0]["text"].lower()

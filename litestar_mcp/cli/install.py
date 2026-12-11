@@ -7,6 +7,7 @@ import re
 import shutil
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
@@ -184,6 +185,14 @@ def _join_base_url_and_path(base_url: "str", path: "str") -> "str":
     return f"{base}/{route_path}" if route_path else base
 
 
+def _validate_http_url(url: "str", *, label: "str") -> "str":
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
+        msg = f"Invalid {label} {url!r}; expected an http:// or https:// URL with a host."
+        raise ValueError(msg)
+    return url
+
+
 def _resolve_http_url(*, endpoint: "str | None", base_url: "str | None", base_path: "str") -> "str":
     _validate_no_control_chars(base_path, label="base_path")
     if endpoint is not None:
@@ -192,14 +201,15 @@ def _resolve_http_url(*, endpoint: "str | None", base_url: "str | None", base_pa
             msg = "--endpoint cannot be empty."
             raise ValueError(msg)
         _validate_no_control_chars(cleaned_endpoint, label="endpoint")
-        return cleaned_endpoint
+        return _validate_http_url(cleaned_endpoint, label="endpoint")
     if base_url is not None:
         cleaned_base_url = base_url.strip()
         if not cleaned_base_url:
             msg = "--base-url cannot be empty."
             raise ValueError(msg)
         _validate_no_control_chars(cleaned_base_url, label="base_url")
-        return _join_base_url_and_path(cleaned_base_url, base_path)
+        validated_base_url = _validate_http_url(cleaned_base_url, label="base_url")
+        return _join_base_url_and_path(validated_base_url, base_path)
     return _join_base_url_and_path(_DEFAULT_BASE_URL, base_path)
 
 
@@ -529,12 +539,79 @@ def _advance_toml_scan_state(
                     break
                 idx += 1
             continue
-        if ch == "[":
+        if ch in ("[", "{"):
             bracket_depth += 1
-        elif ch == "]" and bracket_depth > 0:
+        elif ch in ("]", "}") and bracket_depth > 0:
             bracket_depth -= 1
         idx += 1
     return multiline_delim, bracket_depth
+
+
+def _consume_toml_assignment_segment(stripped: "str", idx: "int") -> "tuple[str, int] | None":
+    ch = stripped[idx]
+    if ch in ('"', "'"):
+        try:
+            return _consume_toml_quoted_segment(stripped, idx, ch)
+        except ValueError:
+            return None
+    start = idx
+    while idx < len(stripped) and stripped[idx] not in ".= \t":
+        idx += 1
+    seg = stripped[start:idx]
+    if not seg or not _TOML_KEY_SEGMENT_PATTERN.match(seg):
+        return None
+    return seg, idx
+
+
+def _parse_toml_assignment_key(line: "str") -> "tuple[list[str], str] | None":
+    stripped = line.strip()
+    if not stripped or stripped.startswith(("#", "[")):
+        return None
+    idx = 0
+    length = len(stripped)
+    segments: list[str] = []
+
+    while idx < length:
+        while idx < length and stripped[idx] in " \t":
+            idx += 1
+        if idx >= length:
+            break
+        parsed_segment = _consume_toml_assignment_segment(stripped, idx)
+        if parsed_segment is None:
+            break
+        seg, idx = parsed_segment
+        segments.append(seg)
+        while idx < length and stripped[idx] in " \t":
+            idx += 1
+        if idx < length and stripped[idx] == ".":
+            idx += 1
+            continue
+        if idx < length and stripped[idx] == "=":
+            return segments, stripped[idx + 1 :].strip()
+        break
+    return None
+
+
+def _is_target_toml_assignment(
+    line: "str",
+    *,
+    current_table: "list[str]",
+    servers_key: "str",
+    server_name: "str",
+    config_path: "Path",
+) -> "bool":
+    kv = _parse_toml_assignment_key(line)
+    if kv is None:
+        return False
+    key_segments, rhs = kv
+    full_key = [*current_table, *key_segments]
+    if full_key == [servers_key] and rhs.startswith("{"):
+        msg = (
+            f"Cannot merge into inline table {servers_key!r} in {config_path}; "
+            f"expand [{servers_key}] as a standard TOML table."
+        )
+        raise ValueError(msg)
+    return len(full_key) >= _MIN_SERVER_TABLE_DEPTH and full_key[0] == servers_key and full_key[1] == server_name
 
 
 def _flush_toml_trailing(output_lines: "list[str]", pending_trailing: "list[str]") -> "None":
@@ -549,6 +626,24 @@ def _flush_toml_trailing(output_lines: "list[str]", pending_trailing: "list[str]
     pending_trailing.clear()
 
 
+def _finalize_toml_output_lines(
+    output_lines: "list[str]",
+    *,
+    rendered_block: "str",
+    inserted: "bool",
+) -> "list[str]":
+    if not inserted:
+        while output_lines and output_lines[-1] == "":
+            output_lines.pop()
+        if output_lines:
+            output_lines.append("")
+        output_lines.extend(rendered_block.splitlines())
+
+    while output_lines and output_lines[-1] == "":
+        output_lines.pop()
+    return output_lines
+
+
 def _rewrite_toml_lines(
     lines: "list[str]",
     *,
@@ -559,15 +654,24 @@ def _rewrite_toml_lines(
 ) -> "list[str]":
     output_lines: list[str] = []
     pending_trailing: list[str] = []
+    current_table: list[str] = []
     in_target = False
     inserted = False
+    skipping_kv = False
     multiline_delim: str | None = None
     bracket_depth = 0
 
     for line in lines:
-        header = _parse_toml_table_header(line) if multiline_delim is None and bracket_depth == 0 else None
+        at_top_boundary = multiline_delim is None and bracket_depth == 0
+        if skipping_kv:
+            multiline_delim, bracket_depth = _advance_toml_scan_state(line, multiline_delim, bracket_depth)
+            skipping_kv = not (multiline_delim is None and bracket_depth == 0)
+            continue
+
+        header = _parse_toml_table_header(line) if at_top_boundary else None
         if header is not None:
             segments, is_array = header
+            current_table = [] if is_array else segments
             is_target_section = (
                 not is_array
                 and len(segments) >= _MIN_SERVER_TABLE_DEPTH
@@ -593,6 +697,16 @@ def _rewrite_toml_lines(
                 pending_trailing.append(line)
             else:
                 pending_trailing.clear()
+        elif at_top_boundary and _is_target_toml_assignment(
+            line,
+            current_table=current_table,
+            servers_key=servers_key,
+            server_name=server_name,
+            config_path=config_path,
+        ):
+            multiline_delim, bracket_depth = _advance_toml_scan_state(line, multiline_delim, bracket_depth)
+            skipping_kv = multiline_delim is not None or bracket_depth != 0
+            continue
         else:
             output_lines.append(line)
 
@@ -602,16 +716,7 @@ def _rewrite_toml_lines(
         msg = f"Malformed TOML in {config_path}: unterminated multiline string or array."
         raise ValueError(msg)
 
-    if not inserted:
-        while output_lines and output_lines[-1] == "":
-            output_lines.pop()
-        if output_lines:
-            output_lines.append("")
-        output_lines.extend(rendered_block.splitlines())
-
-    while output_lines and output_lines[-1] == "":
-        output_lines.pop()
-    return output_lines
+    return _finalize_toml_output_lines(output_lines, rendered_block=rendered_block, inserted=inserted)
 
 
 def _merge_toml_server_section(
@@ -623,7 +728,8 @@ def _merge_toml_server_section(
     config_path: "Path",
 ) -> "str":
     toml_mod = _load_toml_module()
-    if existing_text.strip() and toml_mod is not None:
+    has_existing = bool(existing_text.strip())
+    if has_existing and toml_mod is not None:
         try:
             parsed = toml_mod.loads(existing_text)
         except Exception as exc:
@@ -634,9 +740,9 @@ def _merge_toml_server_section(
             raise ValueError(msg)
 
     rendered_block = _render_toml_entry(servers_key, server_name, entry)
-    if not existing_text.strip():
+    if not has_existing:
         rendered = rendered_block + "\n"
-        _validate_rendered_toml(rendered, toml_mod=toml_mod)
+        _validate_rendered_toml(rendered, toml_mod=toml_mod, had_existing_content=False)
         return rendered
 
     output_lines = _rewrite_toml_lines(
@@ -647,12 +753,23 @@ def _merge_toml_server_section(
         config_path=config_path,
     )
     rendered = "\n".join(output_lines) + "\n"
-    _validate_rendered_toml(rendered, toml_mod=toml_mod)
+    _validate_rendered_toml(rendered, toml_mod=toml_mod, had_existing_content=True)
     return rendered
 
 
-def _validate_rendered_toml(rendered: "str", *, toml_mod: "Any | None") -> "None":
+def _validate_rendered_toml(
+    rendered: "str",
+    *,
+    toml_mod: "Any | None",
+    had_existing_content: "bool" = False,
+) -> "None":
     if toml_mod is None:
+        if had_existing_content:
+            msg = (
+                "Cannot safely update a non-empty TOML configuration without a TOML parser; "
+                "use Python 3.11+ (tomllib) or install 'tomli' (`uv add tomli`)."
+            )
+            raise ValueError(msg)
         return
     try:
         toml_mod.loads(rendered)
@@ -976,12 +1093,18 @@ def apply_host_install(
         )
 
     target_path = Path(plan.config_path)
+    if target_path.is_symlink():
+        msg = f"Refusing to write through symlinked configuration path {target_path}."
+        raise ValueError(msg)
     target_path.parent.mkdir(parents=True, exist_ok=True)
     target_existed = target_path.exists()
 
     backup_path_str: str | None = None
     if backup and target_existed:
         bak_path = target_path.with_name(f"{target_path.name}.bak")
+        if bak_path.is_symlink():
+            msg = f"Refusing to write through symlinked backup path {bak_path}."
+            raise ValueError(msg)
         _atomic_write_bytes(bak_path, target_path.read_bytes(), mode_source=target_path)
         backup_path_str = str(bak_path)
 

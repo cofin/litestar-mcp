@@ -39,6 +39,14 @@ _DEFAULT_CLIENT_INFO = {"name": "litestar-mcp-client", "version": __version__}
 _MAX_PAGINATION_PAGES = 1000
 
 
+def _merge_headers(base: "Mapping[str, str]", overrides: "Mapping[str, str]") -> "dict[str, str]":
+    """Merge HTTP headers case-insensitively so `overrides` replaces any differently cased `base` keys."""
+    override_lower = {key.lower() for key in overrides}
+    merged = {key: value for key, value in base.items() if key.lower() not in override_lower}
+    merged.update(overrides)
+    return merged
+
+
 def prepare_mcp_request(
     message: "dict[str, Any]",
     *,
@@ -250,14 +258,14 @@ class MCPStreamableHTTPClient:
             protocol_version=self.protocol_version,
             capabilities=self._capabilities,
         )
-        req_headers = {
-            **self._headers,
-            **mcp_request_headers(
+        req_headers = _merge_headers(
+            self._headers,
+            mcp_request_headers(
                 prepared,
                 protocol_version=self.protocol_version,
                 session_id=self._session_id,
             ),
-        }
+        )
         response = await self._get_client().post(self.endpoint, json=prepared, headers=req_headers)
         if response.status_code >= httpx2.codes.BAD_REQUEST:
             self._raise_for_error_response(response)
@@ -310,15 +318,15 @@ class MCPStreamableHTTPClient:
                 else None
             )
         )
-        req_headers = {
-            **self._headers,
-            **mcp_request_headers(
+        req_headers = _merge_headers(
+            self._headers,
+            mcp_request_headers(
                 prepared,
                 protocol_version=self.protocol_version,
                 session_id=active_session,
                 tool_schema=resolved_tool_schema,
             ),
-        }
+        )
 
         response = await self._get_client().post(
             self.endpoint,
@@ -362,13 +370,13 @@ class MCPStreamableHTTPClient:
         if self.protocol_version == MCP_PROTOCOL_VERSION:
             msg = f"GET SSE event streams are not supported for protocol version {MCP_PROTOCOL_VERSION}"
             raise MCPClientError(msg)
-        req_headers: dict[str, str] = {
-            **self._headers,
+        stream_overrides: dict[str, str] = {
             "Accept": "text/event-stream",
             MCP_PROTOCOL_VERSION_HEADER: self.protocol_version,
         }
         if self._session_id:
-            req_headers[MCP_SESSION_ID_HEADER] = self._session_id
+            stream_overrides[MCP_SESSION_ID_HEADER] = self._session_id
+        req_headers = _merge_headers(self._headers, stream_overrides)
         async with self._get_client().stream("GET", self.endpoint, headers=req_headers) as response:
             if response.status_code >= httpx2.codes.BAD_REQUEST:
                 raw_body = await response.aread()
@@ -399,11 +407,13 @@ class MCPStreamableHTTPClient:
         if session_id is None:
             return
         self._session_id = None
-        req_headers: dict[str, str] = {
-            **self._headers,
-            MCP_PROTOCOL_VERSION_HEADER: self.protocol_version,
-            MCP_SESSION_ID_HEADER: session_id,
-        }
+        req_headers = _merge_headers(
+            self._headers,
+            {
+                MCP_PROTOCOL_VERSION_HEADER: self.protocol_version,
+                MCP_SESSION_ID_HEADER: session_id,
+            },
+        )
         response = await self._get_client().delete(self.endpoint, headers=req_headers)
         if response.status_code in {httpx2.codes.NOT_FOUND, httpx2.codes.METHOD_NOT_ALLOWED}:
             return

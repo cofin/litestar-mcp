@@ -137,6 +137,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         self._owned_http_client: httpx2.AsyncClient | None = None
         self._mcp_client: MCPStreamableHTTPClient | None = None
         self._dns_validated = False
+        self._lifecycle_gen: int = 0
         self._open_lock = asyncio.Lock()
 
     @property
@@ -176,6 +177,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
 
     async def close(self) -> "None":
         """Exit the wrapped `MCPStreamableHTTPClient` and close any locally owned `httpx2.AsyncClient`."""
+        self._lifecycle_gen += 1
         mcp_client = self._mcp_client
         owned_http_client = self._owned_http_client
         self._mcp_client = None
@@ -210,6 +212,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
             current = self._mcp_client
             if current is not None:
                 return current
+            gen = self._lifecycle_gen
             if (
                 self._url_policy is not None
                 and self._custom_transport is None
@@ -217,6 +220,9 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
                 and not self._dns_validated
             ):
                 await resolve_and_validate_url(self.endpoint, policy=self._url_policy)
+                if self._lifecycle_gen != gen:
+                    msg = "Streamable HTTP transport closed while opening"
+                    raise MCPClientError(msg)
                 self._dns_validated = True
 
             created_owned: httpx2.AsyncClient | None = None
@@ -251,6 +257,16 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
                     with anyio.CancelScope(shield=True):
                         await created_owned.aclose()
                 raise
+            if self._lifecycle_gen != gen:
+                with anyio.CancelScope(shield=True):
+                    try:
+                        with contextlib.suppress(URLPolicyError):
+                            await mcp_client.__aexit__(None, None, None)
+                    finally:
+                        if created_owned is not None:
+                            await created_owned.aclose()
+                msg = "Streamable HTTP transport closed while opening"
+                raise MCPClientError(msg)
             if created_owned is not None:
                 self._owned_http_client = created_owned
             self._mcp_client = mcp_client

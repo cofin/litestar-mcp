@@ -1,6 +1,7 @@
 """Unit tests for `litestar_mcp.cli` lazy exports and `litestar mcp dev`."""
 
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -20,6 +21,13 @@ from litestar_mcp.cli.dev import (
     resolve_asgi_server,
     run_dev_server,
 )
+
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _normalize_cli_output(output: str) -> str:
+    stripped = _ANSI_CSI_RE.sub("", output).replace("│", " ")
+    return " ".join(stripped.split())
 
 
 class _FakeProcess:
@@ -477,11 +485,12 @@ def test_dev_command_dry_run_outputs_endpoint_and_argv_without_spawning(
         obj=env,
     )
 
+    normalized = _normalize_cli_output(result.output)
     assert result.exit_code == 0, result.output
-    assert "http://[::1]:9001/mcp" in result.output
-    assert "uvicorn" in result.output
-    assert "tests.unit.cli.test_dev:app" in result.output
-    assert "--reload-dir src" in result.output
+    assert "http://[::1]:9001/mcp" in normalized
+    assert "uvicorn" in normalized
+    assert "tests.unit.cli.test_dev:app" in normalized
+    assert "--reload-dir src" in normalized
 
 
 def test_dev_command_dry_run_with_custom_inspector_command(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -504,10 +513,11 @@ def test_dev_command_dry_run_with_custom_inspector_command(monkeypatch: pytest.M
         obj=env,
     )
 
+    normalized = _normalize_cli_output(result.output)
     assert result.exit_code == 0, result.output
-    assert "http://127.0.0.1:8000/mcp" in result.output
-    assert "granian" in result.output
-    assert "custom-inspector --port 6274" in result.output
+    assert "http://127.0.0.1:8000/mcp" in normalized
+    assert "granian" in normalized
+    assert "custom-inspector --port 6274" in normalized
 
 
 def test_dev_command_requires_app_path() -> None:
@@ -515,7 +525,7 @@ def test_dev_command_requires_app_path() -> None:
     result = runner.invoke(dev_command, ["--dry-run"], obj=None)
 
     assert result.exit_code != 0
-    assert "--app module:app" in result.output
+    assert "--app module:app" in _normalize_cli_output(result.output)
 
 
 @pytest.mark.parametrize("port_arg", ["0", "70000"])
@@ -528,7 +538,7 @@ def test_dev_command_invalid_port_raises_click_error(monkeypatch: pytest.MonkeyP
     result = runner.invoke(dev_command, ["--port", port_arg, "--dry-run"], obj=env)
 
     assert result.exit_code != 0
-    assert "Invalid port" in result.output
+    assert "Invalid port" in _normalize_cli_output(result.output)
 
 
 def test_dev_command_missing_asgi_server_raises_click_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -540,7 +550,27 @@ def test_dev_command_missing_asgi_server_raises_click_error(monkeypatch: pytest.
     result = runner.invoke(dev_command, ["--dry-run"], obj=env)
 
     assert result.exit_code != 0
-    assert "uv add uvicorn" in result.output
+    assert "uv add uvicorn" in _normalize_cli_output(result.output)
+
+
+def test_dev_command_os_error_raises_click_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "uvicorn" else None)
+
+    def raise_missing(_argv: list[str]) -> Any:
+        msg = "No such file or directory: 'uvicorn'"
+        raise FileNotFoundError(msg)
+
+    monkeypatch.setattr("litestar_mcp.cli.dev.subprocess.Popen", raise_missing)
+
+    app = Litestar(plugins=[LitestarMCP(MCPConfig(base_path="/mcp"))])
+    env = LitestarEnv(app_path="tests.unit.cli.test_dev:app", app=app, cwd=Path.cwd())
+
+    runner = CliRunner()
+    result = runner.invoke(dev_command, [], obj=env)
+
+    assert result.exit_code != 0
+    assert isinstance(result.exception, SystemExit)
+    assert "No such file or directory" in _normalize_cli_output(result.output)
 
 
 def test_dev_command_propagates_non_zero_exit_code(monkeypatch: pytest.MonkeyPatch) -> None:

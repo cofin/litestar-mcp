@@ -1,6 +1,7 @@
 """Unit and in-process ASGI tests for `LegacySSEClientTransport`."""
 
 import asyncio
+import logging
 import socket
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
@@ -1095,3 +1096,192 @@ def test_legacy_sse_rejects_invalid_sse_url_without_policy(bad_url: str) -> None
     """Invalid schemes, missing hosts, blank URLs, and userinfo on `sse_url` fail in `__init__`."""
     with pytest.raises(ValueError):
         LegacySSEClientTransport(bad_url)
+
+
+@pytest.mark.asyncio
+async def test_legacy_sse_async_notification_handler_reentrant_failing_and_closed() -> None:
+    """Async notification handlers run as tracked tasks: re-entrant calls work, errors log, and `close()` cancels them."""
+    state = _LegacySSEServerState(emit_notification_on_tool="greet")
+    app = _build_legacy_sse_app(state)
+    reentrant_tools: list[str] = []
+    logged_records: list[logging.LogRecord] = []
+    slow_cancelled = asyncio.Event()
+    slow_started = asyncio.Event()
+    call_count = 0
+
+    class _ListHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            logged_records.append(record)
+
+    async def _async_handler(_payload: dict[str, Any]) -> None:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            tools = await transport.list_tools()
+            reentrant_tools.extend(tool["name"] for tool in tools)
+            return
+        if call_count == 2:
+            msg = "async notification boom"
+            raise RuntimeError(msg)
+        slow_started.set()
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            slow_cancelled.set()
+            raise
+
+    transport = LegacySSEClientTransport(
+        "https://mcp.test/sse",
+        transport=ASGIStreamingTransport(app),
+        notification_handler=_async_handler,
+    )
+    sse_logger = logging.getLogger("litestar_mcp.mcp.transports.legacy_sse")
+    log_handler = _ListHandler()
+    sse_logger.addHandler(log_handler)
+    try:
+        async with transport:
+            await transport.initialize()
+            assert await transport.call_tool("greet", {"name": "Reentrant"}) == "hello Reentrant"
+            await asyncio.sleep(0.05)
+            assert reentrant_tools == ["sum_numbers", "greet", "explode", "echo_header"]
+
+            assert await transport.call_tool("greet", {"name": "Failing"}) == "hello Failing"
+            await asyncio.sleep(0.05)
+            assert any(
+                record.exc_info is not None and "async notification boom" in str(record.exc_info[1])
+                for record in logged_records
+            )
+
+            assert await transport.call_tool("greet", {"name": "Slow"}) == "hello Slow"
+            await asyncio.wait_for(slow_started.wait(), timeout=2.0)
+    finally:
+        sse_logger.removeHandler(log_handler)
+
+    await asyncio.wait_for(slow_cancelled.wait(), timeout=2.0)
+    assert transport._notification_tasks == set()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["sse_message", "inline_200"])
+async def test_legacy_sse_error_null_treated_as_success(mode: str) -> None:
+    """JSON-RPC responses with explicit `'error': None` resolve `result` instead of raising `MCPClientError`."""
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            return httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b"event: endpoint\ndata: /messages\n\n",
+            )
+        body = decode_json(request.content)
+        envelope = {"jsonrpc": "2.0", "id": body["id"], "result": {"ok": True}, "error": None}
+        if mode == "inline_200":
+            return httpx2.Response(
+                200,
+                headers={"content-type": "application/json"},
+                content=encode_json(envelope),
+            )
+        return httpx2.Response(200)
+
+    if mode == "sse_message":
+        state = _LegacySSEServerState()
+        app = _build_legacy_sse_app(state)
+        async with LegacySSEClientTransport(
+            "https://mcp.test/sse",
+            transport=ASGIStreamingTransport(app),
+        ) as transport:
+            await transport.initialize()
+            await state.sessions["1"].put(
+                (
+                    "message",
+                    encode_json({"jsonrpc": "2.0", "id": "custom-id", "result": {"ok": True}, "error": None}).decode(),
+                )
+            )
+            future = asyncio.get_running_loop().create_future()
+            transport._pending["custom-id"] = future
+            assert await asyncio.wait_for(future, timeout=2.0) == {"ok": True}
+        return
+
+    async with LegacySSEClientTransport(
+        "https://mcp.test/sse",
+        transport=httpx2.MockTransport(_handler),
+    ) as transport:
+        assert await transport.request("tools/list") == {"ok": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["sse_get", "post_request", "post_notify"])
+async def test_legacy_sse_redirect_raises_url_policy_error_when_policy_set(stage: str) -> None:
+    """When `url_policy` is configured, refused HTTP `3xx` redirects raise `URLPolicyError`."""
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.method == "GET":
+            if stage == "sse_get":
+                return httpx2.Response(302, headers={"location": "https://evil.example/sse"})
+            return httpx2.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=b"event: endpoint\ndata: /messages\n\n",
+            )
+        return httpx2.Response(307, headers={"location": "https://evil.example/post"})
+
+    policy = OutboundURLPolicy(allowed_hosts=("mcp.test",))
+    transport = LegacySSEClientTransport(
+        "https://mcp.test/sse",
+        transport=httpx2.MockTransport(_handler),
+        url_policy=policy,
+        endpoint_timeout=10.0,
+    )
+    if stage == "sse_get":
+        with pytest.raises(URLPolicyError, match="redirect"):
+            async with transport:
+                pass
+    else:
+        async with transport:
+            with pytest.raises(URLPolicyError, match="redirect"):
+                if stage == "post_request":
+                    await transport.request("tools/list")
+                else:
+                    await transport.notify("notifications/initialized")
+
+
+@pytest.mark.asyncio
+async def test_legacy_sse_concurrent_close_during_connect_aborts_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`close()` called concurrently during DNS check or endpoint wait aborts connection and cleans up."""
+    import litestar_mcp.mcp.transports.legacy_sse as sse_mod
+
+    policy = OutboundURLPolicy(allowed_hosts=("mcp.test",))
+    dns_transport = LegacySSEClientTransport("https://mcp.test/sse", url_policy=policy)
+
+    async def _racing_dns(_url: str, *, policy: OutboundURLPolicy) -> list[str]:
+        await dns_transport.close()
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(sse_mod, "resolve_and_validate_url", _racing_dns)
+    with pytest.raises(MCPClientError, match="closed while connecting"):
+        async with dns_transport:
+            pass
+    assert dns_transport._owned_http_client is None
+    assert dns_transport._sse_task is None
+
+    state = _LegacySSEServerState()
+    app = _build_legacy_sse_app(state)
+    connect_transport = LegacySSEClientTransport(
+        "https://mcp.test/sse",
+        transport=ASGIStreamingTransport(app),
+    )
+    real_await_ready = LegacySSEClientTransport._await_endpoint_ready
+
+    async def _racing_await_ready(self: LegacySSEClientTransport) -> None:
+        await real_await_ready(self)
+        await self.close()
+
+    monkeypatch.setattr(LegacySSEClientTransport, "_await_endpoint_ready", _racing_await_ready)
+    with pytest.raises(MCPClientError, match="closed while connecting"):
+        async with connect_transport:
+            pass
+    assert connect_transport._owned_http_client is None
+    assert connect_transport._sse_task is None
+    assert connect_transport.post_endpoint is None

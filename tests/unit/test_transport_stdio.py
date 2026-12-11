@@ -767,3 +767,110 @@ async def test_stdio_transport_close_and_cancel_fail_inflight_and_reap_process(t
         await task
     assert len(captured_proc) == 1
     assert captured_proc[0].returncode is not None
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"allowed_commands": "python3"},
+        {"allowed_commands": b"python3"},
+        {"allowed_env_keys": "PATH"},
+        {"allowed_env_keys": b"PATH"},
+    ],
+)
+def test_stdio_policy_rejects_bare_string_and_bytes_allowlists(kwargs: dict[str, Any]) -> None:
+    """`StdioServerCommandPolicy` rejects bare `str` or `bytes` for sequence allowlist fields."""
+    with pytest.raises(TypeError):
+        StdioServerCommandPolicy(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "env_key",
+    [
+        "PATH",
+        "path",
+        "IFS",
+        "BASH_ENV",
+        "ENV",
+        "PYTHONSTARTUP",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "NODE_OPTIONS",
+        "PERL5OPT",
+        "RUBYOPT",
+        "CLASSPATH",
+        "LD_PRELOAD",
+        "ld_library_path",
+        "DYLD_INSERT_LIBRARIES",
+        "dyld_library_path",
+    ],
+)
+def test_stdio_transport_blocks_dangerous_explicit_env_keys(env_key: str) -> None:
+    """`StdioClientTransport` rejects path, loader, and startup env override keys case-insensitively."""
+    policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,))
+    with pytest.raises(ValueError, match="not permitted"):
+        StdioClientTransport(sys.executable, policy=policy, env={env_key: "injected"})
+
+
+@pytest.mark.asyncio
+async def test_stdio_transport_resolves_bare_command_from_host_path(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bare commands resolve via host `PATH` before `allowed_env_keys` strips `PATH` from the child env."""
+    script_path = _write_stub_script(tmp_path)
+    bare_cmd = Path(sys.executable).name
+    monkeypatch.setenv("PATH", str(Path(sys.executable).parent))
+    policy = StdioServerCommandPolicy(allowed_commands=(bare_cmd,), allowed_env_keys=())
+    transport = StdioClientTransport(bare_cmd, ("-u", str(script_path)), policy=policy)
+    async with transport:
+        await transport.initialize()
+        env_info = await transport.call_tool("env_dump")
+        assert "PATH" not in env_info["env"]
+
+
+@pytest.mark.asyncio
+async def test_stdio_transport_server_request_does_not_deadlock_when_write_lock_held(tmp_path: Path) -> None:
+    """`_handle_server_request` schedules reply writes asynchronously so reader loop never blocks on `_write_lock`."""
+    script_path = _write_stub_script(tmp_path)
+    policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,))
+    transport = StdioClientTransport(sys.executable, ("-u", str(script_path)), policy=policy)
+    async with transport:
+        await transport.initialize()
+        proc = transport._process
+        assert proc is not None
+        async with transport._write_lock:
+            await asyncio.wait_for(
+                transport._handle_server_request(proc, {"jsonrpc": "2.0", "id": "srv-lock-1", "method": "ping"}),
+                timeout=1.0,
+            )
+        await asyncio.sleep(0.05)
+        state = await transport.call_tool("state")
+        assert {"jsonrpc": "2.0", "id": "srv-lock-1", "result": {}} in state["serverReplies"]
+
+
+@pytest.mark.asyncio
+async def test_stdio_transport_concurrent_close_during_start_aborts_and_reaps(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`close()` called concurrently while `create_subprocess_exec` is in flight terminates the new child."""
+    script_path = _write_stub_script(tmp_path)
+    policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,), shutdown_timeout=0.5)
+    transport = StdioClientTransport(sys.executable, ("-u", str(script_path)), policy=policy)
+    real_spawn = asyncio.create_subprocess_exec
+    spawned: list[asyncio.subprocess.Process] = []
+
+    async def _racing_spawn(*args: Any, **kwargs: Any) -> asyncio.subprocess.Process:
+        proc = await real_spawn(*args, **kwargs)
+        spawned.append(proc)
+        await transport.close()
+        return proc
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _racing_spawn)
+    with pytest.raises(MCPClientError, match="closed while starting"):
+        async with transport:
+            pass
+    assert len(spawned) == 1
+    assert spawned[0].returncode is not None
+    assert transport._process is None

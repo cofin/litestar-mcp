@@ -5,7 +5,9 @@ import base64
 import copy
 import hashlib
 import hmac
+import ipaddress
 import math
+import re
 import secrets
 import time
 import urllib.parse
@@ -73,6 +75,21 @@ _MIN_PRINTABLE_ASCII = 0x20
 _ASCII_DEL = 0x7F
 _RFC9110_TCHARS = frozenset("!#$%&'*+-.^_`|~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
 _TOKEN68_EXTRA_CHARS = frozenset("/+")
+_DISALLOWED_REDIRECT_SCHEMES = frozenset({"javascript", "data", "file", "vbscript"})
+_LOOPBACK_REDIRECT_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+_URI_SCHEME_RE = re.compile(r"\A[a-z][a-z0-9+.-]*\Z")
+_RESERVED_AUTHORIZE_PARAMS = frozenset(
+    {
+        "response_type",
+        "client_id",
+        "redirect_uri",
+        "scope",
+        "state",
+        "code_challenge",
+        "code_challenge_method",
+        "resource",
+    }
+)
 
 
 def _default_url_policy() -> "OutboundURLPolicy":
@@ -147,6 +164,14 @@ class OAuthTokenSet(msgspec.Struct, frozen=True, kw_only=True):
         if self.expires_at is None:
             return False
         return time.time() >= (self.expires_at - validated_skew)
+
+    def __repr__(self) -> "str":
+        """Return a representation with `access_token` and `refresh_token` redacted."""
+        refresh_repr = "'***'" if self.refresh_token is not None else "None"
+        return (
+            f"OAuthTokenSet(access_token='***', token_type={self.token_type!r}, "
+            f"expires_at={self.expires_at!r}, refresh_token={refresh_repr}, scope={self.scope!r})"
+        )
 
 
 @runtime_checkable
@@ -325,6 +350,53 @@ class LitestarStoreOAuthTokenStorage:
         )
 
 
+def _validate_redirect_uri(redirect_uri: "str") -> "None":
+    """Validate OAuth redirect URI syntax, scheme safety, and loopback constraints for plain HTTP."""
+    if not isinstance(redirect_uri, str) or not redirect_uri or _has_control_or_whitespace(redirect_uri):
+        msg = "redirect_uri must be a non-empty URI string without whitespace or control characters"
+        raise ValueError(msg)
+    if "#" in redirect_uri:
+        msg = "redirect_uri must not contain a URI fragment"
+        raise ValueError(msg)
+    try:
+        parsed = urllib.parse.urlsplit(redirect_uri)
+    except ValueError as exc:
+        msg = f"Invalid redirect_uri syntax: {exc}"
+        raise ValueError(msg) from exc
+    if parsed.fragment:
+        msg = "redirect_uri must not contain a URI fragment"
+        raise ValueError(msg)
+    scheme = parsed.scheme.lower()
+    if not scheme or _URI_SCHEME_RE.match(scheme) is None:
+        msg = "redirect_uri must be an absolute URI with a valid scheme"
+        raise ValueError(msg)
+    if scheme in _DISALLOWED_REDIRECT_SCHEMES:
+        msg = f"redirect_uri scheme {parsed.scheme!r} is disallowed"
+        raise ValueError(msg)
+    if scheme in {"http", "https"}:
+        if not parsed.netloc or not parsed.hostname:
+            msg = f"redirect_uri {redirect_uri!r} must include a host"
+            raise ValueError(msg)
+        if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
+            msg = "redirect_uri must not contain userinfo credentials"
+            raise ValueError(msg)
+        if scheme == "http":
+            hostname = parsed.hostname.lower()
+            if hostname != "localhost":
+                try:
+                    ip = ipaddress.ip_address(hostname)
+                except ValueError as exc:
+                    msg = f"Plain HTTP redirect_uri requires a loopback host, got {parsed.hostname!r}"
+                    raise ValueError(msg) from exc
+                normalized_ip = ip.compressed if isinstance(ip, ipaddress.IPv6Address) else str(ip)
+                if normalized_ip not in _LOOPBACK_REDIRECT_HOSTS:
+                    msg = f"Plain HTTP redirect_uri requires a loopback host, got {parsed.hostname!r}"
+                    raise ValueError(msg)
+    elif not parsed.netloc and not parsed.path:
+        msg = f"Custom-scheme redirect_uri {redirect_uri!r} must include an authority or path"
+        raise ValueError(msg)
+
+
 class OAuthClientConfig(msgspec.Struct, frozen=True, kw_only=True):
     """Configuration for client-side OAuth 2.1 authentication."""
 
@@ -350,16 +422,12 @@ class OAuthClientConfig(msgspec.Struct, frozen=True, kw_only=True):
     """Outbound URL and SSRF policy applied to discovery, DCR, and token endpoints."""
     timeout: float = _DEFAULT_TIMEOUT_SECONDS
     """Positive finite HTTP timeout in seconds for OAuth metadata and token calls."""
+    resource_url: str | None = None
+    """Optional canonical MCP resource URL pinning token storage and RFC 8707 `resource` across multi-endpoint transports."""
 
     def __post_init__(self) -> "None":
         """Validate configuration bounds, URL policy type, and redirect URI syntax."""
-        if (
-            not isinstance(self.redirect_uri, str)
-            or not self.redirect_uri
-            or _has_control_or_whitespace(self.redirect_uri)
-        ):
-            msg = "redirect_uri must be a non-empty URI string without whitespace or control characters"
-            raise ValueError(msg)
+        _validate_redirect_uri(self.redirect_uri)
         if not isinstance(self.client_name, str) or not self.client_name.strip():
             msg = "client_name must be a non-empty string"
             raise ValueError(msg)
@@ -367,10 +435,39 @@ class OAuthClientConfig(msgspec.Struct, frozen=True, kw_only=True):
         _validate_positive_int(self.token_ttl_seconds, field_name="token_ttl_seconds")
         _validate_positive_int(self.registration_ttl_seconds, field_name="registration_ttl_seconds")
         _validate_positive_finite(self.timeout, field_name="timeout")
+        if self.resource_url is not None:
+            if (
+                not isinstance(self.resource_url, str)
+                or not self.resource_url.strip()
+                or _has_control_or_whitespace(self.resource_url)
+            ):
+                msg = "resource_url must be a non-empty HTTP or HTTPS URL without whitespace or control characters"
+                raise ValueError(msg)
+            parsed_resource = urllib.parse.urlsplit(self.resource_url)
+            if (
+                parsed_resource.scheme.lower() not in {"http", "https"}
+                or not parsed_resource.netloc
+                or not parsed_resource.hostname
+            ):
+                msg = f"resource_url must be an absolute HTTP or HTTPS URL: {self.resource_url!r}"
+                raise ValueError(msg)
         raw_policy: Any = self.url_policy
         if not isinstance(raw_policy, OutboundURLPolicy):
             msg = f"url_policy must be an OutboundURLPolicy instance, got {type(raw_policy).__name__}"
             raise TypeError(msg)
+
+    def __repr__(self) -> "str":
+        """Return a representation with `client_secret` redacted."""
+        secret_repr = "'***'" if self.client_secret is not None else "None"
+        return (
+            f"OAuthClientConfig(redirect_uri={self.redirect_uri!r}, client_name={self.client_name!r}, "
+            f"client_id={self.client_id!r}, client_secret={secret_repr}, scopes={self.scopes!r}, "
+            f"use_cimd={self.use_cimd!r}, token_skew_seconds={self.token_skew_seconds!r}, "
+            f"token_ttl_seconds={self.token_ttl_seconds!r}, "
+            f"registration_ttl_seconds={self.registration_ttl_seconds!r}, "
+            f"url_policy={self.url_policy!r}, timeout={self.timeout!r}, "
+            f"resource_url={self.resource_url!r})"
+        )
 
 
 class _OAuthServerMetadata(msgspec.Struct, frozen=True, kw_only=True):
@@ -671,6 +768,22 @@ def _build_authorization_server_metadata_urls(issuer: "str") -> "list[str]":
     return deduplicated
 
 
+def _is_valid_prm_resource(prm_resource: "str", server_key: "str") -> "bool":
+    """Verify per RFC 9728 §3.3 that `prm_resource` matches `server_key` or is a same-origin path prefix."""
+    if prm_resource == server_key:
+        return True
+    parsed_prm = urllib.parse.urlsplit(prm_resource)
+    parsed_srv = urllib.parse.urlsplit(server_key)
+    if (parsed_prm.scheme, parsed_prm.netloc) != (parsed_srv.scheme, parsed_srv.netloc):
+        return False
+    prm_path = parsed_prm.path
+    srv_path = parsed_srv.path
+    if prm_path in {"", "/"}:
+        return True
+    normalized_prefix = prm_path.rstrip("/") + "/"
+    return srv_path == prm_path or srv_path.startswith(normalized_prefix)
+
+
 def _build_protected_resource_metadata_urls(canonical_resource: "str") -> "list[str]":
     """Build RFC 9728 well-known Protected Resource Metadata fallback URLs."""
     parsed = urllib.parse.urlsplit(canonical_resource)
@@ -933,7 +1046,7 @@ class OAuthClientProvider(httpx2.Auth):
             await self._validate_url(token_endpoint)
 
             pkce_methods = payload.get("code_challenge_methods_supported")
-            if isinstance(pkce_methods, list) and "S256" not in pkce_methods:
+            if not isinstance(pkce_methods, list) or "S256" not in pkce_methods:
                 msg = "Authorization Server does not advertise PKCE S256 support"
                 raise OAuthClientError(msg)
 
@@ -978,6 +1091,16 @@ class OAuthClientProvider(httpx2.Auth):
             server_key,
             resource_metadata_url=resource_metadata_url,
         )
+        raw_resource = prm.get("resource")
+        if not isinstance(raw_resource, str) or not raw_resource.strip():
+            msg = "Protected Resource Metadata is missing a valid 'resource' identifier"
+            raise OAuthClientError(msg)
+        prm_resource = _canonical_resource_uri(raw_resource)
+        if not _is_valid_prm_resource(prm_resource, server_key):
+            msg = (
+                f"Protected Resource Metadata 'resource' {prm_resource!r} does not match target resource {server_key!r}"
+            )
+            raise OAuthClientError(msg)
         raw_servers = prm.get("authorization_servers")
         if not isinstance(raw_servers, list) or not raw_servers:
             msg = "Protected Resource Metadata does not advertise any authorization_servers"
@@ -1139,12 +1262,18 @@ class OAuthClientProvider(httpx2.Auth):
 
         payload = self._decode_json_object(response, context="OAuth token response")
         access_token = payload.get("access_token")
-        if not isinstance(access_token, str) or not access_token:
-            msg = "OAuth token response is missing a non-empty 'access_token'"
+        if not isinstance(access_token, str) or not access_token or _has_control_or_whitespace(access_token):
+            msg = "OAuth token response is missing a valid non-empty 'access_token'"
             raise OAuthClientError(msg)
 
-        raw_type = payload.get("token_type")
-        token_type = raw_type if isinstance(raw_type, str) and raw_type else _AUTH_SCHEME_BEARER
+        if "token_type" in payload and payload["token_type"] is not None:
+            raw_type = payload["token_type"]
+            if not isinstance(raw_type, str) or raw_type.lower() != "bearer":
+                msg = f"Unsupported OAuth token_type {raw_type!r}: expected 'Bearer'"
+                raise OAuthClientError(msg)
+            token_type = raw_type
+        else:
+            token_type = _AUTH_SCHEME_BEARER
 
         raw_refresh = payload.get("refresh_token")
         refresh_token = raw_refresh if isinstance(raw_refresh, str) and raw_refresh else fallback_refresh_token
@@ -1215,23 +1344,17 @@ class OAuthClientProvider(httpx2.Auth):
         await self._storage.set_tokens(server_key, new_tokens, expires_in=store_ttl)
         return new_tokens
 
-    async def _authorize_interactively(
+    def _build_authorization_url(
         self,
         server_key: "str",
         metadata: "_OAuthServerMetadata",
         credentials: "_ClientCredentials",
         *,
         scope_str: "str | None",
-    ) -> "OAuthTokenSet":
-        """Execute PKCE S256 authorization via `authorization_handler`, verify state/iss, and exchange the code."""
-        if self._authorization_handler is None:
-            msg = "Interactive OAuth authorization requires an authorization_handler callback"
-            raise OAuthClientError(msg)
-
-        await self._validate_url(metadata.authorization_endpoint)
+    ) -> "tuple[str, str, str]":
+        """Build a PKCE S256 authorization URL after rejecting colliding reserved query params."""
         code_verifier, code_challenge = generate_pkce_s256()
         state = secrets.token_urlsafe(_STATE_ENTROPY_BYTES)
-
         auth_params: list[tuple[str, str]] = [
             ("response_type", "code"),
             ("client_id", credentials.client_id),
@@ -1246,17 +1369,49 @@ class OAuthClientProvider(httpx2.Auth):
 
         parsed_auth = urllib.parse.urlsplit(metadata.authorization_endpoint)
         existing_query = urllib.parse.parse_qsl(parsed_auth.query, keep_blank_values=True)
+        for existing_key, _ in existing_query:
+            if existing_key.lower() in _RESERVED_AUTHORIZE_PARAMS:
+                msg = (
+                    f"Authorization Server authorization_endpoint must not contain reserved OAuth query "
+                    f"parameter {existing_key!r}"
+                )
+                raise OAuthClientError(msg)
         merged_query = urllib.parse.urlencode([*existing_query, *auth_params])
         authorization_url = urllib.parse.urlunsplit(
             (parsed_auth.scheme, parsed_auth.netloc, parsed_auth.path, merged_query, "")
         )
+        return authorization_url, code_verifier, state
 
-        callback_url = await self._authorization_handler(authorization_url)
+    def _validate_callback_code(
+        self,
+        callback_url: "str",
+        *,
+        expected_state: "str",
+        metadata: "_OAuthServerMetadata",
+    ) -> "str":
+        """Validate callback redirect origin/path, fragment absence, state, RFC 9207 `iss`, and `code`."""
         if not isinstance(callback_url, str) or not callback_url.strip():
             msg = "authorization_handler must return a non-empty callback URL string"
             raise OAuthClientError(msg)
-
+        if "#" in callback_url:
+            msg = "OAuth callback URL must not contain a URI fragment"
+            raise OAuthClientError(msg)
         parsed_callback = urllib.parse.urlsplit(callback_url)
+        if parsed_callback.fragment:
+            msg = "OAuth callback URL must not contain a URI fragment"
+            raise OAuthClientError(msg)
+        parsed_redirect = urllib.parse.urlsplit(self._config.redirect_uri)
+        if (
+            parsed_callback.scheme.lower(),
+            parsed_callback.netloc.lower(),
+            parsed_callback.path,
+        ) != (
+            parsed_redirect.scheme.lower(),
+            parsed_redirect.netloc.lower(),
+            parsed_redirect.path,
+        ):
+            msg = "OAuth callback URL does not match configured redirect_uri"
+            raise OAuthClientError(msg)
         cb_params = urllib.parse.parse_qs(parsed_callback.query, keep_blank_values=True)
 
         callback_error = _single_query_param(cb_params, "error")
@@ -1267,7 +1422,7 @@ class OAuthClientProvider(httpx2.Auth):
             raise OAuthClientError(msg)
 
         returned_state = _single_query_param(cb_params, "state")
-        if returned_state is None or not hmac.compare_digest(returned_state, state):
+        if returned_state is None or not hmac.compare_digest(returned_state, expected_state):
             msg = "OAuth callback state parameter is missing or does not match"
             raise OAuthClientError(msg)
 
@@ -1284,6 +1439,30 @@ class OAuthClientProvider(httpx2.Auth):
         if not code:
             msg = "OAuth callback URL is missing authorization 'code' parameter"
             raise OAuthClientError(msg)
+        return code
+
+    async def _authorize_interactively(
+        self,
+        server_key: "str",
+        metadata: "_OAuthServerMetadata",
+        credentials: "_ClientCredentials",
+        *,
+        scope_str: "str | None",
+    ) -> "OAuthTokenSet":
+        """Execute PKCE S256 authorization via `authorization_handler`, verify state/iss, and exchange the code."""
+        if self._authorization_handler is None:
+            msg = "Interactive OAuth authorization requires an authorization_handler callback"
+            raise OAuthClientError(msg)
+
+        await self._validate_url(metadata.authorization_endpoint)
+        authorization_url, code_verifier, state = self._build_authorization_url(
+            server_key,
+            metadata,
+            credentials,
+            scope_str=scope_str,
+        )
+        callback_url = await self._authorization_handler(authorization_url)
+        code = self._validate_callback_code(callback_url, expected_state=state, metadata=metadata)
 
         form_data: dict[str, str] = {
             "grant_type": "authorization_code",
@@ -1430,7 +1609,7 @@ class OAuthClientProvider(httpx2.Auth):
     ) -> "AsyncGenerator[httpx2.Request, httpx2.Response]":
         """Attach Bearer tokens and retry at most once on HTTP `401` or `403 insufficient_scope`."""
         await request.aread()
-        resource_url = str(request.url)
+        resource_url = self._config.resource_url if self._config.resource_url is not None else str(request.url)
         server_key = _canonical_resource_uri(resource_url)
         sent_token: str | None = None
 

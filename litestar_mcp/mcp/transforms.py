@@ -130,11 +130,16 @@ def parse_version_key(version: "str") -> "VersionKey":
     return (major, minor, patch, 0, tuple(pre_parts))
 
 
-def _version_rank(version: "str | None") -> "tuple[int, VersionKey]":
-    """Compute a sort rank placing unversioned entries below every valid SemVer."""
+def _version_rank(version: "str | None") -> "tuple[int, VersionKey, str]":
+    """Compute a comparison rank placing `None` < opaque strings < valid SemVer strings."""
+    empty_semver: VersionKey = (0, 0, 0, 0, ())
     if version is None:
-        return (0, (0, 0, 0, 0, ()))
-    return (1, parse_version_key(version))
+        return (0, empty_semver, "")
+    try:
+        parsed = parse_version_key(version)
+    except ValueError:
+        return (1, empty_semver, version)
+    return (2, parsed, "")
 
 
 def _safe_match_uri(template: "str", uri: "str") -> "bool":
@@ -1031,7 +1036,7 @@ class ToolTransform(BaseTransform):
         hidden_args: "Mapping[str, Any] | None" = None,
         extra_meta: "Mapping[str, Any] | None" = None,
     ) -> "None":
-        """Initialize `ToolTransform` validating target, renames, and hidden argument disjointness."""
+        """Initialize `ToolTransform` validating target, renames, and non-overlapping hidden arguments."""
         if not isinstance(target, str) or not target.strip():
             msg = f"ToolTransform target must be a non-empty string, got {target!r}"
             raise ValueError(msg)
@@ -1539,7 +1544,7 @@ class VersionFilter(BaseTransform):
         surviving = [desc for desc in descriptors if self._matches_version(desc.version)]
         if self._deduplicate == "all":
             return surviving
-        winners: dict[str, tuple[tuple[int, VersionKey], _TDesc]] = {}
+        winners: dict[str, tuple[tuple[int, VersionKey, str], _TDesc]] = {}
         for desc in surviving:
             key = key_fn(desc)
             rank = _version_rank(desc.version)

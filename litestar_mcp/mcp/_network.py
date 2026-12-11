@@ -155,9 +155,6 @@ def _split_and_check_scheme(url: "str", *, allow_insecure_http: "bool") -> "tupl
     except ValueError as exc:
         msg = f"Invalid outbound URL syntax: {exc}"
         raise URLPolicyError(msg) from exc
-    if parsed.fragment:
-        msg = "Outbound URL must not contain a URI fragment"
-        raise URLPolicyError(msg)
     scheme = parsed.scheme.lower()
     if scheme == "http":
         if not allow_insecure_http:
@@ -200,9 +197,6 @@ def _parse_and_check_syntax(url: "str", *, allow_insecure_http: "bool") -> "tupl
         except UnicodeError as exc:
             msg = f"Outbound URL host {raw_hostname!r} is not a valid IDNA hostname"
             raise URLPolicyError(msg) from exc
-    if "%" in hostname:
-        msg = f"Outbound URL host {hostname!r} contains a disallowed IPv6 zone identifier"
-        raise URLPolicyError(msg)
     if hostname.endswith(".") or hostname.startswith(".") or ".." in hostname:
         msg = f"Outbound URL host {hostname!r} contains disallowed leading, trailing, or empty labels"
         raise URLPolicyError(msg)

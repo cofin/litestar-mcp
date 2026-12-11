@@ -395,6 +395,7 @@ async def test_oauth_provider_integrates_with_streamable_http_transport() -> Non
                     "issuer": issuer,
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/token":
@@ -476,6 +477,7 @@ async def test_discovery_well_known_fallback_and_rfc8414_order(
                     "issuer": issuer,
                     "authorization_endpoint": "https://auth.example.com/org/t1/authorize",
                     "token_endpoint": "https://auth.example.com/org/t1/token",
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/org/t1/token":
@@ -524,6 +526,7 @@ async def test_cimd_mode_skips_dcr_and_sends_https_client_id() -> None:
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
                     "registration_endpoint": "https://auth.example.com/register",
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/register":
@@ -600,6 +603,7 @@ async def test_confidential_client_token_endpoint_auth_methods(auth_method: str)
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
                     "token_endpoint_auth_methods_supported": [auth_method],
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/token":
@@ -659,6 +663,7 @@ async def test_refresh_token_rotation_and_concurrency_serialization() -> None:
                     "issuer": issuer,
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/token":
@@ -749,6 +754,7 @@ async def test_refresh_preserves_existing_refresh_token_when_omitted_by_server()
                     "issuer": issuer,
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/token":
@@ -811,6 +817,7 @@ async def test_403_insufficient_scope_step_up_merges_scopes_and_retries_once() -
                     "issuer": issuer,
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/token":
@@ -921,6 +928,7 @@ async def test_auth_flow_bounded_retry_prevents_infinite_loops(
                     "issuer": issuer,
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/token":
@@ -1007,6 +1015,7 @@ async def test_security_failure_matrix(
                     if scenario == "ssrf_dcr_endpoint_loopback"
                     else "https://auth.example.com/register"
                 ),
+                "code_challenge_methods_supported": ["S256"],
                 "authorization_response_iss_parameter_supported": scenario == "rfc9207_missing_iss_when_advertised",
             }
             return _json_response(200, as_doc)
@@ -1139,6 +1148,7 @@ async def test_refresh_failure_deletes_stale_tokens_and_falls_back_or_raises() -
                     "issuer": issuer,
                     "authorization_endpoint": "https://auth.example.com/authorize",
                     "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
                 },
             )
         if url == "https://auth.example.com/token":
@@ -1215,6 +1225,8 @@ async def test_custom_outbound_url_policy_enforces_host_allowlist_on_discovery()
         ("non_object_prm_json", "Expected JSON object"),
         ("missing_authorization_servers", "authorization_servers"),
         ("missing_s256_pkce_support", "PKCE S256"),
+        ("omitted_s256_pkce_support", "PKCE S256"),
+        ("non_list_s256_pkce_support", "PKCE S256"),
         ("missing_registration_endpoint", "registration_endpoint"),
         ("dcr_http_error", "Dynamic Client Registration failed"),
         ("dcr_missing_client_id", "client_id"),
@@ -1237,9 +1249,14 @@ async def test_protocol_and_payload_error_matrix(case_name: str, match_pattern: 
         "issuer": issuer,
         "authorization_endpoint": "https://auth.example.com/authorize",
         "token_endpoint": "https://auth.example.com/token",
+        "code_challenge_methods_supported": ["S256"],
     }
     if case_name == "missing_s256_pkce_support":
         as_doc["code_challenge_methods_supported"] = ["plain"]
+    elif case_name == "omitted_s256_pkce_support":
+        as_doc.pop("code_challenge_methods_supported")
+    elif case_name == "non_list_s256_pkce_support":
+        as_doc["code_challenge_methods_supported"] = "S256"
     if case_name in {"dcr_http_error", "dcr_missing_client_id"}:
         as_doc["registration_endpoint"] = "https://auth.example.com/register"
 
@@ -1280,3 +1297,343 @@ async def test_protocol_and_payload_error_matrix(case_name: str, match_pattern: 
     ) as provider:
         with pytest.raises(OAuthClientError, match=match_pattern):
             await provider.get_access_token(resource_url)
+
+
+@pytest.mark.parametrize(
+    "bad_redirect_uri",
+    [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "file:///etc/passwd",
+        "vbscript:msgbox(1)",
+        "/relative/callback",
+        "http://app.example.com/callback",
+        "http://10.0.0.1/callback",
+        "http://127.0.0.1:8765/callback#frag",
+        "https://user:pass@app.example.com/callback",
+        "https:///callback",
+        "myapp:",
+    ],
+)
+def test_oauth_client_config_rejects_unsafe_redirect_uris(bad_redirect_uri: str) -> None:
+    """`OAuthClientConfig` rejects unsafe schemes, non-loopback HTTP, fragments, userinfo, and relative URIs."""
+    with pytest.raises(ValueError):
+        OAuthClientConfig(redirect_uri=bad_redirect_uri)
+
+
+@pytest.mark.parametrize(
+    "valid_redirect_uri",
+    [
+        "http://127.0.0.1:8765/callback",
+        "http://localhost:8080/oauth/callback",
+        "http://[::1]:8080/callback",
+        "https://app.example.com/oauth/callback",
+        "myapp://callback",
+        "com.example.app:/oauth2redirect",
+    ],
+)
+def test_oauth_client_config_accepts_safe_redirect_uris(valid_redirect_uri: str) -> None:
+    """`OAuthClientConfig` accepts HTTPS, loopback HTTP, and safe custom app schemes."""
+    cfg = OAuthClientConfig(redirect_uri=valid_redirect_uri)
+    assert cfg.redirect_uri == valid_redirect_uri
+
+
+@pytest.mark.parametrize("bad_resource_url", ["", "   ", "ftp://mcp.example.com", "https://mcp.example.com\r\n"])
+def test_oauth_client_config_rejects_invalid_resource_url(bad_resource_url: str) -> None:
+    """`OAuthClientConfig` rejects non-HTTP(S) or whitespace-containing `resource_url` values."""
+    with pytest.raises(ValueError):
+        OAuthClientConfig(resource_url=bad_resource_url)
+
+
+def test_oauth_secrets_redacted_in_repr() -> None:
+    """`OAuthTokenSet.__repr__` and `OAuthClientConfig.__repr__` redact token and secret material."""
+    tokens = OAuthTokenSet(
+        access_token="secret-access-token-value",
+        refresh_token="secret-refresh-token-value",
+    )
+    token_repr = repr(tokens)
+    assert "secret-access-token-value" not in token_repr
+    assert "secret-refresh-token-value" not in token_repr
+    assert "'***'" in token_repr
+
+    config = OAuthClientConfig(
+        client_id="public-client-id",
+        client_secret="secret-client-credential",
+    )
+    config_repr = repr(config)
+    assert "secret-client-credential" not in config_repr
+    assert "public-client-id" in config_repr
+    assert "client_secret='***'" in config_repr
+
+    public_config_repr = repr(OAuthClientConfig(client_id="public-only"))
+    assert "client_secret=None" in public_config_repr
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reserved_param", "reserved_value"),
+    [
+        ("response_type", "token"),
+        ("client_id", "evil-client"),
+        ("redirect_uri", "https://evil.example/cb"),
+        ("scope", "admin"),
+        ("state", "fixed-state"),
+        ("code_challenge", "evil-challenge"),
+        ("code_challenge_method", "plain"),
+        ("resource", "https://evil.example/mcp"),
+        ("Client_ID", "case-variant"),
+    ],
+)
+async def test_authorize_endpoint_rejects_colliding_reserved_query_params(
+    reserved_param: str,
+    reserved_value: str,
+) -> None:
+    """`_authorize_interactively` rejects `authorization_endpoint` URLs containing reserved OAuth parameters."""
+    issuer = "https://auth.example.com"
+    resource_url = "https://mcp.example.com/mcp"
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
+            return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
+        if url == "https://auth.example.com/.well-known/oauth-authorization-server":
+            return _json_response(
+                200,
+                {
+                    "issuer": issuer,
+                    "authorization_endpoint": f"https://auth.example.com/authorize?{reserved_param}={reserved_value}",
+                    "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        return _json_response(404, {"error": "not_found"})
+
+    async def _authorize(auth_url: str) -> str:
+        return auth_url
+
+    async with OAuthClientProvider(
+        OAuthClientConfig(client_id="c1"),
+        authorization_handler=_authorize,
+        transport=httpx2.MockTransport(_handler),
+    ) as provider:
+        with pytest.raises(OAuthClientError, match="reserved OAuth query parameter"):
+            await provider.get_access_token(resource_url)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("callback_template", "match_pattern"),
+    [
+        ("https://evil.example/callback?code=c&state={state}", "redirect_uri"),
+        ("http://127.0.0.1:8765/wrong?code=c&state={state}", "redirect_uri"),
+        ("http://127.0.0.1:9999/callback?code=c&state={state}", "redirect_uri"),
+        ("http://127.0.0.1:8765/callback?code=c&state={state}#frag", "fragment"),
+    ],
+)
+async def test_callback_url_validates_origin_path_and_fragment(
+    callback_template: str,
+    match_pattern: str,
+) -> None:
+    """`_authorize_interactively` rejects callback URLs that differ from `redirect_uri` or carry fragments."""
+    issuer = "https://auth.example.com"
+    resource_url = "https://mcp.example.com/mcp"
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
+            return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
+        if url == "https://auth.example.com/.well-known/oauth-authorization-server":
+            return _json_response(
+                200,
+                {
+                    "issuer": issuer,
+                    "authorization_endpoint": "https://auth.example.com/authorize",
+                    "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        return _json_response(404, {"error": "not_found"})
+
+    async def _authorize(auth_url: str) -> str:
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)["state"][0]
+        return callback_template.format(state=state)
+
+    async with OAuthClientProvider(
+        OAuthClientConfig(client_id="c1"),
+        authorization_handler=_authorize,
+        transport=httpx2.MockTransport(_handler),
+    ) as provider:
+        with pytest.raises(OAuthClientError, match=match_pattern):
+            await provider.get_access_token(resource_url)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("prm_resource", "should_succeed"),
+    [
+        ("https://mcp.example.com/v2/mcp", True),
+        ("https://mcp.example.com/v2", True),
+        ("https://mcp.example.com/", True),
+        ("https://mcp.example.com", True),
+        (None, False),
+        ("https://other.example.com/v2/mcp", False),
+        ("https://mcp.example.com/other", False),
+        ("https://mcp.example.com/v", False),
+    ],
+)
+async def test_prm_resource_verification_rfc9728(
+    prm_resource: str | None,
+    should_succeed: bool,
+) -> None:
+    """RFC 9728 §3.3 requires PRM `resource` to match or be a same-origin path prefix of `server_key`."""
+    issuer = "https://auth.example.com"
+    resource_url = "https://mcp.example.com/v2/mcp"
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url == "https://mcp.example.com/.well-known/oauth-protected-resource/v2/mcp":
+            doc: dict[str, Any] = {"authorization_servers": [issuer]}
+            if prm_resource is not None:
+                doc["resource"] = prm_resource
+            return _json_response(200, doc)
+        if url == "https://auth.example.com/.well-known/oauth-authorization-server":
+            return _json_response(
+                200,
+                {
+                    "issuer": issuer,
+                    "authorization_endpoint": "https://auth.example.com/authorize",
+                    "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        if url == "https://auth.example.com/token":
+            return _json_response(
+                200,
+                {"access_token": "test-token-placeholder-prm", "token_type": "bearer", "expires_in": 3600},
+            )
+        return _json_response(404, {"error": "not_found"})
+
+    async def _authorize(auth_url: str) -> str:
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)["state"][0]
+        return f"http://127.0.0.1:8765/callback?code=ok&state={state}"
+
+    async with OAuthClientProvider(
+        OAuthClientConfig(client_id="c1"),
+        authorization_handler=_authorize,
+        transport=httpx2.MockTransport(_handler),
+    ) as provider:
+        if should_succeed:
+            assert await provider.get_access_token(resource_url) == "test-token-placeholder-prm"
+        else:
+            with pytest.raises(OAuthClientError, match="resource"):
+                await provider.get_access_token(resource_url)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token_payload",
+    [
+        {"access_token": "tok\r\nInject: 1", "token_type": "Bearer"},
+        {"access_token": "tok with space", "token_type": "Bearer"},
+        {"access_token": "valid-tok", "token_type": "MAC"},
+        {"access_token": "valid-tok", "token_type": "DPoP"},
+        {"access_token": "valid-tok", "token_type": ""},
+        {"access_token": "valid-tok", "token_type": 123},
+    ],
+)
+async def test_parse_token_response_rejects_unsafe_tokens_and_non_bearer_types(
+    token_payload: dict[str, Any],
+) -> None:
+    """Token parser rejects control/whitespace characters in `access_token` and non-Bearer `token_type`."""
+    issuer = "https://auth.example.com"
+    resource_url = "https://mcp.example.com/mcp"
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
+            return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
+        if url == "https://auth.example.com/.well-known/oauth-authorization-server":
+            return _json_response(
+                200,
+                {
+                    "issuer": issuer,
+                    "authorization_endpoint": "https://auth.example.com/authorize",
+                    "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        if url == "https://auth.example.com/token":
+            return _json_response(200, token_payload)
+        return _json_response(404, {"error": "not_found"})
+
+    async def _authorize(auth_url: str) -> str:
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)["state"][0]
+        return f"http://127.0.0.1:8765/callback?code=ok&state={state}"
+
+    async with OAuthClientProvider(
+        OAuthClientConfig(client_id="c1"),
+        authorization_handler=_authorize,
+        transport=httpx2.MockTransport(_handler),
+    ) as provider:
+        with pytest.raises(OAuthClientError):
+            await provider.get_access_token(resource_url)
+
+
+@pytest.mark.asyncio
+async def test_resource_url_pins_server_key_across_multi_endpoint_requests() -> None:
+    """`OAuthClientConfig.resource_url` pins discovery, token storage, and `resource` across distinct URLs."""
+    issuer = "https://auth.example.com"
+    pinned_resource = "https://mcp.example.com/sse"
+    sse_url = "https://mcp.example.com/sse"
+    post_url = "https://mcp.example.com/messages?session=1"
+    expected_token = "test-token-placeholder-pinned"
+    token_forms: list[dict[str, str]] = []
+    auth_calls = 0
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        url = str(request.url)
+        if url in {sse_url, post_url}:
+            if request.headers.get("authorization") != f"Bearer {expected_token}":
+                return _json_response(401, {"error": "unauthorized"})
+            return _json_response(200, {"ok": True})
+        if url == "https://mcp.example.com/.well-known/oauth-protected-resource/sse":
+            return _json_response(200, {"resource": pinned_resource, "authorization_servers": [issuer]})
+        if url == "https://auth.example.com/.well-known/oauth-authorization-server":
+            return _json_response(
+                200,
+                {
+                    "issuer": issuer,
+                    "authorization_endpoint": "https://auth.example.com/authorize",
+                    "token_endpoint": "https://auth.example.com/token",
+                    "code_challenge_methods_supported": ["S256"],
+                },
+            )
+        if url == "https://auth.example.com/token":
+            token_forms.append(_parse_form_body(request))
+            return _json_response(200, {"access_token": expected_token, "token_type": "Bearer", "expires_in": 3600})
+        return _json_response(404, {"error": "not_found"})
+
+    async def _authorize(auth_url: str) -> str:
+        nonlocal auth_calls
+        auth_calls += 1
+        state = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)["state"][0]
+        return f"http://127.0.0.1:8765/callback?code=ok&state={state}"
+
+    mock_transport = httpx2.MockTransport(_handler)
+    async with (
+        OAuthClientProvider(
+            OAuthClientConfig(client_id="sse-client", resource_url="https://MCP.EXAMPLE.COM:443/sse?x=1#frag"),
+            authorization_handler=_authorize,
+            transport=mock_transport,
+        ) as provider,
+        httpx2.AsyncClient(auth=provider, transport=mock_transport) as client,
+    ):
+        resp_post = await client.post(post_url, content=b"{}")
+        resp_sse = await client.get(sse_url)
+
+    assert resp_post.status_code == 200
+    assert resp_sse.status_code == 200
+    assert auth_calls == 1
+    assert len(token_forms) == 1
+    assert token_forms[0]["resource"] == pinned_resource
+    assert await provider.storage.get_tokens(pinned_resource) is not None

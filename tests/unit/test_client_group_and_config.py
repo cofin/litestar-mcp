@@ -1018,3 +1018,139 @@ def test_transports_group_and_config_loader_have_zero_acp_imports(filename: str)
 
     assert all("litestar_mcp.acp" not in mod and not mod.startswith("acp") for mod in imported_modules)
     assert MCPClientServerConfig.__module__ == "litestar_mcp.mcp.transports.config_loader"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "fanout_method",
+    [
+        "initialize",
+        "notify",
+        "list_tools",
+        "list_resources",
+        "list_resource_templates",
+        "list_prompts",
+    ],
+)
+async def test_client_group_cancels_and_drains_siblings_on_first_failure(fanout_method: str) -> None:
+    """`_gather_children` cancels and drains sibling tasks before re-raising the first child exception."""
+    sibling_started = asyncio.Event()
+    sibling_cleaned_up = False
+
+    class _FanoutTransport(_FakeTransport):
+        def __init__(self, *, fail_fast: bool) -> None:
+            super().__init__(label="fail" if fail_fast else "slow")
+            self._fail_fast = fail_fast
+
+        async def _act(self) -> None:
+            nonlocal sibling_cleaned_up
+            if self._fail_fast:
+                await sibling_started.wait()
+                msg = f"{fanout_method} failed"
+                raise MCPClientError(msg)
+            sibling_started.set()
+            try:
+                await asyncio.sleep(30)
+            except asyncio.CancelledError:
+                await asyncio.sleep(0)
+                sibling_cleaned_up = True
+                raise
+
+        async def initialize(self, *, capabilities: Mapping[str, Any] | None = None) -> dict[str, Any]:
+            await self._act()
+            return {}
+
+        async def notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+            await self._act()
+
+        async def list_tools(self) -> list[dict[str, Any]]:
+            await self._act()
+            return []
+
+        async def list_resources(self) -> list[dict[str, Any]]:
+            await self._act()
+            return []
+
+        async def list_resource_templates(self) -> list[dict[str, Any]]:
+            await self._act()
+            return []
+
+        async def list_prompts(self) -> list[dict[str, Any]]:
+            await self._act()
+            return []
+
+    group = ClientGroup(
+        {"fast_fail": _FanoutTransport(fail_fast=True), "slow_sibling": _FanoutTransport(fail_fast=False)}
+    )
+    with pytest.raises(MCPClientError, match=f"{fanout_method} failed"):
+        if fanout_method == "initialize":
+            await group.initialize()
+        elif fanout_method == "notify":
+            await group.notify("notifications/test")
+        elif fanout_method == "list_tools":
+            await group.list_tools()
+        elif fanout_method == "list_resources":
+            await group.list_resources()
+        elif fanout_method == "list_resource_templates":
+            await group.list_resource_templates()
+        else:
+            await group.list_prompts()
+
+    assert sibling_cleaned_up is True
+
+
+@pytest.mark.asyncio
+async def test_load_client_group_closes_oauth_factory_providers_on_close() -> None:
+    """`ClientGroup.close()` closes `OAuthClientProvider` instances created by `oauth_factory`."""
+    policy = _permissive_policy()
+    raw_config = {
+        "mcpServers": {
+            "api": {"url": "https://api.example.com/mcp", "oauth_enabled": True},
+            "sse_api": {"type": "sse", "url": "https://legacy.example.com/sse", "oauth_enabled": True},
+        }
+    }
+    created_providers: list[OAuthClientProvider] = []
+    opened_clients: list[Any] = []
+
+    def _oauth_factory(server: MCPClientServerConfig) -> OAuthClientProvider:
+        provider = OAuthClientProvider(
+            OAuthClientConfig(client_id=f"c-{server.name}", url_policy=policy.url_policy),
+        )
+        opened_clients.append(provider._get_http_client())
+        created_providers.append(provider)
+        return provider
+
+    group = load_client_group(raw_config, policy=policy, oauth_factory=_oauth_factory)
+    assert len(created_providers) == 2
+    assert all(client.is_closed is False for client in opened_clients)
+
+    await group.close()
+    assert all(client.is_closed is True for client in opened_clients)
+    assert all(provider._owned_http_client is None for provider in created_providers)
+
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
+        {"url": "https://api.example.com/mcp", "oauth_scopes": ["mcp:read"]},
+        {"url": "https://api.example.com/mcp", "oauth_enabled": False, "oauth_scopes": ["mcp:read"]},
+        {"url": "https://api.example.com/mcp", "oauth": {"enabled": False, "scopes": ["mcp:read"]}},
+        {"url": "https://api.example.com/mcp", "oauth": {"enabled": None}},
+    ],
+)
+def test_config_rejects_oauth_scopes_when_oauth_disabled_and_none_nested_enabled(bad_entry: dict[str, Any]) -> None:
+    """Config loader rejects non-empty `oauth_scopes` when OAuth is disabled and `oauth.enabled=None`."""
+    with pytest.raises(ValueError):
+        load_mcp_servers_config({"mcpServers": {"api": bad_entry}}, policy=_permissive_policy())
+
+
+def test_server_config_direct_rejects_oauth_scopes_when_oauth_disabled() -> None:
+    """`MCPClientServerConfig` rejects non-empty `oauth_scopes` when `oauth_enabled=False`."""
+    with pytest.raises(ValueError, match="oauth_scopes"):
+        MCPClientServerConfig(
+            name="api",
+            transport="streamable_http",
+            url="https://api.example.com/mcp",
+            oauth_enabled=False,
+            oauth_scopes=("mcp:read",),
+        )

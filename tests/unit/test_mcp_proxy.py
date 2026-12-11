@@ -43,10 +43,14 @@ _FORBIDDEN_HEADER_NAMES: tuple[str, ...] = (
     "trailers",
     "upgrade",
     "cookie",
+    "accept",
+    "content-type",
     "mcp-session-id",
     "mcp-method",
     "mcp-name",
     "mcp-protocol-version",
+    "mcp-param-evil",
+    "mcp-param-tenant",
 )
 
 
@@ -731,6 +735,7 @@ async def test_resolve_forwarded_headers_rejects_invalid_types(
         ("https://remote.test/mcp", {"allowed_hosts": ("remote.test",), "url_policy": "bad"}, TypeError),
         ("https://remote.test/mcp", {"allowed_hosts": ("remote.test",), "header_policy": "bad"}, TypeError),
         ("https://remote.test/mcp", {"allowed_hosts": ("remote.test",), "transforms": "bad"}, TypeError),
+        ("https://remote.test/mcp", {"allowed_hosts": ("remote.test",), "transforms": ("not-a-transform",)}, TypeError),
         ("https://remote.test/mcp", {"allowed_hosts": ("remote.test",), "token_provider": 42}, TypeError),
         ("https://remote.test/mcp", {"allowed_hosts": ("remote.test",), "name": "  "}, ValueError),
         ("https://remote.test/mcp", {"allowed_hosts": ("remote.test",), "namespace": ""}, ValueError),
@@ -781,3 +786,55 @@ def test_proxy_module_source_hygiene_and_exports() -> None:
         comments = [tok for tok in tokenize.tokenize(handle.readline) if tok.type == tokenize.COMMENT]
     assert comments == []
     assert isinstance(Headers(), dict) is False
+
+
+@pytest.mark.asyncio
+async def test_create_proxy_concurrent_close_never_leaks_shared_client(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Concurrent `close()` during header resolution prevents `_get_shared_client()` from creating a client."""
+    created_clients: list[httpx2.AsyncClient] = []
+    original_async_client = httpx2.AsyncClient
+
+    def _tracking_client(*args: Any, **kwargs: Any) -> httpx2.AsyncClient:
+        client = original_async_client(*args, **kwargs)
+        created_clients.append(client)
+        return client
+
+    monkeypatch.setattr(httpx2, "AsyncClient", _tracking_client)
+
+    proxy = cast(
+        "ProxyProvider",
+        create_proxy(
+            "https://remote.test/mcp",
+            allowed_hosts=("remote.test",),
+            transport=httpx2.MockTransport(
+                lambda _req: httpx2.Response(200, json={"jsonrpc": "2.0", "id": "1", "result": {"tools": []}})
+            ),
+        ),
+    )
+
+    gate = asyncio.Event()
+
+    async def _slow_token() -> str:
+        gate.set()
+        await asyncio.sleep(0.05)
+        return "test-token-placeholder"
+
+    slow_proxy = cast(
+        "ProxyProvider",
+        create_proxy(
+            "https://remote.test/mcp",
+            allowed_hosts=("remote.test",),
+            token_provider=_slow_token,
+            transport=httpx2.MockTransport(
+                lambda _req: httpx2.Response(200, json={"jsonrpc": "2.0", "id": "1", "result": {"tools": []}})
+            ),
+        ),
+    )
+    await proxy.close()
+
+    call_task = asyncio.create_task(slow_proxy.list_tools())
+    await gate.wait()
+    await slow_proxy.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        await call_task
+    assert created_clients == []

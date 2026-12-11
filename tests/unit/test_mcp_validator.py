@@ -6,12 +6,15 @@ from typing import Any
 import pytest
 from litestar import Litestar, get, post
 
-from litestar_mcp import LitestarMCP, MCPConfig
+from litestar_mcp import MCP, LitestarMCP, MCPConfig
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.auth.models import OAuthAuthConfig, OAuthMetadataConfig, VerifiedToken
 from litestar_mcp.mcp.auth.providers import github_oauth_provider
 from litestar_mcp.mcp.auth.proxy import OAuthProxyConfig
 from litestar_mcp.mcp.auth.verifiers import IntrospectionTokenVerifier, JWTVerifier, StaticTokenVerifier
+from litestar_mcp.mcp.providers import LocalProvider, ToolDescriptor
+from litestar_mcp.mcp.transforms import Namespace, ToolTransform, VersionFilter, Visibility
+from litestar_mcp.mcp.ui.a2ui import A2UIConfig
 from litestar_mcp.mcp.validator import (
     MAX_MCP_TOOL_NAME_LENGTH,
     ReadinessReport,
@@ -423,3 +426,125 @@ def test_validate_oauth_readiness_warns_on_static_verifier_and_dev_flags(
     )
     issues = validate_oauth_readiness(config)
     assert {(i.code, i.severity) for i in issues} == expected_codes
+
+
+def test_validate_mcp_readiness_accounts_for_versioned_tools_and_version_filter() -> None:
+    """validate_mcp_readiness evaluates all versioned tools and honors VersionFilter deduplication."""
+
+    @get(
+        "/search-v1",
+        mcp_tool="search",
+        mcp_tool_version="1.0.0",
+        mcp_output_schema={"type": "string"},
+        sync_to_thread=False,
+    )
+    def search_v1(query: str) -> str:
+        """Legacy search."""
+        return query
+
+    @get(
+        "/search-v2",
+        mcp_tool="search",
+        mcp_tool_version="2.0.0",
+        sync_to_thread=False,
+    )
+    def search_v2(query: str) -> dict[str, str]:
+        """Current search."""
+        return {"query": query}
+
+    unfiltered_app = Litestar(
+        route_handlers=[search_v1, search_v2],
+        plugins=[LitestarMCP(MCPConfig(allowed_hosts=["mcp.example.com"]))],
+    )
+    unfiltered_report = validate_mcp_readiness(unfiltered_app)
+    assert unfiltered_report.tool_count == 2
+    assert {(i.code, i.severity) for i in unfiltered_report.errors} == {
+        ("tool.output_schema_invalid", "error"),
+        ("tool.name_duplicate", "error"),
+    }
+
+    filtered_app = Litestar(
+        route_handlers=[search_v1, search_v2],
+        plugins=[
+            LitestarMCP(
+                MCPConfig(
+                    allowed_hosts=["mcp.example.com"],
+                    transforms=[VersionFilter(deduplicate="highest")],
+                )
+            )
+        ],
+    )
+    filtered_report = validate_mcp_readiness(filtered_app)
+    assert filtered_report.ok is True
+    assert filtered_report.tool_count == 1
+    assert filtered_report.errors == ()
+
+
+def test_validate_mcp_readiness_accounts_for_providers_transforms_and_reserved_a2ui() -> None:
+    """validate_mcp_readiness validates composed providers, transforms, unreachable providers, and A2UI tools."""
+
+    @get("/secret", mcp_tool="secret_op", tags=["secret"], sync_to_thread=False)
+    def secret_op() -> dict[str, bool]:
+        """Secret op."""
+        return {"ok": True}
+
+    @get("/ping", mcp_tool="ping", tags=["public"], sync_to_thread=False)
+    def ping() -> dict[str, bool]:
+        """Ping."""
+        return {"ok": True}
+
+    async def _list_ext_tools(_ctx: Any) -> list[ToolDescriptor]:
+        return [
+            ToolDescriptor(
+                name="ext_tool",
+                description="External tool.",
+                input_schema={"type": "object", "properties": {"x": {"type": "string"}}},
+                annotations=_valid_annotations(),
+                tags=("public",),
+                source_provider="ext",
+            )
+        ]
+
+    async def _failing_list_tools(_ctx: Any) -> list[ToolDescriptor]:
+        msg = "remote offline"
+        raise RuntimeError(msg)
+
+    def _a2ui_action(_args: dict[str, Any], _ctx: Any) -> dict[str, bool]:
+        """Handle A2UI action."""
+        return {"ok": True}
+
+    config = MCPConfig(
+        allowed_hosts=["mcp.example.com"],
+        a2ui=A2UIConfig(action_handler=_a2ui_action),
+        providers=[
+            LocalProvider(name="ext", list_tools=_list_ext_tools),
+            LocalProvider(name="broken", list_tools=_failing_list_tools),
+        ],
+        transforms=[
+            Visibility.deny(tags=["secret"]),
+            ToolTransform("ping", name="healthcheck"),
+            Namespace("app"),
+        ],
+    )
+    app = Litestar(route_handlers=[secret_op, ping], plugins=[LitestarMCP(config)])
+    report = validate_mcp_readiness(app)
+
+    assert report.ok is True
+    assert report.tool_count == 3
+    assert ("provider.list_failed", "warning") in {(i.code, i.severity) for i in report.warnings}
+
+
+@pytest.mark.asyncio
+async def test_validate_mcp_readiness_succeeds_inside_running_event_loop() -> None:
+    """validate_mcp_readiness runs composed provider/transform validation cleanly inside an active loop."""
+    server = MCP("async-validator", config=MCPConfig(allowed_hosts=["mcp.example.com"]), logging_config=None)
+
+    @server.tool("echo")
+    def echo(msg: str) -> str:
+        """Echo message."""
+        return msg
+
+    server.add_transform(Namespace("svc"))
+    report = validate_mcp_readiness(server.app, plugin=server.plugin)
+    assert report.ok is True
+    assert report.tool_count == 1

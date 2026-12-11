@@ -226,22 +226,23 @@ def _terminate_process(proc: "Any") -> "None":
         return
 
 
-def run_dev_server(plan: "DevServerPlan", *, spawn: "Callable[..., Any]" = subprocess.Popen) -> "int":
+def run_dev_server(plan: "DevServerPlan", *, spawn: "Callable[..., Any] | None" = None) -> "int":
     """Launch the planned ASGI server and optional MCP Inspector subprocesses.
 
     Args:
         plan: Execution plan built by `build_dev_plan`.
-        spawn: Subprocess factory receiving an explicit argument list (never `shell=True`).
+        spawn: Optional subprocess factory receiving an explicit argument list (never `shell=True`).
 
     Returns:
         Server exit code, or `0` when interrupted via `KeyboardInterrupt`.
     """
+    launcher = spawn if spawn is not None else subprocess.Popen
     server_proc: Any = None
     inspector_proc: Any = None
     try:
-        server_proc = spawn(list(plan.server_argv))
+        server_proc = launcher(list(plan.server_argv))
         if plan.inspector_argv is not None:
-            inspector_proc = spawn(list(plan.inspector_argv))
+            inspector_proc = launcher(list(plan.inspector_argv))
         return int(server_proc.wait())
     except KeyboardInterrupt:
         return 0
@@ -314,6 +315,9 @@ def dev_command(
     if dry_run:
         return
 
-    exit_code = run_dev_server(plan)
+    try:
+        exit_code = run_dev_server(plan)
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
     if exit_code != 0:
         ctx.exit(exit_code)

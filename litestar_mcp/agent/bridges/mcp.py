@@ -44,7 +44,7 @@ from litestar_mcp.utils import (
 from litestar_mcp.utils.handler_signature import get_typed_tool_parameters
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable
+    from collections.abc import Awaitable, Iterable
 
     from litestar_mcp.core.context import ToolContext
     from litestar_mcp.mcp.config import MCPOptKeys
@@ -144,6 +144,21 @@ def mcp_to_tools(
     return converted
 
 
+class _ScopedStreamableHTTPClient:
+    """Ephemeral `MCPStreamableHTTPClient` facade opening and closing a client per `call_tool`."""
+
+    __slots__ = ("_endpoint",)
+
+    def __init__(self, endpoint: str) -> None:
+        """Initialize a scoped client factory bound to `endpoint`."""
+        self._endpoint = endpoint
+
+    async def call_tool(self, name: str, arguments: Mapping[str, Any] | None = None) -> Any:
+        """Open a scoped `MCPStreamableHTTPClient` for one `call_tool` invocation and close it."""
+        async with MCPStreamableHTTPClient(endpoint=self._endpoint) as call_client:
+            return await call_client.call_tool(name, arguments)
+
+
 async def discover_mcp_tools(
     client_or_url: MCPStreamableHTTPClient | MCPClientTransport | httpx2.AsyncClient | str,
     *,
@@ -155,7 +170,9 @@ async def discover_mcp_tools(
 
     Caller-owned `MCPStreamableHTTPClient`, `MCPClientTransport`, `ClientGroup`, and
     `httpx2.AsyncClient` instances are never closed by this helper because the returned `Tool`
-    instances invoke `client.call_tool(...)` on later turns.
+    instances invoke `client.call_tool(...)` on later turns. When `client_or_url` is a URL string,
+    discovery runs inside a scoped `MCPStreamableHTTPClient` context and each returned `Tool`
+    opens and closes its own `MCPStreamableHTTPClient` per call so no HTTP pool is leaked.
 
     Args:
         client_or_url: An `MCPStreamableHTTPClient`, any `MCPClientTransport` (including
@@ -168,28 +185,50 @@ async def discover_mcp_tools(
 
     Returns:
         List of executable `Tool` instances wrapping discovered model-visible tools.
-    """
-    client: MCPStreamableHTTPClient | MCPClientTransport
-    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport)):
-        client = client_or_url
-    elif isinstance(client_or_url, httpx2.AsyncClient):
-        client = MCPStreamableHTTPClient(endpoint=url, client=client_or_url)
-    else:
-        client = MCPStreamableHTTPClient(endpoint=client_or_url)
 
-    if initialize:
-        await client.initialize()
-    raw_tools = await client.list_tools()
-    return mcp_to_tools(client, tools=raw_tools, include_app_only=include_app_only)
+    Raises:
+        TypeError: If `client_or_url` is not a supported client, transport, or URL string.
+    """
+    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport)):
+        if initialize:
+            await client_or_url.initialize()
+        raw_tools = await client_or_url.list_tools()
+        return mcp_to_tools(client_or_url, tools=raw_tools, include_app_only=include_app_only)
+
+    if isinstance(client_or_url, httpx2.AsyncClient):
+        client = MCPStreamableHTTPClient(endpoint=url, client=client_or_url)
+        if initialize:
+            await client.initialize()
+        raw_tools = await client.list_tools()
+        return mcp_to_tools(client, tools=raw_tools, include_app_only=include_app_only)
+
+    raw_target: Any = client_or_url
+    if not isinstance(raw_target, str):
+        msg = f"Unsupported MCP client or URL target: {type(raw_target).__name__}"
+        raise TypeError(msg)
+
+    async with MCPStreamableHTTPClient(endpoint=client_or_url) as discovery_client:
+        if initialize:
+            await discovery_client.initialize()
+        raw_tools = await discovery_client.list_tools()
+    return mcp_to_tools(
+        _ScopedStreamableHTTPClient(client_or_url),
+        tools=raw_tools,
+        include_app_only=include_app_only,
+    )
 
 
 def _make_remote_call(client: Any, target_name: str) -> Callable[..., Any]:
     """Build an async delegate invoking `client.call_tool` for a discovered remote tool."""
+    call_tool = getattr(client, "call_tool", None)
+    if not callable(call_tool):
+        msg = f"MCP client {type(client).__name__!r} must provide a callable 'call_tool' method"
+        raise TypeError(msg)
+
+    call_fn = cast("Callable[[str, Mapping[str, Any]], Awaitable[Any]]", call_tool)
 
     async def _remote_call(**kwargs: Any) -> Any:
-        if hasattr(client, "call_tool"):
-            return await client.call_tool(target_name, kwargs)
-        return f"Remote tool {target_name} called with {kwargs}"
+        return await call_fn(target_name, kwargs)
 
     return _remote_call
 

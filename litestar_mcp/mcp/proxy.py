@@ -22,7 +22,7 @@ from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAM
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.mcp.providers import ProxyProvider, RemoteMCPClient, ScopedProvider
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
-from litestar_mcp.mcp.transforms import Namespace
+from litestar_mcp.mcp.transforms import Namespace, Transform
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -30,7 +30,6 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.bridge import TokenProvider
     from litestar_mcp.mcp.providers import Provider
     from litestar_mcp.mcp.service import MCPRequestContext
-    from litestar_mcp.mcp.transforms import Transform
 
 __all__ = (
     "HeaderForwardingPolicy",
@@ -58,12 +57,19 @@ _FORBIDDEN_HEADERS: frozenset[str] = frozenset(
         "trailers",
         "upgrade",
         "cookie",
+        "accept",
+        "content-type",
         "mcp-session-id",
         "mcp-method",
         "mcp-name",
         "mcp-protocol-version",
     }
 )
+
+
+def _is_forbidden_header(lower_name: "str") -> "bool":
+    """Return `True` for hop-by-hop, framing, or MCP transport headers."""
+    return lower_name in _FORBIDDEN_HEADERS or lower_name.startswith("mcp-param-")
 
 
 class HeaderForwardingPolicy(msgspec.Struct, frozen=True, kw_only=True):
@@ -161,7 +167,7 @@ def _validate_header_policy(policy: "HeaderForwardingPolicy") -> "frozenset[str]
     for raw_entry in raw_allowed:
         validated_name = _validate_header_name(raw_entry)
         lower_name = validated_name.lower()
-        if lower_name not in _FORBIDDEN_HEADERS and lower_name != "authorization":
+        if not _is_forbidden_header(lower_name) and lower_name != "authorization":
             allowed_names.add(lower_name)
 
     raw_static: Any = policy.static_headers
@@ -173,7 +179,7 @@ def _validate_header_policy(policy: "HeaderForwardingPolicy") -> "frozenset[str]
         _validate_header_value(raw_val, header_name=raw_key)
 
     auth_name = _validate_header_name(policy.auth_header_name)
-    if auth_name.lower() in _FORBIDDEN_HEADERS:
+    if _is_forbidden_header(auth_name.lower()):
         msg = f"auth_header_name cannot target forbidden header {auth_name!r}"
         raise ValueError(msg)
     _validate_header_value(policy.token_prefix, header_name=auth_name)
@@ -220,7 +226,7 @@ def _collect_incoming_headers(
         if not isinstance(raw_key, str):
             continue
         lower_key = raw_key.lower()
-        if lower_key in blocked:
+        if lower_key in blocked or _is_forbidden_header(lower_key):
             continue
         is_allowed = forward_authorization if lower_key == "authorization" else lower_key in allowed_names
         if not is_allowed:
@@ -291,7 +297,7 @@ async def resolve_forwarded_headers(
     key_by_lower: dict[str, str] = {}
 
     for static_name, static_val in policy.static_headers.items():
-        if static_name.lower() in _FORBIDDEN_HEADERS:
+        if _is_forbidden_header(static_name.lower()):
             continue
         _set_header_ci(resolved, key_by_lower, static_name, static_val)
 
@@ -342,6 +348,9 @@ def _build_url_proxy_provider(
 
     def _get_shared_client() -> "httpx2.AsyncClient":
         nonlocal shared_http_client
+        if closed:
+            msg = f"ProxyProvider {resolved_name!r} is closed"
+            raise RuntimeError(msg)
         if shared_http_client is None:
             created: httpx2.AsyncClient = httpx2.AsyncClient(
                 follow_redirects=False,
@@ -409,6 +418,27 @@ def _normalize_allowed_hosts_arg(allowed_hosts: "Sequence[str] | None") -> "tupl
     return tuple(normalized)
 
 
+def _resolve_proxy_transforms(
+    transforms: "Sequence[Transform] | None",
+    namespace: "str | None",
+) -> "list[Transform]":
+    """Validate optional proxy `transforms` and append `Namespace(namespace)` when configured."""
+    raw_transforms: Any = transforms
+    composed_transforms: list[Transform] = []
+    if raw_transforms is not None:
+        if isinstance(raw_transforms, (str, bytes)):
+            msg = "transforms must be a sequence of Transform instances, not str or bytes"
+            raise TypeError(msg)
+        for item in raw_transforms:
+            if not isinstance(item, Transform):
+                msg = f"transforms entries must implement Transform, got {type(item).__name__}"
+                raise TypeError(msg)
+            composed_transforms.append(item)
+    if namespace is not None:
+        composed_transforms.append(Namespace(namespace))
+    return composed_transforms
+
+
 def create_proxy(
     target: "str | RemoteMCPClient",
     *,
@@ -469,13 +499,7 @@ def create_proxy(
             raise ValueError(msg)
         cleaned_name = raw_name.strip()
 
-    raw_transforms: Any = transforms
-    if raw_transforms is not None and isinstance(raw_transforms, (str, bytes)):
-        msg = "transforms must be a sequence of Transform instances, not str or bytes"
-        raise TypeError(msg)
-    composed_transforms: list[Transform] = list(transforms) if transforms is not None else []
-    if namespace is not None:
-        composed_transforms.append(Namespace(namespace))
+    composed_transforms = _resolve_proxy_transforms(transforms, namespace)
 
     proxy: ProxyProvider
     resolved_name: str

@@ -2,19 +2,29 @@
 
 import asyncio
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
 import httpx2
 import pytest
 from litestar import Litestar, get
 from litestar.testing import AsyncTestClient, TestClient
 
-from litestar_mcp import MCP, LitestarMCP, MCPConfig, get_mcp_request_context, mcp_tool
+from litestar_mcp import (
+    MCP,
+    Elicit,
+    LitestarMCP,
+    MCPConfig,
+    MCPRequestStateConfig,
+    Resolve,
+    get_mcp_request_context,
+    mcp_tool,
+)
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS
 from litestar_mcp.core.serialization import decode_json, from_json
 from litestar_mcp.mcp._network import URLPolicyError
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.codemode import CodeMode, CodeModeConfig
+from litestar_mcp.mcp.content import MCPInputRequiredResult
 from litestar_mcp.mcp.providers import VERSION_META_KEY, ToolDescriptor
 from litestar_mcp.mcp.proxy import HeaderForwardingPolicy
 from litestar_mcp.mcp.routes import (
@@ -349,6 +359,55 @@ def test_param_header_validation_skipped_when_transforms_active() -> "None":
         )
         assert renamed_resp.status_code == 200
         assert from_json(renamed_resp.json()["result"]["content"][0]["text"]) == {"found": "item-9"}
+
+
+@pytest.mark.parametrize(
+    "transform_kind",
+    ["visibility", "version_filter", "visibility_and_version"],
+)
+def test_param_header_validation_enforced_with_non_reshaping_transforms(transform_kind: "str") -> "None":
+    """Verify `Mcp-Param-*` validation still runs when only `Visibility` or `VersionFilter` transforms are active."""
+
+    @mcp_tool(
+        "item_lookup",
+        version="1.0.0",
+        input_schema={
+            "type": "object",
+            "properties": {"item_id": {"type": "string", "x-mcp-header": "Item-Id"}},
+            "required": ["item_id"],
+        },
+    )
+    @get("/item-lookup", tags=["public"], sync_to_thread=False)
+    def item_lookup(item_id: "str") -> "dict[str, str]":
+        return {"found": item_id}
+
+    transforms_by_kind: dict[str, list[Any]] = {
+        "visibility": [Visibility.allow(tags=["public"])],
+        "version_filter": [VersionFilter(min_version="1.0.0")],
+        "visibility_and_version": [Visibility.allow(tags=["public"]), VersionFilter(min_version="1.0.0")],
+    }
+    app = Litestar(
+        route_handlers=[item_lookup],
+        plugins=[LitestarMCP(MCPConfig(transforms=transforms_by_kind[transform_kind]))],
+        logging_config=None,
+    )
+    with TestClient(app=app) as client:
+        mismatch_resp = _post_modern(
+            client,
+            "tools/call",
+            {"name": "item_lookup", "arguments": {"item_id": "item-7"}},
+        )
+        assert mismatch_resp.status_code == 400
+        assert mismatch_resp.json()["error"]["code"] == HEADER_MISMATCH
+
+        valid_resp = _post_modern(
+            client,
+            "tools/call",
+            {"name": "item_lookup", "arguments": {"item_id": "item-7"}},
+            headers={"Mcp-Param-Item-Id": "item-7"},
+        )
+        assert valid_resp.status_code == 200
+        assert from_json(valid_resp.json()["result"]["content"][0]["text"]) == {"found": "item-7"}
 
 
 def test_stateless_2026_codemode_direct_calls_and_hidden_tool_rejection() -> "None":
@@ -967,3 +1026,106 @@ async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "N
         ("GET", "https://orders.example.com/orders/ord%2F42?expand=items", f"Bearer {_PLACEHOLDER_TOKEN}"),
         ("POST", "https://orders.example.com/orders", f"Bearer {_PLACEHOLDER_TOKEN}"),
     ]
+
+
+def test_elicit_and_multi_round_resolve_preserve_responses_under_request_state() -> "None":
+    """Verify answered `Elicit` responses survive subsequent `Resolve` rounds under `tool_request_state`."""
+
+    async def multi_round_resolver(
+        context: "MCPRequestContext",
+        input_responses: "dict[str, Any] | None" = None,
+    ) -> "MCPInputRequiredResult | str":
+        if context.request_state is None:
+            return MCPInputRequiredResult(
+                input_requests={
+                    "step_one": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Step 1",
+                            "requestedSchema": {"type": "object", "properties": {"a": {"type": "string"}}},
+                        },
+                    }
+                },
+                request_state="round-1",
+            )
+        if context.request_state == "round-1":
+            return MCPInputRequiredResult(
+                input_requests={
+                    "step_two": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Step 2",
+                            "requestedSchema": {"type": "object", "properties": {"b": {"type": "string"}}},
+                        },
+                    }
+                },
+                request_state="round-2",
+            )
+        assert input_responses is not None
+        return f"{input_responses['step_one']['content']['a']}:{input_responses['step_two']['content']['b']}"
+
+    server = MCP(
+        "mrtr-elicit-resolve",
+        config=MCPConfig(
+            tool_request_state=MCPRequestStateConfig(
+                secret=b"test-token-placeholder-secret-32b",
+                owner_key=lambda ctx: ctx.client_id,
+            )
+        ),
+        logging_config=None,
+    )
+
+    @server.tool("ship")
+    def ship(
+        confirm: Annotated[bool, Elicit("Confirm deploy?")],
+        ticket: Annotated[str, Resolve(multi_round_resolver)],
+    ) -> dict[str, Any]:
+        return {"confirm": confirm, "ticket": ticket}
+
+    caps_meta: dict[str, Any] = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+    with TestClient(app=server.app) as client:
+        r1 = _post_modern(
+            client,
+            "tools/call",
+            {"name": "ship", "arguments": {}, "_meta": caps_meta},
+            msg_id=1,
+        ).json()["result"]
+        assert r1["resultType"] == "input_required"
+        assert set(r1["inputRequests"]) == {"confirm", "step_one"}
+
+        r2 = _post_modern(
+            client,
+            "tools/call",
+            {
+                "name": "ship",
+                "arguments": {},
+                "requestState": r1["requestState"],
+                "inputResponses": {
+                    "confirm": {"action": "accept", "content": {"confirm": True}},
+                    "step_one": {"action": "accept", "content": {"a": "alpha"}},
+                },
+                "_meta": caps_meta,
+            },
+            msg_id=2,
+        ).json()["result"]
+        assert r2["resultType"] == "input_required"
+        assert set(r2["inputRequests"]) == {"step_two"}
+
+        r3 = _post_modern(
+            client,
+            "tools/call",
+            {
+                "name": "ship",
+                "arguments": {},
+                "requestState": r2["requestState"],
+                "inputResponses": {
+                    "step_two": {"action": "accept", "content": {"b": "beta"}},
+                },
+                "_meta": caps_meta,
+            },
+            msg_id=3,
+        ).json()["result"]
+        assert r3["resultType"] == "complete"
+        assert from_json(r3["content"][0]["text"]) == {"confirm": True, "ticket": "alpha:beta"}

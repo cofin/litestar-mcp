@@ -813,9 +813,38 @@ async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_mod
     try:
         tools = await discover_mcp_tools("https://http.mcp.test/mcp", initialize=initialize)
         assert len(created_clients) == 1
-        assert created_clients[0].is_closed is False
+        assert created_clients[0].is_closed is True
         assert ("server/discover" in observed_rpc_methods) is initialize
         await _assert_discovered_http_echo(tools, message="url-str")
+        assert len(created_clients) == 2
+        assert created_clients[1].is_closed is True
     finally:
-        for created in created_clients:
-            await created.aclose()
+        await asyncio.gather(*(created.aclose() for created in created_clients if not created.is_closed))
+
+
+@pytest.mark.asyncio
+async def test_discover_mcp_tools_url_string_closes_client_on_discovery_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`discover_mcp_tools(url_str)` closes its transient `httpx2.AsyncClient` even when discovery fails."""
+    created_clients: list[httpx2.AsyncClient] = []
+
+    def _failing_handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            headers={"content-type": "application/json"},
+            content=encode_json({"jsonrpc": "2.0", "id": "1", "error": {"code": -32000, "message": "boom"}}),
+        )
+
+    class _FailingAsyncClient(httpx2.AsyncClient):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["transport"] = httpx2.MockTransport(_failing_handler)
+            super().__init__(*args, **kwargs)
+            created_clients.append(self)
+
+    monkeypatch.setattr(httpx2, "AsyncClient", _FailingAsyncClient)
+    with pytest.raises(MCPClientError):
+        await discover_mcp_tools("https://http.mcp.test/mcp", initialize=True)
+
+    assert len(created_clients) == 1
+    assert created_clients[0].is_closed is True

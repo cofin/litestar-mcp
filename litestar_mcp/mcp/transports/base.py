@@ -118,7 +118,7 @@ def extract_tool_call_result(response: "dict[str, Any]") -> "Any":
         error_message = joined if text_parts and joined else "Tool execution failed"
         raise MCPClientError(error_message, data=response)
 
-    if "structuredContent" in response:
+    if response.get("structuredContent") is not None:
         return response["structuredContent"]
 
     content = response.get("content")

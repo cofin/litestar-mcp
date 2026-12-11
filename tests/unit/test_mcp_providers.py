@@ -1042,6 +1042,9 @@ def _make_fake_transforms_module(pipeline_events: list[str]) -> types.ModuleType
     """Create a synthetic `litestar_mcp.mcp.transforms` module recording pipeline invocations."""
     fake_transforms_mod = types.ModuleType("litestar_mcp.mcp.transforms")
 
+    class FakeTransform:
+        pass
+
     async def fake_apply_tool(
         transforms: Sequence[Any], items: Sequence[ToolDescriptor], ctx: Any
     ) -> list[ToolDescriptor]:
@@ -1108,6 +1111,7 @@ def _make_fake_transforms_module(pipeline_events: list[str]) -> types.ModuleType
         pipeline_events.append("run_prompt")
         return await terminal(name, arguments, ctx, "3.0.0", True)
 
+    setattr(fake_transforms_mod, "Transform", FakeTransform)
     setattr(fake_transforms_mod, "apply_tool_transforms", fake_apply_tool)
     setattr(fake_transforms_mod, "apply_resource_transforms", fake_apply_resource)
     setattr(fake_transforms_mod, "apply_template_transforms", fake_apply_template)
@@ -1166,9 +1170,11 @@ async def test_scoped_provider_lazy_transform_dispatch(
     )
 
     pipeline_events: list[str] = []
-    monkeypatch.setitem(sys.modules, "litestar_mcp.mcp.transforms", _make_fake_transforms_module(pipeline_events))
+    fake_transforms = _make_fake_transforms_module(pipeline_events)
+    monkeypatch.setitem(sys.modules, "litestar_mcp.mcp.transforms", fake_transforms)
 
-    scoped = ScopedProvider(local, transforms=(object(),), name="scoped_local")
+    transform_stub = fake_transforms.Transform()
+    scoped = ScopedProvider(local, transforms=(transform_stub,), name="scoped_local")
     assert scoped.name == "scoped_local"
     assert [t.name for t in await scoped.list_tools()] == ["ns_search"]
     await scoped.list_resources()
@@ -1241,3 +1247,92 @@ def test_network_and_providers_import_cycle_free() -> None:
         assert not (optional_extras & added)
     finally:
         sys.modules.update(saved)
+
+
+@pytest.mark.parametrize("bad_transform", [object(), 123, "not-a-transform", lambda x: x])
+def test_scoped_provider_rejects_invalid_transform_elements(bad_transform: Any) -> None:
+    """`ScopedProvider.__init__` raises `TypeError` when any transform item fails `Transform` protocol."""
+    simple = _SimpleProvider("simple")
+    with pytest.raises(TypeError, match="Transform"):
+        ScopedProvider(simple, transforms=(bad_transform,))
+
+
+def _build_exact_version_child(*, include_unversioned: bool) -> MCP:
+    """Construct a child MCP server with `2.0.0` primitives and optional unversioned counterparts."""
+    child = MCP(f"child-{'both' if include_unversioned else 'v2'}", logging_config=None)
+
+    if include_unversioned:
+
+        @child.tool("op")
+        def op_unversioned() -> str:
+            return "tool-unversioned"
+
+        @child.resource("child://doc", name="doc")
+        def doc_unversioned() -> str:
+            return "res-unversioned"
+
+        @child.resource("child://items/{item_id}", name="item")
+        def tpl_unversioned(item_id: str) -> str:
+            return f"tpl-unversioned:{item_id}"
+
+        @child.prompt("ask")
+        def ask_unversioned() -> str:
+            return "prompt-unversioned"
+
+    @child.tool("op", version="2.0.0")
+    def op_v2() -> str:
+        return "tool-v2"
+
+    @child.resource("child://doc", name="doc", version="2.0.0")
+    def doc_v2() -> str:
+        return "res-v2"
+
+    @child.resource("child://items/{item_id}", name="item", version="2.0.0")
+    def tpl_v2(item_id: str) -> str:
+        return f"tpl-v2:{item_id}"
+
+    @child.prompt("ask", version="2.0.0")
+    def ask_v2() -> str:
+        return "prompt-v2"
+
+    return child
+
+
+async def _invoke_mounted_exact_unversioned(
+    provider: MountedServerProvider,
+    kind: str,
+    caller_ctx: MCPRequestContext,
+) -> dict[str, Any]:
+    if kind == "tool":
+        return await provider.call_tool("op", {}, caller_ctx, version=None, exact_version=True)
+    if kind == "resource":
+        return await provider.read_resource("child://doc", caller_ctx, version=None, exact_version=True)
+    if kind == "template":
+        return await provider.read_resource("child://items/9", caller_ctx, version=None, exact_version=True)
+    return await provider.get_prompt("ask", {}, caller_ctx, version=None, exact_version=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["tool", "resource", "template", "prompt"])
+async def test_mounted_server_provider_exact_version_never_falls_back(kind: str) -> None:
+    """`MountedServerProvider` honors `(version=None, exact_version=True)` across tools, resources, and prompts."""
+    caller_ctx = MCPRequestContext(client_id="c1", owner_id="u1", meta=MappingProxyType({VERSION_META_KEY: "2.0.0"}))
+    both_provider = MountedServerProvider(_build_exact_version_child(include_unversioned=True), name="both")
+    res = await _invoke_mounted_exact_unversioned(both_provider, kind, caller_ctx)
+
+    expected_by_kind = {
+        "tool": lambda r: r["content"][0]["text"] == "tool-unversioned",
+        "resource": lambda r: r["contents"][0]["text"] == "res-unversioned",
+        "template": lambda r: r["contents"][0]["text"] == "tpl-unversioned:9",
+        "prompt": lambda r: r["messages"][0]["content"]["text"] == "prompt-unversioned",
+    }
+    assert expected_by_kind[kind](res)
+
+    only_v2_provider = MountedServerProvider(_build_exact_version_child(include_unversioned=False), name="only_v2")
+    assert len(await only_v2_provider.list_tools()) == 1
+    assert len(await only_v2_provider.list_resource_templates()) == 1
+    assert len(await only_v2_provider.list_prompts()) == 1
+
+    with pytest.raises(JSONRPCErrorException) as exc_info:
+        await _invoke_mounted_exact_unversioned(only_v2_provider, kind, caller_ctx)
+    assert exc_info.value.error.code == INVALID_PARAMS

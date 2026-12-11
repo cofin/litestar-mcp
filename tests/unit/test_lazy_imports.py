@@ -641,19 +641,49 @@ def test_ui_subpackage_resolves_builder_and_aistudio_lazily_and_rejects_unknown(
     subprocess.run([sys.executable, "-c", script], check=True)  # noqa: S603
 
 
+_MISSING_ATTR = object()
+
+
 @contextlib.contextmanager
 def _isolated_sys_modules(predicate: Callable[[str], bool]) -> Iterator[None]:
-    """Pop matching `sys.modules` entries for the block and restore them cleanly in `finally:`."""
+    """Pop matching `sys.modules` entries and parent module attributes, restoring both in `finally:`."""
     saved_modules = {mod: sys.modules[mod] for mod in list(sys.modules.keys()) if predicate(mod)}
+    saved_parent_attrs: dict[tuple[str, str], object] = {}
     for mod in saved_modules:
+        if "." in mod:
+            parent_name, attr_name = mod.rsplit(".", 1)
+            parent_mod = sys.modules.get(parent_name)
+            if parent_mod is not None and parent_name not in saved_modules:
+                saved_parent_attrs[(parent_name, attr_name)] = getattr(parent_mod, attr_name, _MISSING_ATTR)
+                if hasattr(parent_mod, attr_name):
+                    delattr(parent_mod, attr_name)
         sys.modules.pop(mod, None)
     try:
         yield
     finally:
         for mod in list(sys.modules.keys()):
             if predicate(mod):
+                if "." in mod:
+                    parent_name, attr_name = mod.rsplit(".", 1)
+                    parent_mod = sys.modules.get(parent_name)
+                    if (
+                        parent_mod is not None
+                        and parent_name not in saved_modules
+                        and (parent_name, attr_name) not in saved_parent_attrs
+                        and hasattr(parent_mod, attr_name)
+                    ):
+                        delattr(parent_mod, attr_name)
                 sys.modules.pop(mod, None)
         sys.modules.update(saved_modules)
+        for (parent_name, attr_name), original_value in saved_parent_attrs.items():
+            parent_mod = sys.modules.get(parent_name)
+            if parent_mod is None:
+                continue
+            if original_value is _MISSING_ATTR:
+                if hasattr(parent_mod, attr_name):
+                    delattr(parent_mod, attr_name)
+            else:
+                setattr(parent_mod, attr_name, original_value)
 
 
 def _is_transports_isolation_module(name: str) -> bool:

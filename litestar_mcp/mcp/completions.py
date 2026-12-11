@@ -4,7 +4,8 @@ import functools
 import inspect
 from collections.abc import Mapping, Sequence
 from contextlib import AsyncExitStack
-from typing import TYPE_CHECKING, Any, Literal, get_type_hints
+from types import UnionType
+from typing import TYPE_CHECKING, Any, Literal, Union, get_args, get_origin, get_type_hints
 
 import anyio.to_thread
 import msgspec
@@ -103,10 +104,24 @@ def _is_annotation_named(annotation: "Any", expected_names: "set[str]", module_p
     if annotation is None or annotation is inspect.Parameter.empty:
         return False
     if isinstance(annotation, str):
-        parts = [part.strip().strip("\"'") for part in annotation.split("|")]
-        return any(part in expected_names or part.rsplit(".", 1)[-1] in expected_names for part in parts if part)
-    if isinstance(annotation, type):
-        return annotation.__name__ in expected_names and annotation.__module__.startswith(module_prefix)
+        for raw_part in annotation.split("|"):
+            part = raw_part.strip().strip("\"'")
+            if "[" in part:
+                part = part.split("[", 1)[0].strip()
+            if not part or part == "None":
+                continue
+            if part in expected_names or part.rsplit(".", 1)[-1] in expected_names:
+                return True
+        return False
+    target = get_origin(annotation) or annotation
+    if target in (Union, UnionType):
+        return any(
+            _is_annotation_named(arg, expected_names, module_prefix)
+            for arg in get_args(annotation)
+            if arg is not type(None)
+        )
+    if isinstance(target, type):
+        return target.__name__ in expected_names and target.__module__.startswith(module_prefix)
     return False
 
 

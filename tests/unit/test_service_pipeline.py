@@ -20,9 +20,12 @@ from litestar_mcp.mcp.codemode import CodeMode
 from litestar_mcp.mcp.providers import (
     VERSION_META_KEY,
     LocalProvider,
+    ResourceDescriptor,
+    ResourceTemplateDescriptor,
     ToolDescriptor,
 )
 from litestar_mcp.mcp.service import TASKS_EXTENSION, MCPHandlerService, MCPRequestContext
+from litestar_mcp.mcp.tasks import MCPTaskRuntime, TaskRecord, ToolTaskCall
 from litestar_mcp.mcp.transforms import Namespace, ToolTransform, VersionFilter, Visibility
 from litestar_mcp.utils import get_handler_function, mcp_prompt, mcp_tool
 from tests.unit.conftest import mcp_post
@@ -33,11 +36,7 @@ if TYPE_CHECKING:
     from litestar.connection import ASGIConnection
     from litestar.handlers import BaseRouteHandler
 
-    from litestar_mcp.mcp.providers import (
-        PromptDescriptor,
-        ResourceDescriptor,
-        ResourceTemplateDescriptor,
-    )
+    from litestar_mcp.mcp.providers import PromptDescriptor
 
 
 def _make_service(server: "MCP") -> "MCPHandlerService":
@@ -1042,3 +1041,237 @@ def test_composition_modules_stay_lazy_on_unconfigured_imports() -> "None":
             if _is_target(name):
                 sys.modules.pop(name, None)
         sys.modules.update(saved_modules)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_visibility", [False, True])
+async def test_service_pipeline_resources_read_prefers_all_static_over_templates(with_visibility: "bool") -> "None":
+    """Verify `_resources_read_pipeline` matches static resources across all external providers before templates."""
+    server = MCP("res-precedence", logging_config=None)
+
+    async def tpl_list_templates(_ctx: "MCPRequestContext | None") -> "list[ResourceTemplateDescriptor]":
+        return [
+            ResourceTemplateDescriptor(
+                uri_template="items://{item_id}",
+                name="item_tpl",
+                tags=("public",),
+                source_provider="tpl_provider",
+            )
+        ]
+
+    async def tpl_read(
+        uri: "str",
+        _ctx: "MCPRequestContext | None",
+        _ver: "str | None",
+        _exact: "bool",
+    ) -> "dict[str, Any]":
+        return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": f"from-template:{uri}"}]}
+
+    async def static_list_resources(_ctx: "MCPRequestContext | None") -> "list[ResourceDescriptor]":
+        return [
+            ResourceDescriptor(
+                uri="items://special",
+                name="special_static",
+                tags=("public",),
+                source_provider="static_provider",
+            )
+        ]
+
+    async def static_read(
+        uri: "str",
+        _ctx: "MCPRequestContext | None",
+        _ver: "str | None",
+        _exact: "bool",
+    ) -> "dict[str, Any]":
+        return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": f"from-static:{uri}"}]}
+
+    server.add_provider(
+        LocalProvider(
+            name="tpl_provider",
+            list_resource_templates=tpl_list_templates,
+            read_resource=tpl_read,
+        )
+    )
+    server.add_provider(
+        LocalProvider(
+            name="static_provider",
+            list_resources=static_list_resources,
+            read_resource=static_read,
+        )
+    )
+    if with_visibility:
+        server.add_transform(Visibility.allow(tags=["public"]))
+
+    service = _make_service(server)
+    static_out = await service.resources_read({"uri": "items://special"}, _ctx())
+    assert static_out["contents"][0]["text"] == "from-static:items://special"
+
+    tpl_out = await service.resources_read({"uri": "items://42"}, _ctx())
+    assert tpl_out["contents"][0]["text"] == "from-template:items://42"
+
+
+@pytest.mark.asyncio
+async def test_service_pipeline_queued_task_preserves_version_and_exact_version() -> "None":
+    """Verify queued task promotion persists `(tool_version, tool_exact_version)` and honors them on worker run."""
+    submitted_calls: list[ToolTaskCall] = []
+
+    class _StubTaskExecutor:
+        def configure(self, app_config: "Any") -> "None":
+            return None
+
+        def bind(self, runtime: "MCPTaskRuntime") -> "None":
+            return None
+
+        async def submit(self, record: "TaskRecord", call: "ToolTaskCall") -> "None":
+            submitted_calls.append(call)
+
+        async def resume(self, call: "ToolTaskCall") -> "None":
+            submitted_calls.append(call)
+
+        async def cancel(self, record: "TaskRecord") -> "None":
+            return None
+
+    @mcp_tool("calc", version="1.0.0", task_support="optional")
+    @get("/calc-v1", sync_to_thread=False)
+    def calc_v1(x: "int") -> "dict[str, int]":
+        return {"v1": x}
+
+    @mcp_tool("calc", version="2.0.0", task_support="optional")
+    @get("/calc-v2", sync_to_thread=False)
+    def calc_v2(x: "int") -> "dict[str, int]":
+        return {"v2": x}
+
+    @mcp_tool("unver_op", task_support="optional")
+    @get("/unver-op", sync_to_thread=False)
+    def unver_op() -> "dict[str, str]":
+        return {"mode": "unversioned"}
+
+    @mcp_tool("unver_op", version="2.0.0", task_support="optional")
+    @get("/unver-op-v2", sync_to_thread=False)
+    def unver_op_v2() -> "dict[str, str]":
+        return {"mode": "v2"}
+
+    executor = _StubTaskExecutor()
+    config = MCPConfig(
+        tasks=MCPTaskConfig(executor=executor),
+        transforms=[VersionFilter(max_version="1.0.0", include_unversioned=True)],
+    )
+    plugin = LitestarMCP(config=config)
+    app = Litestar(route_handlers=[calc_v1, calc_v2, unver_op, unver_op_v2], plugins=[plugin], logging_config=None)
+    assert app is not None
+    assert plugin.task_store is not None
+
+    service = MCPHandlerService(
+        config=plugin.config,
+        discovered_tools=plugin.discovered_tools,
+        discovered_resources=plugin.discovered_resources,
+        discovered_prompts=plugin.discovered_prompts,
+        app_ref=app,
+        registry=plugin.registry,
+        task_store=plugin.task_store,
+        skill_catalog=plugin.skill_catalog,
+    )
+    task_ctx = _ctx(
+        owner_id="alice",
+        client_capabilities={"extensions": {TASKS_EXTENSION: {}}},
+    )
+
+    v1_task_res = await service.tools_call(
+        {"name": "calc", "arguments": {"x": 7}, "_meta": {VERSION_META_KEY: "1.0.0"}},
+        task_ctx,
+    )
+    assert v1_task_res["resultType"] == "task"
+    assert len(submitted_calls) == 1
+    assert submitted_calls[0].tool_version == "1.0.0"
+    assert submitted_calls[0].tool_exact_version is True
+
+    await service.run_task_attempt(submitted_calls[0], None)
+    v1_record = await plugin.task_store.get_result(submitted_calls[0].task_id, "alice")
+    assert v1_record.status == "completed"
+    assert v1_record.result is not None
+    assert json.loads(v1_record.result["content"][0]["text"]) == {"v1": 7}
+
+    unver_task_res = await service.tools_call({"name": "unver_op", "arguments": {}}, task_ctx)
+    assert unver_task_res["resultType"] == "task"
+    assert len(submitted_calls) == 2
+    assert submitted_calls[1].tool_version is None
+    assert submitted_calls[1].tool_exact_version is True
+
+    await service.run_task_attempt(submitted_calls[1], None)
+    unver_record = await plugin.task_store.get_result(submitted_calls[1].task_id, "alice")
+    assert unver_record.status == "completed"
+    assert unver_record.result is not None
+    assert json.loads(unver_record.result["content"][0]["text"]) == {"mode": "unversioned"}
+
+    missing_unver_record = await plugin.task_store.create("alice", local=False)
+    missing_call = ToolTaskCall(
+        task_id=missing_unver_record.task_id,
+        tool_name="calc",
+        tool_version=None,
+        tool_exact_version=True,
+        arguments={"x": 1},
+        owner_id="alice",
+    )
+    await service.run_task_attempt(missing_call, None)
+    failed_record = await plugin.task_store.get_result(missing_unver_record.task_id, "alice")
+    assert failed_record.status == "failed"
+    assert failed_record.error is not None
+    assert failed_record.error.code == INVALID_PARAMS
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["tool", "resource", "template", "prompt"])
+async def test_service_pipeline_mounted_child_exact_unversioned_via_parent_version_filter(kind: "str") -> "None":
+    """Verify parent `VersionFilter` dispatching unversioned child primitives never falls back to hidden `2.0.0`."""
+    child = MCP("child-ver", logging_config=None)
+
+    @child.tool("op")
+    def op_unver() -> "str":
+        return "child-tool-unver"
+
+    @child.tool("op", version="2.0.0")
+    def op_v2() -> "str":
+        return "child-tool-v2"
+
+    @child.resource("child://doc", name="doc")
+    def doc_unver() -> "str":
+        return "child-res-unver"
+
+    @child.resource("child://doc", name="doc", version="2.0.0")
+    def doc_v2() -> "str":
+        return "child-res-v2"
+
+    @child.resource("child://items/{item_id}", name="item")
+    def tpl_unver(item_id: "str") -> "str":
+        return f"child-tpl-unver:{item_id}"
+
+    @child.resource("child://items/{item_id}", name="item", version="2.0.0")
+    def tpl_v2(item_id: "str") -> "str":
+        return f"child-tpl-v2:{item_id}"
+
+    @child.prompt("ask")
+    def ask_unver() -> "str":
+        return "child-prompt-unver"
+
+    @child.prompt("ask", version="2.0.0")
+    def ask_v2() -> "str":
+        return "child-prompt-v2"
+
+    parent = MCP("parent-ver", logging_config=None)
+    parent.mount(child, namespace="sub")
+    parent.add_transform(VersionFilter(max_version="1.0.0", include_unversioned=True))
+    service = _make_service(parent)
+    ctx = _ctx()
+
+    if kind == "tool":
+        res = await service.tools_call({"name": "sub_op", "arguments": {}}, ctx)
+        assert res["content"][0]["text"] == "child-tool-unver"
+    elif kind == "resource":
+        res = await service.resources_read({"uri": "child://sub/doc"}, ctx)
+        assert res["contents"][0]["text"] == "child-res-unver"
+    elif kind == "template":
+        res = await service.resources_read({"uri": "child://sub/items/12"}, ctx)
+        assert res["contents"][0]["text"] == "child-tpl-unver:12"
+    else:
+        res = await service.prompts_get({"name": "sub_ask", "arguments": {}}, ctx)
+        assert res["messages"][0]["content"]["text"] == "child-prompt-unver"

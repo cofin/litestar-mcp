@@ -60,7 +60,7 @@ from litestar_mcp.utils.handler_signature import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Awaitable, Callable
+    from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 
     from anyio.streams.memory import MemoryObjectSendStream
 
@@ -348,7 +348,7 @@ class MCPController(Controller):
             rpc_request,
             discovered_tools,
             is_modern_2026=is_modern_2026,
-            has_transforms=bool(registry.transforms),
+            has_transforms=_has_reshaping_transforms(registry.transforms),
         )
         if metadata_error is not None:
             return metadata_error
@@ -590,6 +590,15 @@ def _is_modern_2026_rpc(request: "Request[Any, Any, Any]", rpc_request: "JSONRPC
         or request.headers.get(MCP_NAME_HEADER) is not None
         or (header_version is not None and header_version not in SUPPORTED_PROTOCOL_VERSIONS)
     )
+
+
+def _has_reshaping_transforms(transforms: "Sequence[Any]") -> "bool":
+    """Return whether any registered transform can rename tools or reshape arguments."""
+    if not transforms:
+        return False
+    from litestar_mcp.mcp.transforms import VersionFilter, Visibility
+
+    return any(not isinstance(transform, (Visibility, VersionFilter)) for transform in transforms)
 
 
 def _request_metadata_error(

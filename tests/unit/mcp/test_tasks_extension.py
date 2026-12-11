@@ -262,3 +262,10 @@ async def test_mcp_task_store_get_result_rejects_foreign_owner_and_unknown_id() 
 
     with pytest.raises(TaskLookupError, match="Task not found"):
         await store.get_result("does-not-exist", "alice")
+
+
+@pytest.mark.parametrize(("max_ttl_ms", "expected_expires_in"), [(0, 1), (1, 1), (1000, 1), (1001, 2)])
+def test_mcp_task_store_index_expires_in_always_bounded(max_ttl_ms: int, expected_expires_in: int) -> None:
+    """_index_expires_in always returns a positive integer TTL even when max_ttl_ms is 0."""
+    store = MCPTaskStore(max_ttl_ms=max_ttl_ms)
+    assert store._index_expires_in() == expected_expires_in

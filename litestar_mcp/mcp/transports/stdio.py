@@ -6,6 +6,7 @@ import inspect
 import logging
 import math
 import os
+import shutil
 from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeGuard
@@ -40,8 +41,23 @@ _READ_CHUNK_BYTES = 65536
 _STDERR_TAIL_MAX_BYTES = 8192
 _TERMINATE_GRACE_SECONDS = 1.0
 _CRASH_DIAGNOSTIC_WAIT_SECONDS = 0.05
-_STDIN_CLOSE_WAIT_SECONDS = 0.5
 _MAX_METHOD_REFLECTION_LEN = 128
+_BLOCKED_EXPLICIT_ENV_KEYS = frozenset(
+    {
+        "PATH",
+        "IFS",
+        "BASH_ENV",
+        "ENV",
+        "PYTHONSTARTUP",
+        "PYTHONPATH",
+        "PYTHONHOME",
+        "NODE_OPTIONS",
+        "PERL5OPT",
+        "RUBYOPT",
+        "CLASSPATH",
+    }
+)
+_BLOCKED_EXPLICIT_ENV_PREFIXES = ("LD_", "DYLD_")
 
 
 def _validate_positive_finite_seconds(value: "Any", field_name: "str") -> "None":
@@ -80,6 +96,14 @@ class StdioServerCommandPolicy(msgspec.Struct, frozen=True, kw_only=True):
 
     def __post_init__(self) -> "None":
         """Validate frame limits, timeouts, and environment allowlist keys on construction."""
+        raw_commands: Any = self.allowed_commands
+        if isinstance(raw_commands, (str, bytes)):
+            msg = "allowed_commands must be a sequence of strings, not a bare str or bytes"
+            raise TypeError(msg)
+        raw_env_keys: Any = self.allowed_env_keys
+        if isinstance(raw_env_keys, (str, bytes)):
+            msg = "allowed_env_keys must be a sequence of strings, not a bare str or bytes"
+            raise TypeError(msg)
         raw_max: Any = self.max_frame_bytes
         if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max <= 0:
             msg = "max_frame_bytes must be a positive integer"
@@ -202,8 +226,14 @@ def _validate_cwd(cwd: "str | Path | None") -> "str | None":
     return cwd_str
 
 
+def _is_blocked_explicit_env_key(key: "str") -> "bool":
+    """Return `True` when `key` is a dangerous path, loader, or interpreter startup variable."""
+    upper = key.upper()
+    return upper in _BLOCKED_EXPLICIT_ENV_KEYS or upper.startswith(_BLOCKED_EXPLICIT_ENV_PREFIXES)
+
+
 def _validate_explicit_env(env: "Mapping[str, str] | None") -> "dict[str, str]":
-    """Validate and copy caller-supplied environment overrides, rejecting NUL bytes."""
+    """Validate and copy caller-supplied environment overrides, rejecting NUL bytes and unsafe keys."""
     if env is None:
         return {}
     raw_env: Any = env
@@ -213,6 +243,9 @@ def _validate_explicit_env(env: "Mapping[str, str] | None") -> "dict[str, str]":
     validated: dict[str, str] = {}
     for raw_key, raw_value in env.items():
         key = _validate_env_key(raw_key, source="env")
+        if _is_blocked_explicit_env_key(key):
+            msg = f"Environment variable {key!r} is not permitted in explicit stdio env overrides"
+            raise ValueError(msg)
         value_check: Any = raw_value
         if not isinstance(value_check, str):
             msg = f"Environment variable {key!r} value must be a str, got {type(value_check).__name__}"
@@ -303,6 +336,7 @@ class StdioClientTransport(BaseMCPClientTransport):
         self._stderr_tail = bytearray()
         self._terminal_error: BaseException | None = None
         self._closing = False
+        self._lifecycle_gen: int = 0
         self._start_lock = asyncio.Lock()
         self._write_lock = asyncio.Lock()
 
@@ -414,6 +448,7 @@ class StdioClientTransport(BaseMCPClientTransport):
 
     async def close(self) -> "None":
         """Cancel background reader tasks, fail pending futures, and terminate the subprocess cleanly."""
+        self._lifecycle_gen += 1
         self._closing = True
         process = self._process
         reader_task = self._reader_task
@@ -442,6 +477,14 @@ class StdioClientTransport(BaseMCPClientTransport):
                 self._stderr_tail.clear()
                 self._closing = False
 
+    def _resolve_executable(self) -> "str":
+        """Resolve a bare command name against the host `PATH` before child environment overrides apply."""
+        has_sep = os.path.sep in self.command or (os.path.altsep is not None and os.path.altsep in self.command)
+        if has_sep:
+            return self.command
+        resolved = shutil.which(self.command)
+        return resolved if resolved is not None else self.command
+
     def _build_child_env(self) -> "dict[str, str]":
         """Assemble the scrubbed subprocess environment from allowed host keys plus explicit overrides."""
         child_env: dict[str, str] = {}
@@ -466,10 +509,15 @@ class StdioClientTransport(BaseMCPClientTransport):
             current = self._process
             if current is not None:
                 return current
+            if self._closing:
+                msg = f"Stdio MCP transport is closing while starting {self.command!r}"
+                raise MCPClientError(msg)
+            gen = self._lifecycle_gen
+            executable = self._resolve_executable()
             child_env = self._build_child_env()
             try:
                 process = await asyncio.create_subprocess_exec(
-                    self.command,
+                    executable,
                     *self.args,
                     stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE,
@@ -480,8 +528,14 @@ class StdioClientTransport(BaseMCPClientTransport):
             except OSError as exc:
                 msg = f"Failed to start stdio MCP server {self.command!r}: {exc}"
                 raise MCPClientError(msg) from exc
+            if self._lifecycle_gen != gen or self._closing:
+                with anyio.CancelScope(shield=True):
+                    await self._terminate_subprocess(process, immediate_terminate=True)
+                msg = f"Stdio MCP transport closed while starting {self.command!r}"
+                raise MCPClientError(msg)
             if process.stdin is None or process.stdout is None or process.stderr is None:
-                await self._terminate_subprocess(process, immediate_terminate=True)
+                with anyio.CancelScope(shield=True):
+                    await self._terminate_subprocess(process, immediate_terminate=True)
                 msg = f"Stdio MCP server {self.command!r} did not expose stdin, stdout, and stderr pipes"
                 raise MCPClientError(msg)
             self._stderr_tail.clear()
@@ -675,6 +729,17 @@ class StdioClientTransport(BaseMCPClientTransport):
                 req_id,
                 JSONRPCError(code=METHOD_NOT_FOUND, message=f"Method not found: {reflected}"),
             )
+        task = asyncio.create_task(self._send_server_reply(process, reply))
+        self._notification_tasks.add(task)
+        task.add_done_callback(self._notification_tasks.discard)
+        await asyncio.sleep(0)
+
+    async def _send_server_reply(
+        self,
+        process: "asyncio.subprocess.Process",
+        reply: "dict[str, Any]",
+    ) -> "None":
+        """Write a server-request reply asynchronously so `_read_stdout` never blocks on stdin drain."""
         with contextlib.suppress(MCPClientError, OSError):
             await self._write_message(process, reply)
 
@@ -750,11 +815,8 @@ class StdioClientTransport(BaseMCPClientTransport):
     ) -> "None":
         """Close stdin, wait or terminate gracefully, and force-kill if the subprocess stays alive."""
         stdin = process.stdin
-        if stdin is not None:
-            if not stdin.is_closing():
-                stdin.close()
-            with contextlib.suppress(OSError, RuntimeError, asyncio.TimeoutError, TimeoutError):
-                await asyncio.wait_for(stdin.wait_closed(), timeout=_STDIN_CLOSE_WAIT_SECONDS)
+        if stdin is not None and not stdin.is_closing():
+            stdin.close()
 
         if not immediate_terminate and process.returncode is None:
             with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
@@ -771,3 +833,9 @@ class StdioClientTransport(BaseMCPClientTransport):
             with contextlib.suppress(ProcessLookupError):
                 process.kill()
             await process.wait()
+
+        transport = getattr(process, "_transport", None)
+        if transport is not None and hasattr(transport, "close"):
+            with contextlib.suppress(OSError, RuntimeError):
+                transport.close()
+        await asyncio.sleep(0)

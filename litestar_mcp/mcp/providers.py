@@ -5,7 +5,7 @@ import copy
 import importlib
 import inspect
 import logging
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import is_dataclass, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
@@ -673,18 +673,28 @@ def _build_child_context_and_meta(
     context: "MCPRequestContext | None",
     *,
     version: "str | None",
+    exact_version: "bool" = False,
 ) -> "tuple[MCPRequestContext, dict[str, Any] | None]":
     """Build a child `MCPRequestContext` and optional outgoing `_meta` dict with version injected."""
     from litestar_mcp.mcp.service import MCPRequestContext
 
     base_context = context if context is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
     if version is None:
+        if exact_version:
+            if isinstance(base_context.meta, Mapping) and VERSION_META_KEY in base_context.meta:
+                stripped = _unfreeze_meta(base_context.meta)
+                stripped.pop(VERSION_META_KEY, None)
+                frozen_meta = cast("Mapping[str, Any]", _freeze_meta(stripped)) if stripped else None
+                return replace(base_context, meta=frozen_meta, _exact_version=True), None
+            return replace(base_context, _exact_version=True), None
+        if getattr(base_context, "_exact_version", False):
+            return replace(base_context, _exact_version=False), None
         return base_context, None
 
     merged: dict[str, Any] = _unfreeze_meta(base_context.meta) if isinstance(base_context.meta, Mapping) else {}
     merged[VERSION_META_KEY] = version
     frozen_meta = cast("Mapping[str, Any]", _freeze_meta(merged))
-    child_context = replace(base_context, meta=frozen_meta)
+    child_context = replace(base_context, meta=frozen_meta, _exact_version=exact_version)
     return child_context, merged
 
 
@@ -773,23 +783,8 @@ class MountedServerProvider:
         """Collect all unpaginated tool descriptors from the mounted child server."""
         service = self._resolve_service()
         child_context, _ = _build_child_context_and_meta(context, version=None)
-        collect_fn = getattr(service, "collect_tool_descriptors", None)
-        if callable(collect_fn):
-            raw = collect_fn(child_context)
-            descriptors = cast("Sequence[ToolDescriptor]", await raw if inspect.isawaitable(raw) else raw)
-            return [msgspec.structs.replace(desc, source_provider=self._name) for desc in descriptors]
-        from litestar_mcp.utils import handler_tags
-
-        items = await _collect_paginated_dicts(lambda params: service.tools_list(params, child_context), "tools")
-        parsed_descriptors: list[ToolDescriptor] = []
-        for item in items:
-            entry_name = item.get("name")
-            handler = service.discovered_tools.get(entry_name) if isinstance(entry_name, str) else None
-            tags = tuple(sorted(handler_tags(handler))) if handler is not None else ()
-            desc = _tool_descriptor_from_dict(item, source_provider=self._name, tags=tags)
-            if desc is not None:
-                parsed_descriptors.append(desc)
-        return parsed_descriptors
+        descriptors = await service.collect_tool_descriptors(child_context)
+        return [msgspec.structs.replace(desc, source_provider=self._name) for desc in descriptors]
 
     async def call_tool(
         self,
@@ -798,10 +793,15 @@ class MountedServerProvider:
         context: "MCPRequestContext | None" = None,
         *,
         version: "str | None" = None,
+        exact_version: "bool" = False,
     ) -> "dict[str, Any]":
         """Invoke a tool on the mounted child server, propagating context identity and version metadata."""
         service = self._resolve_service()
-        child_context, outgoing_meta = _build_child_context_and_meta(context, version=version)
+        child_context, outgoing_meta = _build_child_context_and_meta(
+            context,
+            version=version,
+            exact_version=exact_version,
+        )
         params: dict[str, Any] = {"name": name, "arguments": dict(arguments)}
         if outgoing_meta is not None:
             params["_meta"] = outgoing_meta
@@ -811,25 +811,8 @@ class MountedServerProvider:
         """Collect all unpaginated static resource descriptors from the mounted child server."""
         service = self._resolve_service()
         child_context, _ = _build_child_context_and_meta(context, version=None)
-        collect_fn = getattr(service, "collect_resource_descriptors", None)
-        if callable(collect_fn):
-            raw = collect_fn(child_context)
-            descriptors = cast("Sequence[ResourceDescriptor]", await raw if inspect.isawaitable(raw) else raw)
-            return [msgspec.structs.replace(desc, source_provider=self._name) for desc in descriptors]
-        from litestar_mcp.utils import handler_tags
-
-        items = await _collect_paginated_dicts(
-            lambda params: service.resources_list(params, child_context), "resources"
-        )
-        parsed_descriptors: list[ResourceDescriptor] = []
-        for item in items:
-            entry_name = item.get("name")
-            handler = service.discovered_resources.get(entry_name) if isinstance(entry_name, str) else None
-            tags = tuple(sorted(handler_tags(handler))) if handler is not None else ()
-            desc = _resource_descriptor_from_dict(item, source_provider=self._name, tags=tags)
-            if desc is not None:
-                parsed_descriptors.append(desc)
-        return parsed_descriptors
+        descriptors = await service.collect_resource_descriptors(child_context)
+        return [msgspec.structs.replace(desc, source_provider=self._name) for desc in descriptors]
 
     async def list_resource_templates(
         self, context: "MCPRequestContext | None" = None
@@ -837,27 +820,8 @@ class MountedServerProvider:
         """Collect all unpaginated resource template descriptors from the mounted child server."""
         service = self._resolve_service()
         child_context, _ = _build_child_context_and_meta(context, version=None)
-        collect_fn = getattr(service, "collect_template_descriptors", None)
-        if callable(collect_fn):
-            raw = collect_fn(child_context)
-            descriptors = cast("Sequence[ResourceTemplateDescriptor]", await raw if inspect.isawaitable(raw) else raw)
-            return [msgspec.structs.replace(desc, source_provider=self._name) for desc in descriptors]
-        from litestar_mcp.utils import handler_tags
-
-        items = await _collect_paginated_dicts(
-            lambda params: service.resources_templates_list(params, child_context),
-            "resourceTemplates",
-        )
-        templates_map = service.registry.templates if service.registry is not None else {}
-        parsed_descriptors: list[ResourceTemplateDescriptor] = []
-        for item in items:
-            entry_name = item.get("name")
-            tmpl = templates_map.get(entry_name) if isinstance(entry_name, str) else None
-            tags = tuple(sorted(handler_tags(tmpl.handler))) if tmpl is not None else ()
-            desc = _template_descriptor_from_dict(item, source_provider=self._name, tags=tags)
-            if desc is not None:
-                parsed_descriptors.append(desc)
-        return parsed_descriptors
+        descriptors = await service.collect_template_descriptors(child_context)
+        return [msgspec.structs.replace(desc, source_provider=self._name) for desc in descriptors]
 
     async def read_resource(
         self,
@@ -865,10 +829,15 @@ class MountedServerProvider:
         context: "MCPRequestContext | None" = None,
         *,
         version: "str | None" = None,
+        exact_version: "bool" = False,
     ) -> "dict[str, Any]":
         """Read a resource on the mounted child server, propagating context identity and version metadata."""
         service = self._resolve_service()
-        child_context, outgoing_meta = _build_child_context_and_meta(context, version=version)
+        child_context, outgoing_meta = _build_child_context_and_meta(
+            context,
+            version=version,
+            exact_version=exact_version,
+        )
         params: dict[str, Any] = {"uri": uri}
         if outgoing_meta is not None:
             params["_meta"] = outgoing_meta
@@ -878,23 +847,8 @@ class MountedServerProvider:
         """Collect all unpaginated prompt descriptors from the mounted child server."""
         service = self._resolve_service()
         child_context, _ = _build_child_context_and_meta(context, version=None)
-        collect_fn = getattr(service, "collect_prompt_descriptors", None)
-        if callable(collect_fn):
-            raw = collect_fn(child_context)
-            descriptors = cast("Sequence[PromptDescriptor]", await raw if inspect.isawaitable(raw) else raw)
-            return [msgspec.structs.replace(desc, source_provider=self._name) for desc in descriptors]
-        from litestar_mcp.utils import handler_tags
-
-        items = await _collect_paginated_dicts(lambda params: service.prompts_list(params, child_context), "prompts")
-        parsed_descriptors: list[PromptDescriptor] = []
-        for item in items:
-            entry_name = item.get("name")
-            reg = service.discovered_prompts.get(entry_name) if isinstance(entry_name, str) else None
-            tags = tuple(sorted(handler_tags(reg.handler))) if reg is not None and reg.handler is not None else ()
-            desc = _prompt_descriptor_from_dict(item, source_provider=self._name, tags=tags)
-            if desc is not None:
-                parsed_descriptors.append(desc)
-        return parsed_descriptors
+        descriptors = await service.collect_prompt_descriptors(child_context)
+        return [msgspec.structs.replace(desc, source_provider=self._name) for desc in descriptors]
 
     async def get_prompt(
         self,
@@ -903,10 +857,15 @@ class MountedServerProvider:
         context: "MCPRequestContext | None" = None,
         *,
         version: "str | None" = None,
+        exact_version: "bool" = False,
     ) -> "dict[str, Any]":
         """Render a prompt on the mounted child server, propagating context identity and version metadata."""
         service = self._resolve_service()
-        child_context, outgoing_meta = _build_child_context_and_meta(context, version=version)
+        child_context, outgoing_meta = _build_child_context_and_meta(
+            context,
+            version=version,
+            exact_version=exact_version,
+        )
         params: dict[str, Any] = {"name": name, "arguments": dict(arguments)}
         if outgoing_meta is not None:
             params["_meta"] = outgoing_meta
@@ -1111,7 +1070,9 @@ async def _dispatch_provider_tool(
     exact_version: "bool",
 ) -> "dict[str, Any]":
     """Invoke `provider.call_tool`, forwarding `exact_version` when accepted."""
-    if isinstance(provider, (LocalProvider, ScopedProvider)) or _method_accepts_exact_version(provider.call_tool):
+    if isinstance(provider, (LocalProvider, MountedServerProvider, ScopedProvider)) or _method_accepts_exact_version(
+        provider.call_tool
+    ):
         return cast(
             "dict[str, Any]",
             await cast("Any", provider.call_tool)(
@@ -1133,7 +1094,9 @@ async def _dispatch_provider_resource(
     exact_version: "bool",
 ) -> "dict[str, Any]":
     """Invoke `provider.read_resource`, forwarding `exact_version` when accepted."""
-    if isinstance(provider, (LocalProvider, ScopedProvider)) or _method_accepts_exact_version(provider.read_resource):
+    if isinstance(provider, (LocalProvider, MountedServerProvider, ScopedProvider)) or _method_accepts_exact_version(
+        provider.read_resource
+    ):
         return cast(
             "dict[str, Any]",
             await cast("Any", provider.read_resource)(
@@ -1155,7 +1118,9 @@ async def _dispatch_provider_prompt(
     exact_version: "bool",
 ) -> "dict[str, Any]":
     """Invoke `provider.get_prompt`, forwarding `exact_version` when accepted."""
-    if isinstance(provider, (LocalProvider, ScopedProvider)) or _method_accepts_exact_version(provider.get_prompt):
+    if isinstance(provider, (LocalProvider, MountedServerProvider, ScopedProvider)) or _method_accepts_exact_version(
+        provider.get_prompt
+    ):
         return cast(
             "dict[str, Any]",
             await cast("Any", provider.get_prompt)(
@@ -1187,11 +1152,19 @@ class ScopedProvider:
             msg = f"ScopedProvider requires a Provider instance, got {type(raw_provider).__name__}"
             raise TypeError(msg)
         raw_transforms: Any = transforms
-        if isinstance(raw_transforms, (str, bytes)):
+        if isinstance(raw_transforms, (str, bytes)) or not isinstance(raw_transforms, Iterable):
             msg = "transforms must be a sequence of Transform instances, not str or bytes"
             raise TypeError(msg)
+        resolved_transforms = tuple(raw_transforms)
+        if resolved_transforms:
+            transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
+            transform_protocol = transforms_mod.Transform
+            for transform in resolved_transforms:
+                if not isinstance(transform, transform_protocol):
+                    msg = f"transforms must contain only Transform instances, got {type(transform).__name__}"
+                    raise TypeError(msg)
         self._provider = provider
-        self._transforms: tuple[Any, ...] = tuple(transforms)
+        self._transforms: tuple[Any, ...] = resolved_transforms
         self._name = name if name is not None else provider.name
 
     @property

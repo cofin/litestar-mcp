@@ -36,6 +36,8 @@ __all__ = (
 MISSING_REQUIRED_CLIENT_CAPABILITY: int = -32021
 _DEFS_REF_PREFIX = "#/$defs/"
 _MAX_FALLBACK_CACHE_SIZE = 256
+_CONTROL_CHAR_LIMIT = 0x20
+_ASCII_DEL = 0x7F
 _RESOLVE_STATES_ENVELOPE_KEY = "__litestar_mcp_resolve_states__"
 _FLAT_PRIMITIVE_TYPES = frozenset({"string", "integer", "number", "boolean"})
 _SPEC_CACHE: weakref.WeakKeyDictionary[Any, tuple["ElicitationParameterSpec", ...]] = weakref.WeakKeyDictionary()
@@ -81,9 +83,13 @@ class ElicitationResponse(msgspec.Struct, frozen=True, kw_only=True):
 
 
 def _validate_elicitation_url(url: "str") -> "str":
-    """Validate that an elicitation URL uses HTTP(S), has a host, and contains no whitespace."""
-    if not isinstance(url, str) or not url or any(ch.isspace() for ch in url):
-        msg = "Elicit URL must be a non-empty http(s) URL without whitespace"
+    """Validate that an elicitation URL uses HTTP(S), has a host, and contains no whitespace or control chars."""
+    if (
+        not isinstance(url, str)
+        or not url
+        or any(ch.isspace() or ord(ch) < _CONTROL_CHAR_LIMIT or ord(ch) == _ASCII_DEL for ch in url)
+    ):
+        msg = "Elicit URL must be a non-empty http(s) URL without whitespace or control characters"
         raise ValueError(msg)
     parsed = urlsplit(url)
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
@@ -762,7 +768,7 @@ def _resolve_accepted_form_elicit(
 
     if unwrap_single_field:
         payload = content_dict if content_dict is not None else {}
-        if spec.python_name in payload:
+        if spec.python_name in payload and (payload[spec.python_name] is not None or not spec.nullable):
             return _convert_elicited_value(
                 payload[spec.python_name],
                 spec.inner_type,
@@ -838,11 +844,15 @@ def _unpack_resolver_states(raw_state: "Any") -> "dict[str, str] | None":
     return None
 
 
-def _merge_resolver_states(resolver_states: "dict[str, str]") -> "str | None":
+def _merge_resolver_states(
+    resolver_states: "dict[str, str]",
+    *,
+    wrap_envelope: "bool" = False,
+) -> "str | None":
     """Serialize zero, one, or multiple `Resolve` `request_state` values into a single continuation token."""
     if not resolver_states:
         return None
-    if len(resolver_states) == 1:
+    if len(resolver_states) == 1 and not wrap_envelope:
         return next(iter(resolver_states.values()))
     return encode_json({_RESOLVE_STATES_ENVELOPE_KEY: resolver_states}).decode("utf-8")
 
@@ -921,6 +931,7 @@ async def resolve_declarative_elicitations(
 
     pending_requests: dict[str, dict[str, Any]] = {}
     resolver_states: dict[str, str] = {}
+    resolve_count = sum(1 for spec in specs if isinstance(spec.marker, Resolve))
     has_challenge = False
     resolved_values: dict[str, Any] = {}
 
@@ -977,14 +988,22 @@ async def resolve_declarative_elicitations(
             if isinstance(outcome, MCPInputRequiredResult):
                 has_challenge = True
                 if outcome.input_requests:
-                    pending_requests.update(copy.deepcopy(outcome.input_requests))
+                    other_spec_keys = {other.request_key for other in specs if other is not spec}
+                    for req_key, req_payload in outcome.input_requests.items():
+                        if req_key in pending_requests or req_key in other_spec_keys:
+                            msg = (
+                                f"Resolve parameter {spec.python_name!r} emitted conflicting "
+                                f"input_requests key {req_key!r}"
+                            )
+                            raise ValueError(msg)
+                        pending_requests[req_key] = copy.deepcopy(req_payload)
                 if outcome.request_state is not None:
                     resolver_states[spec.request_key] = outcome.request_state
             else:
                 resolved_values[spec.python_name] = outcome
 
     if has_challenge:
-        merged_state = _merge_resolver_states(resolver_states)
+        merged_state = _merge_resolver_states(resolver_states, wrap_envelope=resolve_count > 1)
         return (
             MCPInputRequiredResult(
                 input_requests=pending_requests or None,

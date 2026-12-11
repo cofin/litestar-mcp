@@ -2,6 +2,7 @@
 
 import importlib
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any, Literal
@@ -24,6 +25,13 @@ from litestar_mcp.cli.install import (
     resolve_host_config_path,
 )
 from litestar_mcp.core.serialization import decode_json
+
+_ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+
+
+def _normalize_cli_output(output: str) -> str:
+    stripped = _ANSI_CSI_RE.sub("", output).replace("│", " ")
+    return " ".join(stripped.split())
 
 
 def _load_toml_parser() -> Any:
@@ -427,13 +435,50 @@ def test_toml_update_replaces_existing_server_and_subtables_preserving_comments_
     assert second_plan.changed is False
 
 
-def test_toml_works_when_tomllib_and_tomli_unavailable(
+def test_toml_allows_new_file_and_fails_closed_on_existing_when_toml_parser_unavailable(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setattr("litestar_mcp.cli.install._load_toml_module", lambda: None)
-    toml_file = tmp_path / "fallback.toml"
-    toml_file.write_text('[model]\nname = "demo"\n', encoding="utf-8")
+    empty_toml_file = tmp_path / "new.toml"
+    new_plan = plan_host_install(
+        target="claude-code",
+        server_name="my-app",
+        mode="stdio",
+        app_path="my_app:app",
+        config_path=empty_toml_file,
+        config_format="toml",
+    )
+    assert '[mcp_servers."my-app"]' in new_plan.rendered_content
+
+    existing_toml_file = tmp_path / "existing.toml"
+    existing_toml_file.write_text('[model]\nname = "demo"\n', encoding="utf-8")
+    with pytest.raises(ValueError, match="tomli"):
+        plan_host_install(
+            target="claude-code",
+            server_name="my-app",
+            mode="stdio",
+            app_path="my_app:app",
+            config_path=existing_toml_file,
+            config_format="toml",
+        )
+
+
+@pytest.mark.parametrize(
+    "original_toml",
+    [
+        ('[mcp_servers]\n"my-app" = { command = "old", args = ["--old"] }\nother = { command = "npx" }\n'),
+        ('[mcp_servers]\n"my-app".command = "old"\n"my-app".args = [\n  "--old",\n]\nother.command = "npx"\n'),
+        ('mcp_servers."my-app".command = "old"\nmcp_servers.other.command = "npx"\n'),
+    ],
+    ids=["inline-table-under-section", "dotted-key-under-section", "root-dotted-key"],
+)
+def test_toml_rewrites_existing_inline_table_and_dotted_key_entries(
+    tmp_path: Path,
+    original_toml: str,
+) -> None:
+    toml_file = tmp_path / "config.toml"
+    toml_file.write_text(original_toml, encoding="utf-8")
 
     plan = plan_host_install(
         target="claude-code",
@@ -441,15 +486,111 @@ def test_toml_works_when_tomllib_and_tomli_unavailable(
         mode="stdio",
         app_path="my_app:app",
         config_path=toml_file,
-        config_format="toml",
     )
-    assert '[mcp_servers."my-app"]' in plan.rendered_content
-    assert "[model]" in plan.rendered_content
+    result = apply_host_install(plan)
+    assert result.status == "updated"
 
     toml_parser = _load_toml_parser()
-    parsed = toml_parser.loads(plan.rendered_content)
-    assert parsed["model"] == {"name": "demo"}
-    assert parsed["mcp_servers"]["my-app"]["command"] == "litestar"
+    parsed = toml_parser.loads(toml_file.read_text(encoding="utf-8"))
+    assert parsed["mcp_servers"]["my-app"] == {
+        "command": "litestar",
+        "args": ["--app", "my_app:app", "mcp", "stdio"],
+    }
+    assert parsed["mcp_servers"]["other"]["command"] == "npx"
+
+
+def test_toml_rejects_root_inline_servers_table_without_modifying_disk(tmp_path: Path) -> None:
+    toml_file = tmp_path / "inline_root.toml"
+    original_toml = 'mcp_servers = { other = { command = "npx" } }\n'
+    toml_file.write_text(original_toml, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Cannot merge into inline table"):
+        plan_host_install(
+            target="claude-code",
+            server_name="my-app",
+            mode="stdio",
+            app_path="my_app:app",
+            config_path=toml_file,
+        )
+
+    assert toml_file.read_text(encoding="utf-8") == original_toml
+
+
+@pytest.mark.parametrize(
+    ("url_kwargs", "match"),
+    [
+        ({"endpoint": "ftp://example.com/mcp"}, "Invalid endpoint"),
+        ({"endpoint": "file:///etc/passwd"}, "Invalid endpoint"),
+        ({"endpoint": "javascript:alert(1)"}, "Invalid endpoint"),
+        ({"endpoint": "http:///mcp"}, "Invalid endpoint"),
+        ({"endpoint": "not-a-url"}, "Invalid endpoint"),
+        ({"base_url": "ftp://example.com"}, "Invalid base_url"),
+        ({"base_url": "https:///"}, "Invalid base_url"),
+    ],
+)
+def test_plan_host_install_rejects_invalid_http_urls(
+    tmp_path: Path,
+    url_kwargs: dict[str, Any],
+    match: str,
+) -> None:
+    with pytest.raises(ValueError, match=match):
+        plan_host_install(
+            target="claude-code",
+            server_name="remote",
+            mode="http",
+            config_path=tmp_path / "mcp.json",
+            **url_kwargs,
+        )
+
+
+@pytest.mark.parametrize("symlink_role", ["target-valid", "target-dangling", "backup"])
+def test_apply_host_install_rejects_symlinked_target_and_backup_paths(
+    tmp_path: Path,
+    symlink_role: Literal["target-valid", "target-dangling", "backup"],
+) -> None:
+    config_file = tmp_path / "mcp.json"
+    real_target = tmp_path / "dotfiles" / "mcp.json"
+    real_target.parent.mkdir(parents=True)
+    real_target.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+
+    if symlink_role == "target-valid":
+        config_file.symlink_to(real_target)
+        plan = plan_host_install(
+            target="claude-code",
+            server_name="my-app",
+            mode="stdio",
+            app_path="my_app:app",
+            config_path=config_file,
+        )
+        with pytest.raises(ValueError, match="symlinked configuration path"):
+            apply_host_install(plan)
+        assert real_target.read_text(encoding="utf-8") == '{"mcpServers": {}}\n'
+    elif symlink_role == "target-dangling":
+        config_file.symlink_to(tmp_path / "missing-target.json")
+        plan = plan_host_install(
+            target="claude-code",
+            server_name="my-app",
+            mode="stdio",
+            app_path="my_app:app",
+            config_path=config_file,
+        )
+        with pytest.raises(ValueError, match="symlinked configuration path"):
+            apply_host_install(plan)
+    else:
+        config_file.write_text('{"mcpServers": {}}\n', encoding="utf-8")
+        bak_file = config_file.with_name("mcp.json.bak")
+        bak_file.symlink_to(real_target)
+        plan = plan_host_install(
+            target="claude-code",
+            server_name="my-app",
+            mode="stdio",
+            app_path="my_app:app",
+            config_path=config_file,
+        )
+        with pytest.raises(ValueError, match="symlinked backup path"):
+            apply_host_install(plan, backup=True)
+        assert real_target.read_text(encoding="utf-8") == '{"mcpServers": {}}\n'
+        assert config_file.read_text(encoding="utf-8") == '{"mcpServers": {}}\n'
 
 
 def test_malformed_toml_fails_without_modifying_disk(tmp_path: Path) -> None:
@@ -654,7 +795,7 @@ def test_install_command_error_exits_non_zero(
     result = runner.invoke(install_command, [*cli_args, "--config-path", str(config_file)])
 
     assert result.exit_code != 0
-    assert expected_text in result.output
+    assert expected_text in _normalize_cli_output(result.output)
 
 
 def test_cli_package_resolves_install_exports_lazily() -> None:

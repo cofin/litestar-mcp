@@ -429,7 +429,7 @@ class MCPRequestContext:
     log_level_resolver: "Callable[[], Awaitable[str | None]] | Callable[[], str | None] | None" = None
     """Optional resolver returning the latest live RFC 5424 severity threshold for long-running executions."""
     meta: "Mapping[str, Any] | None" = None
-    """Read-only snapshot of client-supplied `tools/call` metadata for the current request."""
+    """Read-only snapshot of client-supplied `params._meta` metadata for the current MCP request."""
     a2ui_capabilities: "dict[str, Any] | None" = None
     """Negotiated A2UI v1.0 renderer capabilities extracted in spec precedence order."""
     a2ui_data_model: "dict[str, Any] | None" = None
@@ -437,6 +437,7 @@ class MCPRequestContext:
     _confirmation_available: bool = False
     _confirmed_action: str | None = None
     _elicitation_values: "Mapping[str, Any] | None" = None
+    _exact_version: bool = False
 
     def __post_init__(self) -> "None":
         if self.ui_capabilities is None and isinstance(self.client_capabilities, Mapping):
@@ -1454,7 +1455,12 @@ class MCPHandlerService:
 
         if challenge is not None:
             return (
-                await self._issue_input_challenge(challenge, state_manager=state_manager, binding=binding),
+                await self._issue_input_challenge(
+                    challenge,
+                    state_manager=state_manager,
+                    binding=binding,
+                    prior_input_responses=context.input_responses,
+                ),
                 {},
             )
         return None, resolved_values
@@ -1746,7 +1752,22 @@ class MCPHandlerService:
                 call.log_level,
             ),
         )
-        handler = self.discovered_tools.get(call.tool_name)
+        handler: BaseRouteHandler | None = None
+        if self.registry is not None:
+            try:
+                handler = self.registry.resolve_versioned_tool(
+                    call.tool_name,
+                    version=call.tool_version,
+                    exact_version=call.tool_exact_version,
+                )
+            except (TypeError, ValueError) as exc:
+                await self.task_store.fail(
+                    call.task_id,
+                    JSONRPCError(code=INVALID_PARAMS, message=str(exc)),
+                )
+                return
+        if handler is None and call.tool_version is None and not call.tool_exact_version:
+            handler = self.discovered_tools.get(call.tool_name)
         if handler is None or not should_include_handler(call.tool_name, handler_tags(handler), self.config):
             await self.task_store.fail(
                 call.task_id,
@@ -2616,6 +2637,8 @@ class MCPHandlerService:
                 active_ctx,
                 params=effective_params,
                 protected_retry=protected_retry,
+                tool_version=version,
+                tool_exact_version=exact_version,
             )
 
         async def _list_resources(ctx: "MCPRequestContext | None") -> "list[ResourceDescriptor]":
@@ -2951,6 +2974,11 @@ class MCPHandlerService:
                 protected_retry=protected_retry,
             )
 
+        if _extract_unpipelined_version(params, context) is not None:
+            if protected_retry:
+                raise _invalid_continuation()
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
+
         handler = self.discovered_tools.get(tool_name)
         reserved_handler: A2UIReservedToolHandler | None = None
         if handler is None:
@@ -3078,6 +3106,8 @@ class MCPHandlerService:
         *,
         params: "dict[str, Any]",
         protected_retry: "bool",
+        tool_version: "str | None" = None,
+        tool_exact_version: "bool" = False,
     ) -> "dict[str, Any]":
         """Execute a resolved local route handler or reserved A2UI callback with full Litestar lifecycle."""
         state_manager = self.request_state
@@ -3186,6 +3216,8 @@ class MCPHandlerService:
             call = ToolTaskCall(
                 task_id="",
                 tool_name=tool_name,
+                tool_version=tool_version,
+                tool_exact_version=tool_exact_version,
                 arguments=tool_args,
                 owner_id=context.owner_id,
                 principal=principal_snapshot,
@@ -3473,6 +3505,7 @@ class MCPHandlerService:
                         exact_version,
                     )
 
+            for provider in external_providers:
                 cached_tpl = provider_templates_cache.get(id(provider))
                 if cached_tpl is None:
                     cached_tpl = list(await provider.list_resource_templates(resolved_ctx))
@@ -3509,6 +3542,9 @@ class MCPHandlerService:
 
         if self._has_pipeline():
             return await self._resources_read_pipeline(uri, params, context)
+
+        if _extract_unpipelined_version(params, context) is not None:
+            raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
 
         if uri == "litestar://openapi" and self._openapi_resource_enabled():
             return {
@@ -3791,7 +3827,7 @@ class MCPHandlerService:
                 raise JSONRPCErrorException(
                     JSONRPCError(code=INVALID_PARAMS, message="Completion ref 'ref/prompt' requires a non-empty 'name'")
                 )
-            ref_obj = CompletionRef(type="ref/prompt", name=ref_name)
+            ref_obj = CompletionRef(type="ref/prompt", name=ref_name.strip())
         elif ref_type == "ref/resource":
             ref_uri = raw_ref.get("uri")
             if not isinstance(ref_uri, str) or not ref_uri.strip() or raw_ref.get("name") is not None:
@@ -3800,7 +3836,7 @@ class MCPHandlerService:
                         code=INVALID_PARAMS, message="Completion ref 'ref/resource' requires a non-empty 'uri'"
                     )
                 )
-            ref_obj = CompletionRef(type="ref/resource", uri=ref_uri)
+            ref_obj = CompletionRef(type="ref/resource", uri=ref_uri.strip())
         else:
             raise JSONRPCErrorException(
                 JSONRPCError(code=INVALID_PARAMS, message="Unsupported or missing completion 'ref.type'")
@@ -3820,7 +3856,7 @@ class MCPHandlerService:
                     message="Completion 'argument' requires a non-empty string 'name' and string 'value'",
                 )
             )
-        arg_obj = CompletionArgument(name=arg_name, value=arg_value)
+        arg_obj = CompletionArgument(name=arg_name.strip(), value=arg_value)
 
         comp_ctx = CompletionContext()
         if "context" in params and params["context"] is not None:
@@ -4027,6 +4063,9 @@ class MCPHandlerService:
         if self._has_pipeline():
             prompt_args = _validate_prompt_arguments(params.get("arguments", {}))
             return await self._prompts_get_pipeline(prompt_name, prompt_args, params, context)
+
+        if _extract_unpipelined_version(params, context) is not None:
+            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {prompt_name}"))
 
         registration = self.discovered_prompts.get(prompt_name)
         if registration is None:
@@ -4629,6 +4668,23 @@ def _context_with_frozen_params_meta(
     return context
 
 
+def _extract_unpipelined_version(params: "Mapping[str, Any]", context: "MCPRequestContext") -> "str | None":
+    """Validate and extract `litestar_mcp/version` when no pipeline transforms or versioned entries exist."""
+    version_key = "litestar_mcp/version"
+    raw_meta: Any = context.meta if isinstance(context.meta, Mapping) else params.get("_meta")
+    if not isinstance(raw_meta, Mapping) or version_key not in raw_meta:
+        return None
+    raw_version = raw_meta[version_key]
+    if not isinstance(raw_version, str) or not raw_version.strip():
+        raise JSONRPCErrorException(
+            JSONRPCError(
+                code=INVALID_PARAMS,
+                message=f"Invalid {version_key!r} metadata: expected a non-empty string",
+            )
+        )
+    return raw_version.strip()
+
+
 def _resolve_terminal_version(
     context: "MCPRequestContext | None",
     selected_version: "str | None",
@@ -4636,6 +4692,13 @@ def _resolve_terminal_version(
 ) -> "tuple[str | None, bool]":
     """Resolve `(effective_version, exact_version)` for terminal provider dispatch."""
     if has_selected_version:
+        if (
+            selected_version is not None
+            and context is not None
+            and getattr(context, "_exact_version", False)
+            and not (isinstance(context.meta, Mapping) and "litestar_mcp/version" in context.meta)
+        ):
+            return None, True
         return selected_version, True
     if context is not None and isinstance(context.meta, Mapping):
         from litestar_mcp.mcp.providers import VERSION_META_KEY
@@ -4650,6 +4713,8 @@ def _resolve_terminal_version(
                     )
                 )
             return raw_version.strip(), True
+    if context is not None and getattr(context, "_exact_version", False):
+        return None, True
     return None, False
 
 

@@ -1,6 +1,7 @@
 """OpenAPI 3.x specification importer exposing REST operations as MCP tools."""
 
 import math
+import posixpath
 import re
 import urllib.parse
 from collections.abc import Mapping, Sequence
@@ -46,7 +47,21 @@ _DEFAULT_INCLUDE_METHODS: tuple[str, ...] = ("GET", "HEAD", "QUERY", "POST", "PU
 _KNOWN_HTTP_METHODS = frozenset({"GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"})
 _READ_ONLY_METHODS = frozenset({"GET", "HEAD", "QUERY"})
 _MUTATING_METHODS = frozenset({"POST", "PATCH"})
-_FORBIDDEN_HEADERS = frozenset({"host", "content-length", "transfer-encoding", "cookie"})
+_FORBIDDEN_HEADERS = frozenset(
+    {
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "keep-alive",
+        "proxy-authenticate",
+        "proxy-authorization",
+        "te",
+        "trailers",
+        "upgrade",
+        "cookie",
+    }
+)
 _PROPERTY_MAP_KEYS = frozenset({"properties", "patternProperties", "dependentSchemas"})
 _REMOTE_URL_PREFIXES = ("http://", "https://", "file://")
 _OPENAPI_3X_RE = re.compile(r"^3\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$")
@@ -102,6 +117,11 @@ class OpenAPIImportConfig(msgspec.Struct, frozen=True, kw_only=True):
         _validate_non_negative_int(self.max_ref_resolutions, field_name="max_ref_resolutions")
         _validate_positive_int(self.max_spec_bytes, field_name="max_spec_bytes")
         _validate_positive_int(self.max_response_bytes, field_name="max_response_bytes")
+        _normalize_str_sequence(self.include_operations, param_name="include_operations")
+        _normalize_str_sequence(self.exclude_operations, param_name="exclude_operations")
+        _normalize_str_sequence(self.include_tags, param_name="include_tags")
+        _normalize_str_sequence(self.exclude_tags, param_name="exclude_tags")
+        _normalize_str_sequence(self.include_methods, param_name="include_methods")
 
 
 class _RefBudget:
@@ -158,13 +178,45 @@ def _validate_positive_int(value: "int", *, field_name: "str") -> "None":
         raise ValueError(msg)
 
 
+def _normalize_str_sequence(values: "Sequence[str] | None", *, param_name: "str") -> "tuple[str, ...] | None":
+    """Validate an optional sequence of strings, rejecting bare `str` or `bytes`."""
+    if values is None:
+        return None
+    raw_values: Any = values
+    if isinstance(raw_values, (str, bytes, bytearray)):
+        msg = f"{param_name} must be a sequence of strings, not {type(raw_values).__name__}"
+        raise TypeError(msg)
+    items: list[str] = []
+    for raw_item in raw_values:
+        item: Any = raw_item
+        if not isinstance(item, str):
+            msg = f"{param_name} entries must be strings, got {type(item).__name__}"
+            raise TypeError(msg)
+        items.append(item)
+    return tuple(items)
+
+
 def _validate_header_pair(header_name: "str", header_value: "str") -> "None":
-    """Reject CR, LF, or NUL control characters in outbound HTTP header names or values."""
-    if not header_name.strip() or any(ch in header_name for ch in ("\r", "\n", "\x00")):
-        msg = f"Invalid outbound HTTP header name: {header_name!r}"
+    """Reject CR, LF, NUL, colons, or whitespace in outbound HTTP header names and control chars in values."""
+    raw_name: Any = header_name
+    if not isinstance(raw_name, str):
+        msg = f"HTTP header name must be a string, got {type(raw_name).__name__}"
+        raise TypeError(msg)
+    if (
+        not raw_name
+        or raw_name != raw_name.strip()
+        or ":" in raw_name
+        or any(ch.isspace() for ch in raw_name)
+        or any(ch in raw_name for ch in ("\r", "\n", "\x00"))
+    ):
+        msg = f"Invalid outbound HTTP header name: {raw_name!r}"
         raise ValueError(msg)
-    if any(ch in header_value for ch in ("\r", "\n", "\x00")):
-        msg = f"Outbound HTTP header {header_name!r} contains disallowed control characters"
+    raw_value: Any = header_value
+    if not isinstance(raw_value, str):
+        msg = f"HTTP header {raw_name!r} value must be a string, got {type(raw_value).__name__}"
+        raise TypeError(msg)
+    if any(ch in raw_value for ch in ("\r", "\n", "\x00")):
+        msg = f"Outbound HTTP header {raw_name!r} contains disallowed control characters"
         raise ValueError(msg)
 
 
@@ -733,6 +785,18 @@ def _group_parameters_by_location(
     return by_location, declared_path_names
 
 
+def _validate_path_template(path_template: "str") -> "None":
+    """Reject traversal segments, query/fragment delimiters, and backslashes in OpenAPI path templates."""
+    if "?" in path_template or "#" in path_template or "\\" in path_template:
+        msg = f"OpenAPI path template contains disallowed '?', '#', or backslash: {path_template!r}"
+        raise ValueError(msg)
+    for segment in path_template.split("/"):
+        decoded = urllib.parse.unquote(segment)
+        if segment in {".", ".."} or decoded in {".", ".."}:
+            msg = f"OpenAPI path template contains disallowed traversal segment: {path_template!r}"
+            raise ValueError(msg)
+
+
 def _compile_operation(
     *,
     method: "str",
@@ -748,6 +812,7 @@ def _compile_operation(
     budget: "_RefBudget",
 ) -> "_OperationBinding":
     """Compile one OpenAPI operation into a `ToolDescriptor` and parameter bindings."""
+    _validate_path_template(path_template)
     merged_params = _merge_operation_parameters(
         resolved_path_params,
         operation,
@@ -937,10 +1002,33 @@ def _encode_path_segment(value: "Any") -> "str":
 
 
 def _join_base_url(base_url: "str", rendered_path: "str") -> "str":
-    """Join `base_url` and `rendered_path` while preserving base URL path prefixes."""
-    if not rendered_path:
-        return base_url
-    return f"{base_url.rstrip('/')}/{rendered_path.lstrip('/')}"
+    """Join `base_url` and `rendered_path` while preserving and enforcing `base_url` path prefix."""
+    joined = base_url if not rendered_path else f"{base_url.rstrip('/')}/{rendered_path.lstrip('/')}"
+    base_parts = urllib.parse.urlsplit(base_url)
+    joined_parts = urllib.parse.urlsplit(joined)
+    if (
+        joined_parts.scheme != base_parts.scheme
+        or joined_parts.netloc != base_parts.netloc
+        or joined_parts.query
+        or joined_parts.fragment
+        or any(seg in {".", ".."} for seg in joined_parts.path.split("/"))
+    ):
+        msg = f"Joined OpenAPI URL escaped base_url authority or path: {joined!r}"
+        raise ValueError(msg)
+    base_prefix = posixpath.normpath(base_parts.path).rstrip("/") if base_parts.path else ""
+    joined_norm = posixpath.normpath(joined_parts.path) if joined_parts.path else ""
+    if base_prefix and base_prefix not in {"/", joined_norm} and not joined_norm.startswith(f"{base_prefix}/"):
+        msg = f"Joined OpenAPI URL escaped base_url path prefix {base_prefix!r}: {joined_parts.path!r}"
+        raise ValueError(msg)
+    return joined
+
+
+def _is_non_network_client(client: "httpx2.AsyncClient | None") -> "bool":
+    """Return `True` only when `client` uses an explicit non-network ASGI or mock transport."""
+    if client is None:
+        return False
+    transport = getattr(client, "_transport", None)
+    return isinstance(transport, (httpx2.ASGITransport, httpx2.MockTransport)) and not getattr(client, "_mounts", None)
 
 
 def _render_operation_path(
@@ -1167,9 +1255,22 @@ class OpenAPIProvider:
         if self._custom_client is not None:
             return self._custom_client
         if self._owned_client is None:
+
+            async def _strip_owned_cookie(request: "httpx2.Request") -> "None":
+                if "cookie" in request.headers:
+                    del request.headers["cookie"]
+
+            async def _clear_owned_cookies(_response: "httpx2.Response") -> "None":
+                if self._owned_client is not None:
+                    self._owned_client.cookies.clear()
+
             created: httpx2.AsyncClient = httpx2.AsyncClient(
                 timeout=self._config.timeout,
                 follow_redirects=False,
+                event_hooks={
+                    "request": [_strip_owned_cookie],
+                    "response": [_clear_owned_cookies],
+                },
             )
             self._owned_client = created
         return self._owned_client
@@ -1196,7 +1297,7 @@ class OpenAPIProvider:
         rendered_path = _render_operation_path(binding, arguments)
         target_url = _join_base_url(self._base_url, rendered_path)
         validate_outbound_url(target_url, policy=self._config.url_policy)
-        if self._custom_client is None:
+        if not _is_non_network_client(self._custom_client):
             await resolve_and_validate_url(target_url, policy=self._config.url_policy)
 
         query_params = _build_query_params(binding.query_params, arguments)
@@ -1326,8 +1427,14 @@ def _resolve_import_config(
     exclude_tags: "Sequence[str] | None",
 ) -> "OpenAPIImportConfig":
     """Merge an optional `OpenAPIImportConfig` with explicit `import_openapi` keyword arguments."""
+    validated_hosts = _normalize_str_sequence(allowed_hosts, param_name="allowed_hosts")
+    validated_include_ops = _normalize_str_sequence(include_operations, param_name="include_operations")
+    validated_exclude_ops = _normalize_str_sequence(exclude_operations, param_name="exclude_operations")
+    validated_include_tags = _normalize_str_sequence(include_tags, param_name="include_tags")
+    validated_exclude_tags = _normalize_str_sequence(exclude_tags, param_name="exclude_tags")
+
     if config is None:
-        normalized_hosts = tuple(host.strip().lower() for host in (allowed_hosts or ()) if host.strip())
+        normalized_hosts = tuple(host.strip().lower() for host in (validated_hosts or ()) if host.strip())
         policy = OutboundURLPolicy(
             allowed_hosts=normalized_hosts,
             require_host_allowlist=True,
@@ -1337,19 +1444,19 @@ def _resolve_import_config(
         return OpenAPIImportConfig(
             base_url=base_url,
             url_policy=policy,
-            include_operations=tuple(include_operations) if include_operations is not None else None,
-            exclude_operations=tuple(exclude_operations) if exclude_operations is not None else None,
-            include_tags=tuple(include_tags) if include_tags is not None else None,
-            exclude_tags=tuple(exclude_tags) if exclude_tags is not None else None,
+            include_operations=validated_include_ops,
+            exclude_operations=validated_exclude_ops,
+            include_tags=validated_include_tags,
+            exclude_tags=validated_exclude_tags,
             headers=dict(headers) if headers is not None else {},
             timeout=timeout,
         )
 
     policy = config.url_policy
-    if allowed_hosts is not None or allow_insecure_http or allow_private_networks:
+    if validated_hosts is not None or allow_insecure_http or allow_private_networks:
         normalized_hosts = (
-            tuple(host.strip().lower() for host in allowed_hosts if host.strip())
-            if allowed_hosts is not None
+            tuple(host.strip().lower() for host in validated_hosts if host.strip())
+            if validated_hosts is not None
             else policy.allowed_hosts
         )
         policy = OutboundURLPolicy(
@@ -1365,10 +1472,10 @@ def _resolve_import_config(
     return OpenAPIImportConfig(
         base_url=base_url if base_url is not None else config.base_url,
         url_policy=policy,
-        include_operations=(tuple(include_operations) if include_operations is not None else config.include_operations),
-        exclude_operations=(tuple(exclude_operations) if exclude_operations is not None else config.exclude_operations),
-        include_tags=tuple(include_tags) if include_tags is not None else config.include_tags,
-        exclude_tags=tuple(exclude_tags) if exclude_tags is not None else config.exclude_tags,
+        include_operations=(validated_include_ops if validated_include_ops is not None else config.include_operations),
+        exclude_operations=(validated_exclude_ops if validated_exclude_ops is not None else config.exclude_operations),
+        include_tags=validated_include_tags if validated_include_tags is not None else config.include_tags,
+        exclude_tags=validated_exclude_tags if validated_exclude_tags is not None else config.exclude_tags,
         include_methods=config.include_methods,
         headers=merged_headers,
         timeout=effective_timeout,

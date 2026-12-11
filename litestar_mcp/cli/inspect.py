@@ -642,7 +642,10 @@ def inspect_command(
             )
         except (ValueError, RuntimeError) as exc:
             raise click.ClickException(str(exc)) from exc
-        exit_code = run_inspector(argv)
+        try:
+            exit_code = run_inspector(argv)
+        except OSError as exc:
+            raise click.ClickException(str(exc)) from exc
         if exit_code != 0:
             ctx.exit(exit_code)
         return

@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import inspect
 import ipaddress
+import logging
 import math
 import urllib.parse
 from typing import TYPE_CHECKING, Any, NoReturn
@@ -38,6 +39,7 @@ if TYPE_CHECKING:
 
 __all__ = ("LegacySSEClientTransport",)
 
+_logger = logging.getLogger(__name__)
 _DEFAULT_CLIENT_INFO: dict[str, str] = {"name": "litestar-mcp-client", "version": __version__}
 _DEFAULT_PROTOCOL_VERSION = "2025-03-26"
 _HTTP_DEFAULT_PORT = 80
@@ -244,12 +246,14 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         self._notification_handler = notification_handler
         self._owned_http_client: httpx2.AsyncClient | None = None
         self._sse_task: asyncio.Task[None] | None = None
+        self._notification_tasks: set[asyncio.Task[None]] = set()
         self._endpoint_ready: asyncio.Event = asyncio.Event()
         self._startup_error: BaseException | None = None
         self._stream_error: Exception | None = None
         self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._dns_validated = False
         self._closing = False
+        self._lifecycle_gen: int = 0
         self._open_lock = asyncio.Lock()
 
     @staticmethod
@@ -400,21 +404,26 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
 
     async def close(self) -> "None":
         """Cancel the background SSE task inside a shielded scope, fail pending futures, and close owned clients."""
+        self._lifecycle_gen += 1
         sse_task = self._sse_task
         owned_http_client = self._owned_http_client
+        notification_tasks = list(self._notification_tasks)
         self._closing = True
         self._sse_task = None
         self._owned_http_client = None
+        self._notification_tasks.clear()
         self.post_endpoint = None
         self._dns_validated = False
         self._fail_pending_futures(MCPClientError("Legacy SSE transport closed"))
         with anyio.CancelScope(shield=True):
             try:
-                if sse_task is not None:
-                    if not sse_task.done():
-                        sse_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError):
-                        await sse_task
+                tasks_to_cancel: list[asyncio.Task[None]] = []
+                for task in (sse_task, *notification_tasks):
+                    if task is not None and not task.done():
+                        task.cancel()
+                        tasks_to_cancel.append(task)
+                if tasks_to_cancel:
+                    await asyncio.gather(*tasks_to_cancel, return_exceptions=True)
             finally:
                 self._startup_error = None
                 self._stream_error = None
@@ -438,6 +447,11 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
                 if active_client is not None:
                     return active_client, existing_endpoint
 
+            if self._closing:
+                msg = "Legacy SSE transport is closing"
+                raise MCPClientError(msg)
+            gen = self._lifecycle_gen
+
             if (
                 self._url_policy is not None
                 and self._custom_transport is None
@@ -445,12 +459,14 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
                 and not self._dns_validated
             ):
                 await resolve_and_validate_url(self.sse_url, policy=self._url_policy)
+                if self._lifecycle_gen != gen or self._closing:
+                    msg = "Legacy SSE transport closed while connecting"
+                    raise MCPClientError(msg)
                 self._dns_validated = True
 
             self._startup_error = None
             self._stream_error = None
             self._endpoint_ready = asyncio.Event()
-            self._closing = False
 
             active_http_client: httpx2.AsyncClient
             if self._custom_client is not None:
@@ -474,6 +490,11 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             except BaseException:
                 await self.close()
                 raise
+
+            if self._lifecycle_gen != gen or self._closing:
+                await self.close()
+                msg = "Legacy SSE transport closed while connecting"
+                raise MCPClientError(msg)
 
             resolved_endpoint = self.post_endpoint
             if resolved_endpoint is None:
@@ -580,7 +601,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         future = self._pending.get(req_id)
         if future is None or future.done():
             return
-        if "error" in payload:
+        if payload.get("error") is not None:
             future.set_exception(self._build_jsonrpc_error(payload["error"]))
         else:
             result_val = payload.get("result", {})
@@ -612,10 +633,26 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         handler = self._notification_handler
         if handler is None:
             return
-        with contextlib.suppress(Exception):
+        try:
             outcome = handler(payload)
             if inspect.isawaitable(outcome):
-                await outcome
+                task = asyncio.create_task(self._run_async_notification(outcome, payload.get("method")))
+                self._notification_tasks.add(task)
+                task.add_done_callback(self._notification_tasks.discard)
+                await asyncio.sleep(0)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _logger.exception("Notification handler raised while processing %r", payload.get("method"))
+
+    async def _run_async_notification(self, outcome: "Awaitable[None]", method: "Any") -> "None":
+        """Await an async notification handler while isolating user exceptions from the reader loop."""
+        try:
+            await outcome
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _logger.exception("Async notification handler raised while processing %r", method)
 
     async def _post_message(
         self,
@@ -649,11 +686,12 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         body = self._decode_json_payload(response.content)
         if not isinstance(body, dict):
             return None
-        if "result" not in body and "error" not in body:
+        has_error = body.get("error") is not None
+        if "result" not in body and not has_error:
             return None
-        if body.get("id") != req_id and not ("error" in body and body.get("id") is None):
+        if body.get("id") != req_id and not (has_error and body.get("id") is None):
             return None
-        if "error" in body:
+        if has_error:
             raise self._build_jsonrpc_error(body["error"])
         result_val = body.get("result", {})
         return result_val if isinstance(result_val, dict) else {}
@@ -694,13 +732,14 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             )
         return MCPClientError(str(error_payload))
 
-    @staticmethod
-    def _raise_for_redirect(response: "httpx2.Response", *, context: "str") -> "NoReturn":
-        """Raise `MCPClientError` describing a refused HTTP `3xx` redirect."""
+    def _raise_for_redirect(self, response: "httpx2.Response", *, context: "str") -> "NoReturn":
+        """Raise `URLPolicyError` or `MCPClientError` describing a refused HTTP `3xx` redirect."""
         location = response.headers.get("location", "")
         msg = f"Outbound legacy SSE transport refused HTTP {response.status_code} redirect while {context}"
         if location:
             msg = f"{msg} to {location!r}"
+        if self._url_policy is not None:
+            raise URLPolicyError(msg)
         raise MCPClientError(msg)
 
     @classmethod

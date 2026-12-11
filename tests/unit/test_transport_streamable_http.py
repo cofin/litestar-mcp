@@ -647,3 +647,76 @@ async def test_base_transport_pagination_caps_at_1000_pages() -> None:
     tools = await transport.list_tools()
     assert page_counter == 1000
     assert len(tools) == 1000
+
+
+@pytest.mark.parametrize(
+    ("response", "expected"),
+    [
+        (
+            {"structuredContent": None, "content": [{"type": "text", "text": "fallback"}]},
+            "fallback",
+        ),
+        (
+            {"structuredContent": None, "content": [{"type": "image", "data": "AAAA"}]},
+            [{"type": "image", "data": "AAAA"}],
+        ),
+        (
+            {"structuredContent": None},
+            {"structuredContent": None},
+        ),
+    ],
+)
+def test_extract_tool_call_result_ignores_null_structured_content(
+    response: dict[str, Any],
+    expected: Any,
+) -> None:
+    """Explicit `structuredContent: None` falls back to `content` blocks or raw response."""
+    assert extract_tool_call_result(response) == expected
+
+
+@pytest.mark.asyncio
+async def test_streamable_http_transport_concurrent_close_during_open_closes_client_and_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`close()` racing with `_ensure_open()` closes newly created clients inside a shielded scope and raises."""
+    import litestar_mcp.mcp.transports.streamable_http as sh_mod
+
+    policy = OutboundURLPolicy(allowed_hosts=("api.example.com",))
+    dns_transport = StreamableHTTPTransport("https://api.example.com/mcp", url_policy=policy)
+
+    async def _racing_dns(_url: str, *, policy: OutboundURLPolicy) -> list[str]:
+        await dns_transport.close()
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr(sh_mod, "resolve_and_validate_url", _racing_dns)
+    with pytest.raises(MCPClientError, match="closed while opening"):
+        async with dns_transport:
+            pass
+    assert dns_transport._owned_http_client is None
+    assert dns_transport._mcp_client is None
+
+    from litestar_mcp.mcp.client import MCPStreamableHTTPClient
+
+    server = _build_test_mcp_server()
+    open_transport = StreamableHTTPTransport(
+        "https://mcp.test/mcp",
+        transport=ASGIStreamingTransport(server.app),
+    )
+    created_http_clients: list[httpx2.AsyncClient] = []
+    real_aenter = MCPStreamableHTTPClient.__aenter__
+
+    async def _racing_aenter(self: Any) -> Any:
+        client = await real_aenter(self)
+        if self._client is not None:
+            created_http_clients.append(self._client)
+        await open_transport.close()
+        return client
+
+    monkeypatch.setattr(MCPStreamableHTTPClient, "__aenter__", _racing_aenter)
+    with pytest.raises(MCPClientError, match="closed while opening"):
+        async with open_transport:
+            pass
+    assert len(created_http_clients) == 1
+    assert created_http_clients[0].is_closed is True
+    assert open_transport._owned_http_client is None
+    assert open_transport._mcp_client is None

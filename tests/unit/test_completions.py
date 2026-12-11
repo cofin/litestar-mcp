@@ -5,7 +5,8 @@ from pathlib import Path
 from typing import Annotated, Any, cast
 
 import pytest
-from litestar import Litestar, get
+from litestar import Litestar, Request, get
+from litestar.connection import ASGIConnection
 from litestar.di import Dependency, Provide
 from litestar.testing import RequestFactory
 
@@ -479,3 +480,54 @@ def test_completions_module_import_isolation() -> None:
 
     nested_violating = [mod for mod in module_level_non_function_imports if mod.startswith(blocked_prefixes)]
     assert not nested_violating
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("annotation_kind", ["runtime_request", "runtime_conn", "str_request", "str_conn_union"])
+async def test_completion_registry_injects_generic_request_and_connection_annotations(annotation_kind: str) -> None:
+    """CompletionRegistry.invoke injects Request/ASGIConnection for generic runtime and stringified annotations."""
+
+    @get("/ping")
+    def ping() -> str:
+        return "pong"
+
+    app = Litestar(route_handlers=[ping])
+    request = RequestFactory(app=app).get("/mcp")
+    mcp_ctx = MCPRequestContext(client_id="client-1", owner_id="user-1", request=request)
+    captured: dict[str, Any] = {}
+
+    def rt_req_handler(value: str, req: Request[Any, Any, Any]) -> list[str]:
+        captured["req"] = req
+        return [value]
+
+    def rt_conn_handler(value: str, conn: ASGIConnection[Any, Any, Any, Any]) -> list[str]:
+        captured["req"] = conn
+        return [value]
+
+    def str_req_handler(value: str, req: "Request[Any, Any, Any]") -> list[str]:
+        captured["req"] = req
+        return [value]
+
+    def str_conn_handler(value: str, conn: "ASGIConnection[Any, Any, Any, Any] | None") -> list[str]:
+        captured["req"] = conn
+        return [value]
+
+    handlers: dict[str, Any] = {
+        "runtime_request": rt_req_handler,
+        "runtime_conn": rt_conn_handler,
+        "str_request": str_req_handler,
+        "str_conn_union": str_conn_handler,
+    }
+    handler = handlers[annotation_kind]
+
+    registry = CompletionRegistry()
+    (reg,) = registry.register(handler, prompt="review", argument="topic")
+    result = await registry.invoke(
+        reg,
+        ref=CompletionRef(type="ref/prompt", name="review"),
+        argument=CompletionArgument(name="topic", value="mcp"),
+        mcp_context=mcp_ctx,
+        app=app,
+    )
+    assert result.values == ("mcp",)
+    assert captured["req"] is request

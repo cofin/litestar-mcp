@@ -14,7 +14,7 @@ from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.core.serialization import encode_json
 from litestar_mcp.mcp.providers import ToolDescriptor
-from litestar_mcp.mcp.transforms import BaseTransform, PipelineCatalog, ToolCallNext
+from litestar_mcp.mcp.transforms import BaseTransform, PipelineCatalog, ToolCallNext, _version_rank
 
 if TYPE_CHECKING:
     from litestar_mcp.mcp.service import MCPRequestContext
@@ -30,8 +30,11 @@ _MAX_POW_EXPONENT: Final[int] = 64
 _MAX_INT_STR_LENGTH: Final[int] = 128
 _MAX_ROUND_NDIGITS: Final[int] = 100
 _MAX_RESULT_DEPTH: Final[int] = 64
+_MAX_CONTAINER_DEPTH: Final[int] = 16
 _MIN_RESULT_BUDGET: Final[int] = 4_096
 _RESULT_BUDGET_FACTOR: Final[int] = 4
+_CONTAINER_TYPES: Final[tuple[type[Any], ...]] = (list, tuple, dict, set, frozenset)
+_SCALAR_HASHABLE_TYPES: Final[tuple[type[Any], ...]] = (type(None), bool, int, float, str, bytes)
 _DEFAULT_SEARCH_LIMIT: Final[int] = 10
 _DISTINCT_META_TOOL_COUNT: Final[int] = 3
 _MIN_INT_BASE: Final[int] = 2
@@ -167,7 +170,6 @@ _ZERO_ARG_STR_METHODS: Final[frozenset[str]] = frozenset(
 )
 _STRIP_STR_METHODS: Final[frozenset[str]] = frozenset({"strip", "lstrip", "rstrip"})
 _PREFIX_STR_METHODS: Final[frozenset[str]] = frozenset({"startswith", "endswith"})
-_SEARCH_STR_METHODS: Final[frozenset[str]] = frozenset({"find", "rfind", "count"})
 _SPLIT_STR_METHODS: Final[frozenset[str]] = frozenset({"split", "rsplit"})
 
 
@@ -277,11 +279,12 @@ class _ContinueLoopError(Exception):
 class _ToolCallAwaitable:
     """Deferred tool invocation descriptor created by `call_tool(...)` and consumed by `await`."""
 
-    __slots__ = ("arguments", "name")
+    __slots__ = ("arguments", "consumed", "name")
 
     def __init__(self, name: "str", arguments: "dict[str, Any]") -> "None":
         self.name = name
         self.arguments = arguments
+        self.consumed = False
 
 
 class _BoundSafeMethod:
@@ -526,9 +529,9 @@ def _parse_and_validate(code: "str", config: "CodeModeConfig") -> "ast.Module":
         raise CodeModeError(msg) from exc
 
     node_count = 0
-    stack: list[tuple[ast.AST, int]] = [(tree, 0)]
+    stack: list[tuple[ast.AST, int, bool]] = [(tree, 0, False)]
     while stack:
-        current, depth = stack.pop()
+        current, depth, in_loop = stack.pop()
         if depth > config.max_ast_depth:
             msg = f"AST nesting depth exceeded maximum ({config.max_ast_depth})"
             raise CodeModeError(msg)
@@ -536,9 +539,18 @@ def _parse_and_validate(code: "str", config: "CodeModeConfig") -> "ast.Module":
         if node_count > config.max_ast_nodes:
             msg = f"AST node count exceeded maximum ({config.max_ast_nodes})"
             raise CodeModeError(msg)
+        if isinstance(current, (ast.Break, ast.Continue)) and not in_loop:
+            msg = f"{type(current).__name__} outside loop is forbidden in CodeMode"
+            raise CodeModeError(msg)
         _validate_ast_node(current, config)
         next_depth = depth + 1
-        stack.extend((child, next_depth) for child in ast.iter_child_nodes(current))
+        if isinstance(current, ast.For):
+            stack.append((current.target, next_depth, in_loop))
+            stack.append((current.iter, next_depth, in_loop))
+            stack.extend((body_stmt, next_depth, True) for body_stmt in current.body)
+            stack.extend((else_stmt, next_depth, False) for else_stmt in current.orelse)
+        else:
+            stack.extend((child, next_depth, in_loop) for child in ast.iter_child_nodes(current))
     return tree
 
 
@@ -634,6 +646,71 @@ def _safe_str_format(value: "Any", max_len: "int") -> "str":
     writer = _BoundedStringWriter(max_len)
     writer.render(value, 0, quoted_str=False)
     return writer.finish()
+
+
+def _check_hashable_key(key: "Any") -> "None":
+    """Allow only scalar hashables as `dict` keys and `set` elements to prevent tuple DAG hashing DoS."""
+    if type(key) not in _SCALAR_HASHABLE_TYPES:
+        msg = f"Unhashable or unsupported key/element type in CodeMode: {type(key).__name__!r}"
+        raise CodeModeError(msg)
+
+
+def _container_children(node: "Any") -> "Iterator[Any]":
+    """Yield direct child values of a container without triggering custom mapping/sequence dunders."""
+    if isinstance(node, dict):
+        for key, val in dict.items(node):
+            yield key
+            yield val
+        return
+    yield from node
+
+
+def _check_container_budget(value: "Any", config: "CodeModeConfig") -> "None":
+    """Enforce bounded container nesting depth and structural node count using iterative DAG memoization."""
+    if not isinstance(value, _CONTAINER_TYPES):
+        return
+    max_nodes = max(config.max_collection_size * _RESULT_BUDGET_FACTOR, _MIN_RESULT_BUDGET)
+    memo: dict[int, tuple[int, int]] = {}
+    in_progress: set[int] = set()
+    stack: list[tuple[Any, bool]] = [(value, False)]
+    while stack:
+        node, visited = stack.pop()
+        node_id = id(node)
+        if node_id in memo:
+            continue
+        if not visited:
+            if node_id in in_progress:
+                msg = "Cyclic container is not permitted in CodeMode"
+                raise CodeModeError(msg)
+            if len(node) > max_nodes:
+                msg = f"Container exceeded maximum structural node budget ({max_nodes})"
+                raise CodeModeError(msg)
+            in_progress.add(node_id)
+            stack.append((node, True))
+            stack.extend(
+                (child, False)
+                for child in _container_children(node)
+                if isinstance(child, _CONTAINER_TYPES) and id(child) not in memo
+            )
+        else:
+            in_progress.discard(node_id)
+            max_child_depth = 0
+            total_nodes = 1
+            for child in _container_children(node):
+                if isinstance(child, _CONTAINER_TYPES):
+                    child_depth, child_nodes = memo[id(child)]
+                    max_child_depth = max(max_child_depth, child_depth)
+                    total_nodes += child_nodes
+                else:
+                    total_nodes += 1
+                if total_nodes > max_nodes:
+                    msg = f"Container exceeded maximum structural node budget ({max_nodes})"
+                    raise CodeModeError(msg)
+            node_depth = max_child_depth + 1
+            if node_depth > _MAX_CONTAINER_DEPTH:
+                msg = f"Container exceeded maximum nesting depth ({_MAX_CONTAINER_DEPTH})"
+                raise CodeModeError(msg)
+            memo[node_id] = (node_depth, total_nodes)
 
 
 def _validate_result_value(value: "Any", config: "CodeModeConfig") -> "None":
@@ -740,9 +817,21 @@ def _apply_membership_cmp(
     op: "ast.In | ast.NotIn", left: "Any", right: "Any", evaluator: "_ASTSandboxEvaluator"
 ) -> "bool":
     """Evaluate `in` or `not in` on allowlisted iterables."""
+    cfg = evaluator.config
     if isinstance(right, _BoundedIterator):
-        found = any(item == left for item in evaluator.bounded_iter(right))
+        _check_container_budget(left, cfg)
+        found = False
+        for item in evaluator.bounded_iter(right):
+            _check_container_budget(item, cfg)
+            if item == left:
+                found = True
+                break
     elif type(right) in _SAFE_ITERABLE_TYPES:
+        if type(right) in (set, frozenset, dict):
+            _check_hashable_key(left)
+        else:
+            _check_container_budget(left, cfg)
+            _check_container_budget(right, cfg)
         try:
             found = bool(left in right)
         except TypeError as exc:
@@ -774,16 +863,18 @@ def _apply_ordering_cmp(op: "ast.cmpop", left: "Any", right: "Any") -> "bool":
 
 def _apply_cmp(op: "ast.cmpop", left: "Any", right: "Any", evaluator: "_ASTSandboxEvaluator") -> "bool":
     """Evaluate one comparison operator safely."""
-    if isinstance(op, ast.Eq):
-        return bool(left == right)
-    if isinstance(op, ast.NotEq):
-        return bool(left != right)
     if isinstance(op, ast.Is):
         return left is right
     if isinstance(op, ast.IsNot):
         return left is not right
     if isinstance(op, (ast.In, ast.NotIn)):
         return _apply_membership_cmp(op, left, right, evaluator)
+    _check_container_budget(left, evaluator.config)
+    _check_container_budget(right, evaluator.config)
+    if isinstance(op, ast.Eq):
+        return bool(left == right)
+    if isinstance(op, ast.NotEq):
+        return bool(left != right)
     return _apply_ordering_cmp(op, left, right)
 
 
@@ -806,6 +897,11 @@ class _ASTSandboxEvaluator:
         self._meta_tool_names = meta_tool_names
         self._context = context
         self._call_next = call_next
+
+    @property
+    def config(self) -> "CodeModeConfig":
+        """Active `CodeModeConfig` governing sandbox bounds."""
+        return self._state.config
 
     def bounded_iter(self, iterable: "Any", *, max_items: "int | None" = None) -> "Iterator[Any]":
         """Iterate a safe iterable while charging `max_loop_iterations` and `max_collection_size`."""
@@ -936,22 +1032,23 @@ class _ASTSandboxEvaluator:
 
     async def _eval_list(self, node: "ast.List", env: "dict[str, Any]") -> "list[Any]":
         self._state.check_collection_size(len(node.elts))
-        return [await self._eval_expr(elt, env) for elt in node.elts]
+        result = [await self._eval_expr(elt, env) for elt in node.elts]
+        _check_container_budget(result, self._state.config)
+        return result
 
     async def _eval_tuple(self, node: "ast.Tuple", env: "dict[str, Any]") -> "tuple[Any, ...]":
         self._state.check_collection_size(len(node.elts))
-        return tuple([await self._eval_expr(elt, env) for elt in node.elts])
+        result = tuple([await self._eval_expr(elt, env) for elt in node.elts])
+        _check_container_budget(result, self._state.config)
+        return result
 
     async def _eval_set(self, node: "ast.Set", env: "dict[str, Any]") -> "set[Any]":
         self._state.check_collection_size(len(node.elts))
         out: set[Any] = set()
         for elt in node.elts:
             item = await self._eval_expr(elt, env)
-            try:
-                out.add(item)
-            except TypeError as exc:
-                msg = f"Unhashable set element: {exc}"
-                raise CodeModeError(msg) from exc
+            _check_hashable_key(item)
+            out.add(item)
         return out
 
     async def _eval_dict(self, node: "ast.Dict", env: "dict[str, Any]") -> "dict[Any, Any]":
@@ -962,12 +1059,10 @@ class _ASTSandboxEvaluator:
                 msg = "Dictionary unpacking is forbidden in CodeMode"
                 raise CodeModeError(msg)
             key = await self._eval_expr(key_node, env)
+            _check_hashable_key(key)
             val = await self._eval_expr(val_node, env)
-            try:
-                out[key] = val
-            except TypeError as exc:
-                msg = f"Unhashable dictionary key: {exc}"
-                raise CodeModeError(msg) from exc
+            out[key] = val
+        _check_container_budget(out, self._state.config)
         return out
 
     async def _eval_attribute(self, node: "ast.Attribute", env: "dict[str, Any]") -> "_BoundSafeMethod":
@@ -986,6 +1081,8 @@ class _ASTSandboxEvaluator:
         if isinstance(node.slice, ast.Slice):
             return await self._eval_slice(target, node.slice, env)
         index = await self._eval_expr(node.slice, env)
+        if type(target) is dict:
+            _check_hashable_key(index)
         try:
             return target[index]
         except (KeyError, IndexError, TypeError) as exc:
@@ -1002,7 +1099,7 @@ class _ASTSandboxEvaluator:
                 raise CodeModeError(msg)
         try:
             sliced = target[slice(lower, upper, step)]
-        except (TypeError, ValueError, IndexError) as exc:
+        except (TypeError, ValueError, IndexError, OverflowError) as exc:
             msg = f"Slice evaluation failed: {exc}"
             raise CodeModeError(msg) from exc
         if type(sliced) is str:
@@ -1056,9 +1153,12 @@ class _ASTSandboxEvaluator:
 
         async def _emit(comp_env: "dict[str, Any]") -> "None":
             self._state.check_collection_size(len(output) + 1)
-            output.append(await self._eval_expr(node.elt, comp_env))
+            item = await self._eval_expr(node.elt, comp_env)
+            _check_container_budget(item, self._state.config)
+            output.append(item)
 
         await self._walk_generators(node.generators, 0, dict(env), _emit)
+        _check_container_budget(output, self._state.config)
         return output
 
     async def _eval_dictcomp(self, node: "ast.DictComp", env: "dict[str, Any]") -> "dict[Any, Any]":
@@ -1066,17 +1166,16 @@ class _ASTSandboxEvaluator:
 
         async def _emit(comp_env: "dict[str, Any]") -> "None":
             key = await self._eval_expr(node.key, comp_env)
+            _check_hashable_key(key)
             val = await self._eval_expr(node.value, comp_env)
-            try:
-                is_new = key not in output
-                if is_new:
-                    self._state.check_collection_size(len(output) + 1)
-                output[key] = val
-            except TypeError as exc:
-                msg = f"Unhashable dictionary comprehension key: {exc}"
-                raise CodeModeError(msg) from exc
+            _check_container_budget(val, self._state.config)
+            is_new = key not in output
+            if is_new:
+                self._state.check_collection_size(len(output) + 1)
+            output[key] = val
 
         await self._walk_generators(node.generators, 0, dict(env), _emit)
+        _check_container_budget(output, self._state.config)
         return output
 
     async def _walk_generators(
@@ -1108,8 +1207,12 @@ class _ASTSandboxEvaluator:
         if not isinstance(awaitable, _ToolCallAwaitable):
             msg = "Only call_tool(...) expressions may be awaited in CodeMode"
             raise CodeModeError(msg)
+        if awaitable.consumed:
+            msg = "Tool call awaitable cannot be awaited more than once"
+            raise CodeModeError(msg)
+        awaitable.consumed = True
         try:
-            return await self._call_next(awaitable.name, awaitable.arguments, self._context)
+            return await self._call_next(awaitable.name, dict(awaitable.arguments), self._context)
         except JSONRPCErrorException as exc:
             msg = f"Tool {awaitable.name!r} failed: {exc.error.message}"
             raise CodeModeError(msg) from exc
@@ -1146,7 +1249,9 @@ class _ASTSandboxEvaluator:
             return left + right
         if type(left) is type(right) and type(left) in (list, tuple):
             self._state.check_collection_size(len(left) + len(right))
-            return left + right
+            result = left + right
+            _check_container_budget(result, self._state.config)
+            return result
         if _is_numeric(left) and _is_numeric(right):
             res = left + right
             if isinstance(res, int):
@@ -1196,16 +1301,30 @@ class _ASTSandboxEvaluator:
         raise CodeModeError(msg)
 
     def _repeat_str(self, text: "str", count: "int") -> "str":
-        if count > 0 and len(text) * count > self._state.config.max_string_length:
+        if count <= 0:
+            return ""
+        if count > self._state.config.max_string_length or len(text) * count > self._state.config.max_string_length:
             msg = f"String repetition exceeded maximum length ({self._state.config.max_string_length})"
             raise CodeModeError(msg)
-        return text * count
+        try:
+            return text * count
+        except OverflowError as exc:
+            msg = f"String repetition overflowed: {exc}"
+            raise CodeModeError(msg) from exc
 
     def _repeat_seq(self, seq: "list[Any] | tuple[Any, ...]", count: "int") -> "list[Any] | tuple[Any, ...]":
-        if count > 0 and len(seq) * count > self._state.config.max_collection_size:
+        if count <= 0:
+            return [] if type(seq) is list else ()
+        if count > self._state.config.max_collection_size or len(seq) * count > self._state.config.max_collection_size:
             msg = f"Sequence repetition exceeded maximum size ({self._state.config.max_collection_size})"
             raise CodeModeError(msg)
-        return seq * count
+        try:
+            result = seq * count
+        except OverflowError as exc:
+            msg = f"Sequence repetition overflowed: {exc}"
+            raise CodeModeError(msg) from exc
+        _check_container_budget(result, self._state.config)
+        return result
 
     def _op_div(self, left: "Any", right: "Any") -> "float":
         if not (_is_numeric(left) and _is_numeric(right)):
@@ -1314,6 +1433,8 @@ class _ASTSandboxEvaluator:
         if tool_name not in self._visible_tool_names:
             msg = f"Tool not found or not visible: {tool_name}"
             raise CodeModeError(msg)
+        _validate_result_value(call_args, self._state.config)
+        _check_container_budget(call_args, self._state.config)
         self._state.charge_tool_call()
         return _ToolCallAwaitable(tool_name, call_args)
 
@@ -1468,12 +1589,20 @@ class _ASTSandboxEvaluator:
     def _builtin_list(self, args: "list[Any]", kwargs: "dict[str, Any]") -> "list[Any]":
         _check_no_kwargs("list", kwargs)
         _check_arg_range("list", args, 0, _ONE_ARG)
-        return list(self.bounded_iter(args[0])) if args else []
+        if not args:
+            return []
+        result = list(self.bounded_iter(args[0]))
+        _check_container_budget(result, self._state.config)
+        return result
 
     def _builtin_tuple(self, args: "list[Any]", kwargs: "dict[str, Any]") -> "tuple[Any, ...]":
         _check_no_kwargs("tuple", kwargs)
         _check_arg_range("tuple", args, 0, _ONE_ARG)
-        return tuple(self.bounded_iter(args[0])) if args else ()
+        if not args:
+            return ()
+        result = tuple(self.bounded_iter(args[0]))
+        _check_container_budget(result, self._state.config)
+        return result
 
     def _builtin_set(self, args: "list[Any]", kwargs: "dict[str, Any]") -> "set[Any]":
         _check_no_kwargs("set", kwargs)
@@ -1482,11 +1611,8 @@ class _ASTSandboxEvaluator:
             return set()
         out: set[Any] = set()
         for item in self.bounded_iter(args[0]):
-            try:
-                out.add(item)
-            except TypeError as exc:
-                msg = f"Unhashable element in set(): {exc}"
-                raise CodeModeError(msg) from exc
+            _check_hashable_key(item)
+            out.add(item)
         return out
 
     def _builtin_dict(self, args: "list[Any]", kwargs: "dict[str, Any]") -> "dict[Any, Any]":
@@ -1496,20 +1622,20 @@ class _ASTSandboxEvaluator:
             source = args[0]
             if type(source) is dict:
                 for key in self.bounded_iter(source):
+                    _check_hashable_key(key)
                     out[key] = source[key]
             else:
                 for pair in self.bounded_iter(source):
                     if type(pair) not in (tuple, list) or len(pair) != _TWO_ARGS:
                         msg = "dict() iterable elements must be 2-element sequences"
                         raise CodeModeError(msg)
-                    try:
-                        out[pair[0]] = pair[1]
-                    except TypeError as exc:
-                        msg = f"Unhashable key in dict(): {exc}"
-                        raise CodeModeError(msg) from exc
+                    _check_hashable_key(pair[0])
+                    out[pair[0]] = pair[1]
         for key, value in kwargs.items():
+            _check_hashable_key(key)
             out[key] = value
             self._state.check_collection_size(len(out))
+        _check_container_budget(out, self._state.config)
         return out
 
     def _builtin_sum(self, args: "list[Any]", kwargs: "dict[str, Any]") -> "int | float":
@@ -1551,8 +1677,10 @@ class _ASTSandboxEvaluator:
             self._state.check_collection_size(len(args))
             items = args
         chosen = items[0]
+        _check_container_budget(chosen, self._state.config)
         pick_min = name == "min"
         for candidate in items[1:]:
+            _check_container_budget(candidate, self._state.config)
             try:
                 better = (candidate < chosen) if pick_min else (candidate > chosen)
             except TypeError as exc:
@@ -1576,6 +1704,8 @@ class _ASTSandboxEvaluator:
         _check_arg_range("sorted", args, _ONE_ARG, _ONE_ARG)
         reverse = bool(kwargs.get("reverse", False))
         items = list(self.bounded_iter(args[0]))
+        for item in items:
+            _check_container_budget(item, self._state.config)
         try:
             return sorted(items, reverse=reverse)
         except TypeError as exc:
@@ -1642,20 +1772,20 @@ class _ASTSandboxEvaluator:
         _check_no_kwargs(f"dict.{method}", kwargs)
         if method == "get":
             _check_arg_range("dict.get", args, _ONE_ARG, _TWO_ARGS)
-            try:
-                return target.get(args[0], args[1] if len(args) == _TWO_ARGS else None)
-            except TypeError as exc:
-                msg = f"Unhashable key in dict.get(): {exc}"
-                raise CodeModeError(msg) from exc
+            _check_hashable_key(args[0])
+            return target.get(args[0], args[1] if len(args) == _TWO_ARGS else None)
         _check_arg_range(f"dict.{method}", args, 0, 0)
         self._state.check_collection_size(len(target))
         if method == "keys":
-            return list(target.keys())
-        if method == "values":
-            return list(target.values())
-        if method == "items":
-            return list(target.items())
-        return target.copy()
+            result: Any = list(target.keys())
+        elif method == "values":
+            result = list(target.values())
+        elif method == "items":
+            result = list(target.items())
+        else:
+            result = target.copy()
+        _check_container_budget(result, self._state.config)
+        return result
 
     def _invoke_list_method(
         self, target: "list[Any]", method: "str", args: "list[Any]", kwargs: "dict[str, Any]"
@@ -1664,14 +1794,20 @@ class _ASTSandboxEvaluator:
         if method == "copy":
             _check_arg_range("list.copy", args, 0, 0)
             self._state.check_collection_size(len(target))
-            return target.copy()
+            copied = target.copy()
+            _check_container_budget(copied, self._state.config)
+            return copied
         if method == "count":
             _check_arg_range("list.count", args, _ONE_ARG, _ONE_ARG)
+            _check_container_budget(target, self._state.config)
+            _check_container_budget(args[0], self._state.config)
             return target.count(args[0])
         _check_arg_range("list.index", args, _ONE_ARG, _THREE_ARGS)
+        _check_container_budget(target, self._state.config)
+        _check_container_budget(args[0], self._state.config)
         try:
             return target.index(*args)
-        except (ValueError, TypeError) as exc:
+        except (ValueError, TypeError, OverflowError) as exc:
             msg = f"list.index() failed: {exc}"
             raise CodeModeError(msg) from exc
 
@@ -1708,7 +1844,7 @@ class _ASTSandboxEvaluator:
             raise CodeModeError(msg)
         try:
             return getattr(target, method)(*args)
-        except TypeError as exc:
+        except (TypeError, OverflowError) as exc:
             msg = f"str.{method}() failed: {exc}"
             raise CodeModeError(msg) from exc
 
@@ -1722,7 +1858,7 @@ class _ASTSandboxEvaluator:
             raise CodeModeError(msg)
         try:
             return bool(getattr(target, method)(*args))
-        except TypeError as exc:
+        except (TypeError, OverflowError) as exc:
             msg = f"str.{method}() failed: {exc}"
             raise CodeModeError(msg) from exc
 
@@ -1755,6 +1891,11 @@ class _ASTSandboxEvaluator:
         if not _is_strict_int(count):
             msg = f"str.replace() count must be an integer, got {type(count).__name__!r}"
             raise CodeModeError(msg)
+        if count > self._state.config.max_string_length or (
+            count < -1 and abs(count) > self._state.config.max_string_length
+        ):
+            msg = f"str.replace() count exceeded maximum length ({self._state.config.max_string_length})"
+            raise CodeModeError(msg)
         if count == 0:
             return self._state.check_str(target)
         occurrences = target.count(old)
@@ -1763,7 +1904,11 @@ class _ASTSandboxEvaluator:
         if predicted_len > self._state.config.max_string_length:
             msg = f"str.replace() result exceeded maximum length ({self._state.config.max_string_length})"
             raise CodeModeError(msg)
-        return target.replace(old, new, count)
+        try:
+            return target.replace(old, new, count)
+        except OverflowError as exc:
+            msg = f"str.replace() overflowed: {exc}"
+            raise CodeModeError(msg) from exc
 
     def _str_split(self, target: "str", method: "str", args: "list[Any]", kwargs: "dict[str, Any]") -> "list[str]":
         _check_allowed_kwargs(f"str.{method}", kwargs, frozenset({"sep", "maxsplit"}))
@@ -1780,13 +1925,24 @@ class _ASTSandboxEvaluator:
             msg = f"str.{method}() maxsplit must be an integer"
             raise CodeModeError(msg)
         max_parts = self._state.config.max_collection_size
+        if maxsplit > max_parts or (maxsplit < -1 and abs(maxsplit) > max_parts):
+            msg = f"str.{method}() maxsplit exceeded maximum collection size ({max_parts})"
+            raise CodeModeError(msg)
         if sep is not None:
             occurrences = target.count(sep)
             parts_count = (min(occurrences, maxsplit) if maxsplit >= 0 else occurrences) + 1
             self._state.check_collection_size(parts_count)
-            return cast("list[str]", getattr(target, method)(sep, maxsplit))
+            try:
+                return cast("list[str]", getattr(target, method)(sep, maxsplit))
+            except OverflowError as exc:
+                msg = f"str.{method}() overflowed: {exc}"
+                raise CodeModeError(msg) from exc
         probe_limit = maxsplit if 0 <= maxsplit < max_parts else max_parts
-        parts = cast("list[str]", getattr(target, method)(None, probe_limit))
+        try:
+            parts = cast("list[str]", getattr(target, method)(None, probe_limit))
+        except OverflowError as exc:
+            msg = f"str.{method}() overflowed: {exc}"
+            raise CodeModeError(msg) from exc
         self._state.check_collection_size(len(parts))
         return parts
 
@@ -2080,7 +2236,9 @@ class CodeMode(BaseTransform):
         tools = await self._require_catalog_tools(catalog)
         by_name: dict[str, ToolDescriptor] = {}
         for tool in tools:
-            by_name.setdefault(tool.name, tool)
+            existing = by_name.get(tool.name)
+            if existing is None or _version_rank(tool.version) > _version_rank(existing.version):
+                by_name[tool.name] = tool
 
         schemas: dict[str, dict[str, Any]] = {}
         missing: list[str] = []
@@ -2135,6 +2293,8 @@ class CodeMode(BaseTransform):
             return _build_structured_result({"result": result_value})
         except CodeModeError as exc:
             return _build_error_result(str(exc))
+        except RecursionError:
+            return _build_error_result("CodeMode script exceeded maximum recursion depth")
         except TimeoutError:
             return _build_error_result(f"CodeMode script exceeded timeout of {self._config.timeout_seconds}s")
         except (TypeError, ValueError) as exc:

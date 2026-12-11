@@ -763,6 +763,26 @@ def test_documentation_pages_cover_contract_tokens(
             ),
         ),
         (
+            "reference/request-state-and-sessions.md",
+            (
+                "::: litestar_mcp.mcp.app.MCP",
+                "::: litestar_mcp.mcp.request_state.MCPRequestStateConfig",
+                "::: litestar_mcp.mcp.service.confirm_tool_call",
+                "::: litestar_mcp.mcp.routes.MCPController",
+                "::: litestar_mcp.mcp.service.MCPHandlerService",
+            ),
+        ),
+        (
+            "reference/skills.md",
+            (
+                "::: litestar_mcp.mcp.prompt_controller.PromptController",
+                "::: litestar_mcp.mcp.skill_controller.SkillController",
+                "::: litestar_mcp.mcp.skills.SkillSource",
+                "::: litestar_mcp.mcp.content.MCPToolResult",
+                "::: litestar_mcp.mcp.service.get_mcp_request_context",
+            ),
+        ),
+        (
             "learn/completions-and-elicitation.md",
             ('--8<-- "docs/examples/snippets/completions_and_elicitation.py:example"',),
         ),
@@ -771,6 +791,8 @@ def test_documentation_pages_cover_contract_tokens(
         "tools-snippet-embed",
         "skills-snippet-embed",
         "primitives-reference-directives",
+        "request-state-sessions-reference-directives",
+        "skills-reference-directives",
         "completions-elicitation-snippet-embed",
     ),
 )

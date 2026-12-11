@@ -104,6 +104,9 @@ def test_elicit_valid_configurations(kwargs: dict[str, Any], expected_mode: str)
         {"message": "Confirm", "mode": "url", "url": "data:text/html,hi"},
         {"message": "Confirm", "mode": "url", "url": "file:///etc/passwd"},
         {"message": "Confirm", "mode": "url", "url": "https://example.com/with space"},
+        {"message": "Confirm", "mode": "url", "url": "https://example.com/\x00cb"},
+        {"message": "Confirm", "mode": "url", "url": "https://example.com/\x1fcb"},
+        {"message": "Confirm", "mode": "url", "url": "https://example.com/\x7fcb"},
         {"message": "Confirm", "mode": "url", "url": "https://"},
         {"message": "Confirm", "mode": "url", "url": "https://example.com", "requested_schema": {"type": "object"}},
         {"message": "Confirm", "mode": "form", "url": "https://example.com"},
@@ -577,3 +580,144 @@ async def test_request_state_redeem_allows_url_none_content_and_guards_confirm_t
             {"confirmation": {"action": "accept", "content": None}},
         )
     assert exc_info.value.error.code == INVALID_PARAMS
+
+
+@pytest.mark.asyncio
+async def test_resolve_accepted_form_elicit_allows_none_for_nullable_scalar() -> None:
+    """Accepted form responses with explicit `None` resolve to `None` when the scalar parameter is nullable."""
+
+    async def tool_fn(
+        opt_inner: Annotated[str | None, Elicit("Optional inner")] = None,
+        opt_outer: Annotated[str, Elicit("Optional outer")] | None = None,
+        req_str: Annotated[str, Elicit("Required")] = "x",
+    ) -> None:
+        return None
+
+    ctx_ok = MCPRequestContext(
+        client_id="c1",
+        owner_id="alice",
+        client_capabilities={"elicitation": {"form": {}}},
+        input_responses={
+            "opt_inner": {"action": "accept", "content": {"opt_inner": None}},
+            "opt_outer": {"action": "accept", "content": {"opt_outer": None}},
+            "req_str": {"action": "accept", "content": {"req_str": "hello"}},
+        },
+    )
+    challenge, values = await resolve_declarative_elicitations(tool_fn, {}, ctx_ok)
+    assert challenge is None
+    assert values == {"opt_inner": None, "opt_outer": None, "req_str": "hello"}
+
+    ctx_bad = MCPRequestContext(
+        client_id="c1",
+        owner_id="alice",
+        client_capabilities={"elicitation": {"form": {}}},
+        input_responses={
+            "opt_inner": {"action": "accept", "content": {"opt_inner": None}},
+            "opt_outer": {"action": "accept", "content": {"opt_outer": None}},
+            "req_str": {"action": "accept", "content": {"req_str": None}},
+        },
+    )
+    with pytest.raises(JSONRPCErrorException) as exc_info:
+        await resolve_declarative_elicitations(tool_fn, {}, ctx_bad)
+    assert exc_info.value.error.code == INVALID_PARAMS
+
+
+@pytest.mark.asyncio
+async def test_resolve_single_stateful_resolver_isolates_sibling_request_state() -> None:
+    """When multiple `Resolve` params exist, a single emitted `request_state` never leaks to a sibling."""
+    observed_states: list[tuple[str, str | None]] = []
+
+    async def stateful_first(
+        context: MCPRequestContext,
+        input_responses: dict[str, Any] | None = None,
+    ) -> "MCPInputRequiredResult | str":
+        observed_states.append(("first", context.request_state))
+        if context.request_state != "first-round-1" or not input_responses or "first_key" not in input_responses:
+            return MCPInputRequiredResult(
+                input_requests={"first_key": {"method": "elicitation/create"}},
+                request_state="first-round-1",
+            )
+        return "first-ok"
+
+    async def stateless_second(
+        context: MCPRequestContext,
+        input_responses: dict[str, Any] | None = None,
+    ) -> "MCPInputRequiredResult | str":
+        observed_states.append(("second", context.request_state))
+        if not input_responses or "second_key" not in input_responses:
+            return MCPInputRequiredResult(
+                input_requests={"second_key": {"method": "elicitation/create"}},
+                request_state=None,
+            )
+        return "second-ok"
+
+    async def dual(
+        first: Annotated[str, Resolve(stateful_first)],
+        second: Annotated[str, Resolve(stateless_second)],
+    ) -> None:
+        return None
+
+    ctx1 = MCPRequestContext(client_id="c1", owner_id="alice")
+    challenge, _ = await resolve_declarative_elicitations(dual, {}, ctx1)
+    assert isinstance(challenge, MCPInputRequiredResult)
+    assert challenge.request_state is not None
+
+    ctx2 = MCPRequestContext(
+        client_id="c1",
+        owner_id="alice",
+        request_state=challenge.request_state,
+        input_responses={"first_key": {"action": "accept"}, "second_key": {"action": "accept"}},
+    )
+    done, values = await resolve_declarative_elicitations(dual, {}, ctx2)
+    assert done is None
+    assert values == {"first": "first-ok", "second": "second-ok"}
+    assert observed_states == [
+        ("first", None),
+        ("second", None),
+        ("first", "first-round-1"),
+        ("second", None),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("collision_mode", ["elicit_key", "sibling_resolve_emitted", "sibling_resolve_spec"])
+async def test_resolve_batching_rejects_colliding_input_request_keys(collision_mode: str) -> None:
+    """`Resolve` batching raises `ValueError` when emitted `input_requests` keys collide with sibling specs."""
+
+    async def collide_elicit() -> MCPInputRequiredResult:
+        return MCPInputRequiredResult(input_requests={"confirm": {"method": "elicitation/create"}})
+
+    async def emit_shared() -> MCPInputRequiredResult:
+        return MCPInputRequiredResult(input_requests={"shared": {"method": "elicitation/create"}})
+
+    async def emit_sibling_name() -> MCPInputRequiredResult:
+        return MCPInputRequiredResult(input_requests={"first_res": {"method": "elicitation/create"}})
+
+    async def tool_elicit_collide(
+        confirm: Annotated[bool, Elicit("Confirm?")],
+        other: Annotated[str, Resolve(collide_elicit)],
+    ) -> None:
+        return None
+
+    async def tool_sibling_emitted(
+        first_res: Annotated[str, Resolve(emit_shared)],
+        second_res: Annotated[str, Resolve(emit_shared)],
+    ) -> None:
+        return None
+
+    async def tool_sibling_spec(
+        first_res: Annotated[str, Resolve(emit_shared)],
+        second_res: Annotated[str, Resolve(emit_sibling_name)],
+    ) -> None:
+        return None
+
+    tools_by_mode: dict[str, Any] = {
+        "elicit_key": tool_elicit_collide,
+        "sibling_resolve_emitted": tool_sibling_emitted,
+        "sibling_resolve_spec": tool_sibling_spec,
+    }
+    tool_fn = tools_by_mode[collision_mode]
+
+    ctx = MCPRequestContext(client_id="c1", owner_id="alice", client_capabilities={"elicitation": {"form": {}}})
+    with pytest.raises(ValueError, match="conflicting input_requests key"):
+        await resolve_declarative_elicitations(tool_fn, {}, ctx)

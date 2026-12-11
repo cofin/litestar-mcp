@@ -138,6 +138,13 @@ async def test_mcp_to_tools_from_client() -> None:
     assert res == "echo: hello"
 
 
+@pytest.mark.parametrize("bad_client", [object(), SimpleNamespace(call_tool="not-callable")])
+def test_mcp_to_tools_rejects_client_without_callable_call_tool(bad_client: Any) -> None:
+    """`mcp_to_tools` raises `TypeError` when `client` lacks a callable `call_tool` method."""
+    with pytest.raises(TypeError, match="callable 'call_tool'"):
+        mcp_to_tools(bad_client, tools=[{"name": "remote_echo", "inputSchema": {"type": "object"}}])
+
+
 @pytest.mark.anyio
 async def test_discover_mcp_tools() -> None:
     """discover_mcp_tools fetches remote tools and converts them to Tools."""

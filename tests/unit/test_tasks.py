@@ -395,6 +395,8 @@ def test_tool_task_call_serialization_roundtrip(progress_token: str | int | None
     call = ToolTaskCall(
         task_id="task-1",
         tool_name="sample_tool",
+        tool_version="1.2.0",
+        tool_exact_version=True,
         arguments={"x": 1},
         owner_id="user-1",
         client_id="client-1",
@@ -408,6 +410,8 @@ def test_tool_task_call_serialization_roundtrip(progress_token: str | int | None
     assert decoded.progress_token == progress_token
     assert decoded.session_id == "sess-rt"
     assert decoded.log_level == "warning"
+    assert decoded.tool_version == "1.2.0"
+    assert decoded.tool_exact_version is True
 
 
 def test_tool_task_call_legacy_payload_defaults_new_fields_to_none() -> None:
@@ -421,6 +425,8 @@ def test_tool_task_call_legacy_payload_defaults_new_fields_to_none() -> None:
     assert decoded.progress_token is None
     assert decoded.session_id is None
     assert decoded.log_level is None
+    assert decoded.tool_version is None
+    assert decoded.tool_exact_version is False
 
 
 @pytest.mark.anyio
@@ -1083,6 +1089,26 @@ async def test_completion_complete_end_to_end_and_capabilities() -> None:
             },
         )["result"]["completion"]
         assert hidden_p_res == {"values": [], "total": 0, "hasMore": False}
+
+        padded_hidden_p_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "  hidden_prompt  "},
+                "argument": {"name": " topic ", "value": "x"},
+            },
+        )["result"]["completion"]
+        assert padded_hidden_p_res == {"values": [], "total": 0, "hasMore": False}
+
+        padded_lang_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": " review "},
+                "argument": {"name": " language ", "value": "py"},
+            },
+        )["result"]["completion"]
+        assert padded_lang_res == {"values": ["python", "pydantic", "pytest"], "total": 3, "hasMore": False}
 
         hidden_r_res = _rpc(
             client,

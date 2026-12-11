@@ -218,6 +218,9 @@ class MCPClientServerConfig(msgspec.Struct, frozen=True, kw_only=True):
         )
         _validate_oauth_scopes(self.oauth_scopes, server_name=server_name)
         self._validate_transport_fields(server_name)
+        if self.oauth_scopes and not self.oauth_enabled:
+            msg = f"Server {server_name!r} cannot specify 'oauth_scopes' when 'oauth_enabled' is False"
+            raise ValueError(msg)
 
     def _validate_transport_fields(self, server_name: "str") -> "None":
         """Enforce required and mutually exclusive fields for the selected `transport`."""
@@ -471,15 +474,15 @@ def _parse_nested_oauth(server_name: "str", raw_oauth: "Any") -> "tuple[bool | N
         return raw_oauth, None
     if isinstance(raw_oauth, Mapping):
         raw_nested_enabled = raw_oauth.get("enabled", True)
-        if not isinstance(raw_nested_enabled, bool) or raw_nested_enabled is None:
-            msg = f"Server {server_name!r} field 'oauth.enabled' must be a bool"
-            raise ValueError(msg)
-        nested_scopes = (
-            _validate_oauth_scopes(raw_oauth["scopes"], server_name=server_name)
-            if "scopes" in raw_oauth and raw_oauth["scopes"] is not None
-            else None
-        )
-        return raw_nested_enabled, nested_scopes
+        if isinstance(raw_nested_enabled, bool):
+            nested_scopes = (
+                _validate_oauth_scopes(raw_oauth["scopes"], server_name=server_name)
+                if "scopes" in raw_oauth and raw_oauth["scopes"] is not None
+                else None
+            )
+            return raw_nested_enabled, nested_scopes
+        msg = f"Server {server_name!r} field 'oauth.enabled' must be a bool"
+        raise ValueError(msg)
     msg = f"Server {server_name!r} field 'oauth' must be a bool or mapping, got {type(raw_oauth).__name__}"
     raise ValueError(msg)
 
@@ -630,35 +633,13 @@ def load_mcp_servers_config(
     return MCPServersConfig(servers=parsed_servers)
 
 
-def build_transports_from_config(
+def _build_transports_and_auths(
     config: "MCPServersConfig",
     *,
     policy: "MCPClientConfigPolicy | None" = None,
     oauth_factory: "Callable[[MCPClientServerConfig], OAuthClientProvider] | None" = None,
-) -> "dict[str, MCPClientTransport]":
-    """Instantiate concrete `MCPClientTransport` clients from a validated `MCPServersConfig`.
-
-    Enforces `policy` transport permissions, server count limits, `url_policy` on HTTP and SSE
-    transports, and `stdio_policy` on stdio transports. Applies transport-specific default
-    protocol versions (`"2026-07-28"` for Streamable HTTP, `"2025-11-25"` for stdio, and
-    `"2025-03-26"` for legacy SSE) when `server.protocol_version` is `None`.
-
-    Args:
-        config: Validated `MCPServersConfig`.
-        policy: Optional `MCPClientConfigPolicy`; defaults to fail-closed `MCPClientConfigPolicy()`.
-        oauth_factory: Optional callable returning an `OAuthClientProvider` for servers with
-            `oauth_enabled=True`. Required whenever any configured server enables OAuth.
-
-    Returns:
-        Dictionary mapping logical server names to concrete `MCPClientTransport` instances.
-
-    Raises:
-        TypeError: If `config`, `policy`, `oauth_factory`, or an `oauth_factory` return value
-            has an invalid type.
-        URLPolicyError: If an HTTP or SSE server URL violates `policy.url_policy`.
-        ValueError: If any server transport is disallowed by `policy`, server count exceeds
-            `policy.max_servers`, or a server enables OAuth without `oauth_factory`.
-    """
+) -> "tuple[dict[str, MCPClientTransport], list[OAuthClientProvider]]":
+    """Build outbound transports and track factory-created `OAuthClientProvider` instances."""
     raw_config: Any = config
     if not isinstance(raw_config, MCPServersConfig):
         msg = f"config must be an MCPServersConfig instance, got {type(raw_config).__name__}"
@@ -676,6 +657,7 @@ def build_transports_from_config(
         raise ValueError(msg)
 
     transports: dict[str, MCPClientTransport] = {}
+    owned_auths: list[OAuthClientProvider] = []
     for server_name, server in config.servers.items():
         _check_transport_allowed(server_name, server.transport, effective_policy)
         if server.transport == "stdio":
@@ -714,6 +696,7 @@ def build_transports_from_config(
                 )
                 raise TypeError(msg)
             auth = candidate_auth
+            owned_auths.append(candidate_auth)
 
         if server.transport == "streamable_http":
             http_version = server.protocol_version if server.protocol_version is not None else MCP_PROTOCOL_VERSION
@@ -735,6 +718,39 @@ def build_transports_from_config(
                 url_policy=effective_policy.url_policy,
                 protocol_version=sse_version,
             )
+    return transports, owned_auths
+
+
+def build_transports_from_config(
+    config: "MCPServersConfig",
+    *,
+    policy: "MCPClientConfigPolicy | None" = None,
+    oauth_factory: "Callable[[MCPClientServerConfig], OAuthClientProvider] | None" = None,
+) -> "dict[str, MCPClientTransport]":
+    """Instantiate concrete `MCPClientTransport` clients from a validated `MCPServersConfig`.
+
+    Enforces `policy` transport permissions, server count limits, `url_policy` on HTTP and SSE
+    transports, and `stdio_policy` on stdio transports. Applies transport-specific default
+    protocol versions (`"2026-07-28"` for Streamable HTTP, `"2025-11-25"` for stdio, and
+    `"2025-03-26"` for legacy SSE) when `server.protocol_version` is `None`.
+
+    Args:
+        config: Validated `MCPServersConfig`.
+        policy: Optional `MCPClientConfigPolicy`; defaults to fail-closed `MCPClientConfigPolicy()`.
+        oauth_factory: Optional callable returning an `OAuthClientProvider` for servers with
+            `oauth_enabled=True`. Required whenever any configured server enables OAuth.
+
+    Returns:
+        Dictionary mapping logical server names to concrete `MCPClientTransport` instances.
+
+    Raises:
+        TypeError: If `config`, `policy`, `oauth_factory`, or an `oauth_factory` return value
+            has an invalid type.
+        URLPolicyError: If an HTTP or SSE server URL violates `policy.url_policy`.
+        ValueError: If any server transport is disallowed by `policy`, server count exceeds
+            `policy.max_servers`, or a server enables OAuth without `oauth_factory`.
+    """
+    transports, _ = _build_transports_and_auths(config, policy=policy, oauth_factory=oauth_factory)
     return transports
 
 
@@ -759,5 +775,10 @@ def load_client_group(
         Configured `ClientGroup` wrapping all built `MCPClientTransport` instances.
     """
     config = load_mcp_servers_config(source, policy=policy)
-    transports = build_transports_from_config(config, policy=policy, oauth_factory=oauth_factory)
-    return ClientGroup(transports, separator=separator, strict_collisions=strict_collisions)
+    transports, owned_auths = _build_transports_and_auths(config, policy=policy, oauth_factory=oauth_factory)
+    return ClientGroup(
+        transports,
+        separator=separator,
+        strict_collisions=strict_collisions,
+        _owned_closeables=owned_auths,
+    )

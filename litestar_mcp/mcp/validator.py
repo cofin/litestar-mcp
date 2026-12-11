@@ -1,17 +1,25 @@
 """Remote MCP readiness validator for schemas, tool descriptors, and OAuth 2.1 security."""
 
+import asyncio
 import copy
+import inspect
 import ipaddress
 import math
 import re
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, TypeGuard
+from concurrent.futures import ThreadPoolExecutor
+from typing import TYPE_CHECKING, Any, Literal, TypeGuard, TypeVar
 from urllib.parse import unquote, urlsplit
 
+import anyio
 import msgspec
 
 from litestar_mcp.core.schema_builder import cached_schema_for_handler
-from litestar_mcp.mcp.registry import resolve_tool_annotations, resolve_tool_output_schema
+from litestar_mcp.mcp.registry import (
+    resolve_descriptor_fields,
+    resolve_tool_annotations,
+    resolve_tool_output_schema,
+)
 from litestar_mcp.utils import (
     get_handler_function,
     get_mcp_metadata,
@@ -22,10 +30,14 @@ from litestar_mcp.utils import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
+
     from litestar import Litestar
 
     from litestar_mcp.mcp.config import MCPConfig
     from litestar_mcp.mcp.plugin import LitestarMCP
+    from litestar_mcp.mcp.providers import ToolDescriptor
+    from litestar_mcp.mcp.registry import Registry
 
 __all__ = (
     "MAX_MCP_TOOL_NAME_LENGTH",
@@ -91,6 +103,13 @@ _ASCII_DEL = 127
 _MAX_SCHEMA_DEPTH = 128
 _VIOLATION_TARGET_RE = re.compile(r"^Tool '([^']+)'")
 _VIOLATION_PARAM_RE = re.compile(r"(?:parameter|output field) '([^']+)'")
+_T = TypeVar("_T")
+_RESERVED_A2UI_TOOL_DESCRIPTIONS: dict[str, str] = {
+    "a2ui_action": "Handle an A2UI surface user action event.",
+    "a2ui_error": "Handle an A2UI surface client error report.",
+    "a2ui_call_function": "Handle an A2UI surface renderer function invocation.",
+    "a2ui_function_response": "Handle an A2UI surface agent function response.",
+}
 
 
 class ValidationIssue(msgspec.Struct, frozen=True, kw_only=True):
@@ -1017,6 +1036,222 @@ def validate_oauth_readiness(
     return issues
 
 
+class _LocalToolReadinessEntry(msgspec.Struct, frozen=True, kw_only=True):
+    """Internal snapshot of one local tool evaluated during readiness validation."""
+
+    name: str
+    """Logical local tool name."""
+    description: str
+    """Rendered LLM-facing description string."""
+    input_schema: dict[str, Any]
+    """JSON Schema 2020-12 input schema mapping."""
+    output_schema: dict[str, Any] | None = None
+    """Validated JSON Schema 2020-12 output schema mapping, if valid and present."""
+    annotations: dict[str, Any] | None = None
+    """Resolved MCP `ToolAnnotations` hints, if non-empty."""
+    title: str | None = None
+    """Optional human-readable display title."""
+    icons: list[dict[str, Any]] | None = None
+    """Optional icon descriptor objects."""
+    meta: dict[str, Any] | None = None
+    """Optional MCP `_meta` mapping."""
+    version: str | None = None
+    """Optional primitive version identifier."""
+    tags: tuple[str, ...] = ()
+    """Sorted tag tuple used by visibility transforms."""
+    early_issue: ValidationIssue | None = None
+    """Early output-schema validation issue captured before catalog checks."""
+
+    def to_catalog_dict(self) -> "dict[str, Any]":
+        """Render this local tool entry as a `validate_tool_catalog` dict."""
+        entry: dict[str, Any] = {
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.input_schema,
+        }
+        if self.output_schema is not None:
+            entry["outputSchema"] = self.output_schema
+        if self.annotations is not None:
+            entry["annotations"] = self.annotations
+        return entry
+
+
+def _run_sync(coro_fn: "Callable[[], Coroutine[Any, Any, _T]]") -> "_T":
+    """Execute an async helper synchronously whether or not an event loop is already running."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return anyio.run(coro_fn)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(anyio.run, coro_fn).result()
+
+
+def _collect_local_tool_entries(
+    resolved_plugin: "LitestarMCP",
+    config: "MCPConfig",
+    registry: "Registry | None",
+) -> "list[_LocalToolReadinessEntry]":
+    """Collect local versioned/discovered tools and configured reserved A2UI tools."""
+    if registry is not None and registry.versioned_tools:
+        tool_items: list[tuple[str, str | None, Any]] = [
+            (name, version, handler)
+            for (name, version), handler in sorted(
+                registry.versioned_tools.items(),
+                key=lambda item: (item[0][0], item[0][1] or ""),
+            )
+        ]
+    else:
+        tool_items = [(name, None, handler) for name, handler in sorted(resolved_plugin.discovered_tools.items())]
+
+    entries: list[_LocalToolReadinessEntry] = []
+    discovered_names: set[str] = set()
+    for name, version, handler in tool_items:
+        discovered_names.add(name)
+        tags_set = handler_tags(handler)
+        if not should_include_handler(name, tags_set, config):
+            continue
+        fn = get_handler_function(handler)
+        metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
+        input_schema = (
+            copy.deepcopy(metadata["input_schema"])
+            if "input_schema" in metadata
+            else cached_schema_for_handler(handler)
+        )
+        early_issue: ValidationIssue | None = None
+        output_schema: dict[str, Any] | None = None
+        try:
+            output_schema = resolve_tool_output_schema(handler, metadata, config, require_object_root=True)
+        except (ValueError, TypeError) as exc:
+            early_issue = ValidationIssue(
+                code="tool.output_schema_invalid",
+                severity="error",
+                target=f"{name}.outputSchema",
+                message=f"Tool '{name}' output_schema is invalid: {exc}",
+                remediation="Ensure output_schema resolves to a JSON Schema 2020-12 object schema.",
+            )
+        annotations = resolve_tool_annotations(handler, metadata, config)
+        title, icons, meta = resolve_descriptor_fields(
+            handler,
+            kind="tool",
+            opt_keys=config.opt_keys,
+            metadata=metadata,
+        )
+        entries.append(
+            _LocalToolReadinessEntry(
+                name=name,
+                description=render_description(handler, fn, kind="tool", fallback_name=name, opt_keys=config.opt_keys),
+                input_schema=input_schema,
+                output_schema=output_schema,
+                annotations=annotations or None,
+                title=title,
+                icons=icons,
+                meta=meta,
+                version=version,
+                tags=tuple(sorted(tags_set)),
+                early_issue=early_issue,
+            )
+        )
+
+    a2ui_cfg = config.a2ui_config
+    if a2ui_cfg is not None and a2ui_cfg.enabled is not False:
+        reserved_candidates = (
+            ("a2ui_action", a2ui_cfg.action_handler),
+            ("a2ui_error", a2ui_cfg.error_handler),
+            ("a2ui_call_function", a2ui_cfg.call_function_handler),
+            ("a2ui_function_response", a2ui_cfg.function_response_handler),
+        )
+        active_reserved = [(name, fn) for name, fn in reserved_candidates if fn is not None]
+        if active_reserved:
+            from litestar_mcp.mcp.ui.a2ui import a2ui_reserved_tool_meta, a2ui_reserved_tool_schemas
+
+            reserved_schemas = a2ui_reserved_tool_schemas()
+            reserved_meta = a2ui_reserved_tool_meta()
+            for name, reserved_handler in sorted(active_reserved):
+                if name in discovered_names or not should_include_handler(name, set(), config):
+                    continue
+                entries.append(
+                    _LocalToolReadinessEntry(
+                        name=name,
+                        description=inspect.getdoc(reserved_handler)
+                        or _RESERVED_A2UI_TOOL_DESCRIPTIONS.get(name, f"Reserved A2UI tool: {name}"),
+                        input_schema=copy.deepcopy(reserved_schemas[name]),
+                        meta=copy.deepcopy(reserved_meta),
+                    )
+                )
+            entries.sort(key=lambda item: (item.name, item.version or ""))
+
+    return entries
+
+
+def _resolve_composed_catalog(
+    local_entries: "list[_LocalToolReadinessEntry]",
+    registry: "Registry",
+) -> "tuple[list[dict[str, Any]], list[ValidationIssue]]":
+    """Collect external provider tools, apply registered transforms, and return wire dicts + issues."""
+    from litestar_mcp.core.exceptions import LitestarMCPError
+    from litestar_mcp.mcp.providers import ToolDescriptor
+
+    local_descriptors: list[ToolDescriptor] = [
+        ToolDescriptor(
+            name=item.name,
+            description=item.description,
+            input_schema=item.input_schema,
+            output_schema=item.output_schema,
+            annotations=item.annotations,
+            title=item.title,
+            icons=item.icons,
+            meta=item.meta,
+            version=item.version,
+            tags=item.tags,
+            source_provider="local",
+            original_name=item.name,
+        )
+        for item in local_entries
+    ]
+
+    async def _collect() -> "tuple[list[ToolDescriptor], list[ValidationIssue]]":
+        collected: list[ToolDescriptor] = list(local_descriptors)
+        seen_keys: set[tuple[str, str | None]] = {(desc.name, desc.version) for desc in collected}
+        provider_issues: list[ValidationIssue] = []
+        for provider in registry.providers:
+            try:
+                provider_descs = list(await provider.list_tools(None))
+            except (OSError, RuntimeError, LitestarMCPError, ValueError) as exc:
+                provider_issues.append(
+                    ValidationIssue(
+                        code="provider.list_failed",
+                        severity="warning",
+                        target=f"providers.{provider.name}",
+                        message=f"Provider '{provider.name}' failed to list tools during validation: {exc}",
+                        remediation="Verify provider connectivity or runtime initialization before deployment.",
+                    )
+                )
+                continue
+            for desc in provider_descs:
+                key = (desc.name, desc.version)
+                if key in seen_keys:
+                    continue
+                seen_keys.add(key)
+                collected.append(desc)
+
+        if registry.transforms:
+            from litestar_mcp.mcp.transforms import apply_tool_transforms
+
+            transformed = await apply_tool_transforms(registry.transforms, collected, None)
+            return transformed, provider_issues
+        return collected, provider_issues
+
+    descriptors, provider_issues = _run_sync(_collect)
+    surviving_local_keys = {(desc.original_name or desc.name, desc.version) for desc in descriptors}
+    early_issues = [
+        item.early_issue
+        for item in local_entries
+        if item.early_issue is not None
+        and (not registry.transforms or (item.name, item.version) in surviving_local_keys)
+    ]
+    return [desc.to_mcp_dict() for desc in descriptors], [*early_issues, *provider_issues]
+
+
 def validate_mcp_readiness(
     app: "Litestar",
     *,
@@ -1060,40 +1295,13 @@ def validate_mcp_readiness(
         resolved_plugin = plugin
 
     config = resolved_plugin.config
-    tools: list[dict[str, Any]] = []
-    early_issues: list[ValidationIssue] = []
-    for name, handler in sorted(resolved_plugin.discovered_tools.items()):
-        if not should_include_handler(name, handler_tags(handler), config):
-            continue
-        fn = get_handler_function(handler)
-        metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
-        tool_entry: dict[str, Any] = {
-            "name": name,
-            "description": render_description(handler, fn, kind="tool", fallback_name=name, opt_keys=config.opt_keys),
-            "inputSchema": copy.deepcopy(metadata["input_schema"])
-            if "input_schema" in metadata
-            else cached_schema_for_handler(handler),
-        }
-        try:
-            output_schema = resolve_tool_output_schema(handler, metadata, config, require_object_root=True)
-        except (ValueError, TypeError) as exc:
-            early_issues.append(
-                ValidationIssue(
-                    code="tool.output_schema_invalid",
-                    severity="error",
-                    target=f"{name}.outputSchema",
-                    message=f"Tool '{name}' output_schema is invalid: {exc}",
-                    remediation="Ensure output_schema resolves to a JSON Schema 2020-12 object schema.",
-                )
-            )
-        else:
-            if output_schema is not None:
-                tool_entry["outputSchema"] = output_schema
-
-        annotations = resolve_tool_annotations(handler, metadata, config)
-        if annotations:
-            tool_entry["annotations"] = annotations
-        tools.append(tool_entry)
+    registry = getattr(resolved_plugin, "registry", None)
+    local_entries = _collect_local_tool_entries(resolved_plugin, config, registry)
+    if registry is not None and (registry.providers or registry.transforms):
+        tools, early_issues = _resolve_composed_catalog(local_entries, registry)
+    else:
+        tools = [item.to_catalog_dict() for item in local_entries]
+        early_issues = [item.early_issue for item in local_entries if item.early_issue is not None]
 
     resolved_max_tool_desc = (
         max_tool_description_length
