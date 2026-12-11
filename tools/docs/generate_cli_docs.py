@@ -41,6 +41,11 @@ COMMAND_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "Commands for inspecting discovered MCP tools, resources, and skills or invoking a tool directly from the terminal.",
         ("list-tools", "list-resources", "list-skills", "run"),
     ),
+    (
+        "Developer Experience & Host Setup",
+        "Commands for launching a live-reload MCP development server, inspecting server capabilities offline, and installing MCP host client configurations.",
+        ("dev", "inspect", "install"),
+    ),
 )
 
 

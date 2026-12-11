@@ -2,12 +2,13 @@
 
 import asyncio
 import contextlib
+import importlib
 import inspect
 import os
 import shlex
 import subprocess
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 
@@ -53,6 +54,9 @@ if TYPE_CHECKING:
     from litestar.cli._utils import LitestarEnv
     from litestar.handlers import BaseRouteHandler
 
+    from litestar_mcp.cli.dev import dev_command
+    from litestar_mcp.cli.inspect import inspect_command
+    from litestar_mcp.cli.install import install_command
     from litestar_mcp.mcp.bridge import TokenProvider
     from litestar_mcp.mcp.plugin import LitestarMCP
     from litestar_mcp.mcp.validator import ReadinessReport
@@ -60,9 +64,12 @@ if TYPE_CHECKING:
 
 __all__ = (
     "ToolExecutor",
+    "dev_command",
     "export_aistudio",
     "export_tool_spec",
     "get_mcp_plugin",
+    "inspect_command",
+    "install_command",
     "list_resources",
     "list_skills",
     "list_tools",
@@ -179,7 +186,93 @@ class ToolExecutor(click.MultiCommand):  # type: ignore[valid-type,misc,unused-i
         )
 
 
-@click.group(cls=LitestarGroup, name="mcp")
+_LAZY_SUBCOMMANDS: dict[str, tuple[str, str]] = {
+    "dev": ("litestar_mcp.cli.dev", "dev_command"),
+    "inspect": ("litestar_mcp.cli.inspect", "inspect_command"),
+    "install": ("litestar_mcp.cli.install", "install_command"),
+}
+
+_LAZY_CLI_EXPORTS: dict[str, tuple[str, str]] = {
+    "dev_command": ("litestar_mcp.cli.dev", "dev_command"),
+    "inspect_command": ("litestar_mcp.cli.inspect", "inspect_command"),
+    "install_command": ("litestar_mcp.cli.install", "install_command"),
+}
+
+
+def _already_receives_click_context(callback: "Any") -> "bool":
+    if callback is None or not hasattr(callback, "__wrapped__"):
+        return False
+    direct_params = inspect.signature(callback, follow_wrapped=False).parameters
+    wrapped_params = inspect.signature(callback).parameters
+    return "ctx" in wrapped_params and "ctx" not in direct_params
+
+
+class _LazyMCPGroup(LitestarGroup):
+    """LitestarGroup subclass that resolves CLI subcommands on demand."""
+
+    def __init__(
+        self,
+        name: "str | None" = None,
+        commands: "Any" = None,
+        **attrs: "Any",
+    ) -> "None":
+        self._lazy_subcommands: dict[str, tuple[str, str]] = {}
+        self._loading_lazy: bool = False
+        self._commands: MutableMapping[str, Any] = {}
+        super().__init__(name=name, commands=commands, **attrs)
+        self._lazy_subcommands = dict(_LAZY_SUBCOMMANDS)
+
+    @property
+    def commands(self) -> "MutableMapping[str, Any]":
+        if not self._loading_lazy and self._lazy_subcommands:
+            for cmd_name in list(self._lazy_subcommands):
+                self._load_lazy_command(cmd_name)
+        return self._commands
+
+    @commands.setter
+    def commands(self, value: "MutableMapping[str, Any]") -> "None":
+        self._commands = value
+
+    def _load_lazy_command(self, cmd_name: "str") -> "None":
+        target = self._lazy_subcommands.pop(cmd_name, None)
+        if target is None:
+            return
+        module_path, attr_name = target
+        module = importlib.import_module(module_path)
+        cmd = getattr(module, attr_name)
+        self.add_command(cmd, name=cmd_name)
+
+    def add_command(
+        self,
+        cmd: "Any",
+        name: "str | None" = None,
+        aliases: "Any" = None,
+        panel: "Any" = None,
+    ) -> "None":
+        del aliases, panel
+        resolved_name = name or cmd.name
+        if resolved_name:
+            self._lazy_subcommands.pop(resolved_name, None)
+        prev_loading = self._loading_lazy
+        self._loading_lazy = True
+        try:
+            if _already_receives_click_context(cmd.callback):
+                click.Group.add_command(self, cmd, name=name)
+            else:
+                super().add_command(cmd, name=name)
+        finally:
+            self._loading_lazy = prev_loading
+
+    def list_commands(self, ctx: "click.Context") -> "list[str]":
+        return sorted({*self._commands, *self._lazy_subcommands})
+
+    def get_command(self, ctx: "click.Context", cmd_name: "str") -> "click.Command | None":
+        if cmd_name in self._lazy_subcommands:
+            self._load_lazy_command(cmd_name)
+        return super().get_command(ctx, cmd_name)
+
+
+@click.group(cls=_LazyMCPGroup, name="mcp")
 def mcp_group(ctx: "click.Context | None" = None, app: "Litestar | None" = None) -> "None":
     """Manage MCP tools and resources."""
     if ctx is None:
@@ -983,3 +1076,17 @@ def _run_stdio_from_options(
             stderr=sys.stderr,
         )
     raise ClickExit(exit_code)
+
+
+def __getattr__(name: str) -> Any:
+    target = _LAZY_CLI_EXPORTS.get(name)
+    if target is not None:
+        module_path, attr_name = target
+        module = importlib.import_module(module_path)
+        return getattr(module, attr_name)
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
+
+
+def __dir__() -> list[str]:
+    return sorted({*globals(), *__all__})

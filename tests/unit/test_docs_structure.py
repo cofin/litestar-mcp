@@ -301,8 +301,14 @@ def test_queues_and_agents_guides_use_current_v018_contracts() -> "None":
 
     mcp_tasks_text = (DOCS_DIR / "queues" / "mcp-tasks.md").read_text(encoding="utf-8")
     assert "InProcessTaskExecutor" not in mcp_tasks_text
-    assert "| `tasks/result` |" not in mcp_tasks_text
-    assert "| `tasks/list`" not in mcp_tasks_text
+    assert "-32601" in mcp_tasks_text
+    assert "2026-07-28" in mcp_tasks_text
+    assert "2025-*" in mcp_tasks_text
+    assert "tasks/list" in mcp_tasks_text
+    assert "tasks/result" in mcp_tasks_text
+    assert "MCPTaskConfig.max_tasks_per_owner" in mcp_tasks_text
+    assert "MCPTaskStore.list_tasks" in mcp_tasks_text
+    assert "MCPTaskStore.get_result" in mcp_tasks_text
 
     turns_text = (DOCS_DIR / "queues" / "queued-agent-turns.md").read_text(encoding="utf-8")
     assert "Store-Backed Frame Replay" not in turns_text
@@ -661,6 +667,42 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
             ),
             (),
         ),
+        (
+            DOCS_DIR / "learn/completions-and-elicitation.md",
+            (
+                "@mcp_completion",
+                "@mcp.completion",
+                "MCPConfig",
+                "MAX_COMPLETION_VALUES = 100",
+                "Elicit",
+                "Resolve",
+                "ElicitationResponse",
+                "MCPRequestStateConfig",
+            ),
+            (),
+        ),
+        (
+            DOCS_DIR / "reference/completions-elicitation-and-cli.md",
+            (
+                "::: litestar_mcp.mcp.completions.CompletionRef",
+                "::: litestar_mcp.mcp.completions.CompletionArgument",
+                "::: litestar_mcp.mcp.completions.CompletionContext",
+                "::: litestar_mcp.mcp.completions.CompletionResult",
+                "::: litestar_mcp.mcp.completions.CompletionRegistration",
+                "::: litestar_mcp.mcp.completions.CompletionRegistry",
+                "::: litestar_mcp.mcp.completions.mcp_completion",
+                "::: litestar_mcp.mcp.elicitation.Elicit",
+                "::: litestar_mcp.mcp.elicitation.Resolve",
+                "::: litestar_mcp.mcp.elicitation.ElicitationResponse",
+                "::: litestar_mcp.mcp.elicitation.ElicitationDeclinedError",
+                "::: litestar_mcp.cli.dev.DevServerPlan",
+                "::: litestar_mcp.cli.inspect.InspectReport",
+                "::: litestar_mcp.cli.install.HostTargetSpec",
+                "::: litestar_mcp.cli.install.InstallPlan",
+                "::: litestar_mcp.cli.install.InstallResult",
+            ),
+            (),
+        ),
     ),
     ids=(
         "resources-guide",
@@ -684,6 +726,8 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         "security-index-contracts",
         "reference-index-contracts",
         "learn-index-contracts",
+        "completions-and-elicitation-guide",
+        "completions-elicitation-cli-reference",
     ),
 )
 def test_documentation_pages_cover_contract_tokens(
@@ -718,8 +762,39 @@ def test_documentation_pages_cover_contract_tokens(
                 "::: litestar_mcp.mcp.skills.filter_skills",
             ),
         ),
+        (
+            "reference/request-state-and-sessions.md",
+            (
+                "::: litestar_mcp.mcp.app.MCP",
+                "::: litestar_mcp.mcp.request_state.MCPRequestStateConfig",
+                "::: litestar_mcp.mcp.service.confirm_tool_call",
+                "::: litestar_mcp.mcp.routes.MCPController",
+                "::: litestar_mcp.mcp.service.MCPHandlerService",
+            ),
+        ),
+        (
+            "reference/skills.md",
+            (
+                "::: litestar_mcp.mcp.prompt_controller.PromptController",
+                "::: litestar_mcp.mcp.skill_controller.SkillController",
+                "::: litestar_mcp.mcp.skills.SkillSource",
+                "::: litestar_mcp.mcp.content.MCPToolResult",
+                "::: litestar_mcp.mcp.service.get_mcp_request_context",
+            ),
+        ),
+        (
+            "learn/completions-and-elicitation.md",
+            ('--8<-- "docs/examples/snippets/completions_and_elicitation.py:example"',),
+        ),
     ),
-    ids=("tools-snippet-embed", "skills-snippet-embed", "primitives-reference-directives"),
+    ids=(
+        "tools-snippet-embed",
+        "skills-snippet-embed",
+        "primitives-reference-directives",
+        "request-state-sessions-reference-directives",
+        "skills-reference-directives",
+        "completions-elicitation-snippet-embed",
+    ),
 )
 def test_learn_guides_embed_snippet_slices_and_reference_directives(
     rel_path: "str",

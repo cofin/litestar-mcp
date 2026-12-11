@@ -1,10 +1,10 @@
 ---
-title: Primitives, Controllers & Skills API
+title: Primitives & Registry API
 ---
 
-# Primitives, Controllers & Skills API
+# Primitives & Registry API
 
-API reference for MCP decorators (`@mcp_tool`, `@mcp_resource`, `@mcp_prompt`, including `output_schema`, `title`, `icons`, `meta`, and `classify_resource_uri` URI classification), class-based `PromptController` and `SkillController` routers, Agent Skills (`SkillSource`, `FilesystemSkillSource`, `Skill`, `SkillFile` metadata, `filter_skills`, request-optional `SkillCatalog` with `notify_list_changed`, `SkillIntegrityError`), structured content return types, the `Registry` (`notify_resources_list_changed`, `notify_skills_list_changed`), and request context helpers (`MCPRequestContext.meta`, `MCPRequestContext.log`, `ui_capabilities`, `session_id`, and overloaded `get_mcp_request_context(default=...)`). For `MCPHandlerService`, see [Plugin & Configuration API](plugin-and-config.md); for `validate_tool_descriptions` and internal ASGI execution exceptions, see [Core Primitives & Observability API](core-and-observability.md).
+API reference for MCP decorators (`@mcp_tool`, `@mcp_resource`, `@mcp_prompt`, including `output_schema`, `title`, `icons`, `meta`, and `classify_resource_uri` URI classification), request-optional `SkillCatalog` (`notify_list_changed`) and `filter_skills`, the `Registry` (`notify_resources_list_changed`, `notify_skills_list_changed`), and `MCPRequestContext` (`meta`, `log`, `ui_capabilities`, `session_id`). For class-based controllers, `SkillSource`, `FilesystemSkillSource`, `Skill`, `SkillFile`, `MCPToolResult`, `MCPResourceLink`, `MCPBlobResource`, `MCPInputRequiredResult`, and `get_mcp_request_context`, see [Controllers, Skills & Content API](skills.md); for `MCPHandlerService`, see [Standalone MCP, Request State & Runtime API](request-state-and-sessions.md); for `validate_tool_descriptions` and internal ASGI execution exceptions, see [Core Primitives & Observability API](core-and-observability.md).
 
 For usage guides, see [Marking Routes & Decorators](../learn/marking-routes.md), [Tools & Annotations](../learn/tools.md), [Resources & URI Templates](../learn/resources.md), [Prompts & PromptController](../learn/prompts.md), and [Agent Skills (SEP-2640)](../learn/skills.md).
 
@@ -18,52 +18,16 @@ For usage guides, see [Marking Routes & Decorators](../learn/marking-routes.md),
 
 ::: litestar_mcp.utils.classify_resource_uri
 
-## Class-Based Controllers
-
-::: litestar_mcp.mcp.prompt_controller.PromptController
-
-::: litestar_mcp.mcp.prompt_controller.prompt
-
-::: litestar_mcp.mcp.content.PromptMessage
-
-::: litestar_mcp.mcp.skill_controller.SkillController
-
-## Agent Skills
-
-::: litestar_mcp.mcp.skills.SkillSource
-
-::: litestar_mcp.mcp.skills.FilesystemSkillSource
-
-::: litestar_mcp.mcp.skills.Skill
-
-::: litestar_mcp.mcp.skills.SkillFile
+## Skill Catalog & Filtering
 
 ::: litestar_mcp.mcp.skills.SkillCatalog
 
 ::: litestar_mcp.mcp.skills.filter_skills
 
-::: litestar_mcp.mcp.skills.SkillIntegrityError
-
-## Content Blocks & Return Helpers
-
-::: litestar_mcp.mcp.content.MCPToolResult
-
-::: litestar_mcp.mcp.content.MCPResourceLink
-
-::: litestar_mcp.mcp.content.MCPBlobResource
-
-::: litestar_mcp.mcp.content.MCPInputRequiredResult
-
 ## Discovery Registry
 
 ::: litestar_mcp.mcp.registry.Registry
 
-::: litestar_mcp.mcp.registry.ResourceTemplate
-
-::: litestar_mcp.mcp.registry.PromptRegistration
-
 ## Request Context
 
 ::: litestar_mcp.mcp.service.MCPRequestContext
-
-::: litestar_mcp.mcp.service.get_mcp_request_context

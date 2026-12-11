@@ -20,6 +20,8 @@ from litestar_mcp.mcp.ui.a2ui import A2UI_EXTENSION, A2UI_MIME_TYPE, A2UIConfig,
 
 if TYPE_CHECKING:
     from litestar_mcp.core.jsonrpc import JSONRPCMiddleware
+    from litestar_mcp.mcp.providers import Provider
+    from litestar_mcp.mcp.transforms import Transform
 
 __all__ = (
     "A2UI_EXTENSION",
@@ -152,14 +154,23 @@ class MCPOptKeys:
     """Opt key carrying MCP `_meta` descriptor metadata for a resource or resource template."""
     prompt_meta: "str" = "mcp_prompt_meta"
     """Opt key carrying MCP `_meta` descriptor metadata for a prompt."""
+    version: "str" = "mcp_version"
+    """Shared opt key carrying a primitive version string (`handler.opt[version] = "1.0.0"`)."""
+    tool_version: "str" = "mcp_tool_version"
+    """Opt key carrying a tool-specific version string, taking precedence over `version`."""
+    resource_version: "str" = "mcp_resource_version"
+    """Opt key carrying a resource or resource template version string, taking precedence over `version`."""
+    prompt_version: "str" = "mcp_prompt_version"
+    """Opt key carrying a prompt-specific version string, taking precedence over `version`."""
 
     def for_field(self, field_name: "str", kind: "Literal['tool', 'resource', 'prompt']") -> "str":
         """Return the opt key for `(field_name, kind)`.
 
-        Role-scoped fields (`description`, `title`, `icons`, and `meta`) resolve
-        to dedicated tool, resource, or prompt keys so a single route handler
-        exposing multiple MCP primitives keeps each role's overrides isolated.
-        All other fields resolve directly via attribute lookup.
+        Role-scoped fields (`description`, `title`, `icons`, `meta`, and
+        `version`) resolve to dedicated tool, resource, or prompt keys so a
+        single route handler exposing multiple MCP primitives keeps each role's
+        overrides isolated. All other fields resolve directly via attribute
+        lookup.
         """
         lookup: dict[tuple[str, str], str] = {
             ("description", "tool"): self.description,
@@ -174,6 +185,9 @@ class MCPOptKeys:
             ("meta", "tool"): self.tool_meta,
             ("meta", "resource"): self.resource_meta,
             ("meta", "prompt"): self.prompt_meta,
+            ("version", "tool"): self.tool_version,
+            ("version", "resource"): self.resource_version,
+            ("version", "prompt"): self.prompt_version,
         }
         mapped = lookup.get((field_name, kind))
         if mapped is not None:
@@ -202,6 +216,8 @@ class MCPTaskConfig:
     else:
         executor: "MCPTaskExecutor | None" = None
         """Executor for task-augmented tool calls. `None` selects `QueueTaskExecutor` with a `QueuePlugin` that has no scoped dependency provider. Pass `"in_process"` or `False` to use the built-in runner."""
+    max_tasks_per_owner: "int" = 1024
+    """Maximum number of task identifiers retained per owner in the task listing index."""
 
     def __post_init__(self) -> "None":
         if isinstance(self.default_ttl_ms, bool) or self.default_ttl_ms < 0:
@@ -212,6 +228,9 @@ class MCPTaskConfig:
             raise ValueError(msg)
         if isinstance(self.poll_interval_ms, bool) or self.poll_interval_ms <= 0:
             msg = "poll_interval_ms must be positive"
+            raise ValueError(msg)
+        if isinstance(self.max_tasks_per_owner, bool) or self.max_tasks_per_owner <= 0:
+            msg = "max_tasks_per_owner must be positive"
             raise ValueError(msg)
         raw_executor: Any = self.executor
         if raw_executor is True or (isinstance(raw_executor, str) and raw_executor != "in_process"):
@@ -376,16 +395,26 @@ class MCPConfig:
     """Protect inline tool continuations with expiring, single-use server state when configured."""
     oauth: "OAuthAuthConfig | None" = None
     """Optional OAuth 2.1 resource server, RFC 9728 metadata, and proxy configuration."""
+    completions: "Sequence[Any]" = ()
+    """Ordered sequence of completion callables or completion registration objects."""
     if TYPE_CHECKING:
         middleware: "Sequence[JSONRPCMiddleware]" = ()
         """Ordered sequence of async JSON-RPC middleware wrapping `JSONRPCRouter.dispatch`."""
         telemetry: "TelemetryConfig | None" = None
         """Optional OpenTelemetry span configuration automatically wired via `TelemetryMiddleware` when enabled."""
+        providers: "Sequence[Provider]" = ()
+        """Ordered sequence of additional `Provider` instances composed alongside local routes."""
+        transforms: "Sequence[Transform]" = ()
+        """Ordered sequence of reversible `Transform` instances applied across MCP list and call pipelines."""
     else:
         middleware: "Sequence[Any]" = ()
         """Ordered sequence of async JSON-RPC middleware wrapping `JSONRPCRouter.dispatch`."""
         telemetry: "Any | None" = None
         """Optional OpenTelemetry span configuration automatically wired via `TelemetryMiddleware` when enabled."""
+        providers: "Sequence[Any]" = ()
+        """Ordered sequence of additional `Provider` instances composed alongside local routes."""
+        transforms: "Sequence[Any]" = ()
+        """Ordered sequence of reversible `Transform` instances applied across MCP list and call pipelines."""
 
     def __post_init__(self) -> "None":
         validate_stream_cleanup_timeout(self.stream_cleanup_timeout)
@@ -424,24 +453,9 @@ class MCPConfig:
         if isinstance(self.stream_queue_capacity, bool) or self.stream_queue_capacity <= 0:
             msg = f"stream_queue_capacity must be positive, got {self.stream_queue_capacity}"
             raise ValueError(msg)
-        if self.max_tool_description_length is not None and (
-            isinstance(self.max_tool_description_length, bool) or self.max_tool_description_length <= 0
-        ):
-            msg = f"max_tool_description_length must be positive or None, got {self.max_tool_description_length}"
-            raise ValueError(msg)
-        if self.max_param_description_length is not None and (
-            isinstance(self.max_param_description_length, bool) or self.max_param_description_length <= 0
-        ):
-            msg = f"max_param_description_length must be positive or None, got {self.max_param_description_length}"
-            raise ValueError(msg)
-        if self.max_output_field_description_length is not None and (
-            isinstance(self.max_output_field_description_length, bool) or self.max_output_field_description_length <= 0
-        ):
-            msg = (
-                "max_output_field_description_length must be positive or None, "
-                f"got {self.max_output_field_description_length}"
-            )
-            raise ValueError(msg)
+        _validate_optional_positive_int(self.max_tool_description_length, "max_tool_description_length")
+        _validate_optional_positive_int(self.max_param_description_length, "max_param_description_length")
+        _validate_optional_positive_int(self.max_output_field_description_length, "max_output_field_description_length")
         if self.allowed_hosts is not None:
             _validate_allowed_hosts(self.allowed_hosts)
         raw_oauth: object = self.oauth
@@ -449,6 +463,9 @@ class MCPConfig:
             msg = f"oauth must be an OAuthAuthConfig instance or None, got {type(raw_oauth).__name__}"
             raise TypeError(msg)
         self.middleware = _normalize_middleware(self.middleware)
+        self.providers = _normalize_providers(self.providers)
+        self.transforms = _normalize_transforms(self.transforms)
+        self.completions = _normalize_completions(self.completions)
         _validate_telemetry(self.telemetry)
         if self.tasks is True:
             self.tasks = MCPTaskConfig()
@@ -514,3 +531,70 @@ def _validate_telemetry(value: "object") -> "None":
     if value is not None and not isinstance(value, TelemetryConfig):
         msg = f"telemetry must be a TelemetryConfig instance or None, got {type(value).__name__}"
         raise TypeError(msg)
+
+
+def _normalize_providers(value: "object") -> "tuple[Provider, ...]":
+    """Validate that `providers` is a sequence of `Provider` instances and normalize to a tuple."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        msg = "providers must be a sequence of Provider instances, not a single string or bytes"
+        raise TypeError(msg)
+    raw_items = cast("Sequence[object]", value)
+    if not raw_items:
+        return ()
+    from litestar_mcp.mcp.providers import Provider
+
+    validated: list[Provider] = []
+    for item in raw_items:
+        if not isinstance(item, Provider):
+            msg = f"Every entry in providers must satisfy the Provider protocol, got {type(item).__name__}"
+            raise TypeError(msg)
+        validated.append(item)
+    return tuple(validated)
+
+
+def _normalize_transforms(value: "object") -> "tuple[Transform, ...]":
+    """Validate that `transforms` is a sequence of `Transform` instances and normalize to a tuple."""
+    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+        msg = "transforms must be a sequence of Transform instances, not a single string or bytes"
+        raise TypeError(msg)
+    raw_items = cast("Sequence[object]", value)
+    if not raw_items:
+        return ()
+    from litestar_mcp.mcp.transforms import Transform
+
+    validated: list[Transform] = []
+    for item in raw_items:
+        if not isinstance(item, Transform):
+            msg = f"Every entry in transforms must satisfy the Transform protocol, got {type(item).__name__}"
+            raise TypeError(msg)
+        validated.append(item)
+    return tuple(validated)
+
+
+def _validate_optional_positive_int(value: "int | None", field_name: "str") -> "None":
+    """Validate that an optional integer limit is positive when provided."""
+    if value is None:
+        return
+    invalid_limit = isinstance(value, bool) or value <= 0
+    if invalid_limit:
+        msg = f"{field_name} must be positive or None, got {value}"
+        raise ValueError(msg)
+
+
+def _normalize_completions(value: "object") -> "tuple[Any, ...]":
+    """Validate that `completions` is a sequence of callables or completion registrations."""
+    invalid_sequence = isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Sequence)
+    if invalid_sequence:
+        msg = "completions must be a sequence of completion callables or registrations, not a single string or bytes"
+        raise ValueError(msg)
+    normalized: list[Any] = []
+    for item in cast("Sequence[object]", value):
+        is_valid = callable(item) or callable(getattr(item, "handler", None))
+        if not is_valid:
+            msg = (
+                "Every entry in completions must be callable or provide a callable handler attribute, "
+                f"got {type(item).__name__}"
+            )
+            raise ValueError(msg)
+        normalized.append(item)
+    return tuple(normalized)

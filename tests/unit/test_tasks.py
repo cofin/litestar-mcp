@@ -10,6 +10,7 @@ from typing import Any, cast
 import msgspec
 import pytest
 from litestar import Litestar, get
+from litestar.di import Provide
 from litestar.enums import ScopeType
 from litestar.middleware import ASGIMiddleware
 from litestar.stores.memory import MemoryStore
@@ -22,8 +23,10 @@ from litestar_mcp import (
     MCPTaskConfig,
     get_mcp_request_context,
 )
+from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.core.serialization import from_json
-from litestar_mcp.mcp.client import MCPStreamableHTTPClient
+from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
+from litestar_mcp.mcp.completions import CompletionContext, mcp_completion
 from litestar_mcp.mcp.routes import MCP_OWNER_ID_SCOPE_KEY
 from litestar_mcp.mcp.service import TASKS_EXTENSION
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
@@ -392,6 +395,8 @@ def test_tool_task_call_serialization_roundtrip(progress_token: str | int | None
     call = ToolTaskCall(
         task_id="task-1",
         tool_name="sample_tool",
+        tool_version="1.2.0",
+        tool_exact_version=True,
         arguments={"x": 1},
         owner_id="user-1",
         client_id="client-1",
@@ -405,6 +410,8 @@ def test_tool_task_call_serialization_roundtrip(progress_token: str | int | None
     assert decoded.progress_token == progress_token
     assert decoded.session_id == "sess-rt"
     assert decoded.log_level == "warning"
+    assert decoded.tool_version == "1.2.0"
+    assert decoded.tool_exact_version is True
 
 
 def test_tool_task_call_legacy_payload_defaults_new_fields_to_none() -> None:
@@ -418,6 +425,8 @@ def test_tool_task_call_legacy_payload_defaults_new_fields_to_none() -> None:
     assert decoded.progress_token is None
     assert decoded.session_id is None
     assert decoded.log_level is None
+    assert decoded.tool_version is None
+    assert decoded.tool_exact_version is False
 
 
 @pytest.mark.anyio
@@ -720,3 +729,466 @@ def test_extract_principal_snapshot_strips_reserved_dunder_keys(injected_key: st
     assert snapshot is not None
     assert snapshot["id"] == "user-1"
     assert injected_key not in snapshot
+
+
+class _HeaderOwnerMiddleware(ASGIMiddleware):
+    """Assign `litestar_mcp.owner_id` from the `X-Owner` request header."""
+
+    scopes = (ScopeType.HTTP,)
+
+    async def handle(self, scope: Any, receive: Any, send: Any, next_app: Any) -> None:
+        hdrs = dict(scope.get("headers", ()))
+        owner = hdrs.get(b"x-owner")
+        if owner:
+            scope[MCP_OWNER_ID_SCOPE_KEY] = owner.decode("utf-8")
+        await next_app(scope, receive, send)
+
+
+async def _wait_client_task_status(client: MCPStreamableHTTPClient, task_id: str, status: str) -> dict[str, Any]:
+    for _ in range(100):
+        rec = await client.request("tasks/get", {"taskId": task_id})
+        if rec["status"] == status:
+            return rec
+        await asyncio.sleep(0.01)
+    msg = f"task {task_id} did not reach {status}"
+    raise AssertionError(msg)
+
+
+@pytest.mark.anyio
+async def test_legacy_2025_tasks_list_pagination_and_owner_isolation() -> None:
+    """Verify 2025-11-25 capabilities.tasks, cursor-paginated tasks/list, and cross-owner isolation."""
+
+    @get("/quick-job")
+    @mcp_tool(name="quick_job", task_support="optional")
+    async def quick_job(label: str) -> dict[str, str]:
+        return {"label": label}
+
+    plugin = LitestarMCP(MCPConfig(tasks=True, list_page_size=2))
+    app = Litestar(
+        route_handlers=[quick_job],
+        middleware=[_HeaderOwnerMiddleware()],
+        plugins=[plugin],
+    )
+
+    with TestClient(app=app) as sync_client:
+        discovered = _rpc(sync_client, "server/discover")["result"]
+        assert "tasks" not in discovered["capabilities"]
+
+    async with (
+        app.lifespan(),
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+            headers={"X-Owner": "alice"},
+            capabilities={"tasks": {}},
+        ) as alice_client,
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+            headers={"X-Owner": "bob"},
+            capabilities={"tasks": {}},
+        ) as bob_client,
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+            capabilities={"tasks": {}},
+        ) as anon_client,
+    ):
+        init_res = await alice_client.initialize()
+        assert init_res["capabilities"]["tasks"] == {
+            "list": {},
+            "cancel": {},
+            "requests": {"tools": {"call": {}}},
+        }
+        await bob_client.initialize()
+        await anon_client.initialize()
+
+        t1 = (await alice_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "one"}}))["taskId"]
+        t2 = (await alice_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "two"}}))["taskId"]
+        t3 = (await alice_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "three"}}))[
+            "taskId"
+        ]
+        bob_task = (await bob_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "bob"}}))[
+            "taskId"
+        ]
+        anon_task = (await anon_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "anon"}}))[
+            "taskId"
+        ]
+
+        page1 = await alice_client.request("tasks/list", {})
+        assert len(page1["tasks"]) == 2
+        assert "nextCursor" in page1
+        page2 = await alice_client.request("tasks/list", {"cursor": page1["nextCursor"]})
+        assert len(page2["tasks"]) == 1
+        assert "nextCursor" not in page2
+        assert [entry["taskId"] for entry in [*page1["tasks"], *page2["tasks"]]] == [t3, t2, t1]
+
+        bob_list = await bob_client.request("tasks/list", {})
+        assert [entry["taskId"] for entry in bob_list["tasks"]] == [bob_task]
+
+        anon_list = await anon_client.request("tasks/list", {})
+        assert [entry["taskId"] for entry in anon_list["tasks"]] == [anon_task]
+
+        with pytest.raises(MCPClientError) as bob_err:
+            await bob_client.request("tasks/result", {"taskId": t1})
+        assert bob_err.value.code == INVALID_PARAMS
+
+        with pytest.raises(MCPClientError) as anon_err:
+            await anon_client.request("tasks/result", {"taskId": t1})
+        assert anon_err.value.code == INVALID_PARAMS
+
+
+@pytest.mark.anyio
+async def test_legacy_2025_tasks_result_states_and_isolation() -> None:
+    """Verify 2025-11-25 tasks/result across completed, working, failed, and cancelled states."""
+    gate = asyncio.Event()
+
+    @get("/quick-job")
+    @mcp_tool(name="quick_job", task_support="optional")
+    async def quick_job(label: str) -> dict[str, str]:
+        return {"label": label}
+
+    @get("/slow-job")
+    @mcp_tool(name="slow_job", task_support="optional")
+    async def slow_job() -> dict[str, str]:
+        await asyncio.wait_for(gate.wait(), timeout=2.0)
+        return {"done": "yes"}
+
+    @get("/fail-job")
+    @mcp_tool(name="fail_job", task_support="optional")
+    async def fail_job() -> dict[str, str]:
+        raise JSONRPCErrorException(JSONRPCError(code=INTERNAL_ERROR, message="boom-failure"))
+
+    plugin = LitestarMCP(MCPConfig(tasks=True))
+    app = Litestar(
+        route_handlers=[quick_job, slow_job, fail_job],
+        middleware=[_HeaderOwnerMiddleware()],
+        plugins=[plugin],
+    )
+
+    async with (
+        app.lifespan(),
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+            headers={"X-Owner": "alice"},
+            capabilities={"tasks": {}},
+        ) as alice_client,
+    ):
+        await alice_client.initialize()
+        done_id = (await alice_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "one"}}))[
+            "taskId"
+        ]
+        working_id = (await alice_client.request("tools/call", {"name": "slow_job", "arguments": {}}))["taskId"]
+
+        with pytest.raises(MCPClientError) as working_err:
+            await alice_client.request("tasks/result", {"taskId": working_id})
+        assert working_err.value.code == INVALID_PARAMS
+        assert working_err.value.data == {"taskId": working_id}
+
+        gate.set()
+        await _wait_client_task_status(alice_client, done_id, "completed")
+        completed_result = await alice_client.request("tasks/result", {"taskId": done_id})
+        assert completed_result["isError"] is False
+        assert completed_result["structuredContent"] == {"label": "one"}
+        assert completed_result["_meta"]["io.modelcontextprotocol/related-task"] == {"taskId": done_id}
+        assert plugin.task_store is not None
+        stored = await plugin.task_store.get(done_id, "alice")
+        assert stored.result is not None
+        assert "_meta" not in stored.result
+
+        fail_id = (await alice_client.request("tools/call", {"name": "fail_job", "arguments": {}}))["taskId"]
+        await _wait_client_task_status(alice_client, fail_id, "failed")
+        with pytest.raises(MCPClientError) as failed_err:
+            await alice_client.request("tasks/result", {"taskId": fail_id})
+        assert failed_err.value.code == INTERNAL_ERROR
+        assert "boom-failure" in str(failed_err.value)
+
+        gate.clear()
+        cancel_id = (await alice_client.request("tools/call", {"name": "slow_job", "arguments": {}}))["taskId"]
+        await alice_client.request("tasks/cancel", {"taskId": cancel_id})
+        await _wait_client_task_status(alice_client, cancel_id, "cancelled")
+        with pytest.raises(MCPClientError) as cancelled_err:
+            await alice_client.request("tasks/result", {"taskId": cancel_id})
+        assert cancelled_err.value.code == INVALID_PARAMS
+        assert cancelled_err.value.data == {"taskId": cancel_id, "status": "cancelled"}
+        gate.set()
+
+
+@pytest.mark.anyio
+async def test_legacy_2025_task_param_promotes_tool_without_extension_capability() -> None:
+    """Verify 2025-11-25 tools/call promotes tasks via params.task even with empty capabilities."""
+
+    @get("/param-task")
+    @mcp_tool(name="param_task", task_support="optional")
+    async def param_task(item: str) -> dict[str, str]:
+        return {"item": item}
+
+    app = Litestar(route_handlers=[param_task], plugins=[LitestarMCP(MCPConfig(tasks=True))])
+    async with (
+        app.lifespan(),
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+            capabilities={},
+        ) as client,
+    ):
+        await client.initialize()
+        task_res = await client.request(
+            "tools/call",
+            {"name": "param_task", "arguments": {"item": "alpha"}, "task": {"ttl": 5000}},
+        )
+        task_id = task_res["taskId"]
+        for _ in range(100):
+            rec = await client.request("tasks/get", {"taskId": task_id})
+            if rec["status"] == "completed":
+                break
+            await asyncio.sleep(0.01)
+        final = await client.request("tasks/result", {"taskId": task_id})
+        assert final["structuredContent"] == {"item": "alpha"}
+
+
+@pytest.mark.anyio
+async def test_completion_complete_end_to_end_and_capabilities() -> None:
+    """Verify completion/complete across prompts, templates, DI, context.arguments, cap, and filtering."""
+
+    def provide_choices() -> list[str]:
+        return ["python", "pydantic", "pytest", "ruby"]
+
+    @get("/prompts/review", mcp_prompt="review")
+    async def review_prompt(language: str, framework: str = "litestar") -> str:
+        return f"{language}:{framework}"
+
+    @get("/prompts/hidden", mcp_prompt="hidden_prompt", tags=["hidden"])
+    async def hidden_prompt(topic: str) -> str:
+        return topic
+
+    @get("/repos/{owner:str}/{repo:str}", mcp_resource="repo_info", mcp_resource_template="repo://{owner}/{repo}")
+    async def repo_info(owner: str, repo: str) -> dict[str, str]:
+        return {"owner": owner, "repo": repo}
+
+    @get("/secret/{item:str}", mcp_resource="secret_tmpl", mcp_resource_template="secret://{item}", tags=["hidden"])
+    async def secret_tmpl(item: str) -> dict[str, str]:
+        return {"item": item}
+
+    @mcp_completion(prompt="review", argument="language")
+    async def complete_language(
+        value: str,
+        choices: list[str],
+    ) -> list[str]:
+        ctx = get_mcp_request_context()
+        assert ctx.client_id is not None
+        return [item for item in choices if item.startswith(value)]
+
+    @mcp_completion(prompt="review", argument="framework")
+    def complete_framework(value: str, context: CompletionContext) -> list[str]:
+        lang = context.arguments.get("language", "")
+        pool = ["litestar", "fastapi"] if lang == "python" else ["rails", "sinatra"]
+        return [item for item in pool if item.startswith(value)]
+
+    @mcp_completion(prompt="hidden_prompt", argument="topic")
+    def complete_hidden_prompt(value: str) -> list[str]:
+        return [f"secret-{value}"]
+
+    @mcp_completion(resource_template="repo://{owner}/{repo}", argument="repo")
+    def complete_repo(value: str, context: CompletionContext) -> list[str]:
+        owner = context.arguments.get("owner", "")
+        repos = ["litestar", "litestar-mcp", "sqlspec"] if owner == "litestar-org" else ["other"]
+        return [item for item in repos if item.startswith(value)]
+
+    @mcp_completion(resource_template="secret://{item}", argument="item")
+    def complete_secret_tmpl(value: str) -> list[str]:
+        return [f"hidden-{value}"]
+
+    @mcp_completion(prompt="bulk", argument="idx")
+    def complete_bulk(value: str) -> list[str]:
+        return [f"{value}-{i}" for i in range(125)]
+
+    app_without_completions = Litestar(route_handlers=[review_prompt], plugins=[LitestarMCP()])
+    with TestClient(app=app_without_completions) as plain_client:
+        plain_discover = _rpc(plain_client, "server/discover")["result"]
+        assert "completions" not in plain_discover["capabilities"]
+
+    plugin = LitestarMCP(
+        MCPConfig(
+            exclude_tags=["hidden"],
+            completions=[
+                complete_language,
+                complete_framework,
+                complete_hidden_prompt,
+                complete_repo,
+                complete_secret_tmpl,
+                complete_bulk,
+            ],
+        )
+    )
+    app = Litestar(
+        route_handlers=[review_prompt, hidden_prompt, repo_info, secret_tmpl],
+        dependencies={"choices": Provide(provide_choices, sync_to_thread=False)},
+        plugins=[plugin],
+    )
+    with TestClient(app=app) as client:
+        discover = _rpc(client, "server/discover")["result"]
+        assert discover["capabilities"]["completions"] == {}
+
+        lang_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "review"},
+                "argument": {"name": "language", "value": "py"},
+            },
+        )["result"]["completion"]
+        assert lang_res == {"values": ["python", "pydantic", "pytest"], "total": 3, "hasMore": False}
+
+        fw_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "review"},
+                "argument": {"name": "framework", "value": "li"},
+                "context": {"arguments": {"language": "python"}},
+            },
+        )["result"]["completion"]
+        assert fw_res == {"values": ["litestar"], "total": 1, "hasMore": False}
+
+        repo_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/resource", "uri": "repo://{owner}/{repo}"},
+                "argument": {"name": "repo", "value": "litestar"},
+                "context": {"arguments": {"owner": "litestar-org"}},
+            },
+        )["result"]["completion"]
+        assert repo_res == {"values": ["litestar", "litestar-mcp"], "total": 2, "hasMore": False}
+
+        bulk_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "bulk"},
+                "argument": {"name": "idx", "value": "v"},
+            },
+        )["result"]["completion"]
+        assert len(bulk_res["values"]) == 100
+        assert bulk_res["total"] == 125
+        assert bulk_res["hasMore"] is True
+
+        hidden_p_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "hidden_prompt"},
+                "argument": {"name": "topic", "value": "x"},
+            },
+        )["result"]["completion"]
+        assert hidden_p_res == {"values": [], "total": 0, "hasMore": False}
+
+        padded_hidden_p_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "  hidden_prompt  "},
+                "argument": {"name": " topic ", "value": "x"},
+            },
+        )["result"]["completion"]
+        assert padded_hidden_p_res == {"values": [], "total": 0, "hasMore": False}
+
+        padded_lang_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": " review "},
+                "argument": {"name": " language ", "value": "py"},
+            },
+        )["result"]["completion"]
+        assert padded_lang_res == {"values": ["python", "pydantic", "pytest"], "total": 3, "hasMore": False}
+
+        hidden_r_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/resource", "uri": "secret://{item}"},
+                "argument": {"name": "item", "value": "x"},
+            },
+        )["result"]["completion"]
+        assert hidden_r_res == {"values": [], "total": 0, "hasMore": False}
+
+        unmatched_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "unknown_prompt"},
+                "argument": {"name": "arg", "value": "x"},
+            },
+        )["result"]["completion"]
+        assert unmatched_res == {"values": [], "total": 0, "hasMore": False}
+
+    async with (
+        app.lifespan(),
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+        ) as legacy_client,
+    ):
+        init_res = await legacy_client.initialize()
+        assert init_res["capabilities"]["completions"] == {}
+
+
+def test_completion_complete_maps_unexpected_error_to_internal_error() -> None:
+    """Verify unexpected completion callback exceptions map to JSON-RPC INTERNAL_ERROR (-32603)."""
+
+    @mcp_completion(prompt="broken", argument="x")
+    def complete_broken(value: str) -> list[str]:
+        msg = "completion failure"
+        raise RuntimeError(msg)
+
+    app = Litestar(plugins=[LitestarMCP(MCPConfig(completions=[complete_broken]))])
+    with TestClient(app=app) as client:
+        broken_res = _rpc(
+            client,
+            "completion/complete",
+            {
+                "ref": {"type": "ref/prompt", "name": "broken"},
+                "argument": {"name": "x", "value": "a"},
+            },
+        )
+        assert broken_res["error"]["code"] == INTERNAL_ERROR
+
+
+@pytest.mark.parametrize(
+    "bad_params",
+    [
+        {},
+        {"ref": "not-a-dict", "argument": {"name": "a", "value": ""}},
+        {"ref": {"type": "ref/invalid", "name": "x"}, "argument": {"name": "a", "value": ""}},
+        {"ref": {"type": "ref/prompt", "name": ""}, "argument": {"name": "a", "value": ""}},
+        {"ref": {"type": "ref/prompt", "name": "x", "uri": "y"}, "argument": {"name": "a", "value": ""}},
+        {"ref": {"type": "ref/resource", "uri": "  "}, "argument": {"name": "a", "value": ""}},
+        {"ref": {"type": "ref/prompt", "name": "x"}, "argument": {"name": "", "value": ""}},
+        {"ref": {"type": "ref/prompt", "name": "x"}, "argument": {"name": "a", "value": 123}},
+        {
+            "ref": {"type": "ref/prompt", "name": "x"},
+            "argument": {"name": "a", "value": ""},
+            "context": "invalid",
+        },
+        {
+            "ref": {"type": "ref/prompt", "name": "x"},
+            "argument": {"name": "a", "value": ""},
+            "context": {"arguments": {"k": 42}},
+        },
+    ],
+)
+def test_completion_complete_rejects_malformed_params(bad_params: dict[str, Any]) -> None:
+    """Verify completion/complete returns -32602 on malformed ref, argument, or context."""
+    app = Litestar(plugins=[LitestarMCP()])
+    with TestClient(app=app) as client:
+        response = _rpc(client, "completion/complete", bad_params)
+        assert response["error"]["code"] == INVALID_PARAMS

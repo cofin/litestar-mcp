@@ -228,9 +228,14 @@ def test_mcp_to_tools_filters_a2ui_app_only_tools(
         },
     ]
 
+    class _StubRemoteClient:
+        async def call_tool(self, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:
+            return {"name": name, "arguments": arguments}
+
     local_names = {tool.name for tool in mcp_to_tools(plugin, include_app_only=include_app_only)}
     remote_names = {
-        tool.name for tool in mcp_to_tools(object(), tools=remote_client_tools, include_app_only=include_app_only)
+        tool.name
+        for tool in mcp_to_tools(_StubRemoteClient(), tools=remote_client_tools, include_app_only=include_app_only)
     }
     assert local_names == expected_names
     assert remote_names == expected_names

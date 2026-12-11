@@ -4,9 +4,10 @@ import asyncio
 import functools
 import time
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import anyio
+import msgspec
 import pytest
 from litestar import Litestar, Request, Response, post
 from litestar.enums import ScopeType
@@ -30,6 +31,8 @@ from litestar_mcp import (
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp import request_state
+from litestar_mcp.mcp.app import MCP
+from litestar_mcp.mcp.elicitation import Elicit, ElicitationResponse, Resolve
 from litestar_mcp.mcp.service import MISSING_REQUIRED_CLIENT_CAPABILITY, TASKS_EXTENSION, MCPHandlerService
 from litestar_mcp.mcp.stdio import run_stdio_async
 from tests.unit.conftest import mcp_post, mcp_post_async
@@ -770,3 +773,411 @@ def test_request_state_bind_rejects_non_finite_floats(bad_float: float) -> None:
     manager = request_state.RequestStateManager(MCPRequestStateConfig())
     ctx = SimpleNamespace(owner_id="alice")
     assert manager.bind(cast("Any", ctx), "pay", {"amount": bad_float}) is None
+
+
+class _DeployApproval(msgspec.Struct):
+    """Structured deployment approval payload for declarative form elicitation."""
+
+    approved: bool
+    """Whether deployment is approved."""
+    reason: str = ""
+    """Optional approval rationale."""
+
+
+class _OwnerHeaderMiddleware(ASGIMiddleware):
+    """Set `litestar_mcp.owner_id` from `X-Owner` header for request-state binding tests."""
+
+    scopes = (ScopeType.HTTP,)
+
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
+        headers = {k.decode("latin1").lower(): v.decode("utf-8") for k, v in scope.get("headers", ())}
+        owner = headers.get("x-owner")
+        if owner:
+            cast("dict[str, Any]", scope)["litestar_mcp.owner_id"] = owner
+        await next_app(scope, receive, send)
+
+
+def test_declarative_form_elicit_request_state_binding_replay_tamper_and_capability() -> None:
+    """Verify declarative form Elicit enforces capabilities, single-use handles, and tamper checks."""
+    calls = 0
+
+    @post("/deploy-form", mcp_tool="deploy_form")
+    async def deploy_form(
+        env: str,
+        approval: Annotated[_DeployApproval, Elicit("Approve deployment?")],
+    ) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        return {"env": env, "approved": approval.approved, "reason": approval.reason}
+
+    app = Litestar(
+        route_handlers=[deploy_form],
+        plugins=[LitestarMCP(MCPConfig(tool_request_state=MCPRequestStateConfig()))],
+        middleware=[_OwnerHeaderMiddleware()],
+    )
+    alice_headers = {"X-Owner": "alice"}
+    bob_headers = {"X-Owner": "bob"}
+    form_caps: dict[str, Any] = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+
+    with TestClient(app) as client:
+        missing_cap = mcp_post(
+            client,
+            "tools/call",
+            {"name": "deploy_form", "arguments": {"env": "prod"}},
+            headers=alice_headers,
+        )
+        assert missing_cap.status_code == 400
+        assert missing_cap.json()["error"]["code"] == MISSING_REQUIRED_CLIENT_CAPABILITY
+        assert missing_cap.json()["error"]["data"] == {"requiredCapabilities": {"elicitation": {"form": {}}}}
+
+        spoofed = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_form",
+                "arguments": {"env": "prod", "approval": {"approved": True}},
+                "_meta": form_caps,
+            },
+            headers=alice_headers,
+            msg_id=2,
+        )
+        assert spoofed.json()["result"]["isError"] is True
+        assert calls == 0
+
+        challenge_resp = mcp_post(
+            client,
+            "tools/call",
+            {"name": "deploy_form", "arguments": {"env": "prod"}, "_meta": form_caps},
+            headers=alice_headers,
+            msg_id=3,
+        )
+        assert challenge_resp.status_code == 200
+        challenge = challenge_resp.json()["result"]
+        assert challenge["resultType"] == "input_required"
+        assert "approval" in challenge["inputRequests"]
+        handle = challenge["requestState"]
+
+        wrong_owner = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_form",
+                "arguments": {"env": "prod"},
+                "requestState": handle,
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True}}},
+                "_meta": form_caps,
+            },
+            headers=bob_headers,
+            msg_id=4,
+        )
+        assert wrong_owner.json()["error"]["code"] == INVALID_PARAMS
+
+        wrong_args = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_form",
+                "arguments": {"env": "staging"},
+                "requestState": handle,
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True}}},
+                "_meta": form_caps,
+            },
+            headers=alice_headers,
+            msg_id=5,
+        )
+        assert wrong_args.json()["error"]["code"] == INVALID_PARAMS
+
+        tampered = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_form",
+                "arguments": {"env": "prod"},
+                "requestState": handle[:-1] + ("0" if handle[-1] != "0" else "1"),
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True}}},
+                "_meta": form_caps,
+            },
+            headers=alice_headers,
+            msg_id=6,
+        )
+        assert tampered.json()["error"]["code"] == INVALID_PARAMS
+        assert calls == 0
+
+        accepted = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_form",
+                "arguments": {"env": "prod"},
+                "requestState": handle,
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True, "reason": "ship"}}},
+                "_meta": form_caps,
+            },
+            headers=alice_headers,
+            msg_id=7,
+        )
+        assert accepted.status_code == 200
+        assert accepted.json()["result"]["structuredContent"] == {"env": "prod", "approved": True, "reason": "ship"}
+        assert calls == 1
+
+        replayed = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_form",
+                "arguments": {"env": "prod"},
+                "requestState": handle,
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True, "reason": "ship"}}},
+                "_meta": form_caps,
+            },
+            headers=alice_headers,
+            msg_id=8,
+        )
+        assert replayed.json()["error"]["code"] == INVALID_PARAMS
+        assert calls == 1
+
+
+@pytest.mark.parametrize("action", ["decline", "cancel"])
+def test_declarative_elicit_decline_and_cancel_returns_tool_error(action: str) -> None:
+    """Verify declined or cancelled non-nullable Elicit parameters return an isError tool result."""
+
+    @post("/deploy-decline", mcp_tool="deploy_decline")
+    async def deploy_decline(
+        approval: Annotated[_DeployApproval, Elicit("Approve?")],
+    ) -> dict[str, bool]:
+        return {"approved": approval.approved}
+
+    app = Litestar(
+        route_handlers=[deploy_decline],
+        plugins=[LitestarMCP(MCPConfig(tool_request_state=MCPRequestStateConfig()))],
+        middleware=[_TrustedOwnerMiddleware()],
+    )
+    meta: dict[str, Any] = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+    with TestClient(app) as client:
+        challenge = mcp_post(client, "tools/call", {"name": "deploy_decline", "_meta": meta}).json()["result"]
+        declined = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": "deploy_decline",
+                "requestState": challenge["requestState"],
+                "inputResponses": {"approval": {"action": action}},
+                "_meta": meta,
+            },
+            msg_id=2,
+        ).json()["result"]
+        assert declined["isError"] is True
+        payload = decode_json(declined["content"][0]["text"])
+        assert payload["action"] == action
+        assert payload["parameter"] == "approval"
+
+
+def test_declarative_url_elicit_and_resolve_with_request_state() -> None:
+    """Verify URL-mode Elicit and custom Resolve work end-to-end with RequestStateConfig."""
+
+    async def resolve_token(request_state: str | None = None, input_responses: dict[str, Any] | None = None) -> Any:
+        if request_state is None:
+            return MCPInputRequiredResult(
+                input_requests={
+                    "oauth_step": {
+                        "method": "elicitation/create",
+                        "params": {
+                            "mode": "form",
+                            "message": "Enter code",
+                            "requestedSchema": {
+                                "type": "object",
+                                "properties": {"code": {"type": "string"}},
+                                "required": ["code"],
+                            },
+                        },
+                    }
+                },
+                request_state="resolver-round-1",
+            )
+        code = (input_responses or {}).get("oauth_step", {}).get("content", {}).get("code")
+        return f"{request_state}:{code}"
+
+    @post("/connect", mcp_tool="connect_service")
+    async def connect_service(
+        auth: Annotated[ElicitationResponse, Elicit("Authorize app", mode="url", url="https://auth.example.com/start")],
+        token: Annotated[str, Resolve(resolve_token)],
+    ) -> dict[str, Any]:
+        return {"accepted": auth.accepted, "token": token}
+
+    app = Litestar(
+        route_handlers=[connect_service],
+        plugins=[LitestarMCP(MCPConfig(tool_request_state=MCPRequestStateConfig()))],
+        middleware=[_TrustedOwnerMiddleware()],
+    )
+    form_only: dict[str, Any] = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+    both_caps: dict[str, Any] = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}, "url": {}}}}
+
+    with TestClient(app) as client:
+        missing_url = mcp_post(client, "tools/call", {"name": "connect_service", "_meta": form_only})
+        assert missing_url.status_code == 400
+        assert missing_url.json()["error"]["code"] == MISSING_REQUIRED_CLIENT_CAPABILITY
+        assert missing_url.json()["error"]["data"] == {"requiredCapabilities": {"elicitation": {"url": {}}}}
+
+        first = mcp_post(client, "tools/call", {"name": "connect_service", "_meta": both_caps}, msg_id=2).json()[
+            "result"
+        ]
+        assert first["resultType"] == "input_required"
+        assert first["inputRequests"]["auth"]["params"]["mode"] == "url"
+        assert first["inputRequests"]["auth"]["params"]["url"] == "https://auth.example.com/start"
+        assert "oauth_step" in first["inputRequests"]
+
+        completed = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": "connect_service",
+                "requestState": first["requestState"],
+                "inputResponses": {
+                    "auth": {"action": "accept"},
+                    "oauth_step": {"action": "accept", "content": {"code": "xyz"}},
+                },
+                "_meta": both_caps,
+            },
+            msg_id=3,
+        ).json()["result"]
+        assert completed["structuredContent"] == {"accepted": True, "token": "resolver-round-1:xyz"}
+
+
+def test_declarative_elicit_coexists_with_confirm_tool_call_across_rounds() -> None:
+    """Verify declarative Elicit followed by imperative confirm_tool_call preserves confirmation integrity."""
+    executed = 0
+
+    @post("/deploy-confirmed", mcp_tool="deploy_confirmed")
+    async def deploy_confirmed(
+        env: str,
+        approval: Annotated[_DeployApproval, Elicit("Provide deployment details")],
+    ) -> "MCPInputRequiredResult | dict[str, Any]":
+        nonlocal executed
+        if challenge := confirm_tool_call(f"Confirm deploy to {env}?", confirmation_id=f"deploy:{env}"):
+            return challenge
+        executed += 1
+        return {"env": env, "approved": approval.approved, "reason": approval.reason}
+
+    app = Litestar(
+        route_handlers=[deploy_confirmed],
+        plugins=[LitestarMCP(MCPConfig(tool_request_state=MCPRequestStateConfig()))],
+        middleware=[_TrustedOwnerMiddleware()],
+    )
+    meta: dict[str, Any] = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+    base_params = {"name": "deploy_confirmed", "arguments": {"env": "prod"}, "_meta": meta}
+
+    with TestClient(app) as client:
+        round1 = mcp_post(client, "tools/call", base_params).json()["result"]
+        assert round1["resultType"] == "input_required"
+        assert "approval" in round1["inputRequests"]
+        assert executed == 0
+
+        round2 = mcp_post(
+            client,
+            "tools/call",
+            {
+                **base_params,
+                "requestState": round1["requestState"],
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True, "reason": "ok"}}},
+            },
+            msg_id=2,
+        ).json()["result"]
+        assert round2["resultType"] == "input_required"
+        assert "confirmation" in round2["inputRequests"]
+        assert executed == 0
+
+        declined_confirm = mcp_post(
+            client,
+            "tools/call",
+            {
+                **base_params,
+                "requestState": round2["requestState"],
+                "inputResponses": {"confirmation": {"action": "decline"}},
+            },
+            msg_id=3,
+        )
+        assert declined_confirm.json()["error"]["code"] == INVALID_PARAMS
+        assert executed == 0
+
+        round1_b = mcp_post(client, "tools/call", base_params, msg_id=4).json()["result"]
+        round2_b = mcp_post(
+            client,
+            "tools/call",
+            {
+                **base_params,
+                "requestState": round1_b["requestState"],
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True, "reason": "ok"}}},
+            },
+            msg_id=5,
+        ).json()["result"]
+        round3 = mcp_post(
+            client,
+            "tools/call",
+            {
+                **base_params,
+                "requestState": round2_b["requestState"],
+                "inputResponses": {"confirmation": {"action": "accept", "content": {"confirm": True}}},
+            },
+            msg_id=6,
+        ).json()["result"]
+        assert round3["structuredContent"] == {"env": "prod", "approved": True, "reason": "ok"}
+        assert executed == 1
+
+
+@pytest.mark.parametrize("tool_kind", ["core_tool", "standalone_mcp"])
+def test_declarative_elicit_end_to_end_across_tool_and_standalone_mcp(tool_kind: str) -> None:
+    """Verify declarative Elicit works end-to-end on @tool and standalone @mcp.tool handlers."""
+    meta: dict[str, Any] = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+
+    if tool_kind == "core_tool":
+
+        @tool("elicit_core")
+        async def elicit_core(
+            target: str,
+            approval: Annotated[_DeployApproval, Elicit("Approve core tool?")],
+        ) -> dict[str, Any]:
+            return {"target": target, "approved": approval.approved}
+
+        plugin = LitestarMCP(MCPConfig(tool_request_state=MCPRequestStateConfig()))
+        plugin.register_tool(elicit_core)
+        app = Litestar(plugins=[plugin], middleware=[_TrustedOwnerMiddleware()])
+        tool_name = "elicit_core"
+    else:
+        mcp = MCP(
+            "elicit-standalone",
+            config=MCPConfig(tool_request_state=MCPRequestStateConfig()),
+            middleware=[_TrustedOwnerMiddleware()],
+        )
+
+        @mcp.tool("elicit_standalone")
+        async def elicit_standalone(
+            target: str,
+            approval: Annotated[_DeployApproval, Elicit("Approve standalone tool?")],
+        ) -> dict[str, Any]:
+            return {"target": target, "approved": approval.approved}
+
+        app = mcp.app
+        tool_name = "elicit_standalone"
+
+    with TestClient(app) as client:
+        first = mcp_post(
+            client,
+            "tools/call",
+            {"name": tool_name, "arguments": {"target": "edge"}, "_meta": meta},
+        ).json()["result"]
+        assert first["resultType"] == "input_required"
+        assert "approval" in first["inputRequests"]
+
+        second = mcp_post(
+            client,
+            "tools/call",
+            {
+                "name": tool_name,
+                "arguments": {"target": "edge"},
+                "requestState": first["requestState"],
+                "inputResponses": {"approval": {"action": "accept", "content": {"approved": True}}},
+                "_meta": meta,
+            },
+            msg_id=2,
+        ).json()["result"]
+        assert second["structuredContent"] == {"target": "edge", "approved": True}

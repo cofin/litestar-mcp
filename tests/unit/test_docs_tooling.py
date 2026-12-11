@@ -120,6 +120,9 @@ def test_litestar_mcp_public_docstrings_have_zero_findings() -> None:
         "list-resources",
         "list-skills",
         "run",
+        "dev",
+        "inspect",
+        "install",
     ],
 )
 def test_generate_cli_docs_includes_all_subcommands(subcommand: str) -> None:
@@ -147,6 +150,21 @@ def test_generate_cli_docs_places_list_skills_under_discovery_category() -> None
     skills_idx = rendered.index("### litestar mcp list-skills")
     run_idx = rendered.index("### litestar mcp run")
     assert discovery_idx < resources_idx < skills_idx < run_idx
+    assert cli_docs_main(["--check"]) == 0
+
+
+def test_generate_cli_docs_places_dx_commands_under_developer_experience_category() -> None:
+    """Verify `render_cli_markdown` places `dev`, `inspect`, and `install` under Developer Experience & Host Setup."""
+    rendered = render_cli_markdown()
+    assert "| [`litestar mcp dev`](#litestar-mcp-dev) | Developer Experience & Host Setup |" in rendered
+    assert "| [`litestar mcp inspect`](#litestar-mcp-inspect) | Developer Experience & Host Setup |" in rendered
+    assert "| [`litestar mcp install`](#litestar-mcp-install) | Developer Experience & Host Setup |" in rendered
+    assert "## Additional Commands" not in rendered
+    dx_idx = rendered.index("## Developer Experience & Host Setup")
+    dev_idx = rendered.index("### litestar mcp dev")
+    inspect_idx = rendered.index("### litestar mcp inspect")
+    install_idx = rendered.index("### litestar mcp install")
+    assert dx_idx < dev_idx < inspect_idx < install_idx
     assert cli_docs_main(["--check"]) == 0
 
 

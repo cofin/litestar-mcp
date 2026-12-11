@@ -220,6 +220,7 @@ strict-imports = false
 
 
 [tool.codespell]
+ignore-words-list = "NotIn,te"
 skip = 'uv.lock,package-lock.json'
 
 # MyPy configuration

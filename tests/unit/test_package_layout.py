@@ -46,6 +46,44 @@ def test_root_import_does_not_import_oauth_or_acp_extras() -> None:
     _run_import_isolation_script(script)
 
 
+def test_root_import_keeps_composition_and_transports_lazy() -> None:
+    script = (
+        "import sys; import litestar_mcp; import litestar_mcp.mcp; "
+        "forbidden = ("
+        "'litestar_mcp.mcp._network', 'litestar_mcp.mcp.providers', "
+        "'litestar_mcp.mcp.transforms', 'litestar_mcp.mcp.codemode', "
+        "'litestar_mcp.mcp.proxy', 'litestar_mcp.mcp.openapi_import', "
+        "'litestar_mcp.mcp.transports', 'litestar_mcp.acp', 'litestar_mcp.a2a', "
+        "'litestar_mcp.agent', 'litestar_mcp.queues', 'a2a', 'websockets', "
+        "'opentelemetry', 'jwt', 'cryptography', 'google.genai'"
+        "); "
+        "loaded = [name for name in forbidden if any(m == name or m.startswith(f'{name}.') for m in sys.modules)]; "
+        "assert not loaded, f'Unexpectedly imported modules: {loaded}'"
+    )
+
+    _run_import_isolation_script(script)
+
+
+def test_transports_package_import_keeps_submodules_lazy() -> None:
+    script = (
+        "import sys; import litestar_mcp.mcp.transports; "
+        "forbidden = ("
+        "'litestar_mcp.mcp.transports.base', "
+        "'litestar_mcp.mcp.transports.streamable_http', "
+        "'litestar_mcp.mcp.transports.stdio', "
+        "'litestar_mcp.mcp.transports.legacy_sse', "
+        "'litestar_mcp.mcp.transports.oauth', "
+        "'litestar_mcp.mcp.transports.group', "
+        "'litestar_mcp.mcp.transports.config_loader', "
+        "'litestar_mcp.acp', 'a2a', 'websockets', 'opentelemetry', 'jwt', 'cryptography'"
+        "); "
+        "loaded = [name for name in forbidden if any(m == name or m.startswith(f'{name}.') for m in sys.modules)]; "
+        "assert not loaded, f'Unexpectedly imported transport submodules: {loaded}'"
+    )
+
+    _run_import_isolation_script(script)
+
+
 def test_missing_a2a_sdk_raises_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("litestar_mcp.a2a", "litestar_mcp.a2a.config", "litestar_mcp.a2a.plugin"):
         monkeypatch.delitem(sys.modules, name, raising=False)
@@ -66,3 +104,20 @@ def test_top_level_package_holds_only_subpackages() -> None:
     modules = sorted(path.name for path in package_dir.glob("*.py"))
 
     assert modules == ["__init__.py", "__metadata__.py"]
+
+
+def test_root_exposes_cli_subpackage_and_unknown_attributes_raise(monkeypatch: pytest.MonkeyPatch) -> None:
+    cli_mod = importlib.import_module("litestar_mcp.cli")
+
+    assert "cli" in dir(litestar_mcp)
+    assert "cli" not in litestar_mcp.__all__
+    assert litestar_mcp.cli is cli_mod
+
+    monkeypatch.delattr(litestar_mcp, "cli", raising=False)
+    cli_attr = "cli"
+    assert getattr(litestar_mcp, cli_attr) is cli_mod
+
+    with pytest.raises(AttributeError, match="does_not_exist"):
+        _ = litestar_mcp.mcp.does_not_exist
+    with pytest.raises(AttributeError, match="does_not_exist"):
+        _ = cli_mod.does_not_exist

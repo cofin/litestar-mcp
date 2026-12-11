@@ -1,6 +1,7 @@
 """Tests for the CLI module."""
 
 import asyncio
+import importlib.util
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -87,6 +88,9 @@ def test_mcp_group_help_command(cli_runner: CliRunner) -> None:
     assert "run" in result.output
     assert "bridge" in result.output
     assert "stdio" in result.output
+    assert "dev" in result.output
+    assert "inspect" in result.output
+    assert "install" in result.output
 
 
 def test_typed_tool_json_cli_preserves_omitted_values_and_explicit_null(cli_runner: CliRunner) -> None:
@@ -938,3 +942,64 @@ def test_validate_command_strict_and_require_oauth_failures(
     assert payload["tool_count"] == 2
     issue_codes = {issue["code"] for issue in payload["issues"]}
     assert expected_code in issue_codes
+
+
+@pytest.mark.parametrize(
+    ("args_template", "expected_substrings"),
+    [
+        pytest.param(["dev", "--dry-run"], ["Endpoint:", "Server ("], id="dev-dry-run"),
+        pytest.param(["inspect", "--json"], ['"tools"', '"completions"'], id="inspect-json"),
+        pytest.param(
+            ["install", "cursor", "--config-path", "{config_path}", "--dry-run"],
+            ["Target: Cursor (cursor)", "Status: dry-run"],
+            id="install-dry-run",
+        ),
+    ],
+)
+def test_mcp_group_new_subcommand_smoke(
+    cli_runner: CliRunner,
+    make_env: Callable[..., LitestarEnv],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    args_template: list[str],
+    expected_substrings: list[str],
+) -> None:
+    """Invoke dev, inspect, and install subcommands through mcp_group."""
+    if importlib.util.find_spec("uvicorn") is None and importlib.util.find_spec("granian") is None:
+        monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "uvicorn" else None)
+
+    config_path = tmp_path / "mcp.json"
+    args = [arg.format(config_path=config_path) for arg in args_template]
+
+    result = cli_runner.invoke(mcp_group, args, obj=make_env())
+
+    assert result.exit_code == 0, result.output
+    assert all(expected in result.output for expected in expected_substrings)
+    assert not config_path.exists()
+    if args[0] == "inspect":
+        payload = from_json(result.output)
+        assert {"tools", "resources", "prompts", "skills", "completions"} <= set(payload)
+
+
+@pytest.mark.parametrize(
+    ("attr_name", "expected_command_name"),
+    [
+        ("dev_command", "dev"),
+        ("inspect_command", "inspect"),
+        ("install_command", "install"),
+    ],
+)
+def test_mcp_cli_exports_attached_commands_and_rejects_unknown(
+    attr_name: str,
+    expected_command_name: str,
+) -> None:
+    """litestar_mcp.mcp.cli exports dev/inspect/install commands and rejects unknown attributes."""
+    import litestar_mcp.mcp.cli as mcp_cli
+
+    assert attr_name in mcp_cli.__all__
+    assert attr_name in dir(mcp_cli)
+    resolved = getattr(mcp_cli, attr_name)
+    assert resolved.name == expected_command_name
+
+    with pytest.raises(AttributeError, match="does_not_exist"):
+        _ = mcp_cli.does_not_exist

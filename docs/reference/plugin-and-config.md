@@ -4,15 +4,13 @@ title: Plugin & Configuration API
 
 # Plugin & Configuration API
 
-API reference for the `LitestarMCP` plugin, the standalone `MCP` application wrapper, `MCPConfig` (including `auto_output_schema`, `filter_app_only_tools`, `ui_mime_types`, `enable_get_sse`, `session_ttl_seconds`, `logging`, `default_log_level`, `subscription_authorizer`, and `tool_request_state`) and its nested configuration models (`MCPOptKeys`, `MCPTaskConfig`, `MCPSkillsConfig` with `expose_as_prompts` and `list_changed`, `MCPRequestStateConfig`, `MCPRequestStateStore`, `RequestStateRecord`, `RedisRequestStateStore`, and `confirm_tool_call`), protocol and session constants (`SUPPORTED_PROTOCOL_VERSIONS`, `UI_EXTENSION`, `UI_MIME_TYPE`, `MCP_SESSION_ID_HEADER`, `SESSION_STORE_NAME`), tool-call lifecycle hook protocols, the Streamable HTTP `MCPController`, `MCPHandlerService`, `MCPSession`, and `MCPSessionStore`. For the discovery `Registry`, see [Primitives, Controllers & Skills API](primitives-and-skills.md).
+API reference for the `LitestarMCP` plugin, `MCPConfig` (including `auto_output_schema`, `filter_app_only_tools`, `ui_mime_types`, `enable_get_sse`, `session_ttl_seconds`, `logging`, `default_log_level`, `subscription_authorizer`, and `tool_request_state`), nested configuration models (`MCPOptKeys`, `MCPTaskConfig`, `MCPSkillsConfig` with `expose_as_prompts` and `list_changed`), `MCPSession`, `MCPSessionStore`, and protocol/session constants (`SUPPORTED_PROTOCOL_VERSIONS`, `UI_EXTENSION`, `UI_MIME_TYPE`, `MCP_SESSION_ID_HEADER`, `SESSION_STORE_NAME`). For standalone `MCP`, `MCPRequestStateConfig`, `confirm_tool_call`, lifecycle hooks, `MCPController`, and `MCPHandlerService`, see [Standalone MCP, Request State & Runtime API](request-state-and-sessions.md); for the discovery `Registry`, see [Primitives & Registry API](primitives-and-skills.md).
 
 For architectural guidance and configuration examples, see [Configuration & Route Filtering](../learn/configuration.md) and [Standalone MCP Applications](../getting-started/standalone.md).
 
-## Plugin & Standalone Application
+## Plugin Lifecycle
 
 ::: litestar_mcp.mcp.plugin.LitestarMCP
-
-::: litestar_mcp.mcp.app.MCP
 
 ## Configuration Models
 
@@ -24,27 +22,7 @@ For architectural guidance and configuration examples, see [Configuration & Rout
 
 ::: litestar_mcp.mcp.config.MCPSkillsConfig
 
-::: litestar_mcp.mcp.request_state.MCPRequestStateConfig
-
-::: litestar_mcp.mcp.request_state.MCPRequestStateStore
-
-::: litestar_mcp.mcp.request_state.RequestStateRecord
-
-::: litestar_mcp.mcp.request_state.RedisRequestStateStore
-
-::: litestar_mcp.mcp.service.confirm_tool_call
-
-## Tool-Call Lifecycle Hooks
-
-::: litestar_mcp.mcp.config.BeforeToolCallHook
-
-::: litestar_mcp.mcp.config.AfterToolCallHook
-
-## Streamable HTTP Transport & Handler Service
-
-::: litestar_mcp.mcp.routes.MCPController
-
-::: litestar_mcp.mcp.service.MCPHandlerService
+## Session State & Persistence
 
 ::: litestar_mcp.mcp.service.MCPSession
 

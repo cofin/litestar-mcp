@@ -164,10 +164,10 @@ def test_plugin_never_instantiates_user_controllers() -> None:
 
 
 def test_v0_14_constructor_signatures() -> None:
-    """Verify LitestarMCP.__init__ parameters and MCPConfig leading field order match v0.14.0."""
+    """Verify LitestarMCP.__init__ preserves v0.14 leading parameters and MCPConfig leading field order."""
     sig = inspect.signature(LitestarMCP.__init__)
     param_names = list(sig.parameters.keys())
-    assert param_names == ["self", "config", "prompts"]
+    assert param_names == ["self", "config", "prompts", "completions"]
 
     field_names = [f.name for f in dataclasses.fields(MCPConfig)]
     leading_fields = field_names[: len(V0_14_MCP_CONFIG_FIELDS)]

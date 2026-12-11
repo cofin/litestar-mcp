@@ -2056,3 +2056,67 @@ def test_task_dependency_chain_flattens_and_deduplicates_nested_resolvers() -> N
     chain = queue_plugin.config.task_dependency_resolver
     assert isinstance(chain, TaskDependencyChain)
     assert chain.resolvers == (r1, r2, r3)
+
+
+@pytest.mark.anyio
+async def test_queue_executor_2025_tasks_list_and_tasks_result_owner_isolation() -> None:
+    """Verify QueueTaskExecutor supports 2025-11-25 owner-isolated tasks/list and tasks/result."""
+    executor = QueueTaskExecutor(principal_loader=_load_user)
+    app, _ = _make_queued_app(executor=executor, execution_backend="local")
+
+    async with (
+        app.lifespan(),
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+            headers={"X-User-Id": "alice"},
+            capabilities={"tasks": {}},
+        ) as alice_client,
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+            headers={"X-User-Id": "bob"},
+            capabilities={"tasks": {}},
+        ) as bob_client,
+    ):
+        await alice_client.initialize()
+        await bob_client.initialize()
+
+        alice_t1 = (await alice_client.request("tools/call", {"name": "slow_echo", "arguments": {"text": "a1"}}))[
+            "taskId"
+        ]
+        alice_t2 = (await alice_client.request("tools/call", {"name": "slow_echo", "arguments": {"text": "a2"}}))[
+            "taskId"
+        ]
+        bob_t1 = (await bob_client.request("tools/call", {"name": "slow_echo", "arguments": {"text": "b1"}}))["taskId"]
+
+        alice_listed = await alice_client.request("tasks/list", {})
+        assert [entry["taskId"] for entry in alice_listed["tasks"]] == [alice_t2, alice_t1]
+
+        bob_listed = await bob_client.request("tasks/list", {})
+        assert [entry["taskId"] for entry in bob_listed["tasks"]] == [bob_t1]
+
+        queue_plugin = app.plugins.get(QueuePlugin)
+        service = queue_plugin.config.get_service(app.state)
+        worker = Worker(service, queue_plugin.config.worker)
+        try:
+            for _ in range(10):
+                await worker.run_once()
+                s1 = (await alice_client.request("tasks/get", {"taskId": alice_t1}))["status"]
+                s2 = (await alice_client.request("tasks/get", {"taskId": alice_t2}))["status"]
+                s3 = (await bob_client.request("tasks/get", {"taskId": bob_t1}))["status"]
+                if s1 == s2 == s3 == "completed":
+                    break
+        finally:
+            await worker.stop()
+
+        res1 = await alice_client.request("tasks/result", {"taskId": alice_t1})
+        assert res1["isError"] is False
+        assert json.loads(res1["content"][0]["text"]) == {"echo": "a1"}
+        assert res1["_meta"]["io.modelcontextprotocol/related-task"] == {"taskId": alice_t1}
+
+        res2 = await alice_client.request("tasks/result", {"taskId": alice_t2})
+        assert json.loads(res2["content"][0]["text"]) == {"echo": "a2"}
+        assert res2["_meta"]["io.modelcontextprotocol/related-task"] == {"taskId": alice_t2}

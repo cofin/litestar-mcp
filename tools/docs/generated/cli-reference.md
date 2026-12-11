@@ -15,6 +15,9 @@ litestar --app app:app mcp <command> [OPTIONS]
 | [`litestar mcp list-resources`](#litestar-mcp-list-resources) | Discovery & Interactive Execution | List all available MCP resources. |
 | [`litestar mcp list-skills`](#litestar-mcp-list-skills) | Discovery & Interactive Execution | List all available MCP skills. |
 | [`litestar mcp run`](#litestar-mcp-run) | Discovery & Interactive Execution | Run a discovered MCP tool by name. |
+| [`litestar mcp dev`](#litestar-mcp-dev) | Developer Experience & Host Setup | Run the Litestar MCP app with live reload and optional MCP Inspector. |
+| [`litestar mcp inspect`](#litestar-mcp-inspect) | Developer Experience & Host Setup | Inspect MCP server capabilities, tools, resources, prompts, skills, and completions. |
+| [`litestar mcp install`](#litestar-mcp-install) | Developer Experience & Host Setup | Register this Litestar MCP server in a local MCP client configuration. |
 
 ## Transports & Proxies
 
@@ -164,3 +167,80 @@ Run a discovered MCP tool by name.
 ```bash
 litestar mcp run
 ```
+
+## Developer Experience & Host Setup
+
+Commands for launching a live-reload MCP development server, inspecting server capabilities offline, and installing MCP host client configurations.
+
+### litestar mcp dev
+
+Run the Litestar MCP app with live reload and optional MCP Inspector.
+
+```bash
+litestar mcp dev [OPTIONS]
+```
+
+**Options**
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--host` | `text` | `"127.0.0.1"` | Host interface to bind. |
+| `--port` | `integer` | `8000` | Port to bind. |
+| `--reload`, `--no-reload` | `bool` | `True` | Enable live code reload. |
+| `--reload-dir` | `text` | `None` | Additional directory to watch for reload. |
+| `--server` | `Choice` | `"auto"` | ASGI server runner to execute. (Choices: `auto`, `uvicorn`, `granian`) |
+| `--inspector`, `--no-inspector` | `bool` | `False` | Launch the MCP Inspector alongside the dev server. |
+| `--inspector-command` | `text` | `None` | Override command used to launch the MCP Inspector. |
+| `--dry-run` | `bool` | `False` | Print planned commands without spawning processes. |
+
+### litestar mcp inspect
+
+Inspect MCP server capabilities, tools, resources, prompts, skills, and completions.
+
+```bash
+litestar mcp inspect [OPTIONS]
+```
+
+**Options**
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--json` | `bool` | `False` | Emit the inspection report as JSON. |
+| `--indent` | `integer` | `2` | Number of spaces for JSON indentation. |
+| `--launch-inspector` | `bool` | `False` | Launch the interactive MCP Inspector against --endpoint or this app via stdio. |
+| `--endpoint` | `text` | `None` | Target Streamable HTTP MCP endpoint URL for --launch-inspector. |
+| `--inspector-command` | `text` | `None` | Override command used to launch the MCP Inspector. |
+
+### litestar mcp install
+
+Register this Litestar MCP server in a local MCP client configuration.
+
+```bash
+litestar mcp install [OPTIONS] TARGET
+```
+
+**Arguments**
+
+| Argument | Type | Default | Description |
+| --- | --- | --- | --- |
+| `TARGET` | `Choice` | *required* | Positional command argument. |
+
+**Options**
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `--mode` | `Choice` | `"stdio"` | MCP client transport mode. (Choices: `stdio`, `bridge`, `http`) |
+| `--runner` | `Choice` | `"litestar"` | Command runner used for stdio or bridge entries. (Choices: `litestar`, `uv`, `python`) |
+| `--scope` | `Choice` | `"user"` | Configuration scope. (Choices: `user`, `project`) |
+| `--config-path` | `text` | `None` | Explicit host configuration file path override. |
+| `--format` | `Choice` | `"auto"` | Target configuration file format. (Choices: `auto`, `json`, `toml`) |
+| `--name` | `text` | `"litestar-mcp"` | Registered MCP server name. |
+| `--app-path` | `text` | `None` | Litestar application import path (module:app). |
+| `--endpoint` | `text` | `None` | Full MCP Streamable HTTP endpoint URL. |
+| `--base-url` | `text` | `None` | Base URL of the running Litestar application. |
+| `--bearer-env` | `text` | `None` | Environment variable containing the bearer token. |
+| `--header` | `text` | `None` | Static HTTP header as 'Name: value'. |
+| `--env` | `text` | `None` | Subprocess environment variable as 'KEY=VALUE'. |
+| `--dry-run` | `bool` | `False` | Preview the configuration without writing files. |
+| `--backup`, `--no-backup` | `bool` | `True` | Create a .bak backup before overwriting an existing file. |
+| `--force` | `bool` | `False` | Allow HTTP entries on stdio-only hosts. |
