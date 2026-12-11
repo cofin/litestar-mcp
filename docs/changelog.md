@@ -8,6 +8,20 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.23.0 (2026-12-10)
+
+### Features
+
+- **Add Agent Client Protocol (ACP `protocolVersion: 1`) server plugin and CLI.** Added `LitestarACP`, `ACPConfig`, `ACPMCPServerPolicy`, `ACPService`, `ACPConnection`, `ACPSessionIndex`, `ACPSessionMetadata`, and `run_acp_stdio` in `litestar_mcp.acp`, with lazy root re-exports `ACPConfig` and `LitestarACP`. The plugin serves any `Agent`, `AgentGroup`, or `AgentRuntime` over native WebSockets (`/acp`), `stdio` (`litestar acp stdio`), and opt-in Streamable HTTP (`ACPConfig.enable_http_transport=True`, `ACPHTTPConnectionManager`, `Acp-Connection-Id`, `Acp-Session-Id`).
+- **Add Python `ACPClient`, fail-closed handlers, stdio-to-WebSocket bridge, and authenticated proxy.** Added `ACPClient` (`from_connection`, `from_subprocess`, `from_websocket`), `WorkspaceFilesystemHandler`, `SubprocessTerminalHandler`, `run_acp_bridge`, `run_acp_ws_bridge`, `ACPProxyController`, and `ACPProxyConfig`. Also added the `litestar acp bridge` CLI command plus the optional `litestar-mcp[acp]` (`websockets>=15.0`) extra.
+- **Add ACP protocol bridges and `AgentRuntime` turn hooks.** Added `agent_to_acp`, `acp_to_tools`, and `acp_to_a2a` in `litestar_mcp.agent.bridges.acp`. Extended `TurnRequest` with `extra_tools`, `agent_name`, mid-turn `approval_handler` (`ToolApprovalDecision`), and cooperative `cancel_event` (`TurnCancelledError`) without mutating shared `Agent.tools`.
+
+### Documentation
+
+- **Add ACP guide, runnable examples, and API reference.** Added `docs/agents/acp.md`, `docs/reference/acp.md`, and `docs/examples/acp/main.py` covering WebSocket, `stdio`, client, proxy, bridge, and opt-in Streamable HTTP configurations.
+
+---
+
 ## v0.22.3 (2026-12-09)
 
 ### Bug Fixes

@@ -13,6 +13,8 @@ recommended approach. Standalone prompts not bound to a route handler can
 also be registered via ``LitestarMCP(prompts=[...])`` after decoration with
 ``@mcp_prompt``. ``A2AConfig`` and ``LitestarA2A`` resolve lazily from
 ``litestar_mcp.a2a`` so importing ``litestar_mcp`` never imports ``a2a-sdk``.
+``ACPConfig`` and ``LitestarACP`` resolve lazily from ``litestar_mcp.acp`` so
+importing ``litestar_mcp`` never imports ``litestar_mcp.acp`` or ``websockets``.
 """
 
 from typing import TYPE_CHECKING, Any
@@ -63,6 +65,8 @@ from litestar_mcp.utils import mcp_prompt, mcp_resource, mcp_tool, validate_tool
 if TYPE_CHECKING:
     from litestar_mcp.a2a import A2AConfig as A2AConfig
     from litestar_mcp.a2a import LitestarA2A as LitestarA2A
+    from litestar_mcp.acp import ACPConfig as ACPConfig
+    from litestar_mcp.acp import LitestarACP as LitestarACP
 
 __all__ = (
     "MCP",
@@ -111,6 +115,7 @@ __all__ = (
 )
 
 _A2A_EXPORTS = frozenset({"A2AConfig", "LitestarA2A"})
+_ACP_EXPORTS = frozenset({"ACPConfig", "LitestarACP"})
 
 
 def __getattr__(name: str) -> Any:
@@ -118,6 +123,10 @@ def __getattr__(name: str) -> Any:
         from litestar_mcp import a2a
 
         return getattr(a2a, name)
+    if name in _ACP_EXPORTS:
+        from litestar_mcp import acp
+
+        return getattr(acp, name)
     if name == "agent":
         import litestar_mcp.agent as agent_mod
 
@@ -127,4 +136,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted({*globals(), *_A2A_EXPORTS, "agent"})
+    return sorted({*globals(), *_A2A_EXPORTS, *_ACP_EXPORTS, "agent"})

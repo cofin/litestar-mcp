@@ -162,3 +162,26 @@ async def test_litestar_store_session_key_percent_encodes_colons() -> None:
     async with store.lock("a:b", "c"):
         assert len(store._locks) == 1
     assert store._locks == {}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("backend", ["memory", "litestar_store"])
+async def test_session_store_delete_is_owner_scoped_and_idempotent(backend: str) -> None:
+    """Deleting removes one owner's session history, leaves other owners intact, and is idempotent."""
+    store: MemorySessionStore | LitestarStoreSessionStore = (
+        MemorySessionStore(ttl_seconds=3600.0)
+        if backend == "memory"
+        else LitestarStoreSessionStore(MemoryStore(), ttl_seconds=3600)
+    )
+    alice_msgs = [AgentMessage(role="user", content="alice")]
+    bob_msgs = [AgentMessage(role="user", content="bob")]
+    await store.save("alice", "shared", alice_msgs)
+    await store.save("bob", "shared", bob_msgs)
+
+    await store.delete("alice", "shared")
+    assert await store.load("alice", "shared") is None
+    assert await store.load("bob", "shared") == bob_msgs
+
+    await store.delete("alice", "shared")
+    await store.delete("alice", "missing-session")
+    assert await store.load("bob", "shared") == bob_msgs

@@ -6,7 +6,8 @@ import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, cast
+from functools import partial
+from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from uuid import uuid4
 
 import anyio
@@ -17,7 +18,7 @@ from litestar.plugins import InitPluginProtocol
 from litestar_mcp.agent.guards import BudgetExceededError, TurnBudget
 from litestar_mcp.agent.models import GoogleGenAIClient, ModelClient, ModelDelta
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER, MemorySessionStore, SessionStore
-from litestar_mcp.agent.spec import Agent, AgentGroup, AgentMessage, ProviderReplay
+from litestar_mcp.agent.spec import TRANSFER_TOOL_NAME, Agent, AgentGroup, AgentMessage, ProviderReplay
 from litestar_mcp.agent.streaming import AgentStreamFrame
 from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT
 from litestar_mcp.core.observability import SpanManager
@@ -30,8 +31,23 @@ if TYPE_CHECKING:
     from litestar_mcp.core.context import ToolContext
 
 CompactionHook = Callable[[list[AgentMessage]], Awaitable[list[AgentMessage]] | list[AgentMessage]]
+ToolApprovalDecision = Literal["approve", "reject", "cancel"]
+ToolApprovalHandler = Callable[[Tool, ToolCall], Awaitable[ToolApprovalDecision]]
 
-__all__ = ("AgentRuntime", "CompactionHook", "TurnRequest", "TurnResponse")
+__all__ = (
+    "AgentRuntime",
+    "CompactionHook",
+    "ToolApprovalDecision",
+    "ToolApprovalHandler",
+    "TurnCancelledError",
+    "TurnRequest",
+    "TurnResponse",
+)
+
+
+class TurnCancelledError(Exception):
+    """Raised when an agent turn is cancelled via TurnRequest.cancel_event or an approval handler."""
+
 
 _logger = logging.getLogger(__name__)
 
@@ -50,6 +66,14 @@ class TurnRequest:
     """Optional per-turn context prepended to the active agent's instructions."""
     context: "ToolContext | None" = None
     """Request-scoped tool execution and principal ownership context."""
+    extra_tools: "tuple[Tool, ...]" = ()
+    """Per-turn dynamic tools merged into the active tool map without mutating Agent.tools."""
+    agent_name: "str | None" = None
+    """Optional starting specialist or coordinator agent name when targeting an AgentGroup."""
+    approval_handler: "ToolApprovalHandler | None" = None
+    """Optional async callback invoked before each tool call to approve, reject, or cancel execution."""
+    cancel_event: "anyio.Event | None" = None
+    """Optional cooperative cancellation signal checked during streaming and tool execution."""
 
 
 @dataclass(slots=True)
@@ -82,6 +106,61 @@ async def _next_before(
     """Await one model delta under the turn deadline without spanning a yield."""
     with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
         return await anext(iterator, None)
+
+
+_T = TypeVar("_T")
+
+
+async def _await_or_cancel(
+    factory: "Callable[[], Awaitable[_T]]",
+    cancel_event: "anyio.Event | None",
+    message: "str",
+) -> "_T":
+    """Run ``factory()`` while aborting promptly with ``TurnCancelledError`` if ``cancel_event`` fires.
+
+    Captures non-cancellation exceptions raised inside the task group body so
+    AnyIO does not wrap ``TimeoutError`` or model/tool exceptions in an
+    ``ExceptionGroup``.
+    """
+    if cancel_event is None:
+        return await factory()
+    if cancel_event.is_set():
+        raise TurnCancelledError(message)
+
+    work_scope = anyio.CancelScope()
+    cancelled = False
+    body_error: BaseException | None = None
+    result: Any = None
+    has_result = False
+
+    async def _watch_cancel() -> None:
+        nonlocal cancelled
+        await cancel_event.wait()
+        cancelled = True
+        work_scope.cancel()
+
+    try:
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(_watch_cancel)
+            try:
+                with work_scope:
+                    result = await factory()
+                    has_result = True
+            except BaseException as exc:
+                body_error = exc
+                raise
+            finally:
+                tg.cancel_scope.cancel()
+    except BaseException:
+        if cancelled:
+            raise TurnCancelledError(message) from None
+        if body_error is not None:
+            raise body_error from None
+        raise
+
+    if cancelled or not has_result:
+        raise TurnCancelledError(message)
+    return cast("_T", result)
 
 
 def _process_delta(
@@ -275,6 +354,17 @@ class AgentRuntime(InitPluginProtocol):
             return await result
         return result
 
+    def _resolve_starting_agent(self, agent_name: "str | None") -> "Agent":
+        """Resolve the starting active agent for a turn, validating any explicit agent_name."""
+        if isinstance(self.target, AgentGroup):
+            if agent_name is not None:
+                return self.target.get_agent(agent_name)
+            return self.target.coordinator
+        if agent_name is not None and agent_name != self.target.name:
+            msg = f"Agent '{agent_name}' not found"
+            raise KeyError(msg)
+        return self.target
+
     async def _execute_tools(
         self,
         calls: "list[ToolCall]",
@@ -282,25 +372,85 @@ class AgentRuntime(InitPluginProtocol):
         context: "Any",
         turn_id: "str",
         active_agent: "Agent",
+        *,
+        approval_handler: "ToolApprovalHandler | None" = None,
+        cancel_event: "anyio.Event | None" = None,
     ) -> "tuple[list[ToolResult], list[AgentStreamFrame]]":
-        """Execute tool calls in parallel and build corresponding stream frames."""
-        tool_spans = [
-            self.span_manager.start_tool_span(
-                tool_name=call.name,
-                call_id=call.call_id,
-            )
-            for call in calls
-        ]
-        try:
-            raw_results = await execute_tool_calls(
-                calls,
-                tools_map,
-                context=context,
-            )
-        finally:
-            for s in tool_spans:
-                self.span_manager.end_span(s)
+        """Execute tool calls in parallel with optional approval gating and build stream frames.
 
+        The caller checks ``cancel_event`` before calling, and every await in
+        here is followed by its own check, so cancellation is observed at each
+        point where the event can change.
+        """
+        results_by_index: dict[int, ToolResult] = {}
+        executable_indices: list[int] = []
+        executable_calls: list[ToolCall] = []
+
+        if approval_handler is not None:
+            for idx, call in enumerate(calls):
+                if cancel_event is not None and cancel_event.is_set():
+                    msg = "Turn cancelled before tool approval"
+                    raise TurnCancelledError(msg)
+                tool_obj = tools_map.get(call.name)
+                if tool_obj is None:
+                    executable_indices.append(idx)
+                    executable_calls.append(call)
+                    continue
+                decision: str = await _await_or_cancel(
+                    partial(approval_handler, tool_obj, call),
+                    cancel_event,
+                    "Turn cancelled during tool approval",
+                )
+                if cancel_event is not None and cancel_event.is_set():
+                    msg = "Turn cancelled during tool approval"
+                    raise TurnCancelledError(msg)
+                if decision == "approve":
+                    executable_indices.append(idx)
+                    executable_calls.append(call)
+                elif decision == "reject":
+                    results_by_index[idx] = ToolResult(
+                        call_id=call.call_id,
+                        name=call.name,
+                        content={"error": "Tool execution rejected by approval handler"},
+                        is_error=True,
+                    )
+                elif decision == "cancel":
+                    msg = "Tool execution cancelled by approval handler"
+                    raise TurnCancelledError(msg)
+                else:
+                    msg = f"Invalid approval decision: {decision!r}"
+                    raise ValueError(msg)
+        else:
+            executable_indices = list(range(len(calls)))
+            executable_calls = calls
+
+        if executable_calls:
+            tool_spans = [
+                self.span_manager.start_tool_span(
+                    tool_name=call.name,
+                    call_id=call.call_id,
+                )
+                for call in executable_calls
+            ]
+            try:
+                executed_results = await _await_or_cancel(
+                    lambda: execute_tool_calls(
+                        executable_calls,
+                        tools_map,
+                        context=context,
+                    ),
+                    cancel_event,
+                    "Turn cancelled during tool execution",
+                )
+            finally:
+                for s in tool_spans:
+                    self.span_manager.end_span(s)
+            if cancel_event is not None and cancel_event.is_set():
+                msg = "Turn cancelled during tool execution"
+                raise TurnCancelledError(msg)
+            results_by_index.update(zip(executable_indices, executed_results, strict=True))
+
+        raw_results = [results_by_index[idx] for idx in range(len(calls))]
         frames = [
             AgentStreamFrame(
                 turn_id=turn_id,
@@ -342,7 +492,8 @@ class AgentRuntime(InitPluginProtocol):
             stamped = msgspec.structs.replace(frame, seq=seq_counter)
             await send.send(stamped)
 
-        active_agent = self.target.coordinator if isinstance(self.target, AgentGroup) else self.target
+        active_agent = self._resolve_starting_agent_or_emit(turn.agent_name, send, tid, seq_counter + 1)
+        self._validate_extra_tools(turn.extra_tools)
         group_name = self.target.coordinator.name if isinstance(self.target, AgentGroup) else None
 
         span = self.span_manager.start_agent_span(
@@ -413,6 +564,10 @@ class AgentRuntime(InitPluginProtocol):
             span_ended = True
             self._send_error_frame(send, tid, seq_counter + 1, active_agent.name, str(exc))
             raise
+        except TurnCancelledError:
+            self.span_manager.end_span(span)
+            span_ended = True
+            raise
         except Exception as exc:
             _logger.exception("Unhandled error in agent runtime turn %s", tid)
             self.span_manager.end_span(span, error=exc)
@@ -435,6 +590,9 @@ class AgentRuntime(InitPluginProtocol):
         emit: "Callable[[AgentStreamFrame], Awaitable[None]]",
     ) -> "tuple[Agent, list[AgentMessage], str, dict[str, int]]":
         """Acquire the per-session lock under ``deadline``, run the turn loop, and save history."""
+        if turn.cancel_event is not None and turn.cancel_event.is_set():
+            msg = "Turn cancelled before start"
+            raise TurnCancelledError(msg)
         lock_cm = self.sessions.lock(store_owner, sid)
         with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
             await lock_cm.__aenter__()
@@ -465,6 +623,21 @@ class AgentRuntime(InitPluginProtocol):
             with anyio.CancelScope(shield=True):
                 await lock_cm.__aexit__(*lock_exc)
 
+    def _resolve_starting_agent_or_emit(
+        self,
+        agent_name: "str | None",
+        send: "MemoryObjectSendStream[AgentStreamFrame] | None",
+        turn_id: "str",
+        seq: "int",
+    ) -> "Agent":
+        """Resolve the turn's starting agent, emitting a terminal error frame on lookup failure."""
+        try:
+            return self._resolve_starting_agent(agent_name)
+        except KeyError as exc:
+            fallback_name = self.target.coordinator.name if isinstance(self.target, AgentGroup) else self.target.name
+            self._send_error_frame(send, turn_id, seq, fallback_name, str(exc))
+            raise
+
     @staticmethod
     def _send_error_frame(
         send: "MemoryObjectSendStream[AgentStreamFrame] | None",
@@ -492,6 +665,8 @@ class AgentRuntime(InitPluginProtocol):
         turn: "TurnRequest",
     ) -> "AsyncIterator[MemoryObjectReceiveStream[AgentStreamFrame]]":
         """Open a background task group streaming frames to an in-memory receive stream."""
+        self._resolve_starting_agent(turn.agent_name)
+        self._validate_extra_tools(turn.extra_tools)
         send, receive = anyio.create_memory_object_stream[AgentStreamFrame](self.stream_buffer)
         async with anyio.create_task_group() as tg:
 
@@ -522,6 +697,39 @@ class AgentRuntime(InitPluginProtocol):
         """Run turn to completion without buffering stream frames and return TurnResponse."""
         return await self.produce(turn, None)
 
+    def _validate_extra_tools(self, extra_tools: "tuple[Tool, ...]") -> "None":
+        """Validate `extra_tools` up front against every agent tool set and the reserved transfer name."""
+        if not extra_tools:
+            return
+        agents = (
+            [self.target.coordinator, *self.target.specialists.values()]
+            if isinstance(self.target, AgentGroup)
+            else [self.target]
+        )
+        existing_names: set[str] = set()
+        for agent in agents:
+            active_tools = self.target.tools_for(agent) if isinstance(self.target, AgentGroup) else agent.tool_set
+            existing_names.update(tool.name for tool in active_tools)
+        seen_extra: set[str] = set()
+        for extra in extra_tools:
+            if extra.name == TRANSFER_TOOL_NAME:
+                msg = f"Extra tool name {TRANSFER_TOOL_NAME!r} is reserved for agent transfer"
+                raise ValueError(msg)
+            if extra.name in existing_names or extra.name in seen_extra:
+                msg = f"Extra tool name {extra.name!r} collides with an existing tool"
+                raise ValueError(msg)
+            seen_extra.add(extra.name)
+
+    def _build_tools_map(self, active_agent: "Agent", extra_tools: "tuple[Tool, ...]") -> "dict[str, Tool]":
+        """Build the per-turn tool map, merging validated `extra_tools` without mutating the agent."""
+        active_tools = (
+            self.target.tools_for(active_agent) if isinstance(self.target, AgentGroup) else active_agent.tool_set
+        )
+        tools_map: dict[str, Tool] = {t.name: t for t in active_tools}
+        for extra in extra_tools:
+            tools_map[extra.name] = extra
+        return tools_map
+
     async def _execute_turn_loop(
         self,
         active_agent: Agent,
@@ -538,13 +746,13 @@ class AgentRuntime(InitPluginProtocol):
         total_tool_calls = 0
 
         for _ in range(self.budget.max_turns):
+            if turn.cancel_event is not None and turn.cancel_event.is_set():
+                msg = "Turn cancelled"
+                raise TurnCancelledError(msg)
             with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
                 messages[:] = await self._apply_compaction(messages)
             model_client = self._resolve_model(active_agent)
-            active_tools = (
-                self.target.tools_for(active_agent) if isinstance(self.target, AgentGroup) else active_agent.tool_set
-            )
-            tools_map: dict[str, Tool] = {t.name: t for t in active_tools}
+            tools_map = self._build_tools_map(active_agent, turn.extra_tools)
             instructions = active_agent.combined_instructions
             if turn.dynamic_context:
                 instructions = f"{turn.dynamic_context}\n\n{instructions}"
@@ -568,6 +776,7 @@ class AgentRuntime(InitPluginProtocol):
                 emit,
                 total_tool_calls=total_tool_calls,
                 max_tool_calls=self.budget.max_tool_calls,
+                cancel_event=turn.cancel_event,
             )
 
             complete_turn_text = "".join(turn_text)
@@ -605,9 +814,18 @@ class AgentRuntime(InitPluginProtocol):
                 )
             )
 
+            if turn.cancel_event is not None and turn.cancel_event.is_set():
+                msg = "Turn cancelled before tool execution"
+                raise TurnCancelledError(msg)
             with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
                 tool_results, result_frames = await self._execute_tools(
-                    tool_calls, tools_map, turn.context, tid, active_agent
+                    tool_calls,
+                    tools_map,
+                    turn.context,
+                    tid,
+                    active_agent,
+                    approval_handler=turn.approval_handler,
+                    cancel_event=turn.cancel_event,
                 )
             for f in result_frames:
                 await emit(f)
@@ -646,10 +864,12 @@ class AgentRuntime(InitPluginProtocol):
         *,
         total_tool_calls: int,
         max_tool_calls: int,
+        cancel_event: "anyio.Event | None" = None,
     ) -> "ProviderReplay | None":
-        """Drain model delta stream until completion or deadline with bounded cleanup."""
-        turn_replay: ProviderReplay | None = None
-        try:
+        """Drain model delta stream until completion, deadline, or cancellation with bounded cleanup."""
+
+        async def _drain_loop() -> "ProviderReplay | None":
+            turn_replay: ProviderReplay | None = None
             while True:
                 delta = await _next_before(stream_iter, deadline)
                 if delta is None:
@@ -662,6 +882,13 @@ class AgentRuntime(InitPluginProtocol):
                 ):
                     await emit(frame)
             return turn_replay
+
+        try:
+            return await _await_or_cancel(
+                _drain_loop,
+                cancel_event,
+                "Turn cancelled during model stream",
+            )
         finally:
             if hasattr(stream_iter, "aclose"):
                 aclose_fn = cast("Any", stream_iter).aclose
