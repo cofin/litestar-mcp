@@ -281,8 +281,8 @@ class ClientGroup:
                 await cast("Callable[[], Awaitable[Any]]", close_fn)()
             except Exception:
                 _logger.warning(
-                    "Failed to close owned resource %r in ClientGroup",
-                    closeable,
+                    "Failed to close owned resource %s in ClientGroup",
+                    type(closeable).__name__,
                     exc_info=True,
                 )
 
