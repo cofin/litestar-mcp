@@ -7,7 +7,7 @@ import binascii
 import contextlib
 from dataclasses import replace
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import anyio
 from litestar import Controller, Litestar, MediaType, Request, Response, delete, get, post
@@ -179,72 +179,9 @@ class MCPController(Controller):
         request: "Request[Any, Any, Any]",
         config: "NamedDependency[MCPConfig]",
         registry: "NamedDependency[Registry]",
-    ) -> "Response[Any]":
+    ) -> "ServerSentEvent":
         """Open a server-initiated SSE notification stream for pre-`2026-07-28` MCP clients."""
-        header_error = validate_mcp_request_headers(request, config)
-        if header_error is not None:
-            return header_error
-        header_version = _header_protocol_version(request)
-        if not config.enable_get_sse or header_version == MCP_PROTOCOL_VERSION:
-            return _method_not_allowed()
-        if header_version is not None and header_version not in SUPPORTED_PROTOCOL_VERSIONS:
-            return _unsupported_version_error(None, header_version)
-        accept_mode = _accepts_sse(request.headers.get("accept"))
-        if accept_mode == "missing_or_wildcard":
-            ver = _supported_header_version(header_version) or MCP_PROTOCOL_VERSION
-            return _method_not_allowed(protocol_version=ver)
-        if accept_mode == "incompatible":
-            return _error(
-                None,
-                code=INVALID_REQUEST,
-                message="Not Acceptable: Accept header must include text/event-stream",
-                status_code=HTTP_406_NOT_ACCEPTABLE,
-                protocol_version=_supported_header_version(header_version) or MCP_FALLBACK_SESSION_VERSION,
-            )
-
-        owner_id = _request_owner_id(request)
-        session: MCPSession | None = None
-        raw_session_id = request.headers.get(MCP_SESSION_ID_HEADER)
-        if raw_session_id is not None:
-            session = await get_session_store(request.app, config).get(raw_session_id.strip(), owner_id)
-            if session is None:
-                return _session_not_found_error(
-                    None,
-                    protocol_version=header_version or MCP_FALLBACK_SESSION_VERSION,
-                )
-
-        _sync_session_logging(registry, config, session)
-
-        notifications = (
-            {"resourceSubscriptions": list(session.subscriptions)}
-            if session is not None and session.subscriptions
-            else None
-        )
-        fallback_version = session.protocol_version if session is not None else MCP_FALLBACK_SESSION_VERSION
-        resolved_version = header_version or fallback_version
-        try:
-            stream_id, stream = await registry.subscription_manager.open_session_stream(
-                session_id=session.session_id if session is not None else None,
-                owner_id=owner_id,
-                notifications=notifications,
-                authorize=_make_subscription_authorizer(request, config),
-            )
-        except StreamLimitExceeded as exc:
-            return _error(
-                None,
-                code=INVALID_PARAMS,
-                message=str(exc),
-                status_code=HTTP_503_SERVICE_UNAVAILABLE,
-                protocol_version=resolved_version,
-            )
-        return _stream_subscription_events(
-            request.scope,
-            stream_id,
-            stream,
-            registry,
-            config,
-            protocol_version=resolved_version,
-        )
+        return cast("ServerSentEvent", await _stream_events_response(request, config, registry))
 
     @delete(
         "/",
@@ -298,105 +235,202 @@ class MCPController(Controller):
         registry: "NamedDependency[Registry]",
         task_store: "NamedDependency[MCPTaskStore | None]" = None,
         skill_catalog: "NamedDependency[SkillCatalog | None]" = None,
-    ) -> "Response[Any]":
+    ) -> "ServerSentEvent":
         """Validate and dispatch one MCP JSON-RPC request or notification."""
-        header_error = validate_mcp_request_headers(request, config)
-        if header_error is not None:
-            return header_error
-        try:
-            raw = from_json(await request.body())
-        except (SerializationException, ValueError):
-            return _error(None, code=PARSE_ERROR, message="Parse error", status_code=HTTP_400_BAD_REQUEST)
+        return cast(
+            "ServerSentEvent",
+            await _handle_jsonrpc_response(
+                request,
+                config,
+                discovered_tools,
+                discovered_resources,
+                discovered_prompts,
+                registry,
+                task_store=task_store,
+                skill_catalog=skill_catalog,
+            ),
+        )
 
-        header_version = _header_protocol_version(request)
-        if isinstance(raw, dict):
-            raw_method = raw.get("method")
-            if (
-                raw.get("jsonrpc") == "2.0"
-                and "id" not in raw
-                and isinstance(raw_method, str)
-                and raw_method.startswith("notifications/")
-            ):
-                return await _handle_client_notification(request, config, header_version)
-            request_id = raw.get("id")
-            if not (
-                isinstance(request_id, str)
-                or type(request_id) is int
-                or (isinstance(request_id, float) and request_id.is_integer())
-            ):
-                return _error(
-                    None,
-                    code=INVALID_REQUEST,
-                    message="MCP request id must be a string or integer",
-                    status_code=HTTP_400_BAD_REQUEST,
-                )
 
-        try:
-            rpc_request = parse_request(raw)
-        except JSONRPCErrorException as exc:
+async def _stream_events_response(
+    request: "Request[Any, Any, Any]",
+    config: "MCPConfig",
+    registry: "Registry",
+) -> "Response[Any]":
+    header_error = validate_mcp_request_headers(request, config)
+    if header_error is not None:
+        return header_error
+    header_version = _header_protocol_version(request)
+    if not config.enable_get_sse or header_version == MCP_PROTOCOL_VERSION:
+        return _method_not_allowed()
+    if header_version is not None and header_version not in SUPPORTED_PROTOCOL_VERSIONS:
+        return _unsupported_version_error(None, header_version)
+    accept_mode = _accepts_sse(request.headers.get("accept"))
+    if accept_mode == "missing_or_wildcard":
+        ver = _supported_header_version(header_version) or MCP_PROTOCOL_VERSION
+        return _method_not_allowed(protocol_version=ver)
+    if accept_mode == "incompatible":
+        return _error(
+            None,
+            code=INVALID_REQUEST,
+            message="Not Acceptable: Accept header must include text/event-stream",
+            status_code=HTTP_406_NOT_ACCEPTABLE,
+            protocol_version=_supported_header_version(header_version) or MCP_FALLBACK_SESSION_VERSION,
+        )
+
+    owner_id = _request_owner_id(request)
+    session: MCPSession | None = None
+    raw_session_id = request.headers.get(MCP_SESSION_ID_HEADER)
+    if raw_session_id is not None:
+        session = await get_session_store(request.app, config).get(raw_session_id.strip(), owner_id)
+        if session is None:
+            return _session_not_found_error(
+                None,
+                protocol_version=header_version or MCP_FALLBACK_SESSION_VERSION,
+            )
+
+    _sync_session_logging(registry, config, session)
+
+    notifications = (
+        {"resourceSubscriptions": list(session.subscriptions)}
+        if session is not None and session.subscriptions
+        else None
+    )
+    fallback_version = session.protocol_version if session is not None else MCP_FALLBACK_SESSION_VERSION
+    resolved_version = header_version or fallback_version
+    try:
+        stream_id, stream = await registry.subscription_manager.open_session_stream(
+            session_id=session.session_id if session is not None else None,
+            owner_id=owner_id,
+            notifications=notifications,
+            authorize=_make_subscription_authorizer(request, config),
+        )
+    except StreamLimitExceeded as exc:
+        return _error(
+            None,
+            code=INVALID_PARAMS,
+            message=str(exc),
+            status_code=HTTP_503_SERVICE_UNAVAILABLE,
+            protocol_version=resolved_version,
+        )
+    return _stream_subscription_events(
+        request.scope,
+        stream_id,
+        stream,
+        registry,
+        config,
+        protocol_version=resolved_version,
+    )
+
+
+async def _handle_jsonrpc_response(
+    request: "Request[Any, Any, Any]",
+    config: "MCPConfig",
+    discovered_tools: "dict[str, Any]",
+    discovered_resources: "dict[str, Any]",
+    discovered_prompts: "dict[str, PromptRegistration]",
+    registry: "Registry",
+    *,
+    task_store: "MCPTaskStore | None" = None,
+    skill_catalog: "SkillCatalog | None" = None,
+) -> "Response[Any]":
+    header_error = validate_mcp_request_headers(request, config)
+    if header_error is not None:
+        return header_error
+    try:
+        raw = from_json(await request.body())
+    except (SerializationException, ValueError):
+        return _error(None, code=PARSE_ERROR, message="Parse error", status_code=HTTP_400_BAD_REQUEST)
+
+    header_version = _header_protocol_version(request)
+    if isinstance(raw, dict):
+        raw_method = raw.get("method")
+        if (
+            raw.get("jsonrpc") == "2.0"
+            and "id" not in raw
+            and isinstance(raw_method, str)
+            and raw_method.startswith("notifications/")
+        ):
+            return await _handle_client_notification(request, config, header_version)
+        request_id = raw.get("id")
+        if not (
+            isinstance(request_id, str)
+            or type(request_id) is int
+            or (isinstance(request_id, float) and request_id.is_integer())
+        ):
             return _error(
-                raw.get("id") if isinstance(raw, dict) else None,
-                code=exc.error.code,
-                message=exc.error.message,
-                data=exc.error.data,
+                None,
+                code=INVALID_REQUEST,
+                message="MCP request id must be a string or integer",
                 status_code=HTTP_400_BAD_REQUEST,
             )
 
-        is_modern_2026 = _is_modern_2026_rpc(request, rpc_request)
-        metadata_error = _request_metadata_error(
-            request,
-            rpc_request,
-            discovered_tools,
-            is_modern_2026=is_modern_2026,
-            has_transforms=_has_reshaping_transforms(registry.transforms),
+    try:
+        rpc_request = parse_request(raw)
+    except JSONRPCErrorException as exc:
+        return _error(
+            raw.get("id") if isinstance(raw, dict) else None,
+            code=exc.error.code,
+            message=exc.error.message,
+            data=exc.error.data,
+            status_code=HTTP_400_BAD_REQUEST,
         )
-        if metadata_error is not None:
-            return metadata_error
 
-        session, session_error = await _resolve_post_session(
-            request,
-            rpc_request,
-            config,
-            header_version=header_version,
-            is_modern_2026=is_modern_2026,
-        )
-        if session_error is not None:
-            return session_error
-        _sync_session_logging(registry, config, session)
-        if rpc_request.method == "subscriptions/listen":
-            return await _subscription_response(request, rpc_request, registry, config, task_store=task_store)
+    is_modern_2026 = _is_modern_2026_rpc(request, rpc_request)
+    metadata_error = _request_metadata_error(
+        request,
+        rpc_request,
+        discovered_tools,
+        is_modern_2026=is_modern_2026,
+        has_transforms=_has_reshaping_transforms(registry.transforms),
+    )
+    if metadata_error is not None:
+        return metadata_error
 
-        router = _ensure_router(
-            request.app,
-            config,
-            discovered_tools,
-            discovered_resources,
-            discovered_prompts,
-            registry,
-            task_store,
-            skill_catalog,
+    session, session_error = await _resolve_post_session(
+        request,
+        rpc_request,
+        config,
+        header_version=header_version,
+        is_modern_2026=is_modern_2026,
+    )
+    if session_error is not None:
+        return session_error
+    _sync_session_logging(registry, config, session)
+    if rpc_request.method == "subscriptions/listen":
+        return await _subscription_response(request, rpc_request, registry, config, task_store=task_store)
+
+    router = _ensure_router(
+        request.app,
+        config,
+        discovered_tools,
+        discovered_resources,
+        discovered_prompts,
+        registry,
+        task_store,
+        skill_catalog,
+    )
+    if rpc_request.method not in router.methods:
+        fallback_err_version = session.protocol_version if session is not None else MCP_PROTOCOL_VERSION
+        err_version = MCP_PROTOCOL_VERSION if is_modern_2026 else (header_version or fallback_err_version)
+        return _error(
+            rpc_request.id,
+            code=METHOD_NOT_FOUND,
+            message=f"Method not found: {rpc_request.method}",
+            status_code=HTTP_404_NOT_FOUND,
+            protocol_version=err_version,
         )
-        if rpc_request.method not in router.methods:
-            fallback_err_version = session.protocol_version if session is not None else MCP_PROTOCOL_VERSION
-            err_version = MCP_PROTOCOL_VERSION if is_modern_2026 else (header_version or fallback_err_version)
-            return _error(
-                rpc_request.id,
-                code=METHOD_NOT_FOUND,
-                message=f"Method not found: {rpc_request.method}",
-                status_code=HTTP_404_NOT_FOUND,
-                protocol_version=err_version,
-            )
-        if _progress_token(rpc_request) is not None and rpc_request.method != "initialize":
-            return _progress_response(request, rpc_request, router, config, registry, session=session)
-        return await _dispatch_jsonrpc_response(
-            request,
-            rpc_request,
-            router,
-            config,
-            registry,
-            is_modern_2026=is_modern_2026,
-            session=session,
-        )
+    if _progress_token(rpc_request) is not None and rpc_request.method != "initialize":
+        return _progress_response(request, rpc_request, router, config, registry, session=session)
+    return await _dispatch_jsonrpc_response(
+        request,
+        rpc_request,
+        router,
+        config,
+        registry,
+        is_modern_2026=is_modern_2026,
+        session=session,
+    )
 
 
 def _error(
@@ -1281,7 +1315,7 @@ def _progress_response(
     config: "MCPConfig",
     registry: "Registry",
     session: "MCPSession | None" = None,
-) -> "Response[Any]":
+) -> "ServerSentEvent":
     """Answer a request carrying a progress token on its own SSE stream.
 
     Progress notifications are delivered on the response stream of the request
@@ -1353,7 +1387,7 @@ def _stream_subscription_events(
     config: "MCPConfig",
     *,
     protocol_version: "str" = MCP_PROTOCOL_VERSION,
-) -> "Response[Any]":
+) -> "ServerSentEvent":
     add_stream_cleanup(scope, lambda: registry.subscription_manager.disconnect(stream_id))
 
     async def event_stream() -> "AsyncGenerator[ServerSentEventMessage, None]":

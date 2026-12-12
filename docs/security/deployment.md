@@ -94,6 +94,12 @@ When publishing events from short-lived worker jobs, the server awaits `wait_pub
 
 For resource updates over GET SSE streams or `subscriptions/listen`, set `subscription_authorizer` on `MCPConfig` to authorize each URI per caller.
 
+### Broker Topic and AsyncAPI Pairing
+
+`SubscriptionManager` fans out internal server-to-server routing envelopes across replicas on `MCP_SUBSCRIPTION_BROKER_CHANNEL` (`"litestar-mcp-subscriptions"`), which can be customized via `broker_channel`. Because that broker channel carries internal routing metadata rather than client-facing messages, keep it separate from public AsyncAPI topics when pairing with `litestar-asyncapi`: pass a dedicated `ChannelsPlugin` instance or configure `arbitrary_channels_allowed=True` without listing the broker channel in `channels=[...]`.
+
+When `litestar-asyncapi` is installed and you opt into schema exposure with `include_in_schema=True` on `MCPConfig` or `A2AConfig`, MCP and A2A SSE handlers attach typed `send` metadata automatically under `opt["asyncapi"]`. Any explicit `route_opt["asyncapi"]` entry supplied on the config takes precedence over the defaults.
+
 ---
 
 ## Queue Workers

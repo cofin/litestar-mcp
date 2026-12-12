@@ -1,7 +1,7 @@
 """Configuration for Litestar MCP Plugin."""
 
 import math
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -14,7 +14,7 @@ from litestar_mcp.core.observability.config import TelemetryConfig
 from litestar_mcp.core.sse import LOG_LEVEL_SEVERITY, MCP_LOG_LEVELS, MCPLogLevel, validate_log_level
 from litestar_mcp.mcp.auth.models import OAuthAuthConfig
 from litestar_mcp.mcp.request_state import MCPRequestStateConfig
-from litestar_mcp.mcp.skills import SkillSource
+from litestar_mcp.mcp.skills import SkillSource, _normalize_exclude_skills
 from litestar_mcp.mcp.tasks import MCPTaskExecutor  # noqa: TC001
 from litestar_mcp.mcp.ui.a2ui import A2UI_EXTENSION, A2UI_MIME_TYPE, A2UIConfig, normalize_a2ui_config
 
@@ -269,14 +269,17 @@ class MCPSkillsConfig:
     """Whether skills are projected as read-only MCP prompts when no `@mcp.prompt` collides."""
     list_changed: "bool" = True
     """Whether to advertise `listChanged` on the skills capability extension."""
+    exclude_skills: "Collection[str]" = frozenset()
+    """Skill directory names skipped when scanning filesystem `paths` (normalized to a `frozenset[str]`)."""
 
     def __post_init__(self) -> "None":
-        """Validate and normalize skill directory paths, sources, and size bounds."""
+        """Validate and normalize skill directory paths, sources, exclusions, and size bounds."""
         bare_paths = isinstance(self.paths, (str, bytes))
         if bare_paths:
             msg = "paths must be a sequence of paths, not a single string; pass [path] instead"
             raise ValueError(msg)
         self.paths = tuple(Path(path) for path in self.paths)
+        self.exclude_skills = _normalize_exclude_skills(self.exclude_skills)
         raw_sources: object = self.sources
         if isinstance(raw_sources, (str, bytes)):
             msg = "sources must be a sequence of SkillSource instances"
@@ -344,7 +347,7 @@ class MCPConfig:
     stream_cleanup_timeout: "float" = DEFAULT_STREAM_CLEANUP_TIMEOUT
     """Positive finite seconds allowed for cooperative progress producer cleanup after its response ends."""
     subscription_channels: "Any | None" = None
-    """Optional Litestar `ChannelsPlugin` backend used to fan out subscription notifications."""
+    """Optional Litestar `ChannelsPlugin` backend used for cross-worker fan-out on the internal `MCP_SUBSCRIPTION_BROKER_CHANNEL` (`"litestar-mcp-subscriptions"`) topic; keep this internal topic separate from client-facing AsyncAPI channels when pairing with `litestar-asyncapi`."""
     list_page_size: "int" = 100
     """Positive integer page size for `tools/list`, `resources/list`, `resources/templates/list`, `skills/list`, `prompts/list`, and `resources/directory/read`."""
     before_tool_call: "BeforeToolCallHook | None" = None

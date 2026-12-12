@@ -44,7 +44,7 @@ skills/
       verify.py
 ```
 
-Dotfiles and symlinks are skipped automatically. Startup fails with a configuration error if a path is missing, the skill file is a symlink, frontmatter is invalid, two skills share a name, or a folder exceeds `max_files_per_skill` or `max_bytes_per_skill`.
+Dotfiles and symlinks are skipped automatically. Pass `exclude_skills` on `MCPSkillsConfig` or `FilesystemSkillSource` to skip specific folder names before scanning, hashing, or duplicate-name checks across roots, which lets internal agents and public MCP endpoints share one skills directory safely. Startup fails with a configuration error if a path is missing, the skill file is a symlink, frontmatter is invalid, two non-excluded skills share a name, or a folder exceeds `max_files_per_skill` or `max_bytes_per_skill`.
 
 Every file read verifies bytes against the recorded size and SHA-256 digest. If a file changes on disk after startup, the server rejects the read with an error instead of returning altered bytes.
 

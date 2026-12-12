@@ -8,11 +8,14 @@ import pytest
 from litestar import Litestar, Router, get, post
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.openapi.config import OpenAPIConfig
+from litestar.response import ServerSentEvent
 from litestar.routes import HTTPRoute
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, SkillController, Tool, mcp_resource, mcp_tool, prompt, tool
+from litestar_mcp.core import _typing
 from litestar_mcp.mcp.config import MCPConfig
+from litestar_mcp.mcp.routes import MCPController
 from litestar_mcp.utils import get_handler_function, get_mcp_metadata
 from tests.unit.conftest import mcp_post
 
@@ -525,3 +528,99 @@ def test_plugin_opt_false_none_or_blank_opts_out_of_registration(disabled_value:
     assert plugin.discovered_tools == {}
     assert plugin.discovered_resources == {}
     assert plugin.discovered_prompts == {}
+
+
+def _mcp_handlers_by_name(app: "Litestar", path: "str" = "/mcp") -> "dict[str, Any]":
+    route = next(route for route in app.routes if isinstance(route, HTTPRoute) and route.path == path)
+    return {handler.name: handler for handler in route.route_handlers if handler.name}
+
+
+def test_mcp_sse_handlers_declare_server_sent_event_return_type() -> None:
+    """Verify mcp_get and mcp_jsonrpc resolve as ServerSentEvent for AsyncAPI discovery while keeping HTTP responses."""
+    app = Litestar(plugins=[LitestarMCP()])
+    handlers = _mcp_handlers_by_name(app)
+
+    assert handlers["mcp_get"].parsed_fn_signature.return_type.is_subclass_of(ServerSentEvent) is True
+    assert handlers["mcp_jsonrpc"].parsed_fn_signature.return_type.is_subclass_of(ServerSentEvent) is True
+
+    with TestClient(app=app) as client:
+        assert _rpc(client, "tools/list")["result"]["tools"] == []
+        get_resp = client.get("/mcp")
+        assert get_resp.status_code == 405
+
+
+def test_mcp_asyncapi_metadata_omitted_when_asyncapi_not_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify MCP routes do not attach AsyncAPI opt metadata when litestar-asyncapi is absent."""
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", False)
+    app = Litestar(plugins=[LitestarMCP(MCPConfig(include_in_schema=True))])
+    handlers = _mcp_handlers_by_name(app)
+
+    assert _typing.ASYNCAPI_OPT_KEY not in handlers["mcp_get"].opt
+    assert _typing.ASYNCAPI_OPT_KEY not in handlers["mcp_jsonrpc"].opt
+    assert _typing.ASYNCAPI_OPT_KEY not in handlers["mcp_delete"].opt
+
+
+@pytest.mark.parametrize(
+    ("include_in_schema", "enable_get_sse"),
+    [
+        (False, True),
+        (True, True),
+        (True, False),
+    ],
+)
+def test_mcp_asyncapi_metadata_attachment_respects_include_in_schema(
+    monkeypatch: pytest.MonkeyPatch,
+    include_in_schema: bool,
+    enable_get_sse: bool,
+) -> None:
+    """Verify MCPController attaches AsyncAPI metadata only when include_in_schema and GET SSE are enabled."""
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", True)
+    monkeypatch.setattr(_typing, "AsyncAPIMetadata", _typing.AsyncAPIMetadataStub)
+    monkeypatch.setattr(_typing, "AsyncAPIOperationDefinition", _typing.AsyncAPIOperationDefinitionStub)
+    monkeypatch.setattr(_typing, "AsyncAPIMessageDefinition", _typing.AsyncAPIMessageDefinitionStub)
+
+    app = Litestar(plugins=[LitestarMCP(MCPConfig(include_in_schema=include_in_schema, enable_get_sse=enable_get_sse))])
+    handlers = _mcp_handlers_by_name(app)
+
+    assert _typing.ASYNCAPI_OPT_KEY not in handlers["mcp_delete"].opt
+    if not include_in_schema:
+        assert _typing.ASYNCAPI_OPT_KEY not in handlers["mcp_get"].opt
+        assert _typing.ASYNCAPI_OPT_KEY not in handlers["mcp_jsonrpc"].opt
+        return
+
+    post_meta = handlers["mcp_jsonrpc"].opt[_typing.ASYNCAPI_OPT_KEY]
+    assert post_meta.operations["send"].operation_id is None
+    if not enable_get_sse:
+        assert _typing.ASYNCAPI_OPT_KEY not in handlers["mcp_get"].opt
+        return
+
+    get_meta = handlers["mcp_get"].opt[_typing.ASYNCAPI_OPT_KEY]
+    assert get_meta.operations["send"].operation_id is None
+    assert get_meta.operations["send"].title != post_meta.operations["send"].title
+
+
+def test_mcp_asyncapi_metadata_preserves_user_route_opt_and_controller_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify user route_opt['asyncapi'] is preserved and shared MCPController class is never mutated."""
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", True)
+    monkeypatch.setattr(_typing, "AsyncAPIMetadata", _typing.AsyncAPIMetadataStub)
+    monkeypatch.setattr(_typing, "AsyncAPIOperationDefinition", _typing.AsyncAPIOperationDefinitionStub)
+    monkeypatch.setattr(_typing, "AsyncAPIMessageDefinition", _typing.AsyncAPIMessageDefinitionStub)
+
+    custom_meta = {"custom": "user-asyncapi"}
+    custom_app = Litestar(
+        plugins=[LitestarMCP(MCPConfig(include_in_schema=True, route_opt={_typing.ASYNCAPI_OPT_KEY: custom_meta}))]
+    )
+    custom_handlers = _mcp_handlers_by_name(custom_app)
+    assert custom_handlers["mcp_get"].opt[_typing.ASYNCAPI_OPT_KEY] == custom_meta
+    assert custom_handlers["mcp_jsonrpc"].opt[_typing.ASYNCAPI_OPT_KEY] == custom_meta
+
+    included_app = Litestar(plugins=[LitestarMCP(MCPConfig(include_in_schema=True))])
+    hidden_app = Litestar(plugins=[LitestarMCP(MCPConfig(include_in_schema=False))])
+
+    assert _typing.ASYNCAPI_OPT_KEY in _mcp_handlers_by_name(included_app)["mcp_get"].opt
+    assert _typing.ASYNCAPI_OPT_KEY not in _mcp_handlers_by_name(hidden_app)["mcp_get"].opt
+    assert _typing.ASYNCAPI_OPT_KEY not in _mcp_handlers_by_name(hidden_app)["mcp_jsonrpc"].opt
+    assert _typing.ASYNCAPI_OPT_KEY not in MCPController.stream_events.opt
+    assert _typing.ASYNCAPI_OPT_KEY not in MCPController.handle_jsonrpc.opt

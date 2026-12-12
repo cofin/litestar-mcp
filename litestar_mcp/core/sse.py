@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 __all__ = (
     "LOG_LEVEL_SEVERITY",
     "MCP_LOG_LEVELS",
+    "MCP_SUBSCRIPTION_BROKER_CHANNEL",
     "MCPLogLevel",
     "StreamLimitExceeded",
     "SubscriptionManager",
@@ -41,8 +42,11 @@ MCP_LOG_LEVELS: tuple[MCPLogLevel, ...] = (
 LOG_LEVEL_SEVERITY: dict[str, int] = {level: index for index, level in enumerate(MCP_LOG_LEVELS)}
 """Mapping from RFC 5424 log level name to numeric severity rank."""
 
+MCP_SUBSCRIPTION_BROKER_CHANNEL: str = "litestar-mcp-subscriptions"
+"""Internal Litestar `ChannelsPlugin` broker topic used to fan out MCP subscription envelopes across workers."""
+
 _CLOSED = object()
-_BROKER_CHANNEL = "litestar-mcp-subscriptions"
+_BROKER_CHANNEL = MCP_SUBSCRIPTION_BROKER_CHANNEL
 _BROKER_RETRY_INITIAL = 0.5
 _BROKER_RETRY_MAX = 30.0
 _logger = logging.getLogger(__name__)
@@ -94,7 +98,14 @@ _MAX_SESSION_LOG_LEVELS = 10_000
 
 
 class SubscriptionManager:
-    """Manage filtered SSE notification streams across MCP protocol modes."""
+    """Manage filtered SSE notification streams across MCP protocol modes.
+
+    When a Litestar `ChannelsPlugin` is configured via `channels`, cross-worker
+    fan-out publishes and consumes internal routing envelopes on `broker_channel`
+    (defaulting to `MCP_SUBSCRIPTION_BROKER_CHANNEL`). This broker topic is an
+    internal server-to-server transport channel rather than a client-facing
+    AsyncAPI channel.
+    """
 
     def __init__(
         self,
@@ -104,6 +115,7 @@ class SubscriptionManager:
         channels: "Any | None" = None,
         authorizer: "Callable[[str | None, str, dict[str, Any]], Awaitable[bool] | bool] | None" = None,
         default_log_level: "str" = "info",
+        broker_channel: "str" = MCP_SUBSCRIPTION_BROKER_CHANNEL,
     ) -> "None":
         if isinstance(max_streams, bool) or max_streams <= 0:
             msg = f"max_streams must be a positive integer, got {max_streams!r}"
@@ -111,15 +123,24 @@ class SubscriptionManager:
         if isinstance(queue_capacity, bool) or queue_capacity <= 0:
             msg = f"queue_capacity must be a positive integer, got {queue_capacity!r}"
             raise ValueError(msg)
+        if not isinstance(broker_channel, str) or not broker_channel.strip():
+            msg = f"broker_channel must be a non-empty string, got {broker_channel!r}"
+            raise ValueError(msg)
         self._max_streams = max_streams
         self._queue_capacity = queue_capacity
         self._channels = channels
         self._authorizer = authorizer
+        self._broker_channel = broker_channel.strip()
         self._default_log_level: MCPLogLevel = validate_log_level(default_log_level)
         self._session_log_levels: dict[str, MCPLogLevel] = {}
         self._streams: dict[str, _Subscription] = {}
         self._lock = asyncio.Lock()
         self._broker_task: asyncio.Task[None] | None = None
+
+    @property
+    def broker_channel(self) -> "str":
+        """Return the internal `ChannelsPlugin` broker topic used for cross-worker fan-out."""
+        return self._broker_channel
 
     @property
     def channels(self) -> "Any | None":
@@ -316,9 +337,9 @@ class SubscriptionManager:
             if strict_session:
                 envelope["strict_session"] = True
             if hasattr(self._channels, "wait_published"):
-                await self._channels.wait_published(envelope, channels=_BROKER_CHANNEL)
+                await self._channels.wait_published(envelope, channels=self._broker_channel)
             else:
-                outcome = self._channels.publish(envelope, channels=_BROKER_CHANNEL)
+                outcome = self._channels.publish(envelope, channels=self._broker_channel)
                 if inspect.isawaitable(outcome):
                     await outcome
             return
@@ -544,7 +565,7 @@ class SubscriptionManager:
             if channels is None:
                 return
             try:
-                async with channels.start_subscription(_BROKER_CHANNEL) as subscriber:
+                async with channels.start_subscription(self._broker_channel) as subscriber:
                     async for event in subscriber.iter_events():
                         delay = _BROKER_RETRY_INITIAL
                         await self._publish_broker_event(event)

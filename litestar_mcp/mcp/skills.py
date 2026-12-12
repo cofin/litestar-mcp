@@ -6,7 +6,7 @@ import logging
 import mimetypes
 import os
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast, overload, runtime_checkable
@@ -551,7 +551,7 @@ class SkillFileMatch:
 class FilesystemSkillSource:
     """Eager, digest-locked filesystem source of Agent Skills."""
 
-    __slots__ = ("_paths", "_skills", "_skills_by_name")
+    __slots__ = ("_exclude_skills", "_paths", "_skills", "_skills_by_name")
 
     def __init__(
         self,
@@ -559,6 +559,7 @@ class FilesystemSkillSource:
         *,
         max_files_per_skill: "int" = 512,
         max_bytes_per_skill: "int" = 16_777_216,
+        exclude_skills: "Collection[str]" = frozenset(),
     ) -> "None":
         if isinstance(max_files_per_skill, bool) or max_files_per_skill <= 0:
             msg = "max_files_per_skill must be positive"
@@ -567,6 +568,7 @@ class FilesystemSkillSource:
             msg = "max_bytes_per_skill must be positive"
             raise ValueError(msg)
 
+        normalized_exclude_skills = _normalize_exclude_skills(exclude_skills)
         normalized_paths = tuple(Path(p) for p in paths)
         skills_by_name: dict[str, tuple[Skill, Path]] = {}
         for root in normalized_paths:
@@ -576,7 +578,12 @@ class FilesystemSkillSource:
 
             children = sorted(root.iterdir(), key=lambda entry: entry.name)
             for child in children:
-                if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+                if (
+                    child.name in normalized_exclude_skills
+                    or child.name.startswith(".")
+                    or child.is_symlink()
+                    or not child.is_dir()
+                ):
                     continue
                 skill_md = child / "SKILL.md"
                 if skill_md.is_symlink():
@@ -597,9 +604,15 @@ class FilesystemSkillSource:
                 skills_by_name[skill.name] = (skill, child)
 
         sorted_skills = tuple(sorted((entry[0] for entry in skills_by_name.values()), key=lambda item: item.name))
+        self._exclude_skills = normalized_exclude_skills
         self._paths = normalized_paths
         self._skills = sorted_skills
         self._skills_by_name: dict[str, Skill] = {skill.name: skill for skill in sorted_skills}
+
+    @property
+    def exclude_skills(self) -> "frozenset[str]":
+        """Skill folder names skipped during filesystem scanning."""
+        return self._exclude_skills
 
     @property
     def paths(self) -> "tuple[Path, ...]":
@@ -672,6 +685,7 @@ class SkillCatalog:
                     config.paths,
                     max_files_per_skill=config.max_files_per_skill,
                     max_bytes_per_skill=config.max_bytes_per_skill,
+                    exclude_skills=config.exclude_skills,
                 )
             )
         composed.extend(config.sources)
@@ -1223,6 +1237,24 @@ def _copy_icons(icons: "Any") -> "list[dict[str, Any]] | None":
         return None
     copied = [copy.deepcopy(dict(item)) for item in icons if isinstance(item, Mapping)]
     return copied or None
+
+
+def _normalize_exclude_skills(value: "object") -> "frozenset[str]":
+    """Validate and normalize an ``exclude_skills`` collection into a frozenset of non-empty names."""
+    if isinstance(value, (str, bytes, bytearray)) or not isinstance(value, Collection):
+        msg = "exclude_skills must be a collection of skill name strings"
+        raise TypeError(msg)
+    normalized: list[str] = []
+    for item in cast("Collection[object]", value):
+        if not isinstance(item, str):
+            msg = f"exclude_skills entries must be strings, got {type(item).__name__}"
+            raise TypeError(msg)
+        stripped = item.strip()
+        if not stripped:
+            msg = "exclude_skills entries must be non-empty strings"
+            raise ValueError(msg)
+        normalized.append(stripped)
+    return frozenset(normalized)
 
 
 def _normalize_tags(tags: "Any") -> "tuple[str, ...]":

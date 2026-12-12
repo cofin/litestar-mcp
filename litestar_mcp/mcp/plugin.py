@@ -11,8 +11,11 @@ from litestar.di import Provide
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.handlers import BaseRouteHandler
 from litestar.plugins import CLIPlugin, InitPluginProtocol, ReceiveRoutePlugin
+from litestar.routes import HTTPRoute
 from litestar.types import Empty
 
+from litestar_mcp.core import _typing
+from litestar_mcp.core._asyncapi import build_mcp_sse_metadata
 from litestar_mcp.core.schema_builder import generate_schema_for_handler, validate_mcp_header_schema
 from litestar_mcp.core.sse import SubscriptionManager
 from litestar_mcp.mcp.cli import mcp_group
@@ -476,6 +479,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             router_kwargs["opt"] = router_opt
 
         mcp_router = Router(**router_kwargs)
+        self._attach_asyncapi_metadata(mcp_router, router_opt)
         app_config.route_handlers.append(mcp_router)
         app_config.on_startup.append(self.on_startup)
         app_config.on_shutdown.append(self.on_shutdown)
@@ -563,6 +567,23 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         await self._subscription_manager.close_all()
         if self._task_store is not None:
             await self._task_store.close()
+
+    def _attach_asyncapi_metadata(self, mcp_router: "Router", router_opt: "dict[str, Any]") -> "None":
+        """Attach opt-in AsyncAPI SSE metadata to cloned MCP router handlers when available."""
+        if not self._config.include_in_schema or _typing.ASYNCAPI_OPT_KEY in router_opt:
+            return
+        asyncapi_by_handler: dict[str, Any] = {
+            "mcp_jsonrpc": build_mcp_sse_metadata("subscription"),
+        }
+        if self._config.enable_get_sse:
+            asyncapi_by_handler["mcp_get"] = build_mcp_sse_metadata("session")
+        for route in mcp_router.routes:
+            if not isinstance(route, HTTPRoute):
+                continue
+            for route_handler in route.route_handlers:
+                metadata = asyncapi_by_handler.get(route_handler.name or "")
+                if metadata is not None:
+                    route_handler.opt.setdefault(_typing.ASYNCAPI_OPT_KEY, metadata)
 
     def _ensure_task_store(self, task_config: "MCPTaskConfig") -> "MCPTaskStore":
         """Initialize the task store if it has not been created yet."""

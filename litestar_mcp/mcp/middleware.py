@@ -460,6 +460,11 @@ class TelemetryMiddleware(MCPMiddleware):
         resolved_config = telemetry if telemetry is not None else TelemetryConfig(enable_spans=True)
         self._span_manager = span_manager if span_manager is not None else SpanManager(resolved_config)
 
+    @property
+    def span_manager(self) -> "SpanManager":
+        """Return the `SpanManager` used to emit MCP OpenTelemetry spans."""
+        return self._span_manager
+
     async def on_request(
         self,
         request: "JSONRPCRequest",

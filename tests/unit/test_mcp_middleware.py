@@ -754,3 +754,26 @@ def test_middleware_module_keeps_opentelemetry_lazy() -> None:
             if mod == "opentelemetry" or mod.startswith(("opentelemetry.", "litestar_mcp.mcp.middleware")):
                 sys.modules.pop(mod, None)
         sys.modules.update(saved_modules)
+
+
+@pytest.mark.asyncio
+async def test_telemetry_middleware_exposes_span_manager_for_public_reconfiguration() -> None:
+    """TelemetryMiddleware.span_manager allows public tracer reconfiguration without private attribute access."""
+    provider = _RecordingProvider()
+    mw = TelemetryMiddleware(telemetry=TelemetryConfig(enable_spans=False))
+    assert isinstance(mw.span_manager, SpanManager)
+    initially_enabled = mw.span_manager.is_enabled
+    assert initially_enabled is False
+
+    mw.span_manager.configure_tracer(provider=provider)
+    reconfigured_enabled = mw.span_manager.is_enabled
+    assert reconfigured_enabled is True
+
+    async def ok_next(req: JSONRPCRequest, ctx: MCPRequestContext) -> dict[str, Any]:
+        del req, ctx
+        return {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}
+
+    resp = await mw(JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"), _make_context(), ok_next)
+    assert resp == {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}
+    assert len(provider.tracer.spans) == 1
+    assert provider.tracer.spans[0].name == "tools/list"

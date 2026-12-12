@@ -69,6 +69,8 @@ from litestar_mcp.a2a.a2ui import (
     parse_a2a_extension_headers,
 )
 from litestar_mcp.a2a.config import A2AConfig
+from litestar_mcp.core import _typing
+from litestar_mcp.core._asyncapi import A2AAsyncAPIKind, build_a2a_sse_metadata
 from litestar_mcp.core._streaming import StreamCleanupMiddleware, prefetch_stream, start_stream
 from litestar_mcp.core.serialization import to_json
 
@@ -842,6 +844,18 @@ class LitestarA2A(InitPluginProtocol):
         )
         _validate_card(effective_card, self.config.path)
 
+    def _route_opt_with_asyncapi(
+        self,
+        base_opt: "dict[str, Any]",
+        kind: "A2AAsyncAPIKind",
+    ) -> "dict[str, Any]":
+        opt = dict(base_opt)
+        if self.config.include_in_schema and _typing.ASYNCAPI_OPT_KEY not in opt:
+            metadata = build_a2a_sse_metadata(kind)
+            if metadata is not None:
+                opt.setdefault(_typing.ASYNCAPI_OPT_KEY, metadata)
+        return opt
+
     def _build_http_json_handlers(
         self,
         rest_transport: "_HttpJsonTransport",
@@ -856,6 +870,14 @@ class LitestarA2A(InitPluginProtocol):
             "opt": route_opt,
             "include_in_schema": self.config.include_in_schema,
         }
+        stream_kwargs: dict[str, Any] = {
+            **common_kwargs,
+            "opt": self._route_opt_with_asyncapi(route_opt, "message_stream"),
+        }
+        task_segment_kwargs: dict[str, Any] = {
+            **common_kwargs,
+            "opt": self._route_opt_with_asyncapi(route_opt, "task_subscribe"),
+        }
 
         @post(_paths("/message:send"), status_code=200, **common_kwargs)
         async def a2a_rest_message_send(
@@ -867,25 +889,25 @@ class LitestarA2A(InitPluginProtocol):
             _paths("/message:stream"),
             status_code=200,
             middleware=[StreamCleanupMiddleware()],
-            **common_kwargs,
+            **stream_kwargs,
         )
         async def a2a_rest_message_stream(
             request: "Request[Any, Any, Any]",
-        ) -> "Response[Any] | ServerSentEvent":
-            return await rest_transport.send_message_stream(request)
+        ) -> "ServerSentEvent":
+            return cast("ServerSentEvent", await rest_transport.send_message_stream(request))
 
         @route(
             _paths("/tasks/{task_segment:str}"),
             http_method=["GET", "POST"],
             status_code=200,
             middleware=[StreamCleanupMiddleware()],
-            **common_kwargs,
+            **task_segment_kwargs,
         )
         async def a2a_rest_task_segment(
             request: "Request[Any, Any, Any]",
             task_segment: "FromPath[str]",
-        ) -> "Response[Any] | ServerSentEvent":
-            return await rest_transport.handle_task_segment(request, task_segment)
+        ) -> "ServerSentEvent":
+            return cast("ServerSentEvent", await rest_transport.handle_task_segment(request, task_segment))
 
         @get(_paths("/tasks"), **common_kwargs)
         async def a2a_rest_list_tasks(
@@ -978,17 +1000,17 @@ class LitestarA2A(InitPluginProtocol):
             [self.config.path, f"{base_prefix}/{{tenant:str}}"],
             guards=self.config.guards,
             middleware=[StreamCleanupMiddleware()],
-            opt=rpc_opt,
+            opt=self._route_opt_with_asyncapi(rpc_opt, "jsonrpc"),
             status_code=200,
             include_in_schema=self.config.include_in_schema,
         )
         async def a2a_endpoint(
             request: "Request[Any, Any, Any]",
-        ) -> "Response[Any]":
+        ) -> "ServerSentEvent":
             result = await transport.handle(request)
             if isinstance(result, Response):
-                return result
-            return Response(content=result, media_type=MediaType.JSON)
+                return cast("ServerSentEvent", result)
+            return cast("ServerSentEvent", Response(content=result, media_type=MediaType.JSON))
 
         @get(
             self.config.agent_card_path,

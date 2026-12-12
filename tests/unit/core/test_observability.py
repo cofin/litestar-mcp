@@ -18,6 +18,7 @@ from litestar_mcp.core.observability import (
     TelemetryConfig,
     semantics,
 )
+from litestar_mcp.core.observability import _spans as spans_mod
 from litestar_mcp.core.observability.semantics import (
     GEN_AI_AGENT_NAME,
     GEN_AI_CONVERSATION_ID,
@@ -314,3 +315,255 @@ def test_span_context_manager_closes_span_on_cancelled_error() -> None:
     assert len(recorded) == 1
     assert recorded[0].ended is True
     assert recorded[0].exceptions == []
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"tracer": _MockTracer(), "provider": _MockProvider()},
+        {"tracer": _MockTracer(), "provider_factory": _MockProvider},
+        {"provider": _MockProvider(), "provider_factory": _MockProvider},
+        {"tracer": _MockTracer(), "provider": _MockProvider(), "provider_factory": _MockProvider},
+    ],
+)
+def test_span_manager_configure_tracer_rejects_multiple_sources(kwargs: dict[str, Any]) -> None:
+    """SpanManager.configure_tracer rejects supplying more than one tracer source."""
+    manager = SpanManager()
+    with pytest.raises(ValueError, match="at most one"):
+        manager.configure_tracer(**kwargs)
+
+
+@pytest.mark.parametrize("bad_name", ["", "   ", 123])
+def test_span_manager_configure_tracer_rejects_invalid_tracer_name(bad_name: Any) -> None:
+    """SpanManager.configure_tracer rejects empty or non-string tracer names."""
+    manager = SpanManager()
+    with pytest.raises(ValueError, match="tracer_name"):
+        manager.configure_tracer(tracer_name=bad_name)
+
+
+def test_span_manager_configure_tracer_direct_injection_and_toggle() -> None:
+    """SpanManager.configure_tracer injects a tracer directly and toggles emission cleanly."""
+    recorded: list[_MockSpan] = []
+
+    class RecordingTracer:
+        def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+            span = _MockSpan(name, attributes)
+            recorded.append(span)
+            return span
+
+    manager = SpanManager()
+    initially_enabled = manager.is_enabled
+    assert initially_enabled is False
+
+    manager.configure_tracer(RecordingTracer())
+    enabled_after_inject = manager.is_enabled
+    assert enabled_after_inject is True
+    first = manager.start_span("first")
+    assert first is not None
+    manager.end_span(first)
+
+    manager.configure_tracer(enabled=False)
+    enabled_after_disable = manager.is_enabled
+    assert enabled_after_disable is False
+    assert manager.start_span("disabled") is None
+
+    manager.configure_tracer(enabled=True)
+    enabled_after_reenable = manager.is_enabled
+    assert enabled_after_reenable is True
+    second = manager.start_span("second")
+    assert second is not None
+    manager.end_span(second)
+
+    assert [s.name for s in recorded] == ["first", "second"]
+
+
+def test_span_manager_configure_tracer_provider_and_tracer_name() -> None:
+    """SpanManager.configure_tracer replaces providers and passes updated tracer_name."""
+    seen_names: list[str] = []
+    recorded: list[_MockSpan] = []
+
+    class NamedProvider:
+        def __init__(self, label: str) -> None:
+            self.label = label
+
+        def get_tracer(self, tracer_name: str) -> Any:
+            seen_names.append(f"{self.label}:{tracer_name}")
+
+            class NamedTracer:
+                def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+                    span = _MockSpan(f"{tracer_name}:{name}", attributes)
+                    recorded.append(span)
+                    return span
+
+            return NamedTracer()
+
+    manager = SpanManager()
+    manager.configure_tracer(provider=NamedProvider("p1"))
+    assert manager.start_span("op1") is not None
+
+    manager.configure_tracer(provider=NamedProvider("p2"), tracer_name="custom.scope")
+    assert manager.start_span("op2") is not None
+
+    manager.configure_tracer(tracer_name="renamed.scope")
+    assert manager.start_span("op3") is not None
+
+    assert seen_names == ["p1:litestar_mcp", "p2:custom.scope", "p2:renamed.scope"]
+    assert [s.name for s in recorded] == ["litestar_mcp:op1", "custom.scope:op2", "renamed.scope:op3"]
+
+
+def test_span_manager_configure_tracer_refreshes_global_tracer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Parameterless configure_tracer re-resolves opentelemetry.trace.get_tracer after monkeypatching."""
+    opentelemetry_trace = pytest.importorskip("opentelemetry.trace")
+    recorded: list[_MockSpan] = []
+
+    class PatchedTracer:
+        def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+            span = _MockSpan(name, attributes)
+            recorded.append(span)
+            return span
+
+    manager = SpanManager(TelemetryConfig(enable_spans=True))
+    monkeypatch.setattr(opentelemetry_trace, "get_tracer", lambda _name: PatchedTracer())
+
+    manager.configure_tracer()
+    span = manager.start_span("refreshed.span")
+    assert span is not None
+    manager.end_span(span)
+    assert [s.name for s in recorded] == ["refreshed.span"]
+
+
+def test_span_manager_dynamic_provider_factory_transitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    """SpanManager dynamically tracks provider_factory transitions including None, swaps, and errors."""
+    recorded: list[tuple[str, str]] = []
+
+    class TaggedProvider:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def get_tracer(self, tracer_name: str) -> Any:
+            del tracer_name
+            tag = self.tag
+
+            class TaggedTracer:
+                def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+                    recorded.append((tag, name))
+                    return _MockSpan(name, attributes)
+
+            return TaggedTracer()
+
+    monkeypatch.setattr(spans_mod, "import_module", lambda name: (_ for _ in ()).throw(ImportError(name)))
+
+    current: dict[str, Any] = {"provider": None, "fail": False}
+
+    def factory() -> Any:
+        if current["fail"]:
+            msg = "factory exploded"
+            raise RuntimeError(msg)
+        return current["provider"]
+
+    manager = SpanManager(TelemetryConfig(enable_spans=True, provider_factory=factory))
+    enabled_initial = manager.is_enabled
+    assert enabled_initial is False
+    assert manager.start_span("before") is None
+
+    p1 = TaggedProvider("p1")
+    current["provider"] = p1
+    enabled_with_p1 = manager.is_enabled
+    assert enabled_with_p1 is True
+    assert manager.start_span("first") is not None
+
+    p2 = TaggedProvider("p2")
+    current["provider"] = p2
+    assert manager.start_span("second") is not None
+
+    current["fail"] = True
+    enabled_on_fail = manager.is_enabled
+    assert enabled_on_fail is False
+    assert manager.start_span("errored") is None
+
+    current["fail"] = False
+    current["provider"] = None
+    enabled_after_clear = manager.is_enabled
+    assert enabled_after_clear is False
+    assert manager.start_span("after") is None
+
+    assert recorded == [("p1", "first"), ("p2", "second")]
+
+
+def test_span_manager_disabled_never_imports_otel_or_calls_factory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Disabled SpanManager stays no-op across is_enabled, start_span, and parameterless configure_tracer."""
+    calls: list[str] = []
+
+    def fail_import(name: str) -> Any:
+        calls.append(f"import:{name}")
+        raise AssertionError(name)
+
+    def fail_factory() -> Any:
+        calls.append("factory")
+        raise AssertionError
+
+    monkeypatch.setattr(spans_mod, "import_module", fail_import)
+    manager = SpanManager(TelemetryConfig(enable_spans=False, provider_factory=fail_factory))
+
+    assert manager.is_enabled is False
+    assert manager.start_span("noop") is None
+    manager.configure_tracer()
+    assert manager.is_enabled is False
+    assert calls == []
+
+
+def test_span_manager_configure_tracer_repolls_provider_factory_and_resets_to_global(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Updating tracer_name/enabled re-polls provider_factory, and parameterless reset restores global OTel tracer."""
+    opentelemetry_trace = pytest.importorskip("opentelemetry.trace")
+    recorded: list[tuple[str, str]] = []
+
+    class TaggedProvider:
+        def __init__(self, tag: str) -> None:
+            self.tag = tag
+
+        def get_tracer(self, tracer_name: str) -> Any:
+            tag = self.tag
+
+            class TaggedTracer:
+                def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+                    recorded.append((f"{tag}:{tracer_name}", name))
+                    return _MockSpan(name, attributes)
+
+            return TaggedTracer()
+
+    class GlobalTracer:
+        def start_span(self, name: str, attributes: dict[str, Any], kind: Any = None) -> _MockSpan:
+            recorded.append(("global", name))
+            return _MockSpan(name, attributes)
+
+    monkeypatch.setattr(opentelemetry_trace, "get_tracer", lambda _name: GlobalTracer())
+
+    current: dict[str, Any] = {"provider": TaggedProvider("p1")}
+    manager = SpanManager(TelemetryConfig(enable_spans=True, provider_factory=lambda: current["provider"]))
+    assert manager.start_span("one") is not None
+
+    current["provider"] = TaggedProvider("p2")
+    manager.configure_tracer(tracer_name="scope.two")
+    assert manager.start_span("two") is not None
+
+    manager.configure_tracer(enabled=False)
+    current["provider"] = TaggedProvider("p3")
+    manager.configure_tracer(enabled=True)
+    assert manager.start_span("three") is not None
+
+    current["provider"] = None
+    assert manager.start_span("fallback") is not None
+
+    current["provider"] = TaggedProvider("p4")
+    manager.configure_tracer()
+    assert manager.start_span("after_reset") is not None
+
+    assert recorded == [
+        ("p1:litestar_mcp", "one"),
+        ("p2:scope.two", "two"),
+        ("p3:scope.two", "three"),
+        ("global", "fallback"),
+        ("global", "after_reset"),
+    ]

@@ -1,12 +1,25 @@
 """Tests for litestar_mcp.core.typing module - simplified version."""
 
+import importlib
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from litestar_mcp.core._typing import BaseModelStub, DataclassProtocol
+from litestar_mcp.core import _asyncapi, _typing
+from litestar_mcp.core import typing as core_typing
+from litestar_mcp.core._typing import (
+    ASYNCAPI_OPT_KEY_STUB,
+    AsyncAPIMessageDefinitionStub,
+    AsyncAPIMetadataStub,
+    AsyncAPIOperationDefinitionStub,
+    BaseModelStub,
+    DataclassProtocol,
+)
 from litestar_mcp.core.typing import (
+    ASYNCAPI_INSTALLED,
+    ASYNCAPI_OPT_KEY,
     is_attrs_instance,
     is_dataclass,
     is_dict,
@@ -168,6 +181,139 @@ class TestEdgeCases:
 )
 def test_type_guard_performance(guard_func: "Any", test_obj: "Any", expected: "bool") -> "None":
     """Test type guard performance."""
-    for _ in range(10):  # Reduced iterations for faster tests
+    for _ in range(10):
         result = guard_func(test_obj)
         assert result == expected
+
+
+def test_asyncapi_typing_facade_exports() -> "None":
+    """Verify litestar_mcp.core.typing exports the optional AsyncAPI facade symbols."""
+    expected_exports = {
+        "ASYNCAPI_INSTALLED",
+        "ASYNCAPI_OPT_KEY",
+        "AsyncAPIMessageDefinition",
+        "AsyncAPIMetadata",
+        "AsyncAPIOperationDefinition",
+    }
+    assert expected_exports <= set(core_typing.__all__)
+    assert isinstance(ASYNCAPI_INSTALLED, bool)
+    assert ASYNCAPI_OPT_KEY == "asyncapi"
+
+
+@pytest.mark.parametrize(
+    ("opt_key_value", "expected_installed", "expected_opt_key", "missing_attr", "raise_import_error"),
+    [
+        ("custom_asyncapi", True, "custom_asyncapi", False, False),
+        (123, True, ASYNCAPI_OPT_KEY_STUB, False, False),
+        ("asyncapi", False, ASYNCAPI_OPT_KEY_STUB, True, False),
+        ("asyncapi", False, ASYNCAPI_OPT_KEY_STUB, False, True),
+    ],
+)
+def test_load_asyncapi_symbols_handles_present_malformed_and_absent_packages(
+    monkeypatch: "pytest.MonkeyPatch",
+    opt_key_value: "Any",
+    expected_installed: "bool",
+    expected_opt_key: "str",
+    missing_attr: "bool",
+    raise_import_error: "bool",
+) -> "None":
+    """Verify _load_asyncapi_symbols resolves litestar_asyncapi modules or falls back to stubs."""
+    fake_message = type("FakeMessage", (), {})
+    fake_operation = type("FakeOperation", (), {})
+    fake_metadata = type("FakeMetadata", (), {})
+
+    def fake_import_module(name: "str") -> "Any":
+        if raise_import_error:
+            raise ImportError(name)
+        if name == "litestar_asyncapi":
+            if missing_attr:
+                return SimpleNamespace(MessageDefinition=fake_message)
+            return SimpleNamespace(
+                MessageDefinition=fake_message,
+                OperationDefinition=fake_operation,
+            )
+        if name == "litestar_asyncapi.decorators":
+            return SimpleNamespace(ASYNCAPI_OPT_KEY=opt_key_value, AsyncAPIMetadata=fake_metadata)
+        raise ImportError(name)
+
+    monkeypatch.setattr(importlib, "import_module", fake_import_module)
+    installed, opt_key, metadata, message_def, operation_def = _typing._load_asyncapi_symbols()
+
+    assert installed is expected_installed
+    assert opt_key == expected_opt_key
+    if expected_installed:
+        assert metadata is fake_metadata
+        assert message_def is fake_message
+        assert operation_def is fake_operation
+    else:
+        assert metadata is AsyncAPIMetadataStub
+        assert message_def is AsyncAPIMessageDefinitionStub
+        assert operation_def is AsyncAPIOperationDefinitionStub
+
+
+@pytest.mark.parametrize(
+    ("builder", "kind", "expected_message_names"),
+    [
+        (_asyncapi.build_mcp_sse_metadata, "session", ["mcp_notification"]),
+        (
+            _asyncapi.build_mcp_sse_metadata,
+            "subscription",
+            ["mcp_subscription_acknowledged", "mcp_notification", "mcp_subscription_complete"],
+        ),
+        (
+            _asyncapi.build_a2a_sse_metadata,
+            "jsonrpc",
+            ["a2a_jsonrpc_stream_response", "a2a_jsonrpc_stream_error"],
+        ),
+        (
+            _asyncapi.build_a2a_sse_metadata,
+            "message_stream",
+            ["a2a_rest_stream_response", "a2a_rest_stream_error"],
+        ),
+        (
+            _asyncapi.build_a2a_sse_metadata,
+            "task_subscribe",
+            ["a2a_task_stream_response", "a2a_task_stream_error"],
+        ),
+    ],
+)
+def test_asyncapi_sse_builders_respect_install_flag(
+    monkeypatch: "pytest.MonkeyPatch",
+    builder: "Any",
+    kind: "str",
+    expected_message_names: "list[str]",
+) -> "None":
+    """Verify MCP and A2A AsyncAPI metadata builders return None when absent and typed metadata when installed."""
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", False)
+    assert builder(kind) is None
+
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", True)
+    monkeypatch.setattr(_typing, "AsyncAPIMetadata", AsyncAPIMetadataStub)
+    monkeypatch.setattr(_typing, "AsyncAPIOperationDefinition", AsyncAPIOperationDefinitionStub)
+    monkeypatch.setattr(_typing, "AsyncAPIMessageDefinition", AsyncAPIMessageDefinitionStub)
+
+    metadata = builder(kind)
+    assert metadata is not None
+    assert "send" in metadata.operations
+    operation = metadata.operations["send"]
+    assert operation.action == "send"
+    assert operation.operation_id is None
+    assert operation.title
+    assert operation.summary
+    assert operation.description
+    assert [msg.name for msg in operation.messages] == expected_message_names
+    assert all(msg.content_type == "text/event-stream" for msg in operation.messages)
+    assert all(msg.payload is not None for msg in operation.messages)
+
+
+@pytest.mark.parametrize("installed", [False, True])
+@pytest.mark.parametrize("builder", [_asyncapi.build_mcp_sse_metadata, _asyncapi.build_a2a_sse_metadata])
+def test_asyncapi_sse_builders_reject_unknown_kind(
+    monkeypatch: "pytest.MonkeyPatch",
+    builder: "Any",
+    installed: "bool",
+) -> "None":
+    """Verify MCP and A2A AsyncAPI builders reject unknown kinds regardless of install state."""
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", installed)
+    with pytest.raises(ValueError, match="Unsupported"):
+        builder("invalid")
