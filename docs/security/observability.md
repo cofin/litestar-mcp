@@ -48,7 +48,9 @@ When `enable_spans=False` (the default) or `opentelemetry-api` is not installed,
 
 Pass `MCPConfig(telemetry=TelemetryConfig(enable_spans=True))` to trace every incoming MCP JSON-RPC request automatically. `MCPController` wraps the router in `TelemetryMiddleware` so stateless calls, session calls, and SSE progress streams emit GenAI and MCP semantic spans.
 
-Configure `resource_attributes`, `tracer_name`, or a custom `provider_factory` on `TelemetryConfig`, and pass `SpanManager` into `AgentRuntime` to trace multi-turn agent loops under the same provider.
+Configure `resource_attributes`, `tracer_name`, or a custom `provider_factory` on `TelemetryConfig`, and pass `SpanManager` into `AgentRuntime` to trace multi-turn agent loops under the same provider. When a dynamic `provider_factory` changes the returned provider at runtime or in tests, `SpanManager` picks up the new provider automatically.
+
+If your application initializes or swaps OpenTelemetry providers after import time, call `configure_tracer(...)` on `SpanManager` or `TelemetryMiddleware.span_manager`. It supports injecting a tracer, replacing a provider or factory, toggling span emission, or refreshing from the global trace provider without touching private attributes.
 
 For the full list of span names and semantic attribute constants, see [Core and Observability Reference](../reference/core-and-observability.md).
 

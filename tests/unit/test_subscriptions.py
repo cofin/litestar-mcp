@@ -11,6 +11,7 @@ from litestar.channels import ChannelsPlugin
 from litestar.channels.backends.memory import MemoryChannelsBackend
 
 from litestar_mcp import LitestarMCP, MCPConfig
+from litestar_mcp.core import sse
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, METHOD_NOT_FOUND, JSONRPCErrorException
 from litestar_mcp.core.serialization import encode_json, from_json
 from litestar_mcp.core.sse import (
@@ -102,7 +103,21 @@ async def test_stream_limit_and_graceful_shutdown() -> None:
 
 
 @pytest.mark.asyncio
-async def test_channels_backend_fans_notifications_across_manager_instances() -> None:
+@pytest.mark.parametrize(
+    ("broker_channel", "expected_channel", "use_wait_published"),
+    [
+        (None, "litestar-mcp-subscriptions", False),
+        ("custom-mcp-bus", "custom-mcp-bus", True),
+    ],
+)
+async def test_channels_backend_fans_notifications_across_manager_instances(
+    broker_channel: str | None,
+    expected_channel: str,
+    use_wait_published: bool,
+) -> None:
+    observed_subscriptions: list[str] = []
+    observed_publishes: list[str] = []
+
     class Subscriber:
         def __init__(self) -> None:
             self.queue: asyncio.Queue[bytes | None] = asyncio.Queue()
@@ -116,7 +131,8 @@ async def test_channels_backend_fans_notifications_across_manager_instances() ->
             self.subscribers: list[Subscriber] = []
 
         @asynccontextmanager
-        async def start_subscription(self, _channel: str) -> "AsyncIterator[Subscriber]":
+        async def start_subscription(self, channel: str) -> "AsyncIterator[Subscriber]":
+            observed_subscriptions.append(channel)
             subscriber = Subscriber()
             self.subscribers.append(subscriber)
             try:
@@ -125,13 +141,22 @@ async def test_channels_backend_fans_notifications_across_manager_instances() ->
                 await subscriber.queue.put(None)
 
         def publish(self, data: dict[str, Any], *, channels: str) -> None:
-            assert channels == "litestar-mcp-subscriptions"
+            observed_publishes.append(channels)
             for subscriber in self.subscribers:
                 subscriber.queue.put_nowait(encode_json(data))
 
-    channels = Channels()
-    publisher = SubscriptionManager(channels=channels)
-    receiver = SubscriptionManager(channels=channels)
+    class WaitPublishedChannels(Channels):
+        async def wait_published(self, data: dict[str, Any], *, channels: str) -> None:
+            observed_publishes.append(channels)
+            for subscriber in self.subscribers:
+                subscriber.queue.put_nowait(encode_json(data))
+
+    channels: Channels = WaitPublishedChannels() if use_wait_published else Channels()
+    manager_kwargs: dict[str, Any] = {"channels": channels}
+    if broker_channel is not None:
+        manager_kwargs["broker_channel"] = broker_channel
+    publisher = SubscriptionManager(**manager_kwargs)
+    receiver = SubscriptionManager(**manager_kwargs)
     publisher.start()
     receiver.start()
     await asyncio.sleep(0)
@@ -142,6 +167,8 @@ async def test_channels_backend_fans_notifications_across_manager_instances() ->
     notification = await asyncio.wait_for(stream.__anext__(), timeout=1)
 
     assert notification["method"] == "notifications/tools/list_changed"
+    assert observed_subscriptions == [expected_channel, expected_channel]
+    assert observed_publishes == [expected_channel]
     await publisher.close_all()
     await receiver.close_all()
 
@@ -1511,3 +1538,26 @@ async def test_sessionless_logging_set_level_raises_invalid_params() -> None:
     with pytest.raises(JSONRPCErrorException) as exc_info:
         await service.logging_set_level({"level": "warning"}, ctx)
     assert exc_info.value.error.code == INVALID_PARAMS
+
+
+def test_broker_channel_constant_and_default_property() -> None:
+    """Verify MCP_SUBSCRIPTION_BROKER_CHANNEL is exported and SubscriptionManager exposes read-only broker_channel."""
+    assert "MCP_SUBSCRIPTION_BROKER_CHANNEL" in sse.__all__
+    assert sse.MCP_SUBSCRIPTION_BROKER_CHANNEL == "litestar-mcp-subscriptions"
+    assert sse._BROKER_CHANNEL == sse.MCP_SUBSCRIPTION_BROKER_CHANNEL
+
+    default_mgr = SubscriptionManager()
+    assert default_mgr.broker_channel == sse.MCP_SUBSCRIPTION_BROKER_CHANNEL
+
+    custom_mgr = SubscriptionManager(broker_channel="  tenant-mcp-bus  ")
+    assert custom_mgr.broker_channel == "tenant-mcp-bus"
+
+    with pytest.raises(AttributeError):
+        custom_mgr.broker_channel = "mutated"  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("bad_channel", ["", "   ", None, 42, ["topic"]])
+def test_subscription_manager_rejects_invalid_broker_channel(bad_channel: Any) -> None:
+    """Verify SubscriptionManager validates broker_channel is a non-empty string."""
+    with pytest.raises(ValueError, match="broker_channel"):
+        SubscriptionManager(broker_channel=bad_channel)

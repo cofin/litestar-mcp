@@ -96,6 +96,7 @@ def test_skills_config_defaults(tmp_path: Path) -> "None":
     assert config.sources == ()
     assert config.expose_as_prompts is False
     assert config.list_changed is True
+    assert config.exclude_skills == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -154,7 +155,51 @@ def test_skills_config_appends_sources_after_v015_fields() -> "None":
         "sources",
         "expose_as_prompts",
         "list_changed",
+        "exclude_skills",
     )
+
+
+@pytest.mark.parametrize(
+    ("raw_exclude", "expected"),
+    [
+        (["alpha", "beta"], frozenset({"alpha", "beta"})),
+        (("alpha",), frozenset({"alpha"})),
+        ({"alpha", " alpha "}, frozenset({"alpha"})),
+        (frozenset({"internal"}), frozenset({"internal"})),
+    ],
+)
+def test_skills_config_normalizes_exclude_skills(
+    tmp_path: Path,
+    raw_exclude: Any,
+    expected: frozenset[str],
+) -> "None":
+    """Test MCPSkillsConfig normalizes exclude_skills collections into a frozenset of stripped names."""
+    config = MCPSkillsConfig(paths=[tmp_path], exclude_skills=raw_exclude)
+    assert config.exclude_skills == expected
+    assert isinstance(config.exclude_skills, frozenset)
+
+
+@pytest.mark.parametrize(
+    ("bad_exclude", "exc_type"),
+    [
+        ("skill-a", TypeError),
+        (b"skill-a", TypeError),
+        (123, TypeError),
+        (None, TypeError),
+        ([123], TypeError),
+        ([None], TypeError),
+        ([""], ValueError),
+        (["   "], ValueError),
+    ],
+)
+def test_skills_config_rejects_invalid_exclude_skills(
+    tmp_path: Path,
+    bad_exclude: Any,
+    exc_type: type[Exception],
+) -> "None":
+    """Test MCPSkillsConfig rejects bare strings, non-collections, and invalid exclude_skills entries."""
+    with pytest.raises(exc_type):
+        MCPSkillsConfig(paths=[tmp_path], exclude_skills=bad_exclude)
 
 
 def test_skills_config_type_hints_resolve_at_runtime() -> "None":
@@ -164,6 +209,7 @@ def test_skills_config_type_hints_resolve_at_runtime() -> "None":
     assert "sources" in skills_hints
     assert "expose_as_prompts" in skills_hints
     assert "list_changed" in skills_hints
+    assert "exclude_skills" in skills_hints
     assert "skills" in mcp_hints
     assert "enable_get_sse" in mcp_hints
     assert "session_ttl_seconds" in mcp_hints

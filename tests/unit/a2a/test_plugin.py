@@ -43,11 +43,13 @@ from litestar.exceptions import ImproperlyConfiguredException, NotAuthorizedExce
 from litestar.handlers import BaseRouteHandler
 from litestar.middleware import ASGIMiddleware
 from litestar.plugins import InitPluginProtocol
+from litestar.response import ServerSentEvent
 from litestar.testing import AsyncTestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.a2a import A2AConfig, LitestarA2A
 from litestar_mcp.a2a.plugin import _JsonRpcTransport, _LitestarUser
+from litestar_mcp.core import _typing
 
 if TYPE_CHECKING:
     from litestar.config.app import AppConfig
@@ -1472,3 +1474,90 @@ def test_agent_executor_is_wrapped_in_default_request_handler() -> None:
     plugin = LitestarA2A(make_card(), _Echo())
 
     assert isinstance(plugin.request_handler, DefaultRequestHandler)
+
+
+def test_a2a_sse_handlers_declare_server_sent_event_return_type() -> None:
+    """Verify A2A SSE-capable handlers resolve as ServerSentEvent for AsyncAPI discovery."""
+    app = Litestar(plugins=[LitestarA2A(make_card(), StubHandler())])
+
+    rpc_handler = app.route_handler_method_map["/a2a"]["POST"]
+    stream_handler = app.route_handler_method_map["/a2a/message:stream"]["POST"]
+    task_get_handler = app.route_handler_method_map["/a2a/tasks/{task_segment:str}"]["GET"]
+    task_post_handler = app.route_handler_method_map["/a2a/tasks/{task_segment:str}"]["POST"]
+
+    assert rpc_handler.parsed_fn_signature.return_type.is_subclass_of(ServerSentEvent) is True
+    assert stream_handler.parsed_fn_signature.return_type.is_subclass_of(ServerSentEvent) is True
+    assert task_get_handler.parsed_fn_signature.return_type.is_subclass_of(ServerSentEvent) is True
+    assert task_post_handler.parsed_fn_signature.return_type.is_subclass_of(ServerSentEvent) is True
+
+
+def test_a2a_asyncapi_metadata_omitted_when_asyncapi_not_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify A2A routes carry no AsyncAPI metadata when litestar-asyncapi is absent."""
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", False)
+    app = Litestar(plugins=[LitestarA2A(make_card(), StubHandler(), A2AConfig(include_in_schema=True))])
+
+    assert _typing.ASYNCAPI_OPT_KEY not in app.route_handler_method_map["/a2a"]["POST"].opt
+    assert _typing.ASYNCAPI_OPT_KEY not in app.route_handler_method_map["/a2a/message:stream"]["POST"].opt
+    assert _typing.ASYNCAPI_OPT_KEY not in app.route_handler_method_map["/a2a/tasks/{task_segment:str}"]["GET"].opt
+
+
+@pytest.mark.parametrize("include_in_schema", [False, True])
+def test_a2a_asyncapi_metadata_attachment_and_unary_isolation(
+    monkeypatch: pytest.MonkeyPatch,
+    include_in_schema: bool,
+) -> None:
+    """Verify A2A attaches AsyncAPI metadata only to SSE routes when include_in_schema=True."""
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", True)
+    monkeypatch.setattr(_typing, "AsyncAPIMetadata", _typing.AsyncAPIMetadataStub)
+    monkeypatch.setattr(_typing, "AsyncAPIOperationDefinition", _typing.AsyncAPIOperationDefinitionStub)
+    monkeypatch.setattr(_typing, "AsyncAPIMessageDefinition", _typing.AsyncAPIMessageDefinitionStub)
+
+    app = Litestar(plugins=[LitestarA2A(make_card(), StubHandler(), A2AConfig(include_in_schema=include_in_schema))])
+
+    sse_handlers = (
+        app.route_handler_method_map["/a2a"]["POST"],
+        app.route_handler_method_map["/a2a/message:stream"]["POST"],
+        app.route_handler_method_map["/a2a/tasks/{task_segment:str}"]["GET"],
+    )
+    unary_handlers = (
+        app.route_handler_method_map["/.well-known/agent-card.json"]["GET"],
+        app.route_handler_method_map["/a2a/message:send"]["POST"],
+        app.route_handler_method_map["/a2a/tasks"]["GET"],
+        app.route_handler_method_map["/a2a/extendedAgentCard"]["GET"],
+    )
+
+    assert all(_typing.ASYNCAPI_OPT_KEY not in handler.opt for handler in unary_handlers)
+
+    if not include_in_schema:
+        assert all(_typing.ASYNCAPI_OPT_KEY not in handler.opt for handler in sse_handlers)
+        return
+
+    operations = [handler.opt[_typing.ASYNCAPI_OPT_KEY].operations["send"] for handler in sse_handlers]
+    assert len({op.title for op in operations}) == 3
+    assert all(op.action == "send" and op.operation_id is None for op in operations)
+
+
+def test_a2a_asyncapi_metadata_preserves_user_route_opt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify explicit A2AConfig(route_opt={'asyncapi': ...}) is preserved on SSE routes."""
+    monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", True)
+    monkeypatch.setattr(_typing, "AsyncAPIMetadata", _typing.AsyncAPIMetadataStub)
+    monkeypatch.setattr(_typing, "AsyncAPIOperationDefinition", _typing.AsyncAPIOperationDefinitionStub)
+    monkeypatch.setattr(_typing, "AsyncAPIMessageDefinition", _typing.AsyncAPIMessageDefinitionStub)
+
+    custom_meta = {"custom": "a2a-asyncapi"}
+    app = Litestar(
+        plugins=[
+            LitestarA2A(
+                make_card(),
+                StubHandler(),
+                A2AConfig(include_in_schema=True, route_opt={_typing.ASYNCAPI_OPT_KEY: custom_meta}),
+            )
+        ]
+    )
+
+    assert app.route_handler_method_map["/a2a"]["POST"].opt[_typing.ASYNCAPI_OPT_KEY] == custom_meta
+    assert app.route_handler_method_map["/a2a/message:stream"]["POST"].opt[_typing.ASYNCAPI_OPT_KEY] == custom_meta
+    assert (
+        app.route_handler_method_map["/a2a/tasks/{task_segment:str}"]["GET"].opt[_typing.ASYNCAPI_OPT_KEY]
+        == custom_meta
+    )

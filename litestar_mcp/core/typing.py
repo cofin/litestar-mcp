@@ -10,7 +10,10 @@ Facade that re-exports:
 - Schema dump: `schema_dump` — canonical implementation in
   `litestar_mcp.core.serialization`.
 - Third-party re-exports: `AttrsInstance`, `BaseModel`,
-  `DataclassProtocol`, `Struct` and the install-flag constants.
+  `DataclassProtocol`, `Struct`, optional AsyncAPI metadata facades
+  (`AsyncAPIMetadata`, `AsyncAPIOperationDefinition`,
+  `AsyncAPIMessageDefinition`, `ASYNCAPI_OPT_KEY`),
+  and the install-flag constants (`ASYNCAPI_INSTALLED`, etc.).
 
 Backward-compat stability: existing `from litestar_mcp.core.typing import X`
 imports continue to work unchanged.
@@ -19,10 +22,15 @@ imports continue to work unchanged.
 from typing import TYPE_CHECKING, Any, Protocol, TypeAlias
 
 from litestar_mcp.core._typing import (
+    ASYNCAPI_INSTALLED,
+    ASYNCAPI_OPT_KEY,
     ATTRS_INSTALLED,
     DISHKA_INSTALLED,
     MSGSPEC_INSTALLED,
     PYDANTIC_INSTALLED,
+    AsyncAPIMessageDefinition,
+    AsyncAPIMetadata,
+    AsyncAPIOperationDefinition,
     AttrsInstance,
     AttrsInstanceStub,
     BaseModel,
@@ -64,10 +72,15 @@ SupportedSchemaModel: "TypeAlias" = DictLike | StructStub | BaseModelStub | Data
 
 
 __all__ = (
+    "ASYNCAPI_INSTALLED",
+    "ASYNCAPI_OPT_KEY",
     "ATTRS_INSTALLED",
     "DISHKA_INSTALLED",
     "MSGSPEC_INSTALLED",
     "PYDANTIC_INSTALLED",
+    "AsyncAPIMessageDefinition",
+    "AsyncAPIMetadata",
+    "AsyncAPIOperationDefinition",
     "AttrsInstance",
     "BaseModel",
     "DataclassProtocol",

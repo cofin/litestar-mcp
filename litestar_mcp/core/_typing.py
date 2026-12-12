@@ -1,6 +1,7 @@
 # ruff: noqa: RUF100, PLR0913, A002, DOC201, PLR6301, PLR0917, ARG004, ARG002, ARG001
 """Wrapper around library classes for compatibility when libraries are installed."""
 
+import importlib
 from enum import Enum
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
@@ -209,6 +210,95 @@ except ImportError:
     DISHKA_INSTALLED = False
 
 
+ASYNCAPI_OPT_KEY_STUB = "asyncapi"
+
+
+class AsyncAPIMessageDefinitionStub:
+    """Placeholder implementation for `litestar_asyncapi.MessageDefinition`."""
+
+    __slots__ = ("content_type", "description", "name", "payload", "summary", "title")
+
+    def __init__(
+        self,
+        *,
+        payload: "Any | None" = None,
+        name: "str | None" = None,
+        title: "str | None" = None,
+        summary: "str | None" = None,
+        description: "str | None" = None,
+        content_type: "str | None" = None,
+    ) -> "None":
+        self.payload = payload
+        self.name = name
+        self.title = title
+        self.summary = summary
+        self.description = description
+        self.content_type = content_type
+
+
+class AsyncAPIOperationDefinitionStub:
+    """Placeholder implementation for `litestar_asyncapi.OperationDefinition`."""
+
+    __slots__ = ("action", "description", "messages", "operation_id", "summary", "title")
+
+    def __init__(
+        self,
+        *,
+        action: "str",
+        messages: "list[Any] | None" = None,
+        operation_id: "str | None" = None,
+        title: "str | None" = None,
+        summary: "str | None" = None,
+        description: "str | None" = None,
+    ) -> "None":
+        self.action = action
+        self.messages = messages
+        self.operation_id = operation_id
+        self.title = title
+        self.summary = summary
+        self.description = description
+
+
+class AsyncAPIMetadataStub:
+    """Placeholder implementation for `litestar_asyncapi.decorators.AsyncAPIMetadata`."""
+
+    __slots__ = ("operations",)
+
+    def __init__(self, *, operations: "dict[Any, Any] | None" = None) -> "None":
+        self.operations = dict(operations) if operations is not None else {}
+
+
+def _load_asyncapi_symbols() -> "tuple[bool, str, Any, Any, Any]":
+    """Load optional `litestar_asyncapi` symbols dynamically with stub fallbacks."""
+    try:
+        root_module: Any = importlib.import_module("litestar_asyncapi")
+        decorators_module: Any = importlib.import_module("litestar_asyncapi.decorators")
+        opt_key = decorators_module.ASYNCAPI_OPT_KEY
+        metadata = decorators_module.AsyncAPIMetadata
+        message_def = root_module.MessageDefinition
+        operation_def = root_module.OperationDefinition
+    except (ImportError, AttributeError):
+        return (
+            False,
+            ASYNCAPI_OPT_KEY_STUB,
+            AsyncAPIMetadataStub,
+            AsyncAPIMessageDefinitionStub,
+            AsyncAPIOperationDefinitionStub,
+        )
+    if not isinstance(opt_key, str):
+        opt_key = ASYNCAPI_OPT_KEY_STUB
+    return (True, opt_key, metadata, message_def, operation_def)
+
+
+(
+    ASYNCAPI_INSTALLED,
+    ASYNCAPI_OPT_KEY,
+    AsyncAPIMetadata,
+    AsyncAPIMessageDefinition,
+    AsyncAPIOperationDefinition,
+) = _load_asyncapi_symbols()
+
+
 class EmptyEnum(Enum):
     """A sentinel enum used as placeholder."""
 
@@ -220,12 +310,21 @@ Empty = EmptyEnum.EMPTY
 
 
 __all__ = (
+    "ASYNCAPI_INSTALLED",
+    "ASYNCAPI_OPT_KEY",
+    "ASYNCAPI_OPT_KEY_STUB",
     "ATTRS_INSTALLED",
     "DISHKA_INSTALLED",
     "MSGSPEC_INSTALLED",
     "PYDANTIC_INSTALLED",
     "UNSET",
     "UNSET_STUB",
+    "AsyncAPIMessageDefinition",
+    "AsyncAPIMessageDefinitionStub",
+    "AsyncAPIMetadata",
+    "AsyncAPIMetadataStub",
+    "AsyncAPIOperationDefinition",
+    "AsyncAPIOperationDefinitionStub",
     "AttrsInstance",
     "AttrsInstanceStub",
     "BaseModel",

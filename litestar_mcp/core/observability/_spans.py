@@ -29,7 +29,7 @@ from litestar_mcp.core.observability.semantics import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 _logger = logging.getLogger("litestar_mcp.observability")
 
@@ -42,7 +42,10 @@ class SpanManager:
     """
 
     __slots__ = (
+        "_configured_enabled",
         "_enabled",
+        "_explicit_tracer",
+        "_provider",
         "_provider_factory",
         "_resource_attributes",
         "_span_kind",
@@ -56,7 +59,10 @@ class SpanManager:
     def __init__(self, telemetry: "TelemetryConfig | None" = None) -> None:
         """Initialize the SpanManager with configuration and resolve trace API if enabled."""
         telemetry = telemetry or TelemetryConfig()
-        self._enabled = bool(telemetry.enable_spans)
+        self._configured_enabled = bool(telemetry.enable_spans)
+        self._enabled = self._configured_enabled
+        self._explicit_tracer: Any | None = None
+        self._provider: Any | None = None
         self._provider_factory = telemetry.provider_factory
         self._resource_attributes = dict(telemetry.resource_attributes or {})
         self._tracer_name = telemetry.tracer_name
@@ -71,7 +77,76 @@ class SpanManager:
     @property
     def is_enabled(self) -> bool:
         """Return True once OpenTelemetry spans are available and active."""
-        return bool(self._enabled and self._tracer)
+        return self._get_tracer() is not None
+
+    def configure_tracer(
+        self,
+        tracer: Any = None,
+        *,
+        provider: Any = None,
+        provider_factory: "Callable[[], Any] | None" = None,
+        tracer_name: str | None = None,
+        enabled: bool | None = None,
+    ) -> None:
+        """Configure, replace, toggle, or refresh the active OpenTelemetry tracer.
+
+        Args:
+            tracer: Explicit OpenTelemetry tracer instance to emit spans with.
+            provider: Explicit `TracerProvider` used to obtain a tracer.
+            provider_factory: Callable returning a `TracerProvider` (evaluated dynamically).
+            tracer_name: Optional replacement instrumentation scope name.
+            enabled: Explicitly enable or disable span emission.
+
+        Raises:
+            ValueError: If more than one of `tracer`, `provider`, or `provider_factory` is
+                provided, or if `tracer_name` is empty or not a string.
+        """
+        provided_sources = sum(item is not None for item in (tracer, provider, provider_factory))
+        if provided_sources > 1:
+            msg = "Pass at most one of 'tracer', 'provider', or 'provider_factory'"
+            raise ValueError(msg)
+        if tracer_name is not None:
+            if not isinstance(tracer_name, str) or not tracer_name.strip():
+                msg = "tracer_name must be a non-empty string"
+                raise ValueError(msg)
+            self._tracer_name = tracer_name.strip()
+
+        if tracer is not None:
+            self._explicit_tracer = tracer
+            self._provider = None
+            self._provider_factory = None
+        elif provider is not None:
+            self._explicit_tracer = None
+            self._provider = provider
+            self._provider_factory = None
+        elif provider_factory is not None:
+            self._explicit_tracer = None
+            self._provider = None
+            self._provider_factory = provider_factory
+        elif tracer_name is None and enabled is None:
+            self._explicit_tracer = None
+            self._provider = None
+            self._provider_factory = None
+
+        if enabled is not None:
+            self._configured_enabled = bool(enabled)
+        elif provided_sources == 1:
+            self._configured_enabled = True
+
+        if not self._configured_enabled:
+            self._enabled = False
+            self._tracer = None
+            return
+
+        self._enabled = True
+        if self._explicit_tracer is not None:
+            self._tracer = self._explicit_tracer
+            self._load_otel_helpers()
+            return
+
+        self._tracer = None
+        resolved_provider = None if self._provider_factory is not None else self._provider
+        self._resolve_api(provider=resolved_provider, use_factory=self._provider_factory is not None)
 
     def start_agent_span(
         self,
@@ -86,7 +161,7 @@ class SpanManager:
         attributes: dict[str, Any] | None = None,
     ) -> Any:
         """Start a span representing an agent turn with standard GenAI semantic conventions."""
-        if not self._enabled:
+        if not self._can_emit():
             return None
         attrs: dict[str, Any] = dict(self._resource_attributes)
         attrs[GEN_AI_OPERATION_NAME] = action
@@ -114,7 +189,7 @@ class SpanManager:
         attributes: dict[str, Any] | None = None,
     ) -> Any:
         """Start a span representing a single tool execution."""
-        if not self._enabled:
+        if not self._can_emit():
             return None
         attrs: dict[str, Any] = dict(self._resource_attributes)
         attrs[GEN_AI_OPERATION_NAME] = "execute_tool"
@@ -139,7 +214,7 @@ class SpanManager:
         attributes: dict[str, Any] | None = None,
     ) -> Any:
         """Start an OpenTelemetry span for an MCP JSON-RPC operation."""
-        if not self._enabled:
+        if not self._can_emit():
             return None
         attrs: dict[str, Any] = dict(self._resource_attributes)
         attrs[MCP_METHOD_NAME] = method
@@ -174,7 +249,7 @@ class SpanManager:
 
     def start_span(self, name: str, attributes: dict[str, Any] | None = None) -> Any:
         """Start a generic span with custom attributes."""
-        if not self._enabled:
+        if not self._can_emit():
             return None
         merged = dict(self._resource_attributes)
         if attributes:
@@ -237,44 +312,63 @@ class SpanManager:
             return tracer.start_span(name=name, attributes=attributes)
         return tracer.start_span(name=name, attributes=attributes, kind=span_kind)
 
+    def _can_emit(self) -> bool:
+        return self._configured_enabled and (self._enabled or self._provider_factory is not None)
+
     def _get_tracer(self) -> Any:
+        if not self._configured_enabled:
+            return None
+        if self._explicit_tracer is not None:
+            return self._explicit_tracer
+        if self._provider_factory is not None:
+            candidate = self._invoke_provider_factory()
+            if candidate is not self._provider or (self._tracer is None and self._enabled):
+                self._provider = candidate
+                self._resolve_api(provider=candidate, use_factory=False)
+            return self._tracer
         if not self._enabled:
             return None
         if self._tracer is None:
-            self._resolve_api()
+            self._resolve_api(provider=self._provider, use_factory=False)
         return self._tracer
 
-    def _resolve_api(self) -> None:
-        provider = None
-        if self._provider_factory is not None:
-            with suppress(Exception):
-                provider = self._provider_factory()
+    def _invoke_provider_factory(self) -> Any:
+        if self._provider_factory is None:
+            return None
+        with suppress(Exception):
+            return self._provider_factory()
+        return None
 
+    def _load_otel_helpers(self) -> Any:
         try:
             trace = import_module("opentelemetry.trace")
             status_module = import_module("opentelemetry.trace.status")
         except ImportError:
-            if provider is not None and hasattr(provider, "get_tracer"):
-                self._tracer = provider.get_tracer(self._tracer_name)
-                return
+            return None
+        self._trace_api = trace
+        self._status_cls = status_module.Status
+        self._status_code_cls = status_module.StatusCode
+        self._span_kind = trace.SpanKind.INTERNAL
+        return trace
+
+    def _resolve_api(self, *, provider: Any = None, use_factory: bool = True) -> None:
+        resolved_provider = provider
+        if use_factory and resolved_provider is None and self._provider_factory is not None:
+            resolved_provider = self._invoke_provider_factory()
+            self._provider = resolved_provider
+
+        trace = self._load_otel_helpers()
+        if resolved_provider is not None and hasattr(resolved_provider, "get_tracer"):
+            self._tracer = resolved_provider.get_tracer(self._tracer_name)
+            self._enabled = True
+            return
+        if trace is None:
             _logger.debug("OpenTelemetry import failed - disabling spans")
             self._enabled = False
             self._tracer = None
             return
-
-        span_kind_cls = trace.SpanKind
-        status_cls = status_module.Status
-        status_code_cls = status_module.StatusCode
-
-        if provider is not None and hasattr(provider, "get_tracer"):
-            self._tracer = provider.get_tracer(self._tracer_name)
-        else:
-            self._tracer = trace.get_tracer(self._tracer_name)
-
-        self._trace_api = trace
-        self._status_cls = status_cls
-        self._status_code_cls = status_code_cls
-        self._span_kind = span_kind_cls.INTERNAL
+        self._tracer = trace.get_tracer(self._tracer_name)
+        self._enabled = True
 
 
 __all__ = ("SpanManager",)

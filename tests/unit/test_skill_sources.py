@@ -662,3 +662,96 @@ async def test_service_skills_list_succeeds_with_none_request() -> "None":
     context = MCPRequestContext(client_id="c", owner_id=None, request=None)
     result = await service.skills_list({}, context)
     assert [entry["uri"] for entry in result["skills"]] == ["skill://headless/SKILL.md"]
+
+
+def _write_skill_dir(root: "Path", name: "str", description: "str", body: "str" = "# Body\n") -> "Path":
+    skill_dir = root / name
+    skill_dir.mkdir(parents=True, exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {description}\n---\n\n{body}",
+        encoding="utf-8",
+    )
+    return skill_dir
+
+
+@pytest.mark.parametrize(
+    ("bad_exclude", "exc_type"),
+    [
+        ("internal", TypeError),
+        (b"internal", TypeError),
+        (123, TypeError),
+        (None, TypeError),
+        ([123], TypeError),
+        ([None], TypeError),
+        ([""], ValueError),
+        (["   "], ValueError),
+    ],
+)
+def test_filesystem_skill_source_rejects_invalid_exclude_skills(
+    tmp_path: "Path",
+    bad_exclude: "Any",
+    exc_type: "type[Exception]",
+) -> "None":
+    """FilesystemSkillSource validates exclude_skills container and entries."""
+    with pytest.raises(exc_type):
+        FilesystemSkillSource([tmp_path], exclude_skills=bad_exclude)
+
+
+@pytest.mark.anyio
+async def test_filesystem_skill_source_skips_excluded_folders_before_load(tmp_path: "Path") -> "None":
+    """Excluded skill folders are skipped before validation, hashing, and catalog exposure."""
+    _write_skill_dir(tmp_path, "public", "Public skill")
+    broken_dir = tmp_path / "internal"
+    broken_dir.mkdir()
+    (broken_dir / "SKILL.md").write_text("not valid frontmatter", encoding="utf-8")
+
+    source = FilesystemSkillSource([tmp_path], exclude_skills=["internal", "nonexistent"])
+    req = _request_with_user()
+
+    assert source.exclude_skills == frozenset({"internal", "nonexistent"})
+    assert [s.name for s in source.skills] == ["public"]
+    assert [s.name for s in await source.list_skills(req)] == ["public"]
+    assert await source.get_skill(req, "internal") is None
+    public_skill = await source.get_skill(req, "public")
+    assert public_skill is not None
+
+    with pytest.raises(AttributeError):
+        source.exclude_skills = frozenset()  # type: ignore[misc]
+
+
+def test_filesystem_skill_source_exclude_skills_avoids_duplicate_collisions(tmp_path: "Path") -> "None":
+    """Excluding a skill name shared across two root directories avoids duplicate errors."""
+    root_a = tmp_path / "a"
+    root_b = tmp_path / "b"
+    _write_skill_dir(root_a, "shared", "Shared A")
+    _write_skill_dir(root_a, "alpha", "Alpha skill")
+    _write_skill_dir(root_b, "shared", "Shared B")
+    _write_skill_dir(root_b, "beta", "Beta skill")
+
+    source = FilesystemSkillSource([root_a, root_b], exclude_skills={"shared"})
+    assert [s.name for s in source.skills] == ["alpha", "beta"]
+
+
+def test_mcp_skills_config_exclude_skills_end_to_end(tmp_path: "Path") -> "None":
+    """MCPSkillsConfig.exclude_skills forwards through SkillCatalog.from_config to MCP wire endpoints."""
+    _write_skill_dir(tmp_path, "public", "Public skill")
+    _write_skill_dir(tmp_path, "internal", "Internal skill")
+
+    app = Litestar(
+        plugins=[
+            LitestarMCP(
+                MCPConfig(
+                    skills=MCPSkillsConfig(paths=[tmp_path], exclude_skills=["internal"]),
+                )
+            )
+        ]
+    )
+    with TestClient(app=app) as client:
+        listed = mcp_post(client, "skills/list").json()["result"]["skills"]
+        assert [item["uri"] for item in listed] == ["skill://public/SKILL.md"]
+
+        hidden_get = mcp_post(client, "skills/get", {"uri": "skill://internal/SKILL.md"}).json()
+        assert "error" in hidden_get
+
+        hidden_read = mcp_post(client, "resources/read", {"uri": "skill://internal/SKILL.md"}).json()
+        assert "error" in hidden_read
