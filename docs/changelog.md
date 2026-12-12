@@ -8,6 +8,20 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.24.0 (2026-12-12)
+
+### Features
+
+- **Add `exclude_skills` filtering on `FilesystemSkillSource` and `MCPSkillsConfig`.** Added `exclude_skills: Collection[str] = frozenset()` to `FilesystemSkillSource` (exposed via a read-only `exclude_skills` property) and `MCPSkillsConfig`, forwarded by `SkillCatalog.from_config()`. Excluded skill folders are skipped before scanning, hashing, or duplicate-name checks across roots so internal agents and public MCP endpoints can share a skills directory without wrapper subclasses. ([#160](https://github.com/cofin/litestar-mcp/issues/160))
+- **Add public tracer reconfiguration and dynamic `provider_factory` refresh on `SpanManager`.** Added `SpanManager.configure_tracer()` supporting direct tracer injection, provider or `provider_factory` replacement, `tracer_name` updates, enable/disable toggling, and parameterless refresh against the global OpenTelemetry trace provider, alongside dynamic `provider_factory` re-evaluation and a public `TelemetryMiddleware.span_manager` property. ([#160](https://github.com/cofin/litestar-mcp/issues/160))
+- **Add optional `litestar-asyncapi` SSE metadata and public `ChannelsPlugin` broker topic controls.** Added an optional `ASYNCAPI_INSTALLED` typing facade in `litestar_mcp.core.typing` (zero runtime dependency on `litestar-asyncapi`), annotated MCP (`GET`/`POST`) and A2A streaming handlers as `ServerSentEvent` with opt-in `opt["asyncapi"]` `send` metadata when `include_in_schema=True` (honoring `enable_get_sse` and explicit `route_opt["asyncapi"]` overrides), and exported `MCP_SUBSCRIPTION_BROKER_CHANNEL` plus configurable `SubscriptionManager.broker_channel`. ([#159](https://github.com/cofin/litestar-mcp/issues/159))
+
+### Documentation
+
+- **Document skill exclusions, tracer reconfiguration, broker channel visibility, and AsyncAPI pairing.** Updated `docs/learn/skills.md`, `docs/security/observability.md`, `docs/security/deployment.md`, and `docs/reference/index.md` for `exclude_skills`, `SpanManager.configure_tracer()`, `MCP_SUBSCRIPTION_BROKER_CHANNEL`, and `litestar-asyncapi` integration. ([#159](https://github.com/cofin/litestar-mcp/issues/159), [#160](https://github.com/cofin/litestar-mcp/issues/160))
+
+---
+
 ## v0.23.0 (2026-12-10)
 
 ### Features
