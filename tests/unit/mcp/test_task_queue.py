@@ -2,7 +2,9 @@
 
 import asyncio
 import contextlib
+import gc
 import json
+import warnings
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from types import MappingProxyType
@@ -2120,3 +2122,60 @@ async def test_queue_executor_2025_tasks_list_and_tasks_result_owner_isolation()
         res2 = await alice_client.request("tasks/result", {"taskId": alice_t2})
         assert json.loads(res2["content"][0]["text"]) == {"echo": "a2"}
         assert res2["_meta"]["io.modelcontextprotocol/related-task"] == {"taskId": alice_t2}
+
+
+def test_queue_task_executor_bind_via_sync_on_startup_without_event_loop() -> None:
+    """Verify synchronous on_startup with QueueTaskExecutor and ChannelsPlugin defers broker start cleanly."""
+
+    @get("/sync-queue-echo")
+    @mcp_tool(name="sync_queue_echo", task_support="optional")
+    async def sync_queue_echo() -> dict[str, bool]:
+        return {"ok": True}
+
+    channels_plugin = ChannelsPlugin(MemoryChannelsBackend(), channels=["litestar-mcp-subscriptions"])
+    queue_plugin = QueuePlugin(
+        QueueConfig(
+            queue_backend="memory",
+            execution_backend="local",
+            worker=WorkerConfig(placement="external"),
+        )
+    )
+    mcp_plugin = LitestarMCP(MCPConfig(tasks=MCPTaskConfig(executor=QueueTaskExecutor())))
+    app = Litestar(route_handlers=[sync_queue_echo], plugins=[queue_plugin, channels_plugin, mcp_plugin])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        mcp_plugin.on_startup(app)
+        gc.collect()
+
+    runtime_warnings = [item for item in caught if issubclass(item.category, RuntimeWarning)]
+    assert runtime_warnings == []
+    manager = mcp_plugin.registry.subscription_manager
+    assert manager.channels is channels_plugin
+    initial_task = manager._broker_task
+    assert initial_task is None
+    assert manager._pending_start is True
+
+    async def _run_lifespan() -> None:
+        async with app.lifespan():
+            active_task = manager._broker_task
+            assert active_task is not None
+            assert not active_task.done()
+            assert manager._pending_start is False
+
+            for _ in range(400):
+                if channels_plugin._channels.get("litestar-mcp-subscriptions"):
+                    break
+                await asyncio.sleep(0.005)
+            else:
+                raise asyncio.TimeoutError
+
+            stream_id, stream = await manager.open_session_stream(session_id="sess-queue-sync")
+            await manager.publish("notifications/tools/list_changed", {})
+            event = await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+            assert event["method"] == "notifications/tools/list_changed"
+            await manager.disconnect(stream_id)
+        assert manager._broker_task is None
+        assert manager._pending_start is False
+
+    asyncio.run(_run_lifespan())

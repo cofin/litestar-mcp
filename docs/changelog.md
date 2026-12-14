@@ -8,6 +8,14 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.24.1 (2026-12-14)
+
+### Bug Fixes
+
+- **Avoid requiring an active event loop inside synchronous `LitestarMCP.on_startup`.** `SubscriptionManager.start()` now checks `asyncio.get_running_loop()` before scheduling its broker task and defers fan-out startup until an event loop runs during ASGI lifespan or stream registration. Calling `LitestarMCP.on_startup()` outside an event loop no longer raises `RuntimeError` or emits an unawaited coroutine `RuntimeWarning`, and repeated startup calls unregister any prior `mcp_router_invalidation_callback`. ([#163](https://github.com/cofin/litestar-mcp/issues/163))
+
+---
+
 ## v0.24.0 (2026-12-12)
 
 ### Features

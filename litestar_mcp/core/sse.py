@@ -136,6 +136,7 @@ class SubscriptionManager:
         self._streams: dict[str, _Subscription] = {}
         self._lock = asyncio.Lock()
         self._broker_task: asyncio.Task[None] | None = None
+        self._pending_start: bool = False
 
     @property
     def broker_channel(self) -> "str":
@@ -155,6 +156,8 @@ class SubscriptionManager:
     def set_channels(self, channels: "Any | None") -> "None":
         """Configure or clear the `ChannelsPlugin` broker used for cross-worker fan-out."""
         self._channels = channels
+        if channels is None:
+            self._pending_start = False
 
     def set_default_log_level(self, level: "str") -> "MCPLogLevel":
         """Validate and update the manager's fallback RFC 5424 log severity threshold."""
@@ -197,10 +200,25 @@ class SubscriptionManager:
             for state in self._streams.values()
         )
 
-    def start(self) -> None:
-        """Start cross-worker fan-out when a ChannelsPlugin was supplied."""
-        if self._channels is not None and (self._broker_task is None or self._broker_task.done()):
-            self._broker_task = asyncio.create_task(self._consume_broker())
+    def start(self) -> "None":
+        """Start cross-worker fan-out when a `ChannelsPlugin` is configured and an event loop is running."""
+        if self._channels is None:
+            self._pending_start = False
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            if self._broker_task is None or self._broker_task.done() or self._broker_task.get_loop().is_closed():
+                self._pending_start = True
+            return
+        previous = self._broker_task
+        if previous is not None and not previous.done() and previous.get_loop() is loop:
+            self._pending_start = False
+            return
+        if previous is not None:
+            self._cancel_foreign_task(previous)
+        self._pending_start = False
+        self._broker_task = loop.create_task(self._consume_broker())
 
     async def open(
         self,
@@ -280,6 +298,8 @@ class SubscriptionManager:
             if send_acknowledgement:
                 state.queue.put_nowait(self._acknowledgement(state))
 
+        if self._pending_start:
+            self.start()
         return stream_id, self._stream_events(stream_id, state)
 
     async def add_resource_subscription(self, session_id: "str", uri: "str") -> "None":
@@ -370,10 +390,15 @@ class SubscriptionManager:
 
     async def close_all(self) -> "None":
         """Gracefully close every active stream."""
+        self._pending_start = False
         if self._broker_task is not None:
-            self._broker_task.cancel()
-            await asyncio.gather(self._broker_task, return_exceptions=True)
+            task = self._broker_task
             self._broker_task = None
+            if task.get_loop() is asyncio.get_running_loop():
+                task.cancel()
+                await asyncio.gather(task, return_exceptions=True)
+            else:
+                self._cancel_foreign_task(task)
         async with self._lock:
             states = tuple(self._streams.values())
             self._streams.clear()
@@ -557,6 +582,13 @@ class SubscriptionManager:
         state.closed = True
         with contextlib.suppress(asyncio.QueueFull):
             state.queue.put_nowait(_CLOSED)
+
+    @staticmethod
+    def _cancel_foreign_task(task: "asyncio.Task[None]") -> "None":
+        task_loop = task.get_loop()
+        if not task.done() and not task_loop.is_closed():
+            with contextlib.suppress(RuntimeError):
+                task_loop.call_soon_threadsafe(task.cancel)
 
     async def _consume_broker(self) -> "None":
         delay = _BROKER_RETRY_INITIAL

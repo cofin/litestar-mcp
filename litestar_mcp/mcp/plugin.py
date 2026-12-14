@@ -538,6 +538,9 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             for mw in invalidators:
                 mw.invalidate()
 
+        existing_callback = getattr(app.state, "mcp_router_invalidation_callback", None)
+        if existing_callback is not None:
+            self._registry.unregister_change_callback(existing_callback)
         self._registry.register_change_callback(invalidate_router)
         app.state.mcp_router_invalidation_callback = invalidate_router
         _logger.debug("Registered invalidate_router callback on registry: %s", id(self._registry))
