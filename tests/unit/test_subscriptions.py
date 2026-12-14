@@ -1,6 +1,9 @@
 """Tests for MCP 2026 subscription filtering and lifecycle."""
 
 import asyncio
+import gc
+import threading
+import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
@@ -1561,3 +1564,253 @@ def test_subscription_manager_rejects_invalid_broker_channel(bad_channel: Any) -
     """Verify SubscriptionManager validates broker_channel is a non-empty string."""
     with pytest.raises(ValueError, match="broker_channel"):
         SubscriptionManager(broker_channel=bad_channel)
+
+
+@pytest.mark.parametrize("stream_mode", ["listen", "session"])
+def test_subscription_manager_deferred_start_activates_on_stream_open(stream_mode: str) -> None:
+    """Verify a deferred start() outside an event loop starts the broker lazily when a stream opens."""
+    channels = _InMemoryChannels()
+    publisher = SubscriptionManager(channels=channels)
+    receiver = SubscriptionManager(channels=channels)
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        receiver.start()
+        gc.collect()
+
+    runtime_warnings = [item for item in caught if issubclass(item.category, RuntimeWarning)]
+    assert runtime_warnings == []
+    initial_task = receiver._broker_task
+    assert initial_task is None
+    assert receiver._pending_start is True
+
+    async def _exercise() -> None:
+        if stream_mode == "listen":
+            stream_id, stream = await receiver.open("sub-deferred", {"toolsListChanged": True})
+            ack = await stream.__anext__()
+            assert ack["method"] == "notifications/subscriptions/acknowledged"
+        else:
+            stream_id, stream = await receiver.open_session_stream(session_id="sess-deferred")
+
+        active_task = receiver._broker_task
+        assert active_task is not None
+        assert not active_task.done()
+        assert receiver._pending_start is False
+
+        await asyncio.sleep(0)
+        await publisher.publish("notifications/tools/list_changed", {})
+        notification = await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+        assert notification["method"] == "notifications/tools/list_changed"
+
+        await receiver.disconnect(stream_id)
+        await receiver.close_all()
+        await publisher.close_all()
+
+    asyncio.run(_exercise())
+
+
+@pytest.mark.parametrize("clear_mode", ["unset_channels", "close_all"])
+def test_subscription_manager_clears_pending_start_on_unset_channels_or_close_all(clear_mode: str) -> None:
+    """Verify clearing channels or calling close_all cancels a deferred broker start."""
+    channels = _InMemoryChannels()
+    manager = SubscriptionManager(channels=channels)
+    manager.start()
+    assert manager._pending_start is True
+
+    async def _exercise() -> None:
+        if clear_mode == "unset_channels":
+            manager.set_channels(None)
+            assert manager._pending_start is False
+            manager.set_channels(channels)
+        else:
+            await manager.close_all()
+            assert manager._pending_start is False
+
+        stream_id, _stream = await manager.open("sub-cleared", {"toolsListChanged": True})
+        assert manager._broker_task is None
+        await manager.disconnect(stream_id)
+        await manager.close_all()
+
+    asyncio.run(_exercise())
+
+
+def test_litestar_mcp_on_startup_outside_event_loop_and_subsequent_lifespan() -> None:
+    """Verify synchronous LitestarMCP.on_startup works outside an event loop and starts cleanly in lifespan."""
+
+    @get("/sync-startup-ping", mcp_tool="sync_startup_ping", sync_to_thread=False)
+    def sync_startup_ping() -> dict[str, bool]:
+        return {"ok": True}
+
+    channels = _InMemoryChannels()
+    plugin = LitestarMCP(MCPConfig(subscription_channels=channels))
+    app = Litestar(route_handlers=[sync_startup_ping], plugins=[plugin])
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        plugin.on_startup(app)
+        gc.collect()
+
+    runtime_warnings = [item for item in caught if issubclass(item.category, RuntimeWarning)]
+    assert runtime_warnings == []
+    assert "sync_startup_ping" in plugin.discovered_tools
+    initial_task = plugin._subscription_manager._broker_task
+    assert initial_task is None
+    assert plugin._subscription_manager._pending_start is True
+    assert len(plugin.registry._change_callbacks) == 1
+
+    async def _run_lifespan() -> None:
+        async with app.lifespan():
+            assert len(plugin.registry._change_callbacks) == 1
+            active_task = plugin._subscription_manager._broker_task
+            assert active_task is not None
+            assert not active_task.done()
+            assert plugin._subscription_manager._pending_start is False
+
+            await asyncio.sleep(0)
+            stream_id, stream = await plugin.registry.subscription_manager.open_session_stream(
+                session_id="sess-lifespan"
+            )
+            await plugin.registry.subscription_manager.publish("notifications/tools/list_changed", {})
+            event = await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+            assert event["method"] == "notifications/tools/list_changed"
+            await plugin.registry.subscription_manager.disconnect(stream_id)
+
+        assert plugin._subscription_manager._broker_task is None
+        assert plugin._subscription_manager._pending_start is False
+        assert plugin.registry._change_callbacks == []
+
+    asyncio.run(_run_lifespan())
+
+
+def _start_manager_on_loop(manager: SubscriptionManager, loop: asyncio.AbstractEventLoop) -> asyncio.Task[None]:
+    started = threading.Event()
+
+    def _run_start() -> None:
+        manager.start()
+        started.set()
+
+    loop.call_soon_threadsafe(_run_start)
+    assert started.wait(timeout=2.0)
+    task = manager._broker_task
+    assert task is not None
+    assert task.get_loop() is loop
+    return task
+
+
+def _await_foreign_task_done(task: asyncio.Task[None], loop: asyncio.AbstractEventLoop) -> None:
+    async def _wait() -> None:
+        await asyncio.gather(task, return_exceptions=True)
+
+    asyncio.run_coroutine_threadsafe(_wait(), loop).result(timeout=2.0)
+
+
+def test_subscription_manager_cross_loop_start_replacement_and_close_all() -> None:
+    """Verify start() and close_all() cancel foreign-loop broker tasks without leaving orphaned consumers."""
+    loop_a = asyncio.new_event_loop()
+    ready = threading.Event()
+
+    def _run_loop_a() -> None:
+        asyncio.set_event_loop(loop_a)
+        ready.set()
+        loop_a.run_forever()
+
+    thread = threading.Thread(target=_run_loop_a, daemon=True)
+    thread.start()
+    assert ready.wait(timeout=2.0)
+
+    try:
+        replace_mgr = SubscriptionManager(channels=_InMemoryChannels())
+        foreign_task = _start_manager_on_loop(replace_mgr, loop_a)
+
+        close_mgr = SubscriptionManager(channels=_InMemoryChannels())
+        foreign_close_task = _start_manager_on_loop(close_mgr, loop_a)
+
+        async def _exercise_on_loop_b() -> None:
+            replace_mgr.start()
+            new_task = replace_mgr._broker_task
+            assert new_task is not None
+            assert new_task is not foreign_task
+            assert new_task.get_loop() is asyncio.get_running_loop()
+
+            _await_foreign_task_done(foreign_task, loop_a)
+            assert foreign_task.cancelled() is True
+
+            _sid, stream = await close_mgr.open("sub-foreign-close", {"toolsListChanged": True})
+            await stream.__anext__()
+            await close_mgr.close_all()
+            completion = await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+            assert completion["result"]["resultType"] == "complete"
+            assert close_mgr.active_stream_count == 0
+
+            _await_foreign_task_done(foreign_close_task, loop_a)
+            assert foreign_close_task.cancelled() is True
+
+            await replace_mgr.close_all()
+
+        asyncio.run(_exercise_on_loop_b())
+    finally:
+        loop_a.call_soon_threadsafe(loop_a.stop)
+        thread.join(timeout=2.0)
+        loop_a.close()
+
+
+def test_subscription_manager_closed_and_closing_foreign_loops_stay_safe() -> None:
+    """Verify start() treats closed-loop tasks as inactive and close_all() suppresses concurrent loop-close races."""
+
+    class _ClosedLoop:
+        def is_closed(self) -> bool:
+            return True
+
+        def call_soon_threadsafe(self, _cb: Any) -> None:
+            msg = "Event loop is closed"
+            raise RuntimeError(msg)
+
+    class _ClosingLoop:
+        def is_closed(self) -> bool:
+            return False
+
+        def call_soon_threadsafe(self, _cb: Any) -> None:
+            msg = "Event loop is closed"
+            raise RuntimeError(msg)
+
+    class _ForeignTask:
+        def __init__(self, loop: Any) -> None:
+            self._loop = loop
+            self.cancel_called = False
+
+        def done(self) -> bool:
+            return False
+
+        def get_loop(self) -> Any:
+            return self._loop
+
+        def cancel(self) -> bool:
+            self.cancel_called = True
+            return True
+
+    channels = _InMemoryChannels()
+    closed_mgr = SubscriptionManager(channels=channels)
+    closed_mgr._broker_task = cast("Any", _ForeignTask(_ClosedLoop()))
+    closed_mgr.start()
+    assert closed_mgr._pending_start is True
+
+    async def _exercise() -> None:
+        stream_id, stream = await closed_mgr.open("sub-closed-restart", {"toolsListChanged": True})
+        await stream.__anext__()
+        restarted_task = closed_mgr._broker_task
+        assert isinstance(restarted_task, asyncio.Task)
+        assert not restarted_task.done()
+        await closed_mgr.disconnect(stream_id)
+        await closed_mgr.close_all()
+
+        closing_mgr = SubscriptionManager(channels=channels)
+        _cid, closing_stream = await closing_mgr.open("sub-closing-race", {"toolsListChanged": True})
+        await closing_stream.__anext__()
+        closing_mgr._broker_task = cast("Any", _ForeignTask(_ClosingLoop()))
+        await closing_mgr.close_all()
+        assert closing_mgr._broker_task is None
+        assert closing_mgr.active_stream_count == 0
+        completion = await asyncio.wait_for(closing_stream.__anext__(), timeout=1.0)
+        assert completion["result"]["resultType"] == "complete"
+
+    asyncio.run(_exercise())
