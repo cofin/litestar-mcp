@@ -33,7 +33,7 @@ app = Litestar(route_handlers=[AgentChatController], plugins=[runtime])
 
 ## Installation and Model Providers
 
-The base `litestar-mcp` package includes the agent runtime, session stores, chat controller, MCP bridges, ACP server and stdio transport, and seven built-in HTTP model providers. Those built-in providers cover Anthropic, OpenAI, Azure OpenAI, OpenAI-compatible servers, OpenRouter, Ollama, and Amazon Bedrock.
+The base `litestar-mcp` package includes the agent runtime, session stores, chat controller, MCP bridges, ACP server and stdio transport, and eight built-in HTTP model providers. Those built-in providers cover Google Gemini and Vertex AI, Anthropic, OpenAI, Azure OpenAI, OpenAI-compatible servers, OpenRouter, Ollama, and Amazon Bedrock.
 
 Add optional extras when you want the Google Gemini SDK, A2A 1.0 support, ACP WebSocket clients and bridging, or queued background turns:
 

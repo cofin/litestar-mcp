@@ -124,7 +124,7 @@ class BedrockProvider:
 
     def __init__(
         self,
-        model: "str",
+        model: "str" = "global.anthropic.claude-sonnet-5-5",
         *,
         region: "str | None" = None,
         endpoint_url: "str | None" = None,

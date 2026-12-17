@@ -73,7 +73,7 @@ class OpenAIProvider:
 
     def __init__(
         self,
-        model: "str",
+        model: "str" = "gpt-6.2-sol",
         *,
         api_key: "str | None" = None,
         base_url: "str" = _OPENAI_BASE_URL,
@@ -262,7 +262,7 @@ class AzureOpenAIProvider(OpenAIProvider):
 
     def __init__(
         self,
-        deployment: "str",
+        deployment: "str" = "gpt-6.2-sol",
         *,
         endpoint: "str | None" = None,
         api_key: "str | None" = None,

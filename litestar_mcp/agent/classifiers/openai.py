@@ -31,7 +31,7 @@ class OpenAIDecisionsClassifier:
 
     def __init__(
         self,
-        model: "str" = "gpt-5-mini",
+        model: "str" = "gpt-6-luna",
         *,
         api_key: "str | None" = None,
         base_url: "str" = _OPENAI_BASE_URL,

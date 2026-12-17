@@ -309,19 +309,47 @@ def test_eventstream_decoder_handles_splits_and_corrupt_frames() -> None:
 @pytest.mark.parametrize(
     "provider",
     [
-        AnthropicProvider("claude-sonnet", api_key="k"),
-        OpenAIProvider("gpt-5", api_key="k"),
-        AzureOpenAIProvider("dep", endpoint="https://example.openai.azure.com", api_key="k"),
-        OpenAICompatibleProvider("gpt-4o", api_key="k"),
-        OpenRouterProvider("anthropic/claude", api_key="k"),
-        OllamaProvider("qwen3"),
-        BedrockProvider("anthropic.claude-v2", region="us-east-1", api_key="k"),
+        AnthropicProvider(api_key="k"),
+        OpenAIProvider(api_key="k"),
+        AzureOpenAIProvider(endpoint="https://example.openai.azure.com", api_key="k"),
+        OpenAICompatibleProvider(api_key="k"),
+        OpenRouterProvider(api_key="k"),
+        OllamaProvider(),
+        BedrockProvider(region="us-east-1", api_key="k"),
         GoogleProvider(api_key="test-token-placeholder"),
         GoogleProvider(vertexai=True, project="proj-1", location="global"),
     ],
 )
 def test_providers_satisfy_model_client_protocol(provider: Any) -> None:
     assert isinstance(provider, ModelClient)
+
+
+@pytest.mark.parametrize(
+    ("provider", "expected_model"),
+    [
+        (GoogleProvider(api_key="k"), "gemini-4-hydrogen"),
+        (AnthropicProvider(api_key="k"), "claude-sonnet-5-5"),
+        (OpenAIProvider(api_key="k"), "gpt-6.2-sol"),
+        (AzureOpenAIProvider(endpoint="https://example.openai.azure.com", api_key="k"), "gpt-6.2-sol"),
+        (OpenAICompatibleProvider(api_key="k"), "gpt-6.2-sol"),
+        (OpenAICompatibleProvider(profile="openai", api_key="k"), "gpt-6.2-sol"),
+        (OpenAICompatibleProvider(profile="groq", api_key="k"), "openai/gpt-oss-120b"),
+        (OpenAICompatibleProvider(profile="deepseek", api_key="k"), "deepseek-flash"),
+        (OpenAICompatibleProvider(profile="mistral", api_key="k"), "mistral-large-latest"),
+        (OpenAICompatibleProvider(profile="xai", api_key="k"), "grok-4.7"),
+        (OpenAICompatibleProvider(profile="openrouter", api_key="k"), "google/gemini-4-hydrogen"),
+        (OpenRouterProvider(api_key="k"), "google/gemini-4-hydrogen"),
+        (OllamaProvider(), "gemma4"),
+        (BedrockProvider(region="us-east-1", api_key="k"), "global.anthropic.claude-sonnet-5-5"),
+    ],
+)
+def test_provider_default_models(provider: Any, expected_model: str) -> None:
+    assert provider.model == expected_model
+
+
+def test_openai_compatible_vllm_profile_requires_explicit_model() -> None:
+    with pytest.raises(ValueError, match="requires an explicit model name"):
+        OpenAICompatibleProvider(profile="vllm")
 
 
 @pytest.mark.anyio
@@ -1533,7 +1561,7 @@ def test_google_provider_defaults_capabilities_and_zero_sdk_import() -> None:
         sys.modules.pop(mod, None)
     try:
         provider = GoogleProvider(api_key="test-token-placeholder")
-        assert provider.model == "gemini-3.8-flash"
+        assert provider.model == "gemini-4-hydrogen"
         assert provider.provider_name == "gcp.gemini"
         assert provider.supports_generation_options is True
         assert provider.capabilities == ModelCapabilities(
@@ -1572,7 +1600,7 @@ def test_google_provider_init_validation(kwargs: dict[str, Any], pattern: str) -
             None,
             None,
             "gem-token-placeholder",
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
         ),
         (
             None,
@@ -1580,7 +1608,7 @@ def test_google_provider_init_validation(kwargs: dict[str, Any], pattern: str) -
             None,
             None,
             "goog-token-placeholder",
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
         ),
         (
             "gem-token-placeholder",
@@ -1588,7 +1616,7 @@ def test_google_provider_init_validation(kwargs: dict[str, Any], pattern: str) -
             "explicit-token-placeholder",
             None,
             "explicit-token-placeholder",
-            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
         ),
         (
             "gem-token-placeholder",
@@ -1596,7 +1624,7 @@ def test_google_provider_init_validation(kwargs: dict[str, Any], pattern: str) -
             None,
             "https://custom-proxy.example.test/",
             None,
-            "https://custom-proxy.example.test/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+            "https://custom-proxy.example.test/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
         ),
     ],
 )
@@ -1636,9 +1664,9 @@ def test_google_provider_vertex_endpoints(
     expected_base: str,
 ) -> None:
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "proj-env")
-    provider = GoogleProvider("gemini-3.8-flash", vertexai=True, location=location)
+    provider = GoogleProvider("gemini-4-hydrogen", vertexai=True, location=location)
     assert provider.url == (
-        f"{expected_base}/v1/projects/proj-env/locations/{location}/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+        f"{expected_base}/v1/projects/proj-env/locations/{location}/publishers/google/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
     )
 
 
@@ -1651,7 +1679,7 @@ async def test_google_provider_developer_streaming_thought_signature_replay_and_
                 None,
                 encode_json(
                     {
-                        "modelVersion": "gemini-3.8-flash-001",
+                        "modelVersion": "gemini-4-hydrogen-001",
                         "candidates": [
                             {"content": {"role": "model", "parts": [{"thought": True, "text": "Checking "}]}}
                         ],
@@ -1698,7 +1726,7 @@ async def test_google_provider_developer_streaming_thought_signature_replay_and_
                 None,
                 encode_json(
                     {
-                        "modelVersion": "gemini-3.8-flash-001",
+                        "modelVersion": "gemini-4-hydrogen-001",
                         "candidates": [
                             {
                                 "content": {"role": "model", "parts": [{"text": "Sunny in Paris."}]},
@@ -1745,7 +1773,7 @@ async def test_google_provider_developer_streaming_thought_signature_replay_and_
     assert result.token_usage["cached_input_tokens"] == 8
 
     assert captured_requests[0][0] == (
-        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
     )
     assert captured_requests[0][1]["x-goog-api-key"] == "test-token-placeholder"
     assert captured_requests[0][2]["systemInstruction"] == {"parts": [{"text": "Be concise."}]}
@@ -1770,7 +1798,7 @@ async def test_google_provider_vertex_streaming_and_three_kwarg_compat() -> None
                 None,
                 encode_json(
                     {
-                        "modelVersion": "gemini-3.8-flash",
+                        "modelVersion": "gemini-4-neon",
                         "candidates": [
                             {
                                 "content": {"role": "model", "parts": [{"text": "Vertex answer."}]},
@@ -1793,7 +1821,7 @@ async def test_google_provider_vertex_streaming_and_three_kwarg_compat() -> None
 
     async with _mock_client(handler) as http_client:
         provider = GoogleProvider(
-            "gemini-3.8-flash",
+            "gemini-4-neon",
             vertexai=True,
             project="proj-123",
             location="us-central1",
@@ -1812,9 +1840,9 @@ async def test_google_provider_vertex_streaming_and_three_kwarg_compat() -> None
     assert [d.text for d in deltas if d.event_type == "delta"] == ["Vertex answer."]
     usage = next(d for d in deltas if d.event_type == "usage")
     assert usage.finish_reason == "STOP"
-    assert usage.response_model == "gemini-3.8-flash"
+    assert usage.response_model == "gemini-4-neon"
     assert seen_requests[0][0] == (
-        "https://us-central1-aiplatform.googleapis.com/v1/projects/proj-123/locations/us-central1/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+        "https://us-central1-aiplatform.googleapis.com/v1/projects/proj-123/locations/us-central1/publishers/google/models/gemini-4-neon:streamGenerateContent?alt=sse"
     )
     assert seen_requests[0][1]["authorization"] == "Bearer vertex-token-placeholder"
 
@@ -1828,7 +1856,7 @@ async def test_google_provider_multimodal_structured_output_cache_and_service_ti
                 None,
                 encode_json(
                     {
-                        "modelVersion": "gemini-3.8-flash",
+                        "modelVersion": "gemini-4-hydrogen",
                         "candidates": [
                             {
                                 "content": {
@@ -1947,7 +1975,7 @@ async def test_google_provider_interactions_api_deferred_and_get_interaction() -
                 content=encode_json(
                     {
                         "id": "inter-42",
-                        "model": "gemini-3.8-flash",
+                        "model": "gemini-4-hydrogen",
                         "status": "completed",
                         "outputs": [
                             {"type": "thought", "text": "Analyzing asynchronously."},

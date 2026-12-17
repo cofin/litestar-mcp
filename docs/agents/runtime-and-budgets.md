@@ -94,24 +94,25 @@ You can call the runtime directly from Python with `run_turn` for a final reply 
 
 Pass any model adapter to an individual agent or as `default_model` on the runtime. All providers implement the `ModelClient` protocol and stream text, reasoning traces, tool calls, and token usage.
 
-| Provider Class | Target API | Package Requirement |
-| :--- | :--- | :--- |
-| `GoogleGenAIClient` | Google Gemini and Vertex AI (default `gemini-3.8-flash`) | `litestar-mcp[google-genai]` |
-| `AnthropicProvider` | Anthropic Messages API with optional extended thinking | Base package |
-| `OpenAIProvider` | OpenAI Responses API with optional reasoning config | Base package |
-| `AzureOpenAIProvider` | Azure OpenAI v1 Responses API by deployment name | Base package |
-| `OpenAICompatibleProvider` | Any OpenAI-compatible Chat Completions endpoint | Base package |
-| `OpenRouterProvider` | OpenRouter with upstream provider routing policies | Base package |
-| `OllamaProvider` | Local or remote Ollama servers with tool calling | Base package |
-| `BedrockProvider` | Amazon Bedrock ConverseStream with SigV4 or API keys | Base package |
+| Provider Class | Target API | Default Model | Package Requirement |
+| :--- | :--- | :--- | :--- |
+| `GoogleGenAIClient` | Google Gemini and Vertex AI via SDK (use `gemini-4-neon` for frontier reasoning) | `gemini-4-hydrogen` | `litestar-mcp[google-genai]` |
+| `GoogleProvider` | Zero-SDK Gemini Developer, Vertex AI, and Interactions API | `gemini-4-hydrogen` | Base package |
+| `AnthropicProvider` | Anthropic Messages API with optional extended thinking | `claude-sonnet-5-5` | Base package |
+| `OpenAIProvider` | OpenAI Responses API with optional reasoning config | `gpt-6.2-sol` | Base package |
+| `AzureOpenAIProvider` | Azure OpenAI v1 Responses API by deployment name | `gpt-6.2-sol` | Base package |
+| `OpenAICompatibleProvider` | OpenAI-compatible Chat Completions profiles (`openai`, `groq`, `deepseek`, `mistral`, `xai`, `openrouter`, `vllm`) | Per-profile (`gpt-6.2-sol` for `openai`) | Base package |
+| `OpenRouterProvider` | OpenRouter with upstream provider routing policies | `google/gemini-4-hydrogen` | Base package |
+| `OllamaProvider` | Local or remote Ollama servers with tool calling | `gemma4` | Base package |
+| `BedrockProvider` | Amazon Bedrock ConverseStream with SigV4 or API keys | `global.anthropic.claude-sonnet-5-5` | Base package |
 
-Import `GoogleGenAIClient` from `litestar_mcp.agent` and the seven HTTP providers from `litestar_mcp.agent.providers`. All built-in providers preserve provider replay metadata and Gemini thought signatures across multi-step tool calls automatically.
+Import `GoogleGenAIClient` from `litestar_mcp.agent` and the eight HTTP providers from `litestar_mcp.agent.providers`. All built-in providers preserve provider replay metadata and Gemini thought signatures across multi-step tool calls automatically.
 
 ```python title="docs/examples/agent/coffee_shop_agent.py"
 --8<-- "docs/examples/agent/coffee_shop_agent.py:94:118"
 ```
 
-See [Agents & Workflows API](../reference/agents-and-workflows.md) for every provider option, reasoning config, and error class.
+See [Model Providers & Resilience API](../reference/model-providers.md) for every provider option, reasoning config, and error class.
 
 ---
 

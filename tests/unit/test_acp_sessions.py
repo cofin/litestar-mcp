@@ -43,13 +43,13 @@ async def test_acp_session_index_lifecycle_crud(backend: str) -> None:
         "alice",
         cwd="/workspace/app",
         mode_id="planner",
-        config_values={"model": "gemini-2.5-flash"},
+        config_values={"model": "gemini-4-hydrogen"},
         title="Initial Session",
     )
     assert created.owner == "alice"
     assert created.cwd == "/workspace/app"
     assert created.mode_id == "planner"
-    assert created.config_values == {"model": "gemini-2.5-flash"}
+    assert created.config_values == {"model": "gemini-4-hydrogen"}
     assert created.title == "Initial Session"
     assert created.created_at == created.updated_at
 
@@ -68,12 +68,12 @@ async def test_acp_session_index_lifecycle_crud(backend: str) -> None:
         created,
         title="Renamed Session",
         mode_id="coder",
-        config_values={"model": "gemini-2.5-pro"},
+        config_values={"model": "gemini-4-neon"},
     )
     updated = await index.update(modified)
     assert updated.title == "Renamed Session"
     assert updated.mode_id == "coder"
-    assert updated.config_values == {"model": "gemini-2.5-pro"}
+    assert updated.config_values == {"model": "gemini-4-neon"}
     assert updated.updated_at > created.updated_at
 
     reloaded = await index.get("alice", created.session_id)

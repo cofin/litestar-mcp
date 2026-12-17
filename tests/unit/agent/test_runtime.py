@@ -277,14 +277,14 @@ async def test_open_stream_exit_cancels_producer() -> None:
 
 def test_string_model_clients_cached() -> None:
     """Agent with string model caches GoogleGenAIClient instance."""
-    agent = Agent(name="gemini_bot", model="gemini-3.8-flash")
+    agent = Agent(name="gemini_bot", model="gemini-4-hydrogen")
     runtime = AgentRuntime(target=agent)
 
     client1 = runtime._resolve_model(agent)
     client2 = runtime._resolve_model(agent)
     assert client1 is client2
     assert isinstance(client1, GoogleGenAIClient)
-    assert client1.model == "gemini-3.8-flash"
+    assert client1.model == "gemini-4-hydrogen"
 
 
 def test_runtime_plugin_provides_runtime_dependency() -> None:

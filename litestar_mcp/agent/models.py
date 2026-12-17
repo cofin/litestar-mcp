@@ -717,7 +717,7 @@ class GoogleGenAIClient:
 
     def __init__(
         self,
-        model: "str" = "gemini-3.8-flash",
+        model: "str" = "gemini-4-hydrogen",
         *,
         api_key: "str | None" = None,
         vertexai: "bool | None" = None,

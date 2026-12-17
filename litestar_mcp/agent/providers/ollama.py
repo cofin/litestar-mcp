@@ -49,7 +49,7 @@ class OllamaProvider:
 
     def __init__(
         self,
-        model: "str",
+        model: "str" = "gemma4",
         *,
         base_url: "str" = "http://localhost:11434",
         api_key: "str | None" = None,

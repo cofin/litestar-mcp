@@ -525,14 +525,14 @@ async def test_gemini_aclose_preserves_injected_client_and_validates_before_http
             "OPENAI_API_KEY",
             "https://api.openai.com/v1",
             "/decisions",
-            "gpt-5-mini",
+            "gpt-6-luna",
         ),
         (
             TypesafeDecisionsClassifier,
             "TYPESAFE_API_KEY",
             "https://api.typesafe.ai/v1",
             "/systemone",
-            "systemone",
+            "jev-latest",
         ),
     ],
 )
@@ -588,8 +588,8 @@ async def test_bearer_decisions_classifier_config_and_env_fallback(
 @pytest.mark.parametrize(
     ("classifier_cls", "expected_url", "expected_model"),
     [
-        (OpenAIDecisionsClassifier, "https://api.openai.com/v1/decisions", "gpt-5-mini"),
-        (TypesafeDecisionsClassifier, "https://api.typesafe.ai/v1/systemone", "systemone"),
+        (OpenAIDecisionsClassifier, "https://api.openai.com/v1/decisions", "gpt-6-luna"),
+        (TypesafeDecisionsClassifier, "https://api.typesafe.ai/v1/systemone", "jev-latest"),
     ],
 )
 @pytest.mark.parametrize(

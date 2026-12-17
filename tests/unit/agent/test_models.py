@@ -148,9 +148,9 @@ def test_google_genai_client_missing_dependency(monkeypatch: pytest.MonkeyPatch)
 
 
 def test_google_genai_client_default_model_and_capabilities() -> None:
-    """GoogleGenAIClient defaults to gemini-3.8-flash and exposes capabilities without SDK."""
+    """GoogleGenAIClient defaults to gemini-4-hydrogen and exposes capabilities without SDK."""
     client = GoogleGenAIClient()
-    assert client.model == "gemini-3.8-flash"
+    assert client.model == "gemini-4-hydrogen"
     assert client.provider_name == "gcp.gemini"
     assert client.supports_generation_options is True
     assert client.capabilities == ModelCapabilities(
@@ -1360,7 +1360,7 @@ async def test_google_genai_response_schema_config(schema_kind: str, schema_inpu
 async def test_google_genai_multimodal_parts_and_usage_metadata() -> None:
     """GoogleGenAIClient translates multimodal ContentPart entries and extracts full terminal usage."""
     final_chunk = types.GenerateContentResponse(
-        model_version="gemini-3.8-flash-001",
+        model_version="gemini-4-hydrogen-001",
         candidates=[
             types.Candidate(
                 content=types.Content(role="model", parts=[types.Part(text="Multimodal ok")]),
@@ -1408,7 +1408,7 @@ async def test_google_genai_multimodal_parts_and_usage_metadata() -> None:
     assert usage_delta.thought_tokens == 3
     assert usage_delta.cached_input_tokens == 12
     assert usage_delta.finish_reason == "STOP"
-    assert usage_delta.response_model == "gemini-3.8-flash-001"
+    assert usage_delta.response_model == "gemini-4-hydrogen-001"
 
 
 @pytest.mark.parametrize(
@@ -1447,7 +1447,7 @@ async def test_google_genai_deferred_tier_uses_interactions_create_when_non_stre
     """GoogleGenAIClient invokes aio.interactions.create when service_tier='deferred' and stream=False."""
     interaction = SimpleNamespace(
         status="completed",
-        model="gemini-3.8-flash",
+        model="gemini-4-hydrogen",
         steps=[
             SimpleNamespace(type="thought", summary=[SimpleNamespace(text="Planning deferred step")]),
             SimpleNamespace(type="model_output", content=[SimpleNamespace(type="text", text="Deferred answer")]),
@@ -1501,7 +1501,7 @@ async def test_google_genai_deferred_tier_uses_interactions_create_when_non_stre
 
     assert len(fake_sdk.interaction_calls) == 1
     call = fake_sdk.interaction_calls[0]
-    assert call["model"] == "gemini-3.8-flash"
+    assert call["model"] == "gemini-4-hydrogen"
     assert call["service_tier"] == "deferred"
     assert call["stream"] is False
     assert call["system_instruction"] == "Be thorough\n\nExtra context"
@@ -1529,7 +1529,7 @@ async def test_google_genai_deferred_tier_uses_interactions_create_when_non_stre
     assert deltas[3].thought_tokens == 5
     assert deltas[3].cached_input_tokens == 10
     assert deltas[3].finish_reason == "completed"
-    assert deltas[3].response_model == "gemini-3.8-flash"
+    assert deltas[3].response_model == "gemini-4-hydrogen"
 
 
 @pytest.mark.anyio
@@ -1555,7 +1555,7 @@ async def test_google_genai_deferred_tier_missing_interactions_raises_value_erro
 async def test_google_genai_minimal_types_double_and_unary_non_deferred() -> None:
     """GoogleGenAIClient gracefully skips unsupported config fields on minimal types doubles."""
     unary = SimpleNamespace(
-        model_version="gemini-3.8-flash-lite",
+        model_version="gemini-4-neon",
         candidates=[
             SimpleNamespace(
                 content=SimpleNamespace(parts=[SimpleNamespace(text="Unary ok", thought=False, function_call=None)]),
@@ -1606,7 +1606,7 @@ async def test_google_genai_minimal_types_double_and_unary_non_deferred() -> Non
     assert [d.event_type for d in deltas] == ["delta", "usage"]
     assert deltas[1].cached_input_tokens == 4
     assert deltas[1].finish_reason == "STOP"
-    assert deltas[1].response_model == "gemini-3.8-flash-lite"
+    assert deltas[1].response_model == "gemini-4-neon"
 
 
 @pytest.mark.anyio
@@ -1652,7 +1652,7 @@ async def test_google_genai_three_kwarg_and_stream_turn_with_options_compatibili
     unary = SimpleNamespace(
         candidates=[SimpleNamespace(content=None, finish_reason="STOP")],
         usage_metadata=None,
-        model_version="gemini-3.8-flash",
+        model_version="gemini-4-hydrogen",
     )
     fake_sdk = _FakeInteractionsClient(
         stream_chunks=[unary],
@@ -1681,4 +1681,4 @@ async def test_google_genai_three_kwarg_and_stream_turn_with_options_compatibili
     assert len(fake_sdk.stream_calls) == 2
     assert direct_deltas[-1].event_type == "usage"
     assert direct_deltas[-1].finish_reason == "STOP"
-    assert opts_deltas[-1].response_model == "gemini-3.8-flash"
+    assert opts_deltas[-1].response_model == "gemini-4-hydrogen"

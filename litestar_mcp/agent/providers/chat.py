@@ -57,16 +57,29 @@ class _Profile(msgspec.Struct, frozen=True, gc=False):
     key_env: "str"
     include_usage: "bool" = False
     reasoning_field: "str | None" = None
+    default_model: "str | None" = None
 
 
 _PROFILES: "dict[ChatProfile, _Profile]" = {
-    "openai": _Profile("https://api.openai.com/v1", "OPENAI_API_KEY", True),
-    "groq": _Profile("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
-    "deepseek": _Profile("https://api.deepseek.com", "DEEPSEEK_API_KEY", True, "reasoning_content"),
-    "mistral": _Profile("https://api.mistral.ai/v1", "MISTRAL_API_KEY"),
-    "xai": _Profile("https://api.x.ai/v1", "XAI_API_KEY"),
+    "openai": _Profile("https://api.openai.com/v1", "OPENAI_API_KEY", True, default_model="gpt-6.2-sol"),
+    "groq": _Profile("https://api.groq.com/openai/v1", "GROQ_API_KEY", default_model="openai/gpt-oss-120b"),
+    "deepseek": _Profile(
+        "https://api.deepseek.com",
+        "DEEPSEEK_API_KEY",
+        True,
+        "reasoning_content",
+        default_model="deepseek-flash",
+    ),
+    "mistral": _Profile("https://api.mistral.ai/v1", "MISTRAL_API_KEY", default_model="mistral-large-latest"),
+    "xai": _Profile("https://api.x.ai/v1", "XAI_API_KEY", default_model="grok-4.7"),
     "vllm": _Profile("http://localhost:8000/v1", "VLLM_API_KEY", True),
-    "openrouter": _Profile("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY", False, "reasoning"),
+    "openrouter": _Profile(
+        "https://openrouter.ai/api/v1",
+        "OPENROUTER_API_KEY",
+        False,
+        "reasoning",
+        default_model="google/gemini-4-hydrogen",
+    ),
 }
 
 
@@ -77,7 +90,7 @@ class OpenAICompatibleProvider:
 
     def __init__(
         self,
-        model: "str",
+        model: "str | None" = None,
         *,
         profile: "ChatProfile" = "openai",
         base_url: "str | None" = None,
@@ -93,8 +106,12 @@ class OpenAICompatibleProvider:
             msg = "Unknown Chat Completions provider profile"
             raise ValueError(msg)
         config = _PROFILES[profile]
+        resolved_model = model if model is not None else config.default_model
+        if resolved_model is None:
+            msg = f"Chat Completions profile {profile!r} requires an explicit model name"
+            raise ValueError(msg)
         endpoint = (base_url or config.base_url).rstrip("/")
-        self.model = model
+        self.model: str = resolved_model
         self.provider_name: str = profile
         self.url = endpoint if endpoint.endswith("/chat/completions") else f"{endpoint}/chat/completions"
         self.api_key = (
@@ -257,7 +274,7 @@ class OpenRouterProvider(OpenAICompatibleProvider):
 
     def __init__(
         self,
-        model: "str",
+        model: "str" = "google/gemini-4-hydrogen",
         *,
         base_url: "str | None" = None,
         api_key: "str | None" = None,

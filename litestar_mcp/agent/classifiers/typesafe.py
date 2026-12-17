@@ -31,7 +31,7 @@ class TypesafeDecisionsClassifier:
 
     def __init__(
         self,
-        model: "str" = "systemone",
+        model: "str" = "jev-latest",
         *,
         api_key: "str | None" = None,
         base_url: "str" = _TYPESAFE_BASE_URL,
