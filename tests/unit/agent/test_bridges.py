@@ -31,14 +31,24 @@ from litestar_mcp import (
     mcp_tool,
     prompt,
 )
-from litestar_mcp.agent.bridges.mcp import agent_to_mcp, discover_mcp_tools, mcp_to_tools
+from litestar_mcp.agent.bridges.mcp import (
+    DEFAULT_MAX_OUTPUT_SCHEMA_CHARS,
+    agent_to_mcp,
+    discover_mcp_tools,
+    mcp_to_tools,
+    workflow_to_mcp,
+)
+from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest, TurnResponse
 from litestar_mcp.agent.spec import Agent, AgentGroup
+from litestar_mcp.agent.workflow import DynamicWorkflow, WorkflowContext
 from litestar_mcp.core.context import ToolContext
+from litestar_mcp.core.serialization import decode_json, to_json
 from litestar_mcp.core.tools import tool
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.mcp.executor import MCPToolErrorResult
 from litestar_mcp.mcp.plugin import LitestarMCP
+from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 
 if TYPE_CHECKING:
     from a2a.server.agent_execution import RequestContext
@@ -278,11 +288,16 @@ async def test_bridge_agent_executor_tool_context_owner_alignment(
             captured_contexts.append(turn.context)
             return cast("TurnResponse", SimpleNamespace(content="ok"))
 
+        async def stream(self, turn: TurnRequest) -> AsyncIterator[Any]:
+            captured_contexts.append(turn.context)
+            yield SimpleNamespace(event_type="delta", text="ok")
+            yield SimpleNamespace(event_type="complete", text="ok")
+
     agent = Agent(name="bridge_agent", description="Bridge A2A agent.")
     plugin = agent_to_a2a(
         agent,
         base_url="http://testserver",
-        runtime=RecordingRuntime(target=agent),
+        runtime=RecordingRuntime(target=agent, default_model=MockModelClient([])),
     )
     assert isinstance(plugin.request_handler, DefaultRequestHandler)
     executor = cast("Any", plugin.request_handler).agent_executor
@@ -937,6 +952,16 @@ async def test_agent_to_a2a_context_builder_specialist_skills_and_cancel() -> No
                 raise
             return cast("TurnResponse", SimpleNamespace(content="done"))
 
+        async def stream(self, turn: TurnRequest) -> AsyncIterator[Any]:
+            seen_sessions.append(turn.session_id or "")
+            started.set()
+            try:
+                await anyio.sleep(10.0)
+            except anyio.get_cancelled_exc_class():
+                cancelled.set()
+                raise
+            yield SimpleNamespace(event_type="delta", text="done")
+
     def custom_ctx_builder(_req: Any, ctx: ServerCallContext) -> ServerCallContext:
         return ctx
 
@@ -946,7 +971,7 @@ async def test_agent_to_a2a_context_builder_specialist_skills_and_cancel() -> No
     plugin = agent_to_a2a(
         group,
         base_url="http://testserver",
-        runtime=_BlockingRuntime(target=group),
+        runtime=_BlockingRuntime(target=group, default_model=MockModelClient([])),
         context_builder=custom_ctx_builder,
     )
     assert plugin.config.context_builder is custom_ctx_builder
@@ -976,4 +1001,312 @@ async def test_agent_to_a2a_context_builder_specialist_skills_and_cancel() -> No
     assert cancelled.is_set()
     assert seen_sessions[0] != ""
     assert seen_sessions[0] != "a2a-default"
-    assert not executor._active_scopes
+    assert not executor._active_executions
+
+
+class _WorkflowInput(msgspec.Struct):
+    query: str
+
+
+class _WorkflowOutput(msgspec.Struct):
+    summary: str
+    score: int
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "agent_structured", "group"])
+def test_agent_to_mcp_tool_mode_executes_agent_and_group(target_kind: str) -> None:
+    """agent_to_mcp(..., mode='tool') exposes one execution tool and omits individual/transfer tools."""
+
+    @tool(description="Internal helper tool.")
+    def helper_lookup(key: str) -> str:
+        return f"val:{key}"
+
+    if target_kind == "agent_structured":
+        model = MockModelClient(responses=[[ModelDelta(event_type="delta", text='{"summary":"done","score":7}')]])
+        target: Agent | AgentGroup = Agent(
+            name="structured_agent",
+            description="Structured agent",
+            tools=[helper_lookup],
+            model=model,
+            output_schema=_WorkflowOutput,
+        )
+        expected_tool_name = "structured_agent"
+        expected_text = '{"summary":"done","score":7}'
+    elif target_kind == "agent":
+        model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="agent-reply")]])
+        target = Agent(
+            name="plain_agent",
+            description="Plain agent",
+            tools=[helper_lookup],
+            model=model,
+        )
+        expected_tool_name = "plain_agent"
+        expected_text = "agent-reply"
+    else:
+        coord = Agent(
+            name="group_coord",
+            description="Group coordinator",
+            tools=[helper_lookup],
+            model=MockModelClient(responses=[[ModelDelta(event_type="delta", text="group-reply")]]),
+        )
+        spec = Agent(name="group_spec", tools=[ping])
+        target = AgentGroup(coordinator=coord, specialists=[spec])
+        expected_tool_name = "group_coord"
+        expected_text = "group-reply"
+
+    runtime = AgentRuntime(target=target)
+    plugin = agent_to_mcp(target, path="/mcp", mode="tool", runtime=runtime)
+    app = Litestar(plugins=[plugin])
+
+    with TestClient(app=app) as client:
+        listed = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        ).json()
+        tools_list = listed["result"]["tools"]
+        assert [item["name"] for item in tools_list] == [expected_tool_name]
+        assert set(tools_list[0]["inputSchema"]["properties"]) == {"prompt", "session_id"}
+        assert tools_list[0]["inputSchema"]["required"] == ["prompt"]
+        if target_kind == "agent_structured":
+            assert tools_list[0]["outputSchema"]["type"] == "object"
+            assert set(tools_list[0]["outputSchema"]["properties"]) == {"summary", "score"}
+        else:
+            assert "outputSchema" not in tools_list[0]
+
+        called = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": expected_tool_name,
+                    "arguments": {"prompt": "Run task", "session_id": "sess-tool-1"},
+                },
+            },
+        ).json()
+
+    result = called["result"]
+    assert result["isError"] is False
+    if target_kind == "agent_structured":
+        assert result["structuredContent"] == {"summary": "done", "score": 7}
+    else:
+        assert result["content"] == [{"type": "text", "text": expected_text}]
+
+
+@pytest.mark.parametrize("bad_mode", ["invalid", "", "tools"])
+def test_agent_to_mcp_rejects_invalid_mode(bad_mode: str) -> None:
+    """agent_to_mcp raises ValueError for unsupported mode strings."""
+    agent = Agent(name="bad_mode_agent", tools=[ping])
+    with pytest.raises(ValueError, match="Unsupported agent_to_mcp mode"):
+        agent_to_mcp(agent, mode=cast("Any", bad_mode))
+
+
+@pytest.mark.anyio
+async def test_workflow_to_mcp_executes_and_reports_progress() -> None:
+    """workflow_to_mcp runs multi-node workflows and emits notifications/progress frames when requested."""
+    wf = DynamicWorkflow(name="multi_step")
+
+    def step_one(ctx: WorkflowContext) -> str:
+        ctx.state["first"] = f"in:{ctx.state.get('topic', '')}"
+        return str(ctx.state["first"])
+
+    def step_two(ctx: WorkflowContext) -> str:
+        return f"{ctx.node_outputs['step_one']}->done"
+
+    def skipped_step(ctx: WorkflowContext) -> str:
+        return "unreachable"
+
+    wf.add_node("step_one", handler=step_one)
+    wf.add_node("step_two", handler=step_two, depends_on=["step_one"])
+    wf.add_node("skipped_step", handler=skipped_step, depends_on=["step_one"], condition=lambda _ctx: False)
+
+    plugin = workflow_to_mcp(wf, path="/mcp")
+    app = Litestar(plugins=[plugin])
+
+    async with (
+        app.lifespan(),
+        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as http_client,
+    ):
+        init_resp = await http_client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": "init-wf",
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "wf-test", "version": "1.0"},
+                },
+            },
+        )
+        assert init_resp.status_code == 200
+        sid = init_resp.headers["mcp-session-id"]
+
+        async with http_client.stream(
+            "POST",
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": "call-wf",
+                "method": "tools/call",
+                "params": {
+                    "name": "multi_step",
+                    "arguments": {"input": {"topic": "alpha"}},
+                    "_meta": {"progressToken": "wf-1"},
+                },
+            },
+            headers={"MCP-Protocol-Version": "2025-11-25", "Mcp-Session-Id": sid},
+        ) as stream_resp:
+            assert stream_resp.status_code == 200
+            raw_lines = [line async for line in stream_resp.aiter_lines()]
+
+    frames = [decode_json(line.removeprefix("data:").strip()) for line in raw_lines if line.startswith("data:")]
+    progress_frames = [f for f in frames if f.get("method") == "notifications/progress"]
+    assert len(progress_frames) == 3
+    assert [f["params"]["progress"] for f in progress_frames] == [1.0, 2.0, 3.0]
+    assert all(f["params"]["total"] == 3.0 for f in progress_frames)
+    assert all(f["params"]["progressToken"] == "wf-1" for f in progress_frames)
+
+    final_frame = frames[-1]
+    assert final_frame["id"] == "call-wf"
+    payload = decode_json(final_frame["result"]["content"][0]["text"])
+    assert isinstance(payload["run_id"], str) and payload["run_id"]
+    assert payload["outputs"] == {
+        "step_one": "in:alpha",
+        "step_two": "in:alpha->done",
+        "skipped_step": None,
+    }
+
+
+@pytest.mark.anyio
+async def test_workflow_to_mcp_structured_io_executes_without_progress_token() -> None:
+    """workflow_to_mcp enforces typed input_schema/output_schema and executes cleanly outside progress streams."""
+    wf = DynamicWorkflow(name="typed_wf", input_schema=_WorkflowInput, output_schema=_WorkflowOutput)
+
+    def summarize(ctx: WorkflowContext) -> dict[str, Any]:
+        ctx.state["summary"] = f"summary:{ctx.state['query']}"
+        ctx.state["score"] = 99
+        return {"ok": True}
+
+    wf.add_node("summarize", handler=summarize)
+    plugin = workflow_to_mcp(wf)
+    Litestar(plugins=[plugin])
+    (wf_tool,) = mcp_to_tools(plugin)
+    assert wf_tool.output_schema is not None
+    assert set(wf_tool.output_schema["properties"]) == {"summary", "score"}
+    result = await wf_tool.execute({"query": "litestar"})
+    assert result["summary"] == "summary:litestar"
+    assert result["score"] == 99
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("include_output_schema", "max_output_schema_chars", "expect_small", "expect_large"),
+    [
+        (True, DEFAULT_MAX_OUTPUT_SCHEMA_CHARS, True, True),
+        (False, DEFAULT_MAX_OUTPUT_SCHEMA_CHARS, False, False),
+        (True, 100, True, False),
+    ],
+)
+async def test_mcp_to_tools_and_discover_cap_output_schema(
+    include_output_schema: bool,
+    max_output_schema_chars: int,
+    expect_small: bool,
+    expect_large: bool,
+) -> None:
+    """mcp_to_tools and discover_mcp_tools drop output_schema when disabled or above max_output_schema_chars."""
+    small_output = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
+    large_output = {
+        "type": "object",
+        "properties": {"payload": {"type": "string", "description": "x" * 240}},
+    }
+    assert len(to_json(small_output)) <= 100
+    assert len(to_json(large_output)) > 100
+
+    class _RemoteClient:
+        def __init__(self) -> None:
+            self.tools = [
+                {
+                    "name": "small_remote",
+                    "description": "Small schema",
+                    "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
+                    "outputSchema": small_output,
+                    "title": "Small Remote",
+                    "icons": [{"src": "https://example.com/s.svg"}],
+                    "annotations": {"readOnlyHint": True},
+                    "_meta": {"ui": {"visibility": ["model"]}},
+                },
+                {
+                    "name": "large_remote",
+                    "description": "Large schema",
+                    "inputSchema": {"type": "object", "properties": {"q": {"type": "string"}}},
+                    "outputSchema": large_output,
+                    "title": "Large Remote",
+                },
+            ]
+
+        async def call_tool(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+            return {"tool": name, **arguments}
+
+    remote_tools = {
+        t.name: t
+        for t in mcp_to_tools(
+            _RemoteClient(),
+            include_output_schema=include_output_schema,
+            max_output_schema_chars=max_output_schema_chars,
+        )
+    }
+    assert (remote_tools["small_remote"].output_schema is not None) is expect_small
+    assert (remote_tools["large_remote"].output_schema is not None) is expect_large
+    assert remote_tools["small_remote"].title == "Small Remote"
+    assert remote_tools["large_remote"].title == "Large Remote"
+
+    @mcp_tool("small_local", output_schema=small_output)
+    @get("/small-local", sync_to_thread=False)
+    def small_local() -> dict[str, bool]:
+        return {"ok": True}
+
+    @mcp_tool("large_local", output_schema=large_output)
+    @get("/large-local", sync_to_thread=False)
+    def large_local() -> dict[str, str]:
+        return {"payload": "ok"}
+
+    plugin = LitestarMCP()
+    app = Litestar(route_handlers=[small_local, large_local], plugins=[plugin])
+
+    local_tools = {
+        t.name: t
+        for t in mcp_to_tools(
+            plugin,
+            include_output_schema=include_output_schema,
+            max_output_schema_chars=max_output_schema_chars,
+        )
+    }
+    assert (local_tools["small_local"].output_schema is not None) is expect_small
+    assert (local_tools["large_local"].output_schema is not None) is expect_large
+
+    transport = httpx2.ASGITransport(app=cast("Any", app))
+    client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
+    discovered = {
+        t.name: t
+        for t in await discover_mcp_tools(
+            client,
+            include_output_schema=include_output_schema,
+            max_output_schema_chars=max_output_schema_chars,
+        )
+    }
+    assert (discovered["small_local"].output_schema is not None) is expect_small
+    assert (discovered["large_local"].output_schema is not None) is expect_large
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("bad_limit", [0, -1, True])
+async def test_mcp_to_tools_and_discover_reject_invalid_max_output_schema_chars(bad_limit: Any) -> None:
+    """mcp_to_tools and discover_mcp_tools reject zero, negative, or boolean max_output_schema_chars."""
+    with pytest.raises(ValueError, match="max_output_schema_chars"):
+        mcp_to_tools(SimpleNamespace(tools=[], call_tool=lambda *_a: None), max_output_schema_chars=bad_limit)
+
+    with pytest.raises(ValueError, match="max_output_schema_chars"):
+        await discover_mcp_tools("http://testserver/mcp", max_output_schema_chars=bad_limit)

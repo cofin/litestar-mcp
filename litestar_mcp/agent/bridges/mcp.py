@@ -2,14 +2,23 @@
 
 import copy
 from collections.abc import Callable, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import httpx2
 from litestar import Litestar, Request
+from litestar.exceptions import SerializationException
 from litestar.handlers import BaseRouteHandler
 
+from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.spec import Agent, AgentGroup
-from litestar_mcp.core.schema_builder import cached_schema_for_handler, unwrap_root_object_schema
+from litestar_mcp.agent.workflow import WorkflowContext, WorkflowEngine
+from litestar_mcp.core.schema_builder import (
+    cached_schema_for_handler,
+    type_to_json_schema,
+    type_to_output_schema,
+    unwrap_root_object_schema,
+)
+from litestar_mcp.core.serialization import decode_json, to_json
 from litestar_mcp.core.tools import Tool, current_tool_context
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.mcp.config import MCPConfig
@@ -29,7 +38,7 @@ from litestar_mcp.mcp.registry import (
     resolve_tool_annotations,
     resolve_tool_output_schema,
 )
-from litestar_mcp.mcp.service import _validate_tool_arguments
+from litestar_mcp.mcp.service import _validate_tool_arguments, get_mcp_request_context
 from litestar_mcp.mcp.skill_controller import SkillController
 from litestar_mcp.mcp.transports.base import MCPClientTransport
 from litestar_mcp.utils import (
@@ -46,18 +55,191 @@ from litestar_mcp.utils.handler_signature import get_typed_tool_parameters
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Iterable
 
+    from litestar_mcp.agent.workflow import DynamicWorkflow
     from litestar_mcp.core.context import ToolContext
     from litestar_mcp.mcp.config import MCPOptKeys
 
+DEFAULT_MAX_OUTPUT_SCHEMA_CHARS = 16_384
+
 __all__ = (
+    "DEFAULT_MAX_OUTPUT_SCHEMA_CHARS",
     "agent_to_mcp",
     "discover_mcp_tools",
     "mcp_to_tools",
+    "workflow_to_mcp",
 )
 
 
-def agent_to_mcp(agent_or_group: Agent | AgentGroup, path: str = "/mcp") -> LitestarMCP:
-    """Expose tools, prompts, and skills of an Agent or AgentGroup as a LitestarMCP plugin."""
+def _validate_max_output_schema_chars(max_output_schema_chars: int) -> int:
+    """Validate that `max_output_schema_chars` is a positive non-boolean integer."""
+    if isinstance(max_output_schema_chars, bool) or max_output_schema_chars <= 0:
+        msg = "max_output_schema_chars must be a positive integer"
+        raise ValueError(msg)
+    return max_output_schema_chars
+
+
+def _filter_output_schema(
+    output_schema: dict[str, Any] | None,
+    *,
+    include_output_schema: bool,
+    max_output_schema_chars: int,
+) -> dict[str, Any] | None:
+    """Return `output_schema` when enabled and within `max_output_schema_chars`, else `None`."""
+    if not include_output_schema or output_schema is None:
+        return None
+    if len(to_json(output_schema)) > max_output_schema_chars:
+        return None
+    return output_schema
+
+
+def _resolve_bridge_output_schema(raw_output_schema: Any) -> dict[str, Any] | None:
+    """Resolve an optional `output_schema` mapping or Python type into a root object schema."""
+    if raw_output_schema is None:
+        return None
+    if isinstance(raw_output_schema, Mapping):
+        return unwrap_root_object_schema(dict(raw_output_schema))
+    return type_to_output_schema(raw_output_schema)
+
+
+def _tool_with_filtered_output_schema(
+    tool_obj: Tool,
+    *,
+    include_output_schema: bool,
+    max_output_schema_chars: int,
+) -> Tool:
+    """Return `tool_obj` or a copy with `output_schema` cleared when excluded or oversized."""
+    if tool_obj.output_schema is None:
+        return tool_obj
+    if (
+        _filter_output_schema(
+            tool_obj.output_schema,
+            include_output_schema=include_output_schema,
+            max_output_schema_chars=max_output_schema_chars,
+        )
+        is not None
+    ):
+        return tool_obj
+    if tool_obj.has_raw_schema:
+        return Tool.from_schema(
+            name=tool_obj.name,
+            description=tool_obj.description,
+            parameters=tool_obj.parameters,
+            call=tool_obj.fn,
+            title=tool_obj.title,
+            output_schema=None,
+            annotations=tool_obj.annotations,
+            icons=tool_obj.icons,
+            meta=tool_obj.meta,
+        )
+    return Tool(
+        tool_obj.fn,
+        name=tool_obj.name,
+        title=tool_obj.title,
+        description=tool_obj.description,
+        dependencies=tool_obj.dependencies,
+        output_schema=None,
+        annotations=tool_obj.annotations,
+        icons=tool_obj.icons,
+        meta=tool_obj.meta,
+        bound_instance=tool_obj.bound_instance,
+    )
+
+
+def _build_agent_tool_plugin(
+    agent_or_group: Agent | AgentGroup,
+    path: str,
+    *,
+    runtime: AgentRuntime | None,
+    name: str | None,
+    description: str | None,
+) -> LitestarMCP:
+    """Build a single-tool `LitestarMCP` plugin wrapping `AgentRuntime.run_turn`."""
+    effective_runtime = runtime if runtime is not None else AgentRuntime(target=agent_or_group)
+    root_agent = agent_or_group if isinstance(agent_or_group, Agent) else agent_or_group.coordinator
+    tool_name = name or root_agent.name
+    tool_description = description or root_agent.description or f"Invoke agent {root_agent.name}"
+    parameters: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "prompt": {"type": "string", "description": "Prompt text for the agent."},
+            "session_id": {"type": "string", "description": "Optional conversation session identifier."},
+        },
+        "required": ["prompt"],
+    }
+    output_schema = _resolve_bridge_output_schema(root_agent.output_schema)
+
+    async def _invoke_agent_tool(prompt: str, session_id: str | None = None) -> Any:
+        turn_res = await effective_runtime.run_turn(
+            TurnRequest(
+                user_message=prompt,
+                session_id=session_id,
+                context=current_tool_context(),
+            )
+        )
+        if output_schema is not None and isinstance(turn_res.output, str):
+            try:
+                parsed = decode_json(turn_res.output)
+            except (SerializationException, ValueError):
+                return turn_res.output
+            if isinstance(parsed, dict):
+                return parsed
+        return turn_res.output
+
+    if output_schema is None:
+        _invoke_agent_tool.__annotations__["return"] = str
+
+    plugin = LitestarMCP(config=MCPConfig(base_path=path))
+    plugin.register_tool(
+        Tool.from_schema(
+            name=tool_name,
+            description=tool_description,
+            parameters=parameters,
+            call=_invoke_agent_tool,
+            output_schema=output_schema,
+        )
+    )
+    return plugin
+
+
+def agent_to_mcp(
+    agent_or_group: Agent | AgentGroup,
+    path: str = "/mcp",
+    *,
+    mode: Literal["catalog", "tool"] = "catalog",
+    runtime: AgentRuntime | None = None,
+    name: str | None = None,
+    description: str | None = None,
+) -> LitestarMCP:
+    """Expose an Agent or AgentGroup as a LitestarMCP plugin in catalog or single-tool mode.
+
+    Args:
+        agent_or_group: Target `Agent` or `AgentGroup` to expose over MCP.
+        path: Base HTTP path mounted by `LitestarMCP`.
+        mode: `"catalog"` (default) exposes all tools and skills individually; `"tool"`
+            exposes a single MCP tool invoking `AgentRuntime.run_turn`.
+        runtime: Optional pre-configured `AgentRuntime` used when `mode="tool"`.
+        name: Optional override for the registered tool name when `mode="tool"`.
+        description: Optional override for the registered tool description when `mode="tool"`.
+
+    Returns:
+        Configured `LitestarMCP` plugin instance.
+
+    Raises:
+        ValueError: If `mode` is not `"catalog"` or `"tool"`.
+    """
+    if mode not in {"catalog", "tool"}:
+        msg = f"Unsupported agent_to_mcp mode: {mode!r}; expected 'catalog' or 'tool'"
+        raise ValueError(msg)
+
+    if mode == "tool":
+        return _build_agent_tool_plugin(
+            agent_or_group,
+            path,
+            runtime=runtime,
+            name=name,
+            description=description,
+        )
+
     agents: list[Agent] = (
         [agent_or_group]
         if isinstance(agent_or_group, Agent)
@@ -92,11 +274,129 @@ def agent_to_mcp(agent_or_group: Agent | AgentGroup, path: str = "/mcp") -> Lite
     return plugin
 
 
+def _resolve_workflow_parameters(raw_input_schema: Any) -> dict[str, Any]:
+    """Build the input JSON Schema dictionary for a `DynamicWorkflow` MCP tool."""
+    if raw_input_schema is None:
+        return {
+            "type": "object",
+            "properties": {"input": {"type": "object", "description": "Initial workflow state mapping."}},
+            "additionalProperties": True,
+        }
+    if isinstance(raw_input_schema, Mapping):
+        return unwrap_root_object_schema(dict(raw_input_schema))
+    return type_to_json_schema(raw_input_schema)
+
+
+async def _run_workflow_for_mcp(
+    workflow: "DynamicWorkflow",
+    engine: WorkflowEngine,
+    initial_state: dict[str, Any],
+    *,
+    has_output_schema: bool,
+) -> dict[str, Any]:
+    """Execute `workflow` through `engine`, streaming `notifications/progress` when requested."""
+    tool_ctx = current_tool_context()
+    mcp_ctx = get_mcp_request_context(default=None)
+    total_nodes = float(len(workflow.nodes))
+    run_id = ""
+    outputs: dict[str, Any] = {}
+    final_ctx: WorkflowContext | None = None
+
+    if mcp_ctx is not None and mcp_ctx.progress_token is not None:
+        completed_count = 0
+        async for event in engine.stream_run(workflow, initial_state, tool_context=tool_ctx):
+            run_id = event.run_id
+            if event.event_type == "node_completed":
+                if event.node_name is not None:
+                    outputs[event.node_name] = event.output
+                completed_count += 1
+                message = f"Completed {event.node_name}" if event.node_name is not None else "Node completed"
+                await mcp_ctx.report_progress(float(completed_count), total=total_nodes, message=message)
+            elif event.event_type == "node_skipped":
+                completed_count += 1
+                message = f"Skipped {event.node_name}" if event.node_name is not None else "Node skipped"
+                await mcp_ctx.report_progress(float(completed_count), total=total_nodes, message=message)
+
+            event_ctx = event.context
+            if isinstance(event_ctx, WorkflowContext):
+                final_ctx = event_ctx
+            elif isinstance(event.output, WorkflowContext):
+                final_ctx = event.output
+
+        if final_ctx is not None:
+            outputs.update(final_ctx.node_outputs)
+    else:
+        final_ctx = await engine.execute_run(workflow, initial_state, tool_context=tool_ctx)
+        run_id = final_ctx.run_id
+        outputs = dict(final_ctx.node_outputs)
+
+    if has_output_schema:
+        return dict(final_ctx.state) if final_ctx is not None else outputs
+    return {"run_id": run_id, "outputs": outputs}
+
+
+def workflow_to_mcp(
+    workflow: "DynamicWorkflow",
+    path: str = "/mcp",
+    *,
+    engine: WorkflowEngine | None = None,
+    name: str | None = None,
+    description: str | None = None,
+) -> LitestarMCP:
+    """Expose a `DynamicWorkflow` as a single MCP tool emitting `notifications/progress` updates.
+
+    Args:
+        workflow: Workflow graph to execute on tool invocation.
+        path: Base HTTP path mounted by `LitestarMCP`.
+        engine: Optional pre-configured `WorkflowEngine` instance.
+        name: Optional override for the registered tool name.
+        description: Optional override for the registered tool description.
+
+    Returns:
+        Configured `LitestarMCP` plugin instance exposing `workflow` as one tool.
+    """
+    effective_engine = engine if engine is not None else WorkflowEngine()
+    tool_name = name or workflow.name
+    tool_description = description or f"Execute workflow {workflow.name}"
+    raw_input_schema = workflow.input_schema
+    parameters = _resolve_workflow_parameters(raw_input_schema)
+    raw_output_schema = workflow.output_schema
+    output_schema = _resolve_bridge_output_schema(raw_output_schema)
+
+    async def _invoke_workflow_tool(**kwargs: Any) -> dict[str, Any]:
+        if raw_input_schema is not None:
+            initial_state = dict(kwargs)
+        elif isinstance(kwargs.get("input"), Mapping):
+            initial_state = dict(kwargs["input"])
+        else:
+            initial_state = dict(kwargs)
+        return await _run_workflow_for_mcp(
+            workflow,
+            effective_engine,
+            initial_state,
+            has_output_schema=raw_output_schema is not None,
+        )
+
+    plugin = LitestarMCP(config=MCPConfig(base_path=path))
+    plugin.register_tool(
+        Tool.from_schema(
+            name=tool_name,
+            description=tool_description,
+            parameters=parameters,
+            call=_invoke_workflow_tool,
+            output_schema=output_schema,
+        )
+    )
+    return plugin
+
+
 def mcp_to_tools(
     client: MCPStreamableHTTPClient | MCPClientTransport | LitestarMCP | Any,
     *,
     tools: Sequence[Any] | None = None,
     include_app_only: bool = False,
+    include_output_schema: bool = True,
+    max_output_schema_chars: int = DEFAULT_MAX_OUTPUT_SCHEMA_CHARS,
 ) -> list[Tool]:
     """Convert remote tools from an MCP client, transport, ClientGroup, or LitestarMCP plugin into Tools.
 
@@ -108,12 +408,21 @@ def mcp_to_tools(
             cached descriptors from `client.tools`.
         include_app_only: When `True`, include SEP-1865 app-only tools whose `_meta.ui.visibility`
             omits `"model"`.
+        include_output_schema: When `False`, omit `output_schema` from converted `Tool` instances.
+        max_output_schema_chars: Maximum serialized JSON length allowed for a tool's `output_schema`
+            before it is dropped (`None`).
 
     Returns:
         List of executable `Tool` instances backed by `client`.
     """
+    _validate_max_output_schema_chars(max_output_schema_chars)
     if isinstance(client, LitestarMCP):
-        return _collect_litestar_mcp_tools(client, include_app_only=include_app_only)
+        return _collect_litestar_mcp_tools(
+            client,
+            include_app_only=include_app_only,
+            include_output_schema=include_output_schema,
+            max_output_schema_chars=max_output_schema_chars,
+        )
 
     converted: list[Tool] = []
     raw_tools: Any = tools
@@ -127,6 +436,11 @@ def mcp_to_tools(
             name, description, schema, annotations, output_schema, title, icons, meta = _extract_remote_tool_spec(item)
             if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
                 continue
+            filtered_output_schema = _filter_output_schema(
+                output_schema,
+                include_output_schema=include_output_schema,
+                max_output_schema_chars=max_output_schema_chars,
+            )
             converted.append(
                 Tool.from_schema(
                     name=name,
@@ -134,7 +448,7 @@ def mcp_to_tools(
                     parameters=schema,
                     call=_make_remote_call(client, name),
                     annotations=annotations,
-                    output_schema=output_schema,
+                    output_schema=filtered_output_schema,
                     title=title,
                     icons=icons,
                     meta=meta,
@@ -165,6 +479,8 @@ async def discover_mcp_tools(
     url: str = "/mcp",
     include_app_only: bool = False,
     initialize: bool = False,
+    include_output_schema: bool = True,
+    max_output_schema_chars: int = DEFAULT_MAX_OUTPUT_SCHEMA_CHARS,
 ) -> list[Tool]:
     """Asynchronously discover tools from an MCP client, transport, ClientGroup, httpx2 client, or URL.
 
@@ -182,25 +498,34 @@ async def discover_mcp_tools(
         include_app_only: When `True`, include SEP-1865 app-only tools whose `_meta.ui.visibility`
             omits `"model"`.
         initialize: When `True`, run `await client.initialize()` before listing tools.
+        include_output_schema: When `False`, omit `output_schema` from discovered `Tool` instances.
+        max_output_schema_chars: Maximum serialized JSON length allowed for a tool's `output_schema`
+            before it is dropped (`None`).
 
     Returns:
         List of executable `Tool` instances wrapping discovered model-visible tools.
 
     Raises:
         TypeError: If `client_or_url` is not a supported client, transport, or URL string.
+        ValueError: If `max_output_schema_chars` is not a positive integer.
     """
-    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport)):
+    _validate_max_output_schema_chars(max_output_schema_chars)
+    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport, httpx2.AsyncClient)):
+        active_client: MCPStreamableHTTPClient | MCPClientTransport = (
+            MCPStreamableHTTPClient(endpoint=url, client=client_or_url)
+            if isinstance(client_or_url, httpx2.AsyncClient)
+            else client_or_url
+        )
         if initialize:
-            await client_or_url.initialize()
-        raw_tools = await client_or_url.list_tools()
-        return mcp_to_tools(client_or_url, tools=raw_tools, include_app_only=include_app_only)
-
-    if isinstance(client_or_url, httpx2.AsyncClient):
-        client = MCPStreamableHTTPClient(endpoint=url, client=client_or_url)
-        if initialize:
-            await client.initialize()
-        raw_tools = await client.list_tools()
-        return mcp_to_tools(client, tools=raw_tools, include_app_only=include_app_only)
+            await active_client.initialize()
+        raw_tools = await active_client.list_tools()
+        return mcp_to_tools(
+            active_client,
+            tools=raw_tools,
+            include_app_only=include_app_only,
+            include_output_schema=include_output_schema,
+            max_output_schema_chars=max_output_schema_chars,
+        )
 
     raw_target: Any = client_or_url
     if not isinstance(raw_target, str):
@@ -215,6 +540,8 @@ async def discover_mcp_tools(
         _ScopedStreamableHTTPClient(client_or_url),
         tools=raw_tools,
         include_app_only=include_app_only,
+        include_output_schema=include_output_schema,
+        max_output_schema_chars=max_output_schema_chars,
     )
 
 
@@ -507,12 +834,22 @@ def _convert_local_handler(
     app: Litestar | None,
     skill_tools_by_name: Mapping[str, Tool],
     include_app_only: bool,
+    include_output_schema: bool,
+    max_output_schema_chars: int,
 ) -> Tool | None:
     """Convert one local `LitestarMCP` handler into a callable `Tool`, or `None` when filtered out."""
     if not should_include_handler(tool_name, _resolve_handler_tags(handler), client.config):
         return None
     if isinstance(handler, Tool):
-        return handler if is_model_visible_tool_meta(handler.meta, include_app_only=include_app_only) else None
+        return (
+            _tool_with_filtered_output_schema(
+                handler,
+                include_output_schema=include_output_schema,
+                max_output_schema_chars=max_output_schema_chars,
+            )
+            if is_model_visible_tool_meta(handler.meta, include_app_only=include_app_only)
+            else None
+        )
     if not isinstance(handler, BaseRouteHandler):
         return None
 
@@ -532,7 +869,11 @@ def _convert_local_handler(
         return None
 
     annotations = resolve_tool_annotations(handler, metadata, client.config)
-    output_schema = resolve_tool_output_schema(handler, metadata, client.config)
+    output_schema = _filter_output_schema(
+        resolve_tool_output_schema(handler, metadata, client.config),
+        include_output_schema=include_output_schema,
+        max_output_schema_chars=max_output_schema_chars,
+    )
     description = render_description(handler, handler_fn, kind="tool", fallback_name=tool_name, opt_keys=opt_keys)
 
     if app is not None:
@@ -554,7 +895,11 @@ def _convert_local_handler(
         )
 
     return (
-        fallback_tool
+        _tool_with_filtered_output_schema(
+            fallback_tool,
+            include_output_schema=include_output_schema,
+            max_output_schema_chars=max_output_schema_chars,
+        )
         if fallback_tool is not None
         else Tool(
             handler_fn,
@@ -570,7 +915,13 @@ def _convert_local_handler(
     )
 
 
-def _collect_litestar_mcp_tools(client: LitestarMCP, *, include_app_only: bool = False) -> list[Tool]:
+def _collect_litestar_mcp_tools(
+    client: LitestarMCP,
+    *,
+    include_app_only: bool = False,
+    include_output_schema: bool = True,
+    max_output_schema_chars: int = DEFAULT_MAX_OUTPUT_SCHEMA_CHARS,
+) -> list[Tool]:
     """Collect Tool instances from a LitestarMCP plugin before or after app initialization."""
     merged_handlers, skill_tools_by_name = _scan_local_tool_handlers(client)
     app = _resolve_owning_app(client, list(merged_handlers.values()))
@@ -583,6 +934,8 @@ def _collect_litestar_mcp_tools(client: LitestarMCP, *, include_app_only: bool =
             app=app,
             skill_tools_by_name=skill_tools_by_name,
             include_app_only=include_app_only,
+            include_output_schema=include_output_schema,
+            max_output_schema_chars=max_output_schema_chars,
         )
         if built is not None:
             converted.append(built)

@@ -1,23 +1,32 @@
 """Unit tests for model provider adapters and codecs."""
 
 import base64
+import builtins
 import struct
 import sys
 import types
 import zlib
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from typing import Any, cast, get_args
 
 import httpx2
+import msgspec
 import pytest
 from litestar.stores.memory import MemoryStore
 
-from litestar_mcp.agent.models import ModelClient, ModelDelta
+from litestar_mcp.agent.models import (
+    GenerationOptions,
+    ModelCapabilities,
+    ModelClient,
+    ModelDelta,
+    stream_turn_with_options,
+)
 from litestar_mcp.agent.providers import (
     AnthropicProvider,
     AwsCredentials,
     AzureOpenAIProvider,
     BedrockProvider,
+    GoogleProvider,
     OllamaProvider,
     OpenAICompatibleProvider,
     OpenAIProvider,
@@ -27,11 +36,17 @@ from litestar_mcp.agent.providers import (
     WireHistoryMemo,
 )
 from litestar_mcp.agent.providers._eventstream import EventStreamDecoder, EventStreamFrameError
-from litestar_mcp.agent.providers._http import ProviderTransport
+from litestar_mcp.agent.providers._http import (
+    ProviderDialect,
+    ProviderTransport,
+    normalize_output_schema,
+    validate_service_tier,
+)
 from litestar_mcp.agent.providers._sigv4 import SigV4Credentials, _percent_decode, sign_sigv4_headers
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.sessions import LitestarStoreSessionStore
-from litestar_mcp.agent.spec import Agent, AgentMessage, ProviderReplay
+from litestar_mcp.agent.spec import Agent, AgentMessage, ContentPart, ProviderReplay
+from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.tools import ToolCall, ToolResult, tool
 
@@ -106,6 +121,11 @@ async def _collect(iterator: AsyncIterator[ModelDelta]) -> list[ModelDelta]:
 @tool(name="lookup_weather", description="Fetch current weather for a city.")
 def _weather_tool(city: str) -> dict[str, str]:
     return {"city": city, "condition": "sunny"}
+
+
+@tool(name="lookup_forecast", description="Fetch multi-day forecast for a city.")
+def _forecast_tool(city: str) -> dict[str, str]:
+    return {"city": city, "forecast": "clear"}
 
 
 @pytest.mark.parametrize("bad_capacity", [0, -5, True, False])
@@ -296,6 +316,8 @@ def test_eventstream_decoder_handles_splits_and_corrupt_frames() -> None:
         OpenRouterProvider("anthropic/claude", api_key="k"),
         OllamaProvider("qwen3"),
         BedrockProvider("anthropic.claude-v2", region="us-east-1", api_key="k"),
+        GoogleProvider(api_key="test-token-placeholder"),
+        GoogleProvider(vertexai=True, project="proj-1", location="global"),
     ],
 )
 def test_providers_satisfy_model_client_protocol(provider: Any) -> None:
@@ -1490,3 +1512,2435 @@ async def test_chat_refusal_parts_and_responses_duplicate_call_id() -> None:
         resp_provider_empty = OpenAIProvider("gpt-4.1", api_key="k", client=http_client)
         with pytest.raises(ProviderStreamError, match="terminal text differs"):
             await _collect(resp_provider_empty.stream_turn(system_instruction=None, messages=[], tools=[]))
+
+
+class _StructuredWeatherReport(msgspec.Struct):
+    """Structured weather report schema for GoogleProvider tests."""
+
+    city: str
+    """City name."""
+    condition: str
+    """Observed weather condition."""
+
+
+def test_google_provider_defaults_capabilities_and_zero_sdk_import() -> None:
+    saved_genai = {
+        mod: sys.modules[mod]
+        for mod in list(sys.modules.keys())
+        if mod == "google.genai" or mod.startswith("google.genai.")
+    }
+    for mod in saved_genai:
+        sys.modules.pop(mod, None)
+    try:
+        provider = GoogleProvider(api_key="test-token-placeholder")
+        assert provider.model == "gemini-3.8-flash"
+        assert provider.provider_name == "gcp.gemini"
+        assert provider.supports_generation_options is True
+        assert provider.capabilities == ModelCapabilities(
+            structured_output=True,
+            prompt_caching=True,
+            multimodal=True,
+            thinking=True,
+            service_tiers=("flex", "standard", "priority", "deferred"),
+        )
+        vertex_provider = GoogleProvider(vertexai=True, project="proj-1", location="global")
+        assert vertex_provider.provider_name == "gcp.vertex_ai"
+        assert "google.genai" not in sys.modules
+    finally:
+        sys.modules.update(saved_genai)
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "pattern"),
+    [
+        ({"service_tier": "batch"}, "service_tier"),
+        ({"thinking_budget": -1}, "thinking_budget"),
+        ({"thinking_budget": True}, "thinking_budget"),
+    ],
+)
+def test_google_provider_init_validation(kwargs: dict[str, Any], pattern: str) -> None:
+    with pytest.raises(ValueError, match=pattern):
+        GoogleProvider(**kwargs)
+
+
+@pytest.mark.parametrize(
+    ("gemini_env", "google_env", "api_key", "base_url", "expected_key", "expected_url"),
+    [
+        (
+            "gem-token-placeholder",
+            "goog-token-placeholder",
+            None,
+            None,
+            "gem-token-placeholder",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+        ),
+        (
+            None,
+            "goog-token-placeholder",
+            None,
+            None,
+            "goog-token-placeholder",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+        ),
+        (
+            "gem-token-placeholder",
+            None,
+            "explicit-token-placeholder",
+            None,
+            "explicit-token-placeholder",
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+        ),
+        (
+            "gem-token-placeholder",
+            "goog-token-placeholder",
+            None,
+            "https://custom-proxy.example.test/",
+            None,
+            "https://custom-proxy.example.test/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse",
+        ),
+    ],
+)
+def test_google_provider_developer_env_gating_and_urls(
+    monkeypatch: pytest.MonkeyPatch,
+    gemini_env: str | None,
+    google_env: str | None,
+    api_key: str | None,
+    base_url: str | None,
+    expected_key: str | None,
+    expected_url: str,
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    if gemini_env is not None:
+        monkeypatch.setenv("GEMINI_API_KEY", gemini_env)
+    if google_env is not None:
+        monkeypatch.setenv("GOOGLE_API_KEY", google_env)
+
+    provider = GoogleProvider(api_key=api_key, base_url=base_url)
+    assert provider.api_key == expected_key
+    assert provider.url == expected_url
+
+
+@pytest.mark.parametrize(
+    ("location", "expected_base"),
+    [
+        ("global", "https://aiplatform.googleapis.com"),
+        ("us", "https://aiplatform.us.rep.googleapis.com"),
+        ("eu", "https://aiplatform.eu.rep.googleapis.com"),
+        ("us-central1", "https://us-central1-aiplatform.googleapis.com"),
+    ],
+)
+def test_google_provider_vertex_endpoints(
+    monkeypatch: pytest.MonkeyPatch,
+    location: str,
+    expected_base: str,
+) -> None:
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "proj-env")
+    provider = GoogleProvider("gemini-3.8-flash", vertexai=True, location=location)
+    assert provider.url == (
+        f"{expected_base}/v1/projects/proj-env/locations/{location}/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+    )
+
+
+@pytest.mark.anyio
+async def test_google_provider_developer_streaming_thought_signature_replay_and_runtime() -> None:
+    captured_requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+    turn1_sse = _sse_bytes(
+        [
+            (
+                None,
+                encode_json(
+                    {
+                        "modelVersion": "gemini-3.8-flash-001",
+                        "candidates": [
+                            {"content": {"role": "model", "parts": [{"thought": True, "text": "Checking "}]}}
+                        ],
+                    }
+                ).decode("utf-8"),
+            ),
+            (
+                None,
+                encode_json(
+                    {
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [
+                                        {"thought": True, "text": "weather."},
+                                        {
+                                            "functionCall": {
+                                                "id": "fc-1",
+                                                "name": "lookup_weather",
+                                                "args": {"city": "Paris"},
+                                            },
+                                            "thoughtSignature": "sig-opaque-123",
+                                        },
+                                    ],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 14,
+                            "candidatesTokenCount": 6,
+                            "thoughtsTokenCount": 5,
+                            "cachedContentTokenCount": 4,
+                        },
+                    }
+                ).decode("utf-8"),
+            ),
+        ]
+    )
+    turn2_sse = _sse_bytes(
+        [
+            (
+                None,
+                encode_json(
+                    {
+                        "modelVersion": "gemini-3.8-flash-001",
+                        "candidates": [
+                            {
+                                "content": {"role": "model", "parts": [{"text": "Sunny in Paris."}]},
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 24,
+                            "candidatesTokenCount": 4,
+                            "cachedContentTokenCount": 4,
+                        },
+                    }
+                ).decode("utf-8"),
+            )
+        ]
+    )
+    streams = [turn1_sse, turn2_sse]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured_requests.append((str(request.url), dict(request.headers), decode_json(request.content)))
+        body = streams.pop(0)
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            stream=_ChunkedByteStream([body[:48], body[48:]]),
+        )
+
+    async with _mock_client(handler) as http_client:
+        provider = GoogleProvider(
+            api_key="test-token-placeholder",
+            include_thoughts=True,
+            client=http_client,
+            replay_scope="google-test",
+        )
+        session_store = LitestarStoreSessionStore(MemoryStore())
+        agent = Agent(name="assistant", instructions="Be concise.", tools=[_weather_tool], model=provider)
+        runtime = AgentRuntime(agent, sessions=session_store)
+        result = await runtime.run_turn(TurnRequest(user_message="Weather in Paris?", session_id="g1"))
+
+    assert result.output == "Sunny in Paris."
+    assert result.token_usage["prompt_tokens"] == 38
+    assert result.token_usage["completion_tokens"] == 10
+    assert result.token_usage["thought_tokens"] == 5
+    assert result.token_usage["cached_input_tokens"] == 8
+
+    assert captured_requests[0][0] == (
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+    )
+    assert captured_requests[0][1]["x-goog-api-key"] == "test-token-placeholder"
+    assert captured_requests[0][2]["systemInstruction"] == {"parts": [{"text": "Be concise."}]}
+    assert captured_requests[0][2]["generationConfig"]["thinkingConfig"] == {"includeThoughts": True}
+
+    replayed_model_parts = captured_requests[1][2]["contents"][1]["parts"]
+    assert replayed_model_parts[0] == {"thought": True, "text": "Checking weather."}
+    assert replayed_model_parts[1]["thoughtSignature"] == "sig-opaque-123"
+    assert replayed_model_parts[1]["functionCall"]["id"] == "fc-1"
+
+    tool_response_part = captured_requests[1][2]["contents"][2]["parts"][0]["functionResponse"]
+    assert tool_response_part["id"] == "fc-1"
+    assert tool_response_part["name"] == "lookup_weather"
+
+
+@pytest.mark.anyio
+async def test_google_provider_vertex_streaming_and_three_kwarg_compat() -> None:
+    seen_requests: list[tuple[str, dict[str, str], dict[str, Any]]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                None,
+                encode_json(
+                    {
+                        "modelVersion": "gemini-3.8-flash",
+                        "candidates": [
+                            {
+                                "content": {"role": "model", "parts": [{"text": "Vertex answer."}]},
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 3},
+                    }
+                ).decode("utf-8"),
+            )
+        ]
+    )
+
+    async def fetch_token() -> str:
+        return "vertex-token-placeholder"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen_requests.append((str(request.url), dict(request.headers), decode_json(request.content)))
+        return _sse_response(sse_payload)
+
+    async with _mock_client(handler) as http_client:
+        provider = GoogleProvider(
+            "gemini-3.8-flash",
+            vertexai=True,
+            project="proj-123",
+            location="us-central1",
+            token_provider=fetch_token,
+            client=http_client,
+        )
+        deltas = await _collect(
+            stream_turn_with_options(
+                provider,
+                system_instruction="Vertex system",
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[],
+            )
+        )
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["Vertex answer."]
+    usage = next(d for d in deltas if d.event_type == "usage")
+    assert usage.finish_reason == "STOP"
+    assert usage.response_model == "gemini-3.8-flash"
+    assert seen_requests[0][0] == (
+        "https://us-central1-aiplatform.googleapis.com/v1/projects/proj-123/locations/us-central1/publishers/google/models/gemini-3.8-flash:streamGenerateContent?alt=sse"
+    )
+    assert seen_requests[0][1]["authorization"] == "Bearer vertex-token-placeholder"
+
+
+@pytest.mark.anyio
+async def test_google_provider_multimodal_structured_output_cache_and_service_tier() -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                None,
+                encode_json(
+                    {
+                        "modelVersion": "gemini-3.8-flash",
+                        "candidates": [
+                            {
+                                "content": {
+                                    "role": "model",
+                                    "parts": [{"text": '{"city":"Rome","condition":"clear"}'}],
+                                },
+                                "finishReason": "STOP",
+                            }
+                        ],
+                        "usageMetadata": {
+                            "promptTokenCount": 12,
+                            "candidatesTokenCount": 7,
+                            "cachedContentTokenCount": 6,
+                        },
+                    }
+                ).decode("utf-8"),
+            )
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    raw_image = b"\x89PNG\r\n"
+    messages = [
+        AgentMessage(
+            role="user",
+            parts=[
+                ContentPart(type="text", text="Inspect"),
+                ContentPart(type="bytes", data=raw_image, mime_type="image/png"),
+                ContentPart(type="uri", uri="gs://bucket/chart.pdf", mime_type="application/pdf"),
+            ],
+        ),
+        AgentMessage(
+            role="assistant",
+            tool_calls=[
+                ToolCall(
+                    name="lookup_weather",
+                    call_id="local-call-1",
+                    arguments={"city": "Rome"},
+                    provider_metadata={"google": {"thought_signature": b"raw-sig"}},
+                )
+            ],
+        ),
+        AgentMessage(
+            role="tool",
+            tool_results=[ToolResult(call_id="local-call-1", name="lookup_weather", content={"temp": 22})],
+        ),
+    ]
+    options = GenerationOptions(
+        service_tier="priority",
+        temperature=0.2,
+        max_tokens=256,
+        thinking_budget=512,
+        thinking_level="HIGH",
+        include_thoughts=True,
+        cache_key="cachedContents/weather-cache",
+        response_schema=_StructuredWeatherReport,
+    )
+
+    async with _mock_client(handler) as http_client:
+        provider = GoogleProvider(api_key="test-token-placeholder", client=http_client)
+        deltas = await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=messages,
+                tools=[],
+                options=options,
+            )
+        )
+
+    usage = next(d for d in deltas if d.event_type == "usage")
+    assert usage.cached_input_tokens == 6
+
+    payload = captured[0]
+    assert payload["serviceTier"] == "PRIORITY"
+    assert payload["cachedContent"] == "cachedContents/weather-cache"
+    assert payload["generationConfig"]["temperature"] == 0.2
+    assert payload["generationConfig"]["maxOutputTokens"] == 256
+    assert payload["generationConfig"]["responseMimeType"] == "application/json"
+    assert payload["generationConfig"]["responseJsonSchema"]["type"] == "object"
+    assert payload["generationConfig"]["thinkingConfig"] == {
+        "thinkingBudget": 512,
+        "thinkingLevel": "HIGH",
+        "includeThoughts": True,
+    }
+
+    user_parts = payload["contents"][0]["parts"]
+    assert user_parts[0] == {"text": "Inspect"}
+    assert user_parts[1] == {
+        "inlineData": {
+            "mimeType": "image/png",
+            "data": base64.b64encode(raw_image).decode("ascii"),
+        }
+    }
+    assert user_parts[2] == {"fileData": {"fileUri": "gs://bucket/chart.pdf", "mimeType": "application/pdf"}}
+
+    model_call_part = payload["contents"][1]["parts"][0]
+    assert model_call_part["thoughtSignature"] == base64.b64encode(b"raw-sig").decode("ascii")
+    assert "id" not in model_call_part["functionCall"]
+    tool_resp_part = payload["contents"][2]["parts"][0]["functionResponse"]
+    assert "id" not in tool_resp_part
+
+
+@pytest.mark.anyio
+async def test_google_provider_interactions_api_deferred_and_get_interaction() -> None:
+    seen_calls: list[tuple[str, str, dict[str, Any] | None]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        body = decode_json(request.content) if request.content else None
+        seen_calls.append((request.method, str(request.url), body))
+        if request.method == "POST":
+            return httpx2.Response(
+                200,
+                content=encode_json(
+                    {
+                        "id": "inter-42",
+                        "model": "gemini-3.8-flash",
+                        "status": "completed",
+                        "outputs": [
+                            {"type": "thought", "text": "Analyzing asynchronously."},
+                            {"type": "text", "text": "Deferred output ready."},
+                            {
+                                "type": "function_call",
+                                "id": "fc-deferred",
+                                "name": "lookup_weather",
+                                "arguments": {"city": "Tokyo"},
+                            },
+                        ],
+                        "usage": {
+                            "total_input_tokens": 11,
+                            "total_output_tokens": 9,
+                            "total_thought_tokens": 3,
+                            "total_cached_tokens": 2,
+                        },
+                    }
+                ),
+            )
+        return httpx2.Response(
+            200,
+            content=encode_json({"id": "inter-42", "status": "completed", "outputs": [{"type": "text", "text": "ok"}]}),
+        )
+
+    async with _mock_client(handler) as http_client:
+        provider = GoogleProvider(api_key="test-token-placeholder", client=http_client)
+        deltas = await _collect(
+            provider.stream_turn(
+                system_instruction="Run offline.",
+                messages=[AgentMessage(role="user", content="Forecast for Tokyo")],
+                tools=[_weather_tool],
+                options=GenerationOptions(service_tier="deferred", stream=False),
+            )
+        )
+        fetched = await provider.get_interaction("inter-42")
+
+    assert [d.thought for d in deltas if d.event_type == "thought"] == ["Analyzing asynchronously."]
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["Deferred output ready."]
+    usage = next(d for d in deltas if d.event_type == "usage")
+    assert usage.prompt_tokens == 11
+    assert usage.completion_tokens == 9
+    assert usage.thought_tokens == 3
+    assert usage.cached_input_tokens == 2
+    assert usage.finish_reason == "completed"
+    assert usage.provider_replay is not None
+    assert usage.provider_replay.state["interaction_id"] == "inter-42"
+    calls = [d for d in deltas if d.event_type == "tool_call"]
+    assert len(calls) == 1
+    assert calls[0].call_id == "fc-deferred"
+    assert calls[0].arguments == {"city": "Tokyo"}
+
+    assert fetched["id"] == "inter-42"
+    assert seen_calls[0][0] == "POST"
+    assert seen_calls[0][1] == "https://generativelanguage.googleapis.com/v1beta/interactions"
+    assert seen_calls[0][2] is not None
+    assert seen_calls[0][2]["service_tier"] == "deferred"
+    assert seen_calls[0][2]["background"] is True
+    assert seen_calls[1][0] == "GET"
+    assert seen_calls[1][1] == "https://generativelanguage.googleapis.com/v1beta/interactions/inter-42"
+
+
+@pytest.mark.parametrize(
+    ("init_tier", "options"),
+    [
+        ("deferred", None),
+        (None, GenerationOptions(service_tier="deferred")),
+        (None, GenerationOptions(service_tier="deferred", stream=True)),
+        ("deferred", GenerationOptions(stream=True)),
+    ],
+)
+@pytest.mark.anyio
+async def test_google_provider_rejects_deferred_with_streaming_fail_fast(
+    init_tier: Any,
+    options: GenerationOptions | None,
+) -> None:
+    called = False
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal called
+        called = True
+        return _sse_response(b"")
+
+    async with _mock_client(handler) as http_client:
+        provider = GoogleProvider(api_key="test-token-placeholder", service_tier=init_tier, client=http_client)
+        with pytest.raises(ValueError, match="deferred"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                    options=options,
+                )
+            )
+    assert called is False
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "pattern"),
+    [
+        ({"api_key": None}, "API key"),
+        ({"api_key": None, "base_url": "https://custom.example.test"}, "API key"),
+        ({"vertexai": True, "project": None, "location": "global"}, "project and location"),
+        ({"vertexai": True, "project": "proj-1", "location": None}, "project and location"),
+        ({"vertexai": True, "base_url": "https://custom.example.test"}, "base_url is customized"),
+    ],
+)
+@pytest.mark.anyio
+async def test_google_provider_missing_credentials_or_vertex_config_raises_before_http(
+    monkeypatch: pytest.MonkeyPatch,
+    kwargs: dict[str, Any],
+    pattern: str,
+) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+    monkeypatch.delenv("GOOGLE_CLOUD_LOCATION", raising=False)
+
+    provider = GoogleProvider(**kwargs)
+    with pytest.raises(ValueError, match=pattern):
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[],
+            )
+        )
+
+
+@pytest.mark.anyio
+async def test_google_provider_vertex_adc_token_and_missing_dependency(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _FakeCredentials:
+        valid = False
+        token = "adc-token-placeholder"
+
+        def refresh(self, request: Any) -> None:
+            self.valid = True
+
+    fake_google: Any = types.ModuleType("google")
+    fake_auth: Any = types.ModuleType("google.auth")
+    fake_transport: Any = types.ModuleType("google.auth.transport")
+    fake_requests: Any = types.ModuleType("google.auth.transport.requests")
+
+    def fake_default(scopes: list[str] | None = None) -> tuple[_FakeCredentials, str]:
+        return _FakeCredentials(), "proj-1"
+
+    class _FakeRequest:
+        pass
+
+    fake_auth.default = fake_default
+    fake_requests.Request = _FakeRequest
+    fake_google.auth = fake_auth
+    fake_auth.transport = fake_transport
+    fake_transport.requests = fake_requests
+
+    monkeypatch.setitem(sys.modules, "google", fake_google)
+    monkeypatch.setitem(sys.modules, "google.auth", fake_auth)
+    monkeypatch.setitem(sys.modules, "google.auth.transport", fake_transport)
+    monkeypatch.setitem(sys.modules, "google.auth.transport.requests", fake_requests)
+
+    provider = GoogleProvider(vertexai=True, project="proj-1", location="global")
+    headers = await provider._auth_headers()
+    assert headers == {"Authorization": "Bearer adc-token-placeholder"}
+    await provider.aclose()
+
+    real_import = builtins.__import__
+
+    def deny_google_auth(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == "google.auth" or name.startswith("google.auth."):
+            raise ImportError(name)
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", deny_google_auth)
+    missing_auth_provider = GoogleProvider(vertexai=True, project="proj-1", location="global")
+    with pytest.raises(MissingDependencyError, match="google-auth"):
+        await _collect(
+            missing_auth_provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[],
+            )
+        )
+
+
+@pytest.mark.parametrize("status_code", [429, 500, 502, 503, 504, 529])
+@pytest.mark.anyio
+async def test_google_provider_maps_http_errors_to_provider_http_error(status_code: int) -> None:
+    async with _mock_client(
+        lambda _: httpx2.Response(status_code, content=b'{"error":{"message":"unavailable"}}')
+    ) as http_client:
+        provider = GoogleProvider(api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ProviderHTTPError) as exc_info:
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                )
+            )
+        assert exc_info.value.status_code == status_code
+
+
+@pytest.mark.parametrize(
+    ("sse_events", "pattern"),
+    [
+        (
+            [(None, '{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}')],
+            "did not complete",
+        ),
+        (
+            [(None, '{"candidates":[{"content":{"parts":[{"text":"blocked"}]},"finishReason":"SAFETY"}]}')],
+            "did not complete",
+        ),
+        (
+            [
+                (
+                    None,
+                    '{"candidates":[{"content":{"parts":[{"functionCall":{"id":"dup","name":"ping","args":{}}},{"functionCall":{"id":"dup","name":"ping","args":{}}}]},"finishReason":"STOP"}]}',
+                )
+            ],
+            "duplicate tool call IDs",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_google_provider_stream_error_guards(sse_events: list[tuple[str | None, str]], pattern: str) -> None:
+    async with _mock_client(lambda _: _sse_response(_sse_bytes(sse_events))) as http_client:
+        provider = GoogleProvider(api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ProviderStreamError, match=pattern):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                )
+            )
+
+
+@pytest.mark.anyio
+async def test_google_provider_aclose_client_ownership() -> None:
+    async with GoogleProvider(api_key="test-token-placeholder") as owned_provider:
+        owned_client = owned_provider._transport._ensure_client()
+        initially_open = not owned_client.is_closed
+        assert initially_open
+    assert owned_client.is_closed
+    assert owned_provider._transport._client is None
+
+    external_client = _mock_client(lambda _: _sse_response(b""))
+    try:
+        async with GoogleProvider(api_key="test-token-placeholder", client=external_client) as borrowed_provider:
+            assert borrowed_provider._transport._client is external_client
+        assert not external_client.is_closed
+    finally:
+        await external_client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("tier", "supported", "expected"),
+    [
+        (None, ("standard", "priority"), None),
+        ("standard", ("standard", "priority"), "standard"),
+        ("priority", ("standard", "priority"), "priority"),
+    ],
+)
+def test_http_validate_service_tier_valid(
+    tier: Any,
+    supported: tuple[str, ...],
+    expected: str | None,
+) -> None:
+    assert validate_service_tier(tier, supported, "AnthropicProvider") == expected
+
+
+@pytest.mark.parametrize(
+    ("tier", "supported"),
+    [
+        ("deferred", ("standard", "priority")),
+        ("flex", ("standard", "priority")),
+        ("invalid", ("standard", "priority")),
+    ],
+)
+def test_http_validate_service_tier_rejects_unsupported(tier: Any, supported: tuple[str, ...]) -> None:
+    with pytest.raises(ValueError, match="service_tier"):
+        validate_service_tier(tier, supported, "AnthropicProvider")
+
+
+@pytest.mark.parametrize(
+    ("schema_input", "expected_name", "expected_props"),
+    [
+        (_StructuredWeatherReport, "_StructuredWeatherReport", {"city", "condition"}),
+        (
+            {
+                "$ref": "#/$defs/CityForecast",
+                "$defs": {
+                    "CityForecast": {
+                        "title": "CityForecast",
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}, "high": {"type": "integer"}},
+                        "required": ["city", "high"],
+                    }
+                },
+            },
+            "CityForecast",
+            {"city", "high"},
+        ),
+        (
+            {"type": "object", "properties": {"status": {"type": "string"}}, "required": ["status"]},
+            "output",
+            {"status"},
+        ),
+    ],
+)
+def test_http_normalize_output_schema(
+    schema_input: Any,
+    expected_name: str,
+    expected_props: set[str],
+) -> None:
+    name, normalized = normalize_output_schema(schema_input)
+    assert name == expected_name
+    assert normalized["type"] == "object"
+    assert set(normalized["properties"].keys()) == expected_props
+
+
+def test_http_normalize_output_schema_rejects_non_object_and_dialect_includes_google() -> None:
+    assert "google" in get_args(ProviderDialect)
+    with pytest.raises(ValueError, match="JSON Schema"):
+        normalize_output_schema(int)
+    with pytest.raises(ValueError, match="empty"):
+        normalize_output_schema({})
+
+
+def test_anthropic_capabilities_and_three_kwarg_compat() -> None:
+    provider = AnthropicProvider("claude-sonnet", api_key="test-token-placeholder")
+    assert provider.supports_generation_options is True
+    assert provider.capabilities == ModelCapabilities(
+        structured_output=True,
+        prompt_caching=True,
+        multimodal=True,
+        thinking=True,
+        service_tiers=("standard", "priority"),
+    )
+
+
+@pytest.mark.anyio
+async def test_anthropic_three_kwarg_stream_turn_and_default_system_string() -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                "message_start",
+                '{"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":4,"output_tokens":1}}}',
+            ),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"OK"}}',
+            ),
+            ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+            (
+                "message_delta",
+                '{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}',
+            ),
+            ("message_stop", '{"type":"message_stop"}'),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    async with _mock_client(handler) as http_client:
+        provider = AnthropicProvider("claude-x", api_key="test-token-placeholder", client=http_client)
+        deltas = await _collect(
+            stream_turn_with_options(
+                provider,
+                system_instruction="Be concise.",
+                messages=[AgentMessage(role="user", content="Ping")],
+                tools=[],
+            )
+        )
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["OK"]
+    assert captured[0]["system"] == "Be concise."
+    assert "service_tier" not in captured[0]
+
+
+@pytest.mark.parametrize(
+    ("init_tier", "options", "expected_wire_tier"),
+    [
+        ("priority", None, "auto"),
+        ("standard", None, "standard_only"),
+        (None, GenerationOptions(service_tier="priority"), "auto"),
+        ("standard", GenerationOptions(service_tier="priority"), "auto"),
+    ],
+)
+@pytest.mark.anyio
+async def test_anthropic_service_tier_payload_mapping(
+    init_tier: Any,
+    options: GenerationOptions | None,
+    expected_wire_tier: str,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                "message_start",
+                '{"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":2,"output_tokens":1}}}',
+            ),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Hi"}}',
+            ),
+            ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+            (
+                "message_delta",
+                '{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}',
+            ),
+            ("message_stop", '{"type":"message_stop"}'),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    async with _mock_client(handler) as http_client:
+        provider = AnthropicProvider(
+            "claude-x",
+            api_key="test-token-placeholder",
+            service_tier=init_tier,
+            client=http_client,
+        )
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[],
+                options=options,
+            )
+        )
+
+    assert captured[0]["service_tier"] == expected_wire_tier
+
+
+@pytest.mark.parametrize("bad_tier", ["deferred", "flex"])
+@pytest.mark.anyio
+async def test_anthropic_rejects_unsupported_service_tier_before_http(bad_tier: Any) -> None:
+    with pytest.raises(ValueError, match="service_tier"):
+        AnthropicProvider("claude-x", api_key="test-token-placeholder", service_tier=bad_tier)
+
+    called = False
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal called
+        called = True
+        return _sse_response(b"")
+
+    async with _mock_client(handler) as http_client:
+        provider = AnthropicProvider("claude-x", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ValueError, match="service_tier"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                    options=GenerationOptions(service_tier=bad_tier),
+                )
+            )
+    assert called is False
+
+
+@pytest.mark.parametrize(
+    ("schema_input", "expected_required"),
+    [
+        (_StructuredWeatherReport, ["city", "condition"]),
+        (
+            {
+                "$ref": "#/$defs/WeatherOut",
+                "$defs": {
+                    "WeatherOut": {
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}, "condition": {"type": "string"}},
+                        "required": ["city", "condition"],
+                    }
+                },
+            },
+            ["city", "condition"],
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_anthropic_structured_output_merges_output_config(
+    schema_input: Any,
+    expected_required: list[str],
+) -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                "message_start",
+                '{"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":3,"output_tokens":1}}}',
+            ),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"{\\"city\\":\\"Paris\\",\\"condition\\":\\"sunny\\"}"}}',
+            ),
+            ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+            (
+                "message_delta",
+                '{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":4}}',
+            ),
+            ("message_stop", '{"type":"message_stop"}'),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    async with _mock_client(handler) as http_client:
+        provider = AnthropicProvider(
+            "claude-x",
+            api_key="test-token-placeholder",
+            output_config={"effort": "high"},
+            client=http_client,
+        )
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Weather?")],
+                tools=[],
+                options=GenerationOptions(response_schema=schema_input, max_tokens=512, temperature=0.1),
+            )
+        )
+
+    output_config = captured[0]["output_config"]
+    assert output_config["effort"] == "high"
+    assert output_config["format"]["type"] == "json_schema"
+    assert output_config["format"]["schema"]["type"] == "object"
+    assert output_config["format"]["schema"]["required"] == expected_required
+    assert captured[0]["max_tokens"] == 512
+    assert captured[0]["temperature"] == 0.1
+
+
+@pytest.mark.parametrize(
+    ("init_caching", "opt_caching", "expect_cached"),
+    [
+        (True, None, True),
+        (False, True, True),
+        (True, False, False),
+        (False, None, False),
+    ],
+)
+@pytest.mark.anyio
+async def test_anthropic_prompt_caching_blocks_and_usage(
+    init_caching: bool,
+    opt_caching: bool | None,
+    expect_cached: bool,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                "message_start",
+                '{"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":10,"output_tokens":1,"cache_read_input_tokens":6,"cache_creation_input_tokens":4}}}',
+            ),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Cached"}}',
+            ),
+            ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+            (
+                "message_delta",
+                '{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}',
+            ),
+            ("message_stop", '{"type":"message_stop"}'),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    options = GenerationOptions(prompt_caching=opt_caching) if opt_caching is not None else None
+    async with _mock_client(handler) as http_client:
+        provider = AnthropicProvider(
+            "claude-x",
+            api_key="test-token-placeholder",
+            prompt_caching=init_caching,
+            client=http_client,
+        )
+        deltas = await _collect(
+            provider.stream_turn(
+                system_instruction="Shared instructions.",
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[_weather_tool, _forecast_tool],
+                options=options,
+            )
+        )
+
+    payload = captured[0]
+    if expect_cached:
+        assert payload["system"] == [
+            {"type": "text", "text": "Shared instructions.", "cache_control": {"type": "ephemeral"}}
+        ]
+        assert "cache_control" not in payload["tools"][0]
+        assert payload["tools"][1]["cache_control"] == {"type": "ephemeral"}
+    else:
+        assert payload["system"] == "Shared instructions."
+        assert "cache_control" not in payload["tools"][0]
+        assert "cache_control" not in payload["tools"][1]
+
+    usage = next(d for d in deltas if d.event_type == "usage")
+    assert usage.prompt_tokens == 20
+    assert usage.cached_input_tokens == 6
+    assert usage.cache_write_input_tokens == 4
+
+
+@pytest.mark.anyio
+async def test_anthropic_multimodal_parts_and_mime_guard() -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                "message_start",
+                '{"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":15,"output_tokens":1}}}',
+            ),
+            (
+                "content_block_start",
+                '{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"Reviewed"}}',
+            ),
+            ("content_block_stop", '{"type":"content_block_stop","index":0}'),
+            (
+                "message_delta",
+                '{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":2}}',
+            ),
+            ("message_stop", '{"type":"message_stop"}'),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    raw_png = b"\x89PNG\r\n"
+    raw_pdf = b"%PDF-1.7"
+    messages = [
+        AgentMessage(
+            role="user",
+            parts=[
+                ContentPart(type="text", text="Inspect attachments"),
+                ContentPart(type="bytes", data=raw_png, mime_type="image/png"),
+                ContentPart(type="bytes", data=raw_pdf, mime_type="application/pdf"),
+                ContentPart(type="uri", uri="https://example.test/photo.png", mime_type="image/png"),
+                ContentPart(type="uri", uri="https://example.test/report.pdf", mime_type="application/pdf"),
+            ],
+        )
+    ]
+
+    async with _mock_client(handler) as http_client:
+        provider = AnthropicProvider("claude-x", api_key="test-token-placeholder", client=http_client)
+        deltas = await _collect(provider.stream_turn(system_instruction=None, messages=messages, tools=[]))
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["Reviewed"]
+    blocks = captured[0]["messages"][0]["content"]
+    assert blocks == [
+        {"type": "text", "text": "Inspect attachments"},
+        {
+            "type": "image",
+            "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(raw_png).decode("ascii")},
+        },
+        {
+            "type": "document",
+            "source": {
+                "type": "base64",
+                "media_type": "application/pdf",
+                "data": base64.b64encode(raw_pdf).decode("ascii"),
+            },
+        },
+        {"type": "image", "source": {"type": "url", "url": "https://example.test/photo.png"}},
+        {"type": "document", "source": {"type": "url", "url": "https://example.test/report.pdf"}},
+    ]
+
+    bad_part = ContentPart(type="bytes", data=raw_png, mime_type="image/png")
+    bad_part.mime_type = None
+    async with _mock_client(handler) as http_client:
+        provider = AnthropicProvider("claude-x", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ValueError, match="mime_type"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", parts=[bad_part])],
+                    tools=[],
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    ("status_code", "headers", "body", "expected_status", "expected_retry_after"),
+    [
+        (529, {"retry-after": "2.5"}, b'{"type":"error","error":{"type":"overloaded_error"}}', 529, 2.5),
+        (529, {}, b"", 529, None),
+        (500, {"retry-after": "4"}, b'{"type":"error","error":{"type":"overloaded_error"}}', 529, 4.0),
+        (429, {"retry-after": "1.5"}, b'{"type":"error","error":{"type":"rate_limit_error"}}', 429, 1.5),
+    ],
+)
+@pytest.mark.anyio
+async def test_anthropic_http_529_and_retry_after_mapping(
+    status_code: int,
+    headers: dict[str, str],
+    body: bytes,
+    expected_status: int,
+    expected_retry_after: float | None,
+) -> None:
+    async with _mock_client(lambda _: httpx2.Response(status_code, headers=headers, content=body)) as http_client:
+        provider = AnthropicProvider("claude-x", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ProviderHTTPError) as exc_info:
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                )
+            )
+    assert exc_info.value.status_code == expected_status
+    assert exc_info.value.retry_after == expected_retry_after
+
+
+@pytest.mark.anyio
+async def test_anthropic_aclose_client_ownership() -> None:
+    async with AnthropicProvider("claude-x", api_key="test-token-placeholder") as owned_provider:
+        owned_client = owned_provider._transport._ensure_client()
+        initially_open = not owned_client.is_closed
+        assert initially_open
+    assert owned_client.is_closed
+    assert owned_provider._transport._client is None
+
+    external_client = _mock_client(lambda _: _sse_response(b""))
+    try:
+        async with AnthropicProvider("claude-x", api_key="test-token-placeholder", client=external_client) as borrowed:
+            assert borrowed._transport._client is external_client
+        assert not external_client.is_closed
+    finally:
+        await external_client.aclose()
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        OpenAIProvider("gpt-5", api_key="test-token-placeholder"),
+        AzureOpenAIProvider(
+            "gpt-5-deploy",
+            endpoint="https://contoso.openai.azure.com",
+            api_key="test-token-placeholder",
+        ),
+    ],
+)
+def test_openai_and_azure_capabilities_and_options_flag(provider: Any) -> None:
+    assert provider.supports_generation_options is True
+    assert provider.capabilities == ModelCapabilities(
+        structured_output=True,
+        prompt_caching=True,
+        multimodal=True,
+        thinking=True,
+        service_tiers=("flex", "standard", "priority"),
+    )
+
+
+@pytest.mark.parametrize(
+    "provider_factory",
+    [
+        lambda http_client: OpenAIProvider("gpt-5", api_key="test-token-placeholder", client=http_client),
+        lambda http_client: AzureOpenAIProvider(
+            "gpt-5-deploy",
+            endpoint="https://contoso.openai.azure.com",
+            api_key="test-token-placeholder",
+            client=http_client,
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_openai_and_azure_three_kwarg_stream_turn_compat(
+    provider_factory: Callable[[httpx2.AsyncClient], OpenAIProvider],
+) -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (None, '{"type":"response.output_text.delta","delta":"OK"}'),
+            (
+                None,
+                '{"type":"response.completed","response":{"status":"completed","model":"gpt-5","usage":{"input_tokens":4,"output_tokens":1},"output":[{"type":"message","content":[{"type":"output_text","text":"OK"}]}]}}',
+            ),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    async with _mock_client(handler) as http_client:
+        provider = provider_factory(http_client)
+        deltas = await _collect(
+            stream_turn_with_options(
+                provider,
+                system_instruction="Be concise.",
+                messages=[AgentMessage(role="user", content="Ping")],
+                tools=[],
+            )
+        )
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["OK"]
+    assert captured[0]["input"] == [{"role": "user", "content": "Ping"}]
+    assert "service_tier" not in captured[0]
+    assert "prompt_cache_key" not in captured[0]
+    assert "text" not in captured[0]
+
+
+@pytest.mark.parametrize("use_azure", [False, True])
+@pytest.mark.parametrize(
+    ("init_tier", "options", "expected_wire_tier"),
+    [
+        ("flex", None, "flex"),
+        ("standard", None, "default"),
+        ("priority", None, "priority"),
+        (None, GenerationOptions(service_tier="flex"), "flex"),
+        (None, GenerationOptions(service_tier="standard"), "default"),
+        (None, GenerationOptions(service_tier="priority"), "priority"),
+        ("standard", GenerationOptions(service_tier="priority"), "priority"),
+    ],
+)
+@pytest.mark.anyio
+async def test_openai_and_azure_service_tier_payload_mapping(
+    use_azure: bool,
+    init_tier: Any,
+    options: GenerationOptions | None,
+    expected_wire_tier: str,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                None,
+                '{"type":"response.completed","response":{"status":"completed","model":"gpt-5","usage":{"input_tokens":2,"output_tokens":1},"output":[]}}',
+            ),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    async with _mock_client(handler) as http_client:
+        provider: OpenAIProvider = (
+            AzureOpenAIProvider(
+                "gpt-5-deploy",
+                endpoint="https://contoso.openai.azure.com",
+                api_key="test-token-placeholder",
+                service_tier=init_tier,
+                client=http_client,
+            )
+            if use_azure
+            else OpenAIProvider(
+                "gpt-5",
+                api_key="test-token-placeholder",
+                service_tier=init_tier,
+                client=http_client,
+            )
+        )
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[],
+                options=options,
+            )
+        )
+
+    assert captured[0]["service_tier"] == expected_wire_tier
+
+
+@pytest.mark.parametrize("use_azure", [False, True])
+@pytest.mark.parametrize("bad_tier", ["deferred", "invalid"])
+@pytest.mark.anyio
+async def test_openai_and_azure_rejects_unsupported_service_tier_before_http(
+    use_azure: bool,
+    bad_tier: Any,
+) -> None:
+    with pytest.raises(ValueError, match="service_tier"):
+        if use_azure:
+            AzureOpenAIProvider(
+                "gpt-5-deploy",
+                endpoint="https://contoso.openai.azure.com",
+                api_key="test-token-placeholder",
+                service_tier=bad_tier,
+            )
+        else:
+            OpenAIProvider("gpt-5", api_key="test-token-placeholder", service_tier=bad_tier)
+
+    called = False
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal called
+        called = True
+        return _sse_response(b"")
+
+    async with _mock_client(handler) as http_client:
+        provider: OpenAIProvider = (
+            AzureOpenAIProvider(
+                "gpt-5-deploy",
+                endpoint="https://contoso.openai.azure.com",
+                api_key="test-token-placeholder",
+                client=http_client,
+            )
+            if use_azure
+            else OpenAIProvider("gpt-5", api_key="test-token-placeholder", client=http_client)
+        )
+        with pytest.raises(ValueError, match="service_tier"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                    options=GenerationOptions(service_tier="deferred"),
+                )
+            )
+    assert called is False
+
+
+@pytest.mark.parametrize("use_azure", [False, True])
+@pytest.mark.parametrize(
+    ("schema_input", "expected_name", "expected_required"),
+    [
+        (_StructuredWeatherReport, "_StructuredWeatherReport", ["city", "condition"]),
+        (
+            {
+                "$ref": "#/$defs/WeatherOut",
+                "$defs": {
+                    "WeatherOut": {
+                        "title": "WeatherOut",
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}, "condition": {"type": "string"}},
+                        "required": ["city", "condition"],
+                    }
+                },
+            },
+            "WeatherOut",
+            ["city", "condition"],
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_openai_and_azure_structured_output_and_generation_options(
+    use_azure: bool,
+    schema_input: Any,
+    expected_name: str,
+    expected_required: list[str],
+) -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                None,
+                '{"type":"response.completed","response":{"status":"completed","model":"gpt-5","usage":{"input_tokens":5,"output_tokens":3},"output":[{"type":"message","content":[{"type":"output_text","text":"{\\"city\\":\\"Paris\\",\\"condition\\":\\"sunny\\"}"}]}]}}',
+            ),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    async with _mock_client(handler) as http_client:
+        provider: OpenAIProvider = (
+            AzureOpenAIProvider(
+                "gpt-5-deploy",
+                endpoint="https://contoso.openai.azure.com",
+                api_key="test-token-placeholder",
+                reasoning={"summary": "concise"},
+                client=http_client,
+            )
+            if use_azure
+            else OpenAIProvider(
+                "gpt-5",
+                api_key="test-token-placeholder",
+                reasoning={"summary": "concise"},
+                client=http_client,
+            )
+        )
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Weather?")],
+                tools=[],
+                options=GenerationOptions(
+                    response_schema=schema_input,
+                    temperature=0.2,
+                    max_tokens=256,
+                    thinking_level="high",
+                ),
+            )
+        )
+
+    payload = captured[0]
+    assert payload["text"] == {
+        "format": {
+            "type": "json_schema",
+            "name": expected_name,
+            "schema": payload["text"]["format"]["schema"],
+            "strict": True,
+        }
+    }
+    assert payload["text"]["format"]["schema"]["type"] == "object"
+    assert payload["text"]["format"]["schema"]["required"] == expected_required
+    assert payload["temperature"] == 0.2
+    assert payload["max_output_tokens"] == 256
+    assert payload["reasoning"] == {"summary": "concise", "effort": "high"}
+
+
+@pytest.mark.parametrize("use_azure", [False, True])
+@pytest.mark.parametrize(
+    ("init_cache_key", "opt_cache_key", "expected_cache_key"),
+    [
+        ("init-cache-key", None, "init-cache-key"),
+        (None, "turn-cache-key", "turn-cache-key"),
+        ("init-cache-key", "turn-cache-key", "turn-cache-key"),
+        (None, None, None),
+    ],
+)
+@pytest.mark.anyio
+async def test_openai_and_azure_prompt_cache_key_and_cached_tokens(
+    use_azure: bool,
+    init_cache_key: str | None,
+    opt_cache_key: str | None,
+    expected_cache_key: str | None,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                None,
+                '{"type":"response.completed","response":{"status":"completed","model":"gpt-5","usage":{"input_tokens":18,"output_tokens":4,"input_tokens_details":{"cached_tokens":12}},"output":[{"type":"message","content":[{"type":"output_text","text":"Cached"}]}]}}',
+            ),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    options = GenerationOptions(cache_key=opt_cache_key) if opt_cache_key is not None else None
+    async with _mock_client(handler) as http_client:
+        provider: OpenAIProvider = (
+            AzureOpenAIProvider(
+                "gpt-5-deploy",
+                endpoint="https://contoso.openai.azure.com",
+                api_key="test-token-placeholder",
+                prompt_cache_key=init_cache_key,
+                client=http_client,
+            )
+            if use_azure
+            else OpenAIProvider(
+                "gpt-5",
+                api_key="test-token-placeholder",
+                prompt_cache_key=init_cache_key,
+                client=http_client,
+            )
+        )
+        deltas = await _collect(
+            provider.stream_turn(
+                system_instruction="Shared instructions.",
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[],
+                options=options,
+            )
+        )
+
+    assert captured[0].get("prompt_cache_key") == expected_cache_key
+    usage = next(d for d in deltas if d.event_type == "usage")
+    assert usage.prompt_tokens == 18
+    assert usage.cached_input_tokens == 12
+
+
+@pytest.mark.anyio
+async def test_openai_responses_multimodal_parts_and_string_fallback() -> None:
+    captured: list[dict[str, Any]] = []
+    sse_payload = _sse_bytes(
+        [
+            (
+                None,
+                '{"type":"response.completed","response":{"status":"completed","model":"gpt-5","usage":{"input_tokens":12,"output_tokens":2},"output":[{"type":"message","content":[{"type":"output_text","text":"Done"}]}]}}',
+            ),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return _sse_response(sse_payload)
+
+    raw_png = b"\x89PNG\r\n"
+    messages = [
+        AgentMessage(role="user", content="Plain string turn"),
+        AgentMessage(
+            role="user",
+            parts=[
+                ContentPart(type="text", text="Inspect images"),
+                ContentPart(type="bytes", data=raw_png, mime_type="image/png"),
+                ContentPart(type="uri", uri="https://example.test/photo.png", mime_type="image/png"),
+            ],
+        ),
+        AgentMessage(
+            role="user",
+            content="Check attachment",
+            parts=[ContentPart(type="uri", uri="https://example.test/diagram.webp")],
+        ),
+    ]
+
+    async with _mock_client(handler) as http_client:
+        provider = OpenAIProvider("gpt-5", api_key="test-token-placeholder", client=http_client)
+        deltas = await _collect(provider.stream_turn(system_instruction=None, messages=messages, tools=[]))
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["Done"]
+    assert captured[0]["input"] == [
+        {"role": "user", "content": "Plain string turn"},
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Inspect images"},
+                {
+                    "type": "input_image",
+                    "image_url": f"data:image/png;base64,{base64.b64encode(raw_png).decode('ascii')}",
+                },
+                {"type": "input_image", "image_url": "https://example.test/photo.png"},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {"type": "input_text", "text": "Check attachment"},
+                {"type": "input_image", "image_url": "https://example.test/diagram.webp"},
+            ],
+        },
+    ]
+
+    bad_part = ContentPart(type="bytes", data=raw_png, mime_type="image/png")
+    bad_part.mime_type = None
+    async with _mock_client(handler) as http_client:
+        provider = OpenAIProvider("gpt-5", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ValueError, match="mime_type"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", parts=[bad_part])],
+                    tools=[],
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    ("status_code", "headers", "body", "expected_status", "expected_retry_after"),
+    [
+        (529, {"retry-after": "3.5"}, b'{"error":{"type":"overloaded_error"}}', 529, 3.5),
+        (529, {}, b"", 529, None),
+        (500, {"retry-after": "2"}, b'{"error":{"code":"overloaded","message":"busy"}}', 529, 2.0),
+        (503, {}, b'{"error":{"type":"server_overloaded"}}', 529, None),
+        (429, {"retry-after": "1.5"}, b'{"error":{"code":"rate_limit_exceeded"}}', 429, 1.5),
+    ],
+)
+@pytest.mark.anyio
+async def test_openai_http_529_and_retry_after_mapping(
+    status_code: int,
+    headers: dict[str, str],
+    body: bytes,
+    expected_status: int,
+    expected_retry_after: float | None,
+) -> None:
+    async with _mock_client(lambda _: httpx2.Response(status_code, headers=headers, content=body)) as http_client:
+        provider = OpenAIProvider("gpt-5", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ProviderHTTPError) as exc_info:
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                )
+            )
+    assert exc_info.value.status_code == expected_status
+    assert exc_info.value.retry_after == expected_retry_after
+
+
+@pytest.mark.parametrize(
+    ("event_payload", "expected_status"),
+    [
+        ('{"type":"error","code":"overloaded","message":"Overloaded"}', 529),
+        ('{"type":"error","error":{"type":"overloaded_error"}}', 529),
+        ('{"type":"error","status":529,"message":"Overloaded"}', 529),
+        ('{"type":"error","code":"rate_limit_exceeded"}', 429),
+    ],
+)
+@pytest.mark.anyio
+async def test_openai_stream_overloaded_event_maps_to_provider_http_error(
+    event_payload: str,
+    expected_status: int,
+) -> None:
+    sse = _sse_bytes([(None, event_payload)])
+    async with _mock_client(lambda _: _sse_response(sse)) as http_client:
+        provider = OpenAIProvider("gpt-5", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ProviderHTTPError) as exc_info:
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                )
+            )
+    assert exc_info.value.status_code == expected_status
+
+
+@pytest.mark.parametrize("use_azure", [False, True])
+@pytest.mark.anyio
+async def test_openai_and_azure_aclose_client_ownership(use_azure: bool) -> None:
+    async with (
+        AzureOpenAIProvider(
+            "gpt-5-deploy",
+            endpoint="https://contoso.openai.azure.com",
+            api_key="test-token-placeholder",
+        )
+        if use_azure
+        else OpenAIProvider("gpt-5", api_key="test-token-placeholder")
+    ) as owned_provider:
+        owned_client = owned_provider._transport._ensure_client()
+        initially_open = not owned_client.is_closed
+        assert initially_open
+    assert owned_client.is_closed
+    assert owned_provider._transport._client is None
+
+    external_client = _mock_client(lambda _: _sse_response(b""))
+    try:
+        async with (
+            AzureOpenAIProvider(
+                "gpt-5-deploy",
+                endpoint="https://contoso.openai.azure.com",
+                api_key="test-token-placeholder",
+                client=external_client,
+            )
+            if use_azure
+            else OpenAIProvider("gpt-5", api_key="test-token-placeholder", client=external_client)
+        ) as borrowed:
+            assert borrowed._transport._client is external_client
+        assert not external_client.is_closed
+    finally:
+        await external_client.aclose()
+
+
+def test_bedrock_capabilities_and_init_validation() -> None:
+    provider = BedrockProvider(
+        "anthropic.claude-3-5-sonnet-20240620-v1:0", region="us-east-1", api_key="test-token-placeholder"
+    )
+    assert provider.supports_generation_options is True
+    assert provider.capabilities == ModelCapabilities(
+        structured_output=True,
+        prompt_caching=True,
+        multimodal=True,
+        thinking=True,
+        service_tiers=("flex", "standard", "priority"),
+    )
+    with pytest.raises(TypeError, match="prompt_caching"):
+        BedrockProvider(
+            "m",
+            region="us-east-1",
+            api_key="test-token-placeholder",
+            prompt_caching=cast("Any", "yes"),
+        )
+    with pytest.raises(ValueError, match="service_tier"):
+        BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", service_tier="deferred")
+
+
+@pytest.mark.anyio
+async def test_bedrock_three_kwarg_stream_turn_and_default_payload() -> None:
+    captured: list[dict[str, Any]] = []
+    stream_bytes = b"".join(
+        [
+            _bedrock_event("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "OK"}}),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
+            _bedrock_event("messageStop", {"stopReason": "end_turn"}),
+            _bedrock_event("metadata", {"usage": {"inputTokens": 4, "outputTokens": 2}}),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(
+            200, headers={"content-type": "application/vnd.amazon.eventstream"}, content=stream_bytes
+        )
+
+    async with _mock_client(handler) as http_client:
+        provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
+        deltas = await _collect(
+            stream_turn_with_options(
+                provider,
+                system_instruction="Be concise.",
+                messages=[AgentMessage(role="user", content="Ping")],
+                tools=[_weather_tool],
+            )
+        )
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["OK"]
+    payload = captured[0]
+    assert payload["system"] == [{"text": "Be concise."}]
+    assert len(payload["toolConfig"]["tools"]) == 1
+    assert "cachePoint" not in payload["toolConfig"]["tools"][0]
+    assert "serviceTier" not in payload
+    assert "outputConfig" not in payload
+    assert "inferenceConfig" not in payload
+
+
+@pytest.mark.parametrize(
+    ("init_tier", "options", "expected_wire_tier"),
+    [
+        ("flex", None, "flex"),
+        ("standard", None, "default"),
+        ("priority", None, "priority"),
+        (None, GenerationOptions(service_tier="priority"), "priority"),
+        ("standard", GenerationOptions(service_tier="flex"), "flex"),
+    ],
+)
+@pytest.mark.anyio
+async def test_bedrock_service_tier_payload_mapping(
+    init_tier: Any,
+    options: GenerationOptions | None,
+    expected_wire_tier: str,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    stream_bytes = b"".join(
+        [
+            _bedrock_event("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Hi"}}),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
+            _bedrock_event("messageStop", {"stopReason": "end_turn"}),
+            _bedrock_event("metadata", {"usage": {"inputTokens": 2, "outputTokens": 1}}),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=stream_bytes)
+
+    async with _mock_client(handler) as http_client:
+        provider = BedrockProvider(
+            "m",
+            region="us-east-1",
+            api_key="test-token-placeholder",
+            service_tier=init_tier,
+            client=http_client,
+        )
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[],
+                options=options,
+            )
+        )
+
+    assert captured[0]["serviceTier"] == {"type": expected_wire_tier}
+
+
+@pytest.mark.parametrize("bad_tier", ["deferred", "unknown"])
+@pytest.mark.anyio
+async def test_bedrock_rejects_unsupported_service_tier_before_sigv4_or_http(bad_tier: Any) -> None:
+    with pytest.raises(ValueError, match="service_tier"):
+        BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", service_tier=bad_tier)
+
+    cred_called = False
+    http_called = False
+
+    def spy_creds() -> AwsCredentials:
+        nonlocal cred_called
+        cred_called = True
+        return AwsCredentials(access_key_id="AKIDTEST", secret_access_key="test-token-placeholder")
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal http_called
+        http_called = True
+        return httpx2.Response(200, content=b"")
+
+    async with _mock_client(handler) as http_client:
+        provider = BedrockProvider(
+            "m",
+            region="us-east-1",
+            credentials_provider=spy_creds,
+            client=http_client,
+        )
+        with pytest.raises(ValueError, match="service_tier"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                    options=GenerationOptions(service_tier=bad_tier),
+                )
+            )
+    assert cred_called is False
+    assert http_called is False
+
+
+@pytest.mark.parametrize(
+    ("schema_input", "expected_name", "expected_required"),
+    [
+        (_StructuredWeatherReport, "_StructuredWeatherReport", ["city", "condition"]),
+        (
+            {
+                "$ref": "#/$defs/WeatherOut",
+                "$defs": {
+                    "WeatherOut": {
+                        "type": "object",
+                        "title": "WeatherOut",
+                        "properties": {"city": {"type": "string"}, "condition": {"type": "string"}},
+                        "required": ["city", "condition"],
+                    }
+                },
+            },
+            "WeatherOut",
+            ["city", "condition"],
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_bedrock_structured_output_and_inference_config(
+    schema_input: Any,
+    expected_name: str,
+    expected_required: list[str],
+) -> None:
+    captured: list[dict[str, Any]] = []
+    stream_bytes = b"".join(
+        [
+            _bedrock_event(
+                "contentBlockDelta",
+                {"contentBlockIndex": 0, "delta": {"text": '{"city":"Paris","condition":"sunny"}'}},
+            ),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
+            _bedrock_event("messageStop", {"stopReason": "end_turn"}),
+            _bedrock_event("metadata", {"usage": {"inputTokens": 3, "outputTokens": 4}}),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=stream_bytes)
+
+    async with _mock_client(handler) as http_client:
+        provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Weather?")],
+                tools=[],
+                options=GenerationOptions(response_schema=schema_input, max_tokens=256, temperature=0.2),
+            )
+        )
+
+    output_config = captured[0]["outputConfig"]
+    text_format = output_config["textFormat"]
+    assert text_format["type"] == "json_schema"
+    json_schema_cfg = text_format["structure"]["jsonSchema"]
+    assert json_schema_cfg["name"] == expected_name
+    decoded_schema = decode_json(json_schema_cfg["schema"])
+    assert decoded_schema["type"] == "object"
+    assert decoded_schema["required"] == expected_required
+    assert captured[0]["inferenceConfig"] == {"maxTokens": 256, "temperature": 0.2}
+
+
+@pytest.mark.parametrize(
+    ("init_caching", "opt_caching", "expect_cached"),
+    [
+        (True, None, True),
+        (False, True, True),
+        (True, False, False),
+        (False, None, False),
+    ],
+)
+@pytest.mark.anyio
+async def test_bedrock_prompt_caching_cache_points_and_usage(
+    init_caching: bool,
+    opt_caching: bool | None,
+    expect_cached: bool,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    stream_bytes = b"".join(
+        [
+            _bedrock_event("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Cached"}}),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
+            _bedrock_event("messageStop", {"stopReason": "end_turn"}),
+            _bedrock_event(
+                "metadata",
+                {
+                    "usage": {
+                        "inputTokens": 10,
+                        "outputTokens": 2,
+                        "cacheReadInputTokens": 6,
+                        "cacheWriteInputTokens": 4,
+                    }
+                },
+            ),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=stream_bytes)
+
+    options = GenerationOptions(prompt_caching=opt_caching) if opt_caching is not None else None
+    async with _mock_client(handler) as http_client:
+        provider = BedrockProvider(
+            "m",
+            region="us-east-1",
+            api_key="test-token-placeholder",
+            prompt_caching=init_caching,
+            client=http_client,
+        )
+        deltas = await _collect(
+            provider.stream_turn(
+                system_instruction="Shared instructions.",
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[_weather_tool, _forecast_tool],
+                options=options,
+            )
+        )
+
+    payload = captured[0]
+    if expect_cached:
+        assert payload["system"] == [{"text": "Shared instructions."}, {"cachePoint": {"type": "default"}}]
+        assert len(payload["toolConfig"]["tools"]) == 3
+        assert payload["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default"}}
+    else:
+        assert payload["system"] == [{"text": "Shared instructions."}]
+        assert len(payload["toolConfig"]["tools"]) == 2
+        assert all("cachePoint" not in item for item in payload["toolConfig"]["tools"])
+
+    usage = next(d for d in deltas if d.event_type == "usage")
+    assert usage.prompt_tokens == 10
+    assert usage.completion_tokens == 2
+    assert usage.cached_input_tokens == 6
+    assert usage.cache_write_input_tokens == 4
+
+
+@pytest.mark.anyio
+async def test_bedrock_multimodal_parts_and_uri_guards() -> None:
+    captured: list[dict[str, Any]] = []
+    stream_bytes = b"".join(
+        [
+            _bedrock_event("contentBlockDelta", {"contentBlockIndex": 0, "delta": {"text": "Reviewed"}}),
+            _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
+            _bedrock_event("messageStop", {"stopReason": "end_turn"}),
+            _bedrock_event("metadata", {"usage": {"inputTokens": 8, "outputTokens": 2}}),
+        ]
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=stream_bytes)
+
+    raw_png = b"\x89PNG\r\n"
+    raw_pdf = b"%PDF-1.7"
+    messages = [
+        AgentMessage(
+            role="user",
+            parts=[
+                ContentPart(type="text", text="Inspect attachments"),
+                ContentPart(type="bytes", data=raw_png, mime_type="image/png"),
+                ContentPart(type="bytes", data=raw_pdf, mime_type="application/pdf", filename="report.pdf"),
+                ContentPart(type="uri", uri="s3://my-bucket/photo.jpg"),
+                ContentPart(type="uri", uri="s3://my-bucket/docs/summary.pdf", mime_type="application/pdf"),
+            ],
+        )
+    ]
+
+    async with _mock_client(handler) as http_client:
+        provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
+        deltas = await _collect(provider.stream_turn(system_instruction=None, messages=messages, tools=[]))
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["Reviewed"]
+    assert captured[0]["messages"][0]["content"] == [
+        {"text": "Inspect attachments"},
+        {"image": {"format": "png", "source": {"bytes": base64.b64encode(raw_png).decode("ascii")}}},
+        {
+            "document": {
+                "format": "pdf",
+                "name": "report.pdf",
+                "source": {"bytes": base64.b64encode(raw_pdf).decode("ascii")},
+            }
+        },
+        {"image": {"format": "jpeg", "source": {"s3Location": {"uri": "s3://my-bucket/photo.jpg"}}}},
+        {
+            "document": {
+                "format": "pdf",
+                "name": "summary.pdf",
+                "source": {"s3Location": {"uri": "s3://my-bucket/docs/summary.pdf"}},
+            }
+        },
+    ]
+
+    bad_part = ContentPart(type="bytes", data=raw_png, mime_type="image/png")
+    bad_part.mime_type = None
+    async with _mock_client(handler) as http_client:
+        provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ValueError, match="mime_type"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", parts=[bad_part])],
+                    tools=[],
+                )
+            )
+
+
+@pytest.mark.parametrize("bad_uri", ["https://example.com/a.png", "http://example.com/a.pdf", "file:///tmp/a.png"])
+@pytest.mark.anyio
+async def test_bedrock_rejects_non_s3_uri_parts(bad_uri: str) -> None:
+    async with _mock_client(lambda _: httpx2.Response(200, content=b"")) as http_client:
+        provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ValueError, match="s3://"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", parts=[ContentPart(type="uri", uri=bad_uri)])],
+                    tools=[],
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    ("status_code", "headers", "body", "expected_status", "expected_retry_after"),
+    [
+        (529, {"retry-after": "2.5"}, b"", 529, 2.5),
+        (500, {"retry-after": "3"}, b"{}", 529, 3.0),
+        (503, {}, b'{"__type":"com.amazon.coral.service#OverloadedException"}', 529, None),
+        (200, {}, _bedrock_exception("overloadedException", {"message": "busy"}), 529, None),
+    ],
+)
+@pytest.mark.anyio
+async def test_bedrock_http_529_and_overloaded_exception_mapping(
+    status_code: int,
+    headers: dict[str, str],
+    body: bytes,
+    expected_status: int,
+    expected_retry_after: float | None,
+) -> None:
+    resolved_headers = {"x-amzn-errortype": "OverloadedException", **headers} if status_code == 500 else headers
+    async with _mock_client(
+        lambda _: httpx2.Response(status_code, headers=resolved_headers, content=body)
+    ) as http_client:
+        provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
+        with pytest.raises(ProviderHTTPError) as exc_info:
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                )
+            )
+    assert exc_info.value.status_code == expected_status
+    assert exc_info.value.retry_after == expected_retry_after
+
+
+@pytest.mark.anyio
+async def test_bedrock_aclose_client_ownership() -> None:
+    async with BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder") as owned_provider:
+        owned_client = owned_provider._transport._ensure_client()
+        initially_open = not owned_client.is_closed
+        assert initially_open
+    assert owned_client.is_closed
+    assert owned_provider._transport._client is None
+
+    external_client = _mock_client(lambda _: httpx2.Response(200, content=b""))
+    try:
+        async with BedrockProvider(
+            "m",
+            region="us-east-1",
+            api_key="test-token-placeholder",
+            client=external_client,
+        ) as borrowed:
+            assert borrowed._transport._client is external_client
+        assert not external_client.is_closed
+    finally:
+        await external_client.aclose()
+
+
+def test_ollama_capabilities_and_three_kwarg_compat() -> None:
+    provider = OllamaProvider("qwen3")
+    assert provider.supports_generation_options is True
+    assert provider.capabilities == ModelCapabilities(
+        structured_output=True,
+        prompt_caching=False,
+        multimodal=True,
+        thinking=True,
+        service_tiers=("standard",),
+    )
+
+
+@pytest.mark.anyio
+async def test_ollama_three_kwarg_stream_turn_and_default_payload() -> None:
+    captured: list[dict[str, Any]] = []
+    ndjson = (
+        b'{"model":"qwen3","message":{"role":"assistant","content":"OK"}}\n'
+        b'{"model":"qwen3","done":true,"done_reason":"stop","prompt_eval_count":3,"eval_count":1}\n'
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=ndjson)
+
+    async with _mock_client(handler) as http_client:
+        provider = OllamaProvider("qwen3", client=http_client)
+        deltas = await _collect(
+            stream_turn_with_options(
+                provider,
+                system_instruction="Be concise.",
+                messages=[AgentMessage(role="user", content="Ping")],
+                tools=[],
+            )
+        )
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["OK"]
+    payload = captured[0]
+    assert "format" not in payload
+    assert "options" not in payload
+    assert "images" not in payload["messages"][1]
+
+
+@pytest.mark.parametrize("bad_tier", ["flex", "priority", "deferred"])
+@pytest.mark.anyio
+async def test_ollama_rejects_unsupported_service_tier_before_http(bad_tier: Any) -> None:
+    with pytest.raises(ValueError, match="service_tier"):
+        OllamaProvider("qwen3", service_tier=bad_tier)
+
+    called = False
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        nonlocal called
+        called = True
+        return httpx2.Response(200, content=b"")
+
+    async with _mock_client(handler) as http_client:
+        provider = OllamaProvider("qwen3", client=http_client)
+        with pytest.raises(ValueError, match="service_tier"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                    options=GenerationOptions(service_tier=bad_tier),
+                )
+            )
+    assert called is False
+
+
+@pytest.mark.anyio
+async def test_ollama_accepts_standard_service_tier() -> None:
+    captured: list[dict[str, Any]] = []
+    ndjson = (
+        b'{"model":"qwen3","message":{"role":"assistant","content":"OK"}}\n'
+        b'{"model":"qwen3","done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1}\n'
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=ndjson)
+
+    async with _mock_client(handler) as http_client:
+        provider = OllamaProvider("qwen3", service_tier="standard", client=http_client)
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Hi")],
+                tools=[],
+                options=GenerationOptions(service_tier="standard"),
+            )
+        )
+    assert "service_tier" not in captured[0]
+
+
+@pytest.mark.parametrize(
+    ("schema_input", "expected_required"),
+    [
+        (_StructuredWeatherReport, ["city", "condition"]),
+        (
+            {
+                "$ref": "#/$defs/WeatherOut",
+                "$defs": {
+                    "WeatherOut": {
+                        "type": "object",
+                        "properties": {"city": {"type": "string"}, "condition": {"type": "string"}},
+                        "required": ["city", "condition"],
+                    }
+                },
+            },
+            ["city", "condition"],
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_ollama_structured_output_format_and_generation_options(
+    schema_input: Any,
+    expected_required: list[str],
+) -> None:
+    captured: list[dict[str, Any]] = []
+    ndjson = (
+        b'{"model":"qwen3","message":{"role":"assistant","content":"{\\"city\\":\\"Paris\\",\\"condition\\":\\"sunny\\"}"}}\n'
+        b'{"model":"qwen3","done":true,"done_reason":"stop","prompt_eval_count":4,"eval_count":5}\n'
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=ndjson)
+
+    async with _mock_client(handler) as http_client:
+        provider = OllamaProvider("qwen3", client=http_client)
+        await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content="Weather?")],
+                tools=[],
+                options=GenerationOptions(
+                    response_schema=schema_input,
+                    temperature=0.3,
+                    max_tokens=128,
+                    thinking_level="low",
+                ),
+            )
+        )
+
+    payload = captured[0]
+    assert payload["format"]["type"] == "object"
+    assert payload["format"]["required"] == expected_required
+    assert payload["options"] == {"temperature": 0.3, "num_predict": 128}
+    assert payload["think"] == "low"
+
+
+@pytest.mark.anyio
+async def test_ollama_multimodal_parts_and_mime_guard() -> None:
+    captured: list[dict[str, Any]] = []
+    ndjson = (
+        b'{"model":"llava","message":{"role":"assistant","content":"Saw image"}}\n'
+        b'{"model":"llava","done":true,"done_reason":"stop","prompt_eval_count":5,"eval_count":2}\n'
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=ndjson)
+
+    raw_png = b"\x89PNG\r\n"
+    encoded_png = base64.b64encode(raw_png).decode("ascii")
+    messages = [
+        AgentMessage(
+            role="user",
+            content="Header",
+            parts=[
+                ContentPart(type="bytes", data=raw_png, mime_type="image/png"),
+            ],
+        ),
+        AgentMessage(
+            role="user",
+            parts=[
+                ContentPart(type="text", text="Second turn"),
+                ContentPart(type="bytes", data=raw_png, mime_type="image/png"),
+            ],
+        ),
+    ]
+
+    async with _mock_client(handler) as http_client:
+        provider = OllamaProvider("llava", client=http_client)
+        deltas = await _collect(provider.stream_turn(system_instruction=None, messages=messages, tools=[]))
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["Saw image"]
+    assert captured[0]["messages"] == [
+        {"role": "user", "content": "Header", "images": [encoded_png]},
+        {"role": "user", "content": "Second turn", "images": [encoded_png]},
+    ]
+
+    bad_part = ContentPart(type="bytes", data=raw_png, mime_type="image/png")
+    bad_part.mime_type = None
+    async with _mock_client(handler) as http_client:
+        provider = OllamaProvider("llava", client=http_client)
+        with pytest.raises(ValueError, match="mime_type"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", parts=[bad_part])],
+                    tools=[],
+                )
+            )
+
+
+@pytest.mark.parametrize("bad_uri", ["https://example.test/image.png", "s3://bucket/image.png"])
+@pytest.mark.anyio
+async def test_ollama_rejects_uri_parts(bad_uri: str) -> None:
+    async with _mock_client(lambda _: httpx2.Response(200, content=b"")) as http_client:
+        provider = OllamaProvider("llava", client=http_client)
+        with pytest.raises(ValueError, match="uri"):
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", parts=[ContentPart(type="uri", uri=bad_uri)])],
+                    tools=[],
+                )
+            )
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_retry_after"),
+    [
+        ({"retry-after": "2.5"}, 2.5),
+        ({}, None),
+    ],
+)
+@pytest.mark.anyio
+async def test_ollama_http_529_and_retry_after(
+    headers: dict[str, str],
+    expected_retry_after: float | None,
+) -> None:
+    async with _mock_client(lambda _: httpx2.Response(529, headers=headers, content=b"")) as http_client:
+        provider = OllamaProvider("qwen3", client=http_client)
+        with pytest.raises(ProviderHTTPError) as exc_info:
+            await _collect(
+                provider.stream_turn(
+                    system_instruction=None,
+                    messages=[AgentMessage(role="user", content="Hi")],
+                    tools=[],
+                )
+            )
+    assert exc_info.value.status_code == 529
+    assert exc_info.value.retry_after == expected_retry_after
+
+
+@pytest.mark.anyio
+async def test_ollama_aclose_client_ownership() -> None:
+    async with OllamaProvider("qwen3") as owned_provider:
+        owned_client = owned_provider._transport._ensure_client()
+        initially_open = not owned_client.is_closed
+        assert initially_open
+    assert owned_client.is_closed
+    assert owned_provider._transport._client is None
+
+    external_client = _mock_client(lambda _: httpx2.Response(200, content=b""))
+    try:
+        async with OllamaProvider("qwen3", client=external_client) as borrowed:
+            assert borrowed._transport._client is external_client
+        assert not external_client.is_closed
+    finally:
+        await external_client.aclose()
+
+
+@pytest.mark.parametrize(
+    ("content", "part_text", "with_image", "expected_content"),
+    [
+        ("Inspect this", "Inspect this", True, "Inspect this"),
+        ("Header", "Inspect this", True, "Inspect this"),
+        ("Same text", "Same text", False, "Same text"),
+    ],
+)
+@pytest.mark.anyio
+async def test_ollama_iter_parts_avoids_duplicate_text(
+    content: str,
+    part_text: str,
+    with_image: bool,
+    expected_content: str,
+) -> None:
+    captured: list[dict[str, Any]] = []
+    ndjson = (
+        b'{"model":"llava","message":{"role":"assistant","content":"Ok"}}\n'
+        b'{"model":"llava","done":true,"done_reason":"stop","prompt_eval_count":3,"eval_count":1}\n'
+    )
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        captured.append(decode_json(request.content))
+        return httpx2.Response(200, content=ndjson)
+
+    raw_png = b"\x89PNG\r\n"
+    parts = [ContentPart(type="text", text=part_text)]
+    if with_image:
+        parts.append(ContentPart(type="bytes", data=raw_png, mime_type="image/png"))
+
+    async with _mock_client(handler) as http_client:
+        provider = OllamaProvider("llava", client=http_client)
+        deltas = await _collect(
+            provider.stream_turn(
+                system_instruction=None,
+                messages=[AgentMessage(role="user", content=content, parts=parts)],
+                tools=[],
+            )
+        )
+
+    assert [d.text for d in deltas if d.event_type == "delta"] == ["Ok"]
+    expected_message: dict[str, Any] = {"role": "user", "content": expected_content}
+    if with_image:
+        expected_message["images"] = [base64.b64encode(raw_png).decode("ascii")]
+    assert captured[0]["messages"] == [expected_message]

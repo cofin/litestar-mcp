@@ -1,5 +1,6 @@
 """Configuration for the optional A2A adapter."""
 
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -12,6 +13,8 @@ if TYPE_CHECKING:
     from a2a.server.context import ServerCallContext
     from litestar.connection import Request
     from litestar.types import Guard
+
+    from litestar_mcp.a2a.file_uri_policy import FileUriPolicy
 
 
 @dataclass(frozen=True)
@@ -59,10 +62,26 @@ class A2AConfig:
     """Seconds to wait for producer cleanup after a response ends."""
     a2ui: "bool | A2AA2UIConfig | None" = None
     """Optional A2UI v1.0 A2A extension configuration (`True` enables defaults, `A2AA2UIConfig` customizes catalogs and required status)."""
+    file_uri_policy: "FileUriPolicy | None" = None
+    """Optional policy validating inbound A2A file-URI parts; defaults to fail-closed `FileUriPolicy()`."""
+    max_tasks: int = 1024
+    """Maximum number of tasks retained per owner in the default `BoundedInMemoryTaskStore`."""
+    task_ttl_seconds: float = 3600.0
+    """Time-to-live in seconds for tasks retained in the default `BoundedInMemoryTaskStore`."""
 
     def __post_init__(self) -> None:
         validate_stream_cleanup_timeout(self.stream_cleanup_timeout)
         normalize_a2a_a2ui_config(self.a2ui)
+        if isinstance(self.max_tasks, bool) or self.max_tasks <= 0:
+            msg = "max_tasks must be a positive integer"
+            raise ValueError(msg)
+        if (
+            isinstance(self.task_ttl_seconds, bool)
+            or not math.isfinite(self.task_ttl_seconds)
+            or self.task_ttl_seconds <= 0
+        ):
+            msg = "task_ttl_seconds must be positive and finite"
+            raise ValueError(msg)
         for name, value in (("path", self.path), ("agent_card_path", self.agent_card_path)):
             if not value.startswith("/"):
                 msg = f"{name} must start with '/'"

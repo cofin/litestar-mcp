@@ -41,6 +41,9 @@ if TYPE_CHECKING:
     from litestar_mcp.agent.providers.chat import (
         OpenRouterProvider as OpenRouterProvider,
     )
+    from litestar_mcp.agent.providers.google import (
+        GoogleProvider as GoogleProvider,
+    )
     from litestar_mcp.agent.providers.ollama import OllamaProvider as OllamaProvider
     from litestar_mcp.agent.providers.responses import (
         AzureOpenAIProvider as AzureOpenAIProvider,
@@ -60,6 +63,7 @@ __all__ = (
     "AzureOpenAIProvider",
     "BedrockProvider",
     "ChatProfile",
+    "GoogleProvider",
     "OllamaProvider",
     "OpenAICompatibleProvider",
     "OpenAIProvider",
@@ -80,6 +84,7 @@ _EXPORT_MODULES: "dict[str, str]" = {
     "AzureOpenAIProvider": "responses",
     "BedrockProvider": "bedrock",
     "ChatProfile": "chat",
+    "GoogleProvider": "google",
     "OllamaProvider": "ollama",
     "OpenAICompatibleProvider": "chat",
     "OpenAIProvider": "responses",

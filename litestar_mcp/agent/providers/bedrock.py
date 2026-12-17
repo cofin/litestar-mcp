@@ -13,7 +13,7 @@ import anyio.to_thread
 import msgspec
 from litestar.exceptions import SerializationException
 
-from litestar_mcp.agent.models import ModelDelta
+from litestar_mcp.agent.models import ModelCapabilities, ModelDelta
 from litestar_mcp.agent.providers._history import WireHistoryMemo
 from litestar_mcp.agent.providers._http import (
     DEFAULT_MAX_FRAME_BYTES,
@@ -23,11 +23,14 @@ from litestar_mcp.agent.providers._http import (
     ProviderToolCall,
     ProviderTransport,
     ProviderUsage,
+    collect_system_text,
     decode_json_object,
     non_negative_int,
+    normalize_output_schema,
+    validate_service_tier,
 )
 from litestar_mcp.agent.providers._sigv4 import SigV4Credentials
-from litestar_mcp.core.serialization import decode_json
+from litestar_mcp.core.serialization import decode_json, encode_json
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -35,16 +38,56 @@ if TYPE_CHECKING:
     import httpx2
     from typing_extensions import Self
 
-    from litestar_mcp.agent.spec import AgentMessage
+    from litestar_mcp.agent.models import GenerationOptions, ServiceTier
+    from litestar_mcp.agent.spec import AgentMessage, ContentPart
     from litestar_mcp.core.tools import Tool
 
 __all__ = ("AwsCredentials", "BedrockProvider", "CredentialsProvider")
 
 _STREAM_ERROR = "Bedrock returned a stream error"
+_HTTP_OVERLOADED = 529
 _COMPLETE_STOP_REASONS: "frozenset[str]" = frozenset({"end_turn", "stop_sequence", "tool_use"})
+_SUPPORTED_SERVICE_TIERS: "tuple[str, ...]" = ("flex", "standard", "priority")
+_SERVICE_TIER_MAP: "dict[str, str]" = {
+    "flex": "flex",
+    "standard": "default",
+    "priority": "priority",
+}
+_IMAGE_FORMAT_ALIASES: "dict[str, str]" = {"jpg": "jpeg"}
+_IMAGE_EXTENSIONS: "dict[str, str]" = {
+    ".png": "png",
+    ".jpg": "jpeg",
+    ".jpeg": "jpeg",
+    ".gif": "gif",
+    ".webp": "webp",
+}
+_DOCUMENT_MIME_MAP: "dict[str, str]" = {
+    "application/pdf": "pdf",
+    "text/plain": "txt",
+    "text/markdown": "md",
+    "text/csv": "csv",
+    "text/html": "html",
+    "application/msword": "doc",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/vnd.ms-excel": "xls",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+}
+_DOCUMENT_EXTENSIONS: "dict[str, str]" = {
+    ".pdf": "pdf",
+    ".txt": "txt",
+    ".md": "md",
+    ".csv": "csv",
+    ".html": "html",
+    ".htm": "html",
+    ".doc": "doc",
+    ".docx": "docx",
+    ".xls": "xls",
+    ".xlsx": "xlsx",
+}
 _ERROR_STATUS_MAP: "dict[str, int]" = {
     "internalserverexception": 500,
     "modelstreamerrorexception": 502,
+    "overloadedexception": _HTTP_OVERLOADED,
     "serviceunavailableexception": 503,
     "throttlingexception": 429,
     "validationexception": 400,
@@ -77,6 +120,7 @@ class BedrockProvider:
     """Stream Amazon Bedrock ``ConverseStream`` with SigV4 signing or a Bedrock API key."""
 
     provider_name = "aws.bedrock"
+    supports_generation_options = True
 
     def __init__(
         self,
@@ -85,6 +129,8 @@ class BedrockProvider:
         region: "str | None" = None,
         endpoint_url: "str | None" = None,
         max_tokens: "int | None" = None,
+        service_tier: "ServiceTier | None" = None,
+        prompt_caching: "bool" = False,
         access_key_id: "str | None" = None,
         secret_access_key: "str | None" = None,
         session_token: "str | None" = None,
@@ -105,10 +151,17 @@ class BedrockProvider:
         if max_tokens is not None and (isinstance(max_tokens, bool) or max_tokens <= 0):
             msg = "Bedrock max_tokens must be positive"
             raise ValueError(msg)
+        raw_caching: object = prompt_caching
+        if not isinstance(raw_caching, bool):
+            msg = f"prompt_caching must be a boolean, got {raw_caching!r}"
+            raise TypeError(msg)
+        validate_service_tier(service_tier, _SUPPORTED_SERVICE_TIERS, "BedrockProvider")
         self.model = model
         self.region = region or os.getenv("AWS_REGION") or os.getenv("AWS_DEFAULT_REGION")
         self.endpoint_url = endpoint_url
         self.max_tokens = max_tokens
+        self.service_tier: ServiceTier | None = service_tier
+        self.prompt_caching = prompt_caching
         base = (endpoint_url or f"https://bedrock-runtime.{self.region}.amazonaws.com").rstrip("/")
         self.url = f"{base}/model/{quote(model, safe='')}/converse-stream"
         scope = replay_scope if replay_scope is not None else (secrets.token_hex(8) if client is not None else "")
@@ -128,6 +181,17 @@ class BedrockProvider:
         self._transport = ProviderTransport(client, max_frame_bytes=max_frame_bytes)
         self._history_memo = WireHistoryMemo()
 
+    @property
+    def capabilities(self) -> "ModelCapabilities":
+        """Return model capabilities advertised by ``BedrockProvider``."""
+        return ModelCapabilities(
+            structured_output=True,
+            prompt_caching=True,
+            multimodal=True,
+            thinking=True,
+            service_tiers=("flex", "standard", "priority"),
+        )
+
     async def __aenter__(self) -> "Self":
         """Enter the asynchronous context manager."""
         return self
@@ -142,28 +206,71 @@ class BedrockProvider:
         system_instruction: "str | None",
         messages: "Sequence[AgentMessage]",
         tools: "Sequence[Tool]",
+        options: "GenerationOptions | None" = None,
     ) -> "AsyncIterator[ModelDelta]":
         """Stream ``ConverseStream`` deltas and retain signed assistant blocks for replay."""
+        effective_tier = (
+            options.service_tier if options is not None and options.service_tier is not None else self.service_tier
+        )
+        validated_tier = validate_service_tier(effective_tier, _SUPPORTED_SERVICE_TIERS, "BedrockProvider")
+        use_cache = (
+            options.prompt_caching
+            if options is not None and options.prompt_caching is not None
+            else self.prompt_caching
+        )
+
         payload: dict[str, Any] = {"messages": self._transcript(messages)}
-        system_parts = [system_instruction or "", *(item.content for item in messages if item.role == "system")]
-        instructions = [{"text": text} for text in system_parts if text]
+        system_parts = [
+            system_instruction or "",
+            *(collect_system_text(item) for item in messages if item.role == "system"),
+        ]
+        instructions: list[dict[str, Any]] = [{"text": text} for text in system_parts if text]
         if instructions:
+            if use_cache:
+                instructions.append({"cachePoint": {"type": "default"}})
             payload["system"] = instructions
         if tools:
-            payload["toolConfig"] = {
-                "tools": [
-                    {
-                        "toolSpec": {
-                            "name": tool.name,
-                            "description": tool.description,
-                            "inputSchema": {"json": tool.input_schema},
-                        }
+            tool_defs: list[dict[str, Any]] = [
+                {
+                    "toolSpec": {
+                        "name": tool.name,
+                        "description": tool.description,
+                        "inputSchema": {"json": tool.input_schema},
                     }
-                    for tool in tools
-                ]
+                }
+                for tool in tools
+            ]
+            if use_cache:
+                tool_defs.append({"cachePoint": {"type": "default"}})
+            payload["toolConfig"] = {"tools": tool_defs}
+
+        effective_max_tokens = (
+            options.max_tokens if options is not None and options.max_tokens is not None else self.max_tokens
+        )
+        inference_config: dict[str, Any] = {}
+        if effective_max_tokens is not None:
+            inference_config["maxTokens"] = effective_max_tokens
+        if options is not None and options.temperature is not None:
+            inference_config["temperature"] = options.temperature
+        if inference_config:
+            payload["inferenceConfig"] = inference_config
+
+        if validated_tier is not None:
+            payload["serviceTier"] = {"type": _SERVICE_TIER_MAP[validated_tier]}
+
+        if options is not None and options.response_schema is not None:
+            schema_name, unwrapped_schema = normalize_output_schema(options.response_schema)
+            payload["outputConfig"] = {
+                "textFormat": {
+                    "type": "json_schema",
+                    "structure": {
+                        "jsonSchema": {
+                            "schema": encode_json(unwrapped_schema).decode("utf-8"),
+                            "name": schema_name,
+                        }
+                    },
+                }
             }
-        if self.max_tokens is not None:
-            payload["inferenceConfig"] = {"maxTokens": self.max_tokens}
 
         headers, signer = await self._auth()
         state = _BedrockDialectState()
@@ -270,7 +377,11 @@ class BedrockProvider:
             else:
                 if role != "assistant":
                     role = "user"
-                content = [{"text": message.content}] if message.content else []
+                content = []
+                for part in message.iter_parts():
+                    encoded = _encode_content_part(part)
+                    if encoded is not None:
+                        content.append(encoded)
                 tool_blocks: list[dict[str, Any]] = [
                     {"toolUse": {"toolUseId": call.call_id, "name": call.name, "input": call.arguments}}
                     for call in message.tool_calls
@@ -420,6 +531,8 @@ class _BedrockDialectState:
         )
 
     def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+        if status_code == _HTTP_OVERLOADED:
+            return _HTTP_OVERLOADED
         err_header = headers.get("x-amzn-errortype")
         if err_header:
             mapped = _ERROR_STATUS_MAP.get(err_header.split(":", 1)[0].lower())
@@ -496,6 +609,104 @@ class _BedrockDialectState:
                     raise ProviderStreamError(_STREAM_ERROR) from exc
                 block.redacted.extend(decoded)
                 block.has_redacted = True
+
+
+def _bedrock_image_format(mime_type: "str") -> "str":
+    subtype = mime_type.split("/", 1)[1].split(";", 1)[0].strip().lower()
+    return _IMAGE_FORMAT_ALIASES.get(subtype, subtype)
+
+
+def _bedrock_document_format(mime_type: "str | None", fallback_name: "str | None") -> "str":
+    if isinstance(mime_type, str) and mime_type.strip():
+        clean = mime_type.split(";", 1)[0].strip().lower()
+        mapped = _DOCUMENT_MIME_MAP.get(clean)
+        if mapped is not None:
+            return mapped
+        if fallback_name:
+            path = urlsplit(fallback_name).path.lower() if "://" in fallback_name else fallback_name.lower()
+            for ext, fmt in _DOCUMENT_EXTENSIONS.items():
+                if path.endswith(ext):
+                    return fmt
+        return clean.split("/", 1)[-1]
+    if fallback_name:
+        path = urlsplit(fallback_name).path.lower() if "://" in fallback_name else fallback_name.lower()
+        for ext, fmt in _DOCUMENT_EXTENSIONS.items():
+            if path.endswith(ext):
+                return fmt
+    return "txt"
+
+
+def _bedrock_document_name(filename: "str | None", uri: "str | None") -> "str":
+    if isinstance(filename, str) and filename.strip():
+        return filename.strip()
+    if isinstance(uri, str) and uri.strip():
+        tail = urlsplit(uri).path.rsplit("/", 1)[-1].strip()
+        if tail:
+            return tail
+    return "document"
+
+
+def _encode_bytes_part(part: "ContentPart") -> "dict[str, Any]":
+    if part.data is None:
+        msg = "Bedrock bytes content part requires binary data"
+        raise ValueError(msg)
+    if not isinstance(part.mime_type, str) or not part.mime_type.strip():
+        msg = "Bedrock bytes content part requires a non-empty mime_type"
+        raise ValueError(msg)
+    b64 = base64.b64encode(part.data).decode("ascii")
+    mime = part.mime_type.strip().lower()
+    if mime.startswith("image/"):
+        return {"image": {"format": _bedrock_image_format(mime), "source": {"bytes": b64}}}
+    return {
+        "document": {
+            "format": _bedrock_document_format(mime, part.filename),
+            "name": _bedrock_document_name(part.filename, None),
+            "source": {"bytes": b64},
+        }
+    }
+
+
+def _encode_uri_part(part: "ContentPart") -> "dict[str, Any]":
+    if not isinstance(part.uri, str) or not part.uri.strip():
+        msg = "Bedrock uri content part requires a non-empty uri"
+        raise ValueError(msg)
+    if not part.uri.startswith("s3://"):
+        msg = f"Bedrock only supports s3:// URIs for uri content parts, got {part.uri!r}"
+        raise ValueError(msg)
+    if isinstance(part.mime_type, str) and part.mime_type.strip():
+        mime = part.mime_type.strip().lower()
+        if mime.startswith("image/"):
+            return {"image": {"format": _bedrock_image_format(mime), "source": {"s3Location": {"uri": part.uri}}}}
+        return {
+            "document": {
+                "format": _bedrock_document_format(mime, part.filename or part.uri),
+                "name": _bedrock_document_name(part.filename, part.uri),
+                "source": {"s3Location": {"uri": part.uri}},
+            }
+        }
+    path = urlsplit(part.uri).path.lower()
+    for ext, fmt in _IMAGE_EXTENSIONS.items():
+        if path.endswith(ext):
+            return {"image": {"format": fmt, "source": {"s3Location": {"uri": part.uri}}}}
+    for ext, fmt in _DOCUMENT_EXTENSIONS.items():
+        if path.endswith(ext):
+            return {
+                "document": {
+                    "format": fmt,
+                    "name": _bedrock_document_name(part.filename, part.uri),
+                    "source": {"s3Location": {"uri": part.uri}},
+                }
+            }
+    msg = "Bedrock uri content part requires mime_type or a recognized file extension"
+    raise ValueError(msg)
+
+
+def _encode_content_part(part: "ContentPart") -> "dict[str, Any] | None":
+    if part.type == "text":
+        return {"text": part.text} if part.text else None
+    if part.type == "bytes":
+        return _encode_bytes_part(part)
+    return _encode_uri_part(part)
 
 
 def _extract_usage(raw_usage: "Any") -> "ProviderUsage | None":

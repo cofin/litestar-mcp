@@ -18,6 +18,7 @@ from litestar_mcp.mcp.skills import (
     SkillFile,
     compute_digest,
     load_skill,
+    load_skill_from_markdown,
     parse_frontmatter,
     parse_skill_uri,
 )
@@ -903,3 +904,72 @@ def test_skill_file_rejects_bool_size() -> None:
             size=True,
             digest=compute_digest(b"a"),
         )
+
+
+@pytest.mark.parametrize("source_kind", ["str", "bytes", "path"])
+def test_load_skill_from_markdown_accepts_str_bytes_and_path(tmp_path: "Path", source_kind: str) -> None:
+    """Verify load_skill_from_markdown constructs validated Skills from str, bytes, and regular Paths."""
+    markdown_text = "---\nname: custom-skill\ndescription: Loaded from markdown.\ntags: [docs]\n---\n\n# Custom\n"
+    if source_kind == "str":
+        source: str | bytes | Path = markdown_text
+    elif source_kind == "bytes":
+        source = markdown_text.encode("utf-8")
+    else:
+        custom_path = tmp_path / "custom.md"
+        custom_path.write_text(markdown_text, encoding="utf-8")
+        source = custom_path
+
+    skill = load_skill_from_markdown(source, files={"notes/guide.md": "Guide body"})
+    assert skill.name == "custom-skill"
+    assert skill.description == "Loaded from markdown."
+    assert skill.uri == "skill://custom-skill/SKILL.md"
+    assert skill.tags == ("docs",)
+    assert [item.relative_path for item in skill.files] == ["SKILL.md", "notes/guide.md"]
+    entry = skill.to_entry()
+    assert entry["uri"] == "skill://custom-skill/SKILL.md"
+    assert entry["frontmatter"]["name"] == "custom-skill"
+    assert len(entry["resources"]) == 2
+
+
+@pytest.mark.parametrize("oversize_kind", ["str", "bytes", "path"])
+def test_load_skill_from_markdown_rejects_symlinks_and_oversized_input(tmp_path: "Path", oversize_kind: str) -> None:
+    """Verify load_skill_from_markdown enforces symlink safety, max_bytes bounds, and input types."""
+    target_md = tmp_path / "real.md"
+    content = "---\nname: big\ndescription: Oversized.\n---\n\n" + ("x" * 128)
+    target_md.write_text(content, encoding="utf-8")
+    linked_md = tmp_path / "linked.md"
+    linked_md.symlink_to(target_md)
+
+    with pytest.raises(ImproperlyConfiguredException, match="symlink"):
+        load_skill_from_markdown(linked_md)
+
+    oversized_source: str | bytes | Path = (
+        content if oversize_kind == "str" else (content.encode("utf-8") if oversize_kind == "bytes" else target_md)
+    )
+    with pytest.raises(ImproperlyConfiguredException, match="max_bytes"):
+        load_skill_from_markdown(oversized_source, max_bytes=32)
+
+
+@pytest.mark.parametrize(
+    ("bad_source", "expected_exc"),
+    [
+        ("---\ndescription: Missing name\n---\n\nbody\n", ValueError),
+        ("---\nname: alpha\ndescription: test\na: &a [x]\nb: *a\n---\n", ValueError),
+        (123, TypeError),
+        (["not-markdown"], TypeError),
+    ],
+)
+def test_load_skill_from_markdown_rejects_invalid_frontmatter_and_types(
+    bad_source: Any,
+    expected_exc: type[Exception],
+) -> None:
+    """Verify load_skill_from_markdown rejects invalid frontmatter and unsupported source types."""
+    with pytest.raises(expected_exc):
+        load_skill_from_markdown(bad_source)
+
+
+@pytest.mark.parametrize("bad_max_bytes", [0, -1, True])
+def test_load_skill_from_markdown_rejects_invalid_max_bytes(bad_max_bytes: Any) -> None:
+    """Verify load_skill_from_markdown rejects non-positive or boolean max_bytes."""
+    with pytest.raises(ValueError, match="max_bytes"):
+        load_skill_from_markdown("---\nname: ok\ndescription: ok\n---\n", max_bytes=bad_max_bytes)

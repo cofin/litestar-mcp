@@ -51,6 +51,25 @@ def test_agent_lazy_attribute_resolution() -> None:
 @pytest.mark.parametrize(
     "symbol",
     [
+        "AgentMode",
+        "BufferedSessionStore",
+        "ClassifierToolGate",
+        "CompactionHook",
+        "ContentPart",
+        "ContextFilterHook",
+        "FINISH_TASK_TOOL_NAME",
+        "GoogleProvider",
+        "HookContext",
+        "HookSuppress",
+        "ModelConsultTool",
+        "ModelHookRequest",
+        "OutputScreeningHook",
+        "ReflectAndRetryHook",
+        "RuntimeHook",
+        "SessionRevisionConflictError",
+        "SessionSnapshot",
+        "SessionStateError",
+        "ToolCallIntegrityHook",
         "ANONYMOUS_OWNER",
         "SessionStore",
         "MemorySessionStore",
@@ -76,6 +95,33 @@ def test_agent_lazy_attribute_resolution() -> None:
         "ProviderHTTPError",
         "ProviderStreamError",
         "ProviderTransport",
+        "ServiceTier",
+        "ModelCapabilities",
+        "GenerationOptions",
+        "FallbackModelProvider",
+        "Binary",
+        "BinaryAnswer",
+        "Choice",
+        "ChoiceAnswer",
+        "Classifier",
+        "ClassifierResponse",
+        "GeminiDecisionsClassifier",
+        "LlmClassifier",
+        "OpenAIDecisionsClassifier",
+        "RefusalAnswer",
+        "Score",
+        "ScoreAnswer",
+        "TypesafeDecisionsClassifier",
+        "ClassifierNode",
+        "DEFAULT_ROUTE",
+        "Edge",
+        "JoinNode",
+        "RequestInput",
+        "RetryConfig",
+        "RouteDecision",
+        "ToolNode",
+        "WorkflowEvent",
+        "WorkflowStatus",
     ],
 )
 def test_agent_public_reexports(symbol: str) -> None:
@@ -1064,8 +1110,8 @@ def test_root_import_keeps_optional_extras_and_servers_unloaded() -> None:
         "import sys; import litestar_mcp; "
         "forbidden = ("
         "'uvicorn', 'granian', 'a2a', 'litestar_mcp.a2a', 'litestar_mcp.acp', "
-        "'litestar_mcp.queues', 'litestar_mcp.agent', 'websockets', 'google.genai', "
-        "'opentelemetry', 'jwt', 'cryptography'"
+        "'litestar_mcp.queues', 'litestar_mcp.agent', 'litestar_mcp.agent.classifiers', "
+        "'websockets', 'google.genai', 'google.auth', 'opentelemetry', 'jwt', 'cryptography'"
         "); "
         "loaded = [name for name in forbidden if any(m == name or m.startswith(f'{name}.') for m in sys.modules)]; "
         "assert not loaded, f'Unexpectedly imported modules: {loaded}'"
@@ -1100,3 +1146,340 @@ def test_root_import_keeps_optional_extras_and_servers_unloaded() -> None:
         """
     )
     subprocess.run([sys.executable, "-c", completions_and_elicitation_script], check=True)  # noqa: S603
+
+
+def _is_agent_classifier_isolation_module(name: str) -> bool:
+    return name in {
+        "litestar_mcp.agent",
+        "litestar_mcp.agent.models",
+        "google.genai",
+        "google.auth",
+    } or name.startswith(
+        (
+            "litestar_mcp.agent.classifiers",
+            "google.genai.",
+            "google.auth.",
+        )
+    )
+
+
+def test_agent_package_import_keeps_classifiers_models_and_google_unloaded() -> None:
+    """Importing litestar_mcp.agent leaves classifiers, models, google.genai, and google.auth unloaded."""
+    with _isolated_sys_modules(_is_agent_classifier_isolation_module):
+        import litestar_mcp.agent as agent_pkg
+
+        assert agent_pkg is not None
+        assert "litestar_mcp.agent.classifiers" not in sys.modules
+        assert "litestar_mcp.agent.models" not in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+
+
+@pytest.mark.parametrize(
+    "symbol",
+    [
+        "Binary",
+        "BinaryAnswer",
+        "Choice",
+        "ChoiceAnswer",
+        "Classifier",
+        "ClassifierResponse",
+        "GeminiDecisionsClassifier",
+        "LlmClassifier",
+        "OpenAIDecisionsClassifier",
+        "RefusalAnswer",
+        "Score",
+        "ScoreAnswer",
+        "TypesafeDecisionsClassifier",
+    ],
+)
+def test_agent_classifier_reexports_keep_google_unloaded(symbol: str) -> None:
+    """Resolving any classifier export via litestar_mcp.agent keeps google.genai and google.auth unloaded."""
+    with _isolated_sys_modules(_is_agent_classifier_isolation_module):
+        import litestar_mcp.agent as agent_pkg
+
+        assert "litestar_mcp.agent.classifiers" not in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+
+        resolved = getattr(agent_pkg, symbol)
+        assert resolved is not None
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+
+        import litestar_mcp.agent.classifiers as classifiers_pkg
+
+        assert resolved is getattr(classifiers_pkg, symbol)
+
+
+def _is_agent_workflow_isolation_module(name: str) -> bool:
+    return name in {
+        "litestar_mcp.agent",
+        "litestar_mcp.agent.workflow",
+        "opentelemetry",
+    } or name.startswith("opentelemetry.")
+
+
+def test_agent_workflow_reexports_keep_workflow_and_otel_lazy() -> None:
+    """Importing litestar_mcp.agent leaves workflow and opentelemetry unloaded until resolved."""
+    with _isolated_sys_modules(_is_agent_workflow_isolation_module):
+        import litestar_mcp.agent as agent_pkg
+
+        assert "litestar_mcp.agent.workflow" not in sys.modules
+        assert "opentelemetry" not in sys.modules
+
+        resolved = agent_pkg.WorkflowEngine
+        assert resolved.__name__ == "WorkflowEngine"
+        assert "litestar_mcp.agent.workflow" in sys.modules
+        assert "opentelemetry" not in sys.modules
+
+
+def test_classifiers_package_lazy_exports_and_unknown_attribute() -> None:
+    """litestar_mcp.agent.classifiers resolves adapters lazily and rejects unknown attribute names."""
+    with _isolated_sys_modules(_is_agent_classifier_isolation_module):
+        import litestar_mcp.agent.classifiers as classifiers_pkg
+
+        assert "litestar_mcp.agent.classifiers._types" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.gemini" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.openai" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.typesafe" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.llm" not in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+
+        assert "GeminiDecisionsClassifier" in dir(classifiers_pkg)
+        assert classifiers_pkg.Binary.__name__ == "Binary"
+        assert "litestar_mcp.agent.classifiers._types" in sys.modules
+        assert "litestar_mcp.agent.classifiers.gemini" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.openai" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.typesafe" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.llm" not in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+
+        assert classifiers_pkg.OpenAIDecisionsClassifier.__name__ == "OpenAIDecisionsClassifier"
+        assert "litestar_mcp.agent.classifiers.openai" in sys.modules
+        assert "litestar_mcp.agent.classifiers.gemini" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.typesafe" not in sys.modules
+        assert "litestar_mcp.agent.classifiers.llm" not in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+
+        missing_attr = "MissingClassifier"
+        with pytest.raises(
+            AttributeError,
+            match=r"module 'litestar_mcp\.agent\.classifiers' has no attribute 'MissingClassifier'",
+        ):
+            getattr(classifiers_pkg, missing_attr)
+
+
+@pytest.mark.parametrize(
+    ("export_name", "submodule"),
+    [
+        ("Binary", "_types"),
+        ("BinaryAnswer", "_types"),
+        ("Choice", "_types"),
+        ("ChoiceAnswer", "_types"),
+        ("Classifier", "_types"),
+        ("ClassifierResponse", "_types"),
+        ("GeminiDecisionsClassifier", "gemini"),
+        ("LlmClassifier", "llm"),
+        ("OpenAIDecisionsClassifier", "openai"),
+        ("RefusalAnswer", "_types"),
+        ("Score", "_types"),
+        ("ScoreAnswer", "_types"),
+        ("TypesafeDecisionsClassifier", "typesafe"),
+    ],
+)
+def test_classifiers_package_resolves_all_exports_lazily(export_name: str, submodule: str) -> None:
+    """litestar_mcp.agent.classifiers exposes all 13 symbols lazily via __all__, __dir__, and __getattr__."""
+    with _isolated_sys_modules(_is_agent_classifier_isolation_module):
+        import litestar_mcp.agent.classifiers as classifiers_pkg
+
+        assert export_name in classifiers_pkg.__all__
+        assert export_name in dir(classifiers_pkg)
+        assert f"litestar_mcp.agent.classifiers.{submodule}" not in sys.modules
+
+        resolved = getattr(classifiers_pkg, export_name)
+        canonical_module = importlib.import_module(f"litestar_mcp.agent.classifiers.{submodule}")
+        assert resolved is getattr(canonical_module, export_name)
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+
+
+def _is_agent_hook_or_provider_isolation_module(name: str) -> bool:
+    return name in {
+        "litestar_mcp.agent",
+        "litestar_mcp.agent.spec",
+        "litestar_mcp.agent.runtime",
+        "litestar_mcp.agent.hooks",
+        "litestar_mcp.agent.sessions",
+        "litestar_mcp.agent.providers",
+        "litestar_mcp.agent.providers.google",
+        "google.genai",
+        "google.auth",
+        "litestar_queues",
+        "a2a",
+    } or name.startswith(
+        (
+            "litestar_mcp.agent.providers.",
+            "google.genai.",
+            "google.auth.",
+            "litestar_queues.",
+            "a2a.",
+        )
+    )
+
+
+def test_agent_package_import_keeps_runtime_hooks_providers_and_extras_unloaded() -> None:
+    """Importing litestar_mcp.agent leaves hooks, runtime, google provider, and optional extras unloaded."""
+    with _isolated_sys_modules(_is_agent_hook_or_provider_isolation_module):
+        import litestar_mcp.agent as agent_pkg
+
+        assert agent_pkg is not None
+        assert "litestar_mcp.agent.hooks" not in sys.modules
+        assert "litestar_mcp.agent.runtime" not in sys.modules
+        assert "litestar_mcp.agent.sessions" not in sys.modules
+        assert "litestar_mcp.agent.spec" not in sys.modules
+        assert "litestar_mcp.agent.providers" not in sys.modules
+        assert "litestar_mcp.agent.providers.google" not in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+        assert "litestar_queues" not in sys.modules
+        assert "a2a" not in sys.modules
+
+
+def test_providers_google_lazy_export_keeps_google_genai_unloaded() -> None:
+    """Accessing litestar_mcp.agent.providers.GoogleProvider resolves lazily without loading google.genai."""
+    with _isolated_sys_modules(_is_agent_hook_or_provider_isolation_module):
+        import litestar_mcp.agent.providers as providers_pkg
+
+        assert "litestar_mcp.agent.providers.google" not in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+
+        provider_cls = providers_pkg.GoogleProvider
+        assert provider_cls.__name__ == "GoogleProvider"
+        assert "litestar_mcp.agent.providers.google" in sys.modules
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+        assert "litestar_queues" not in sys.modules
+        assert "a2a" not in sys.modules
+
+
+@pytest.mark.parametrize(
+    ("export_name", "module_path"),
+    [
+        ("AgentMode", "litestar_mcp.agent.spec"),
+        ("ContentPart", "litestar_mcp.agent.spec"),
+        ("FINISH_TASK_TOOL_NAME", "litestar_mcp.agent.spec"),
+        ("HookContext", "litestar_mcp.agent.runtime"),
+        ("HookSuppress", "litestar_mcp.agent.runtime"),
+        ("ModelHookRequest", "litestar_mcp.agent.runtime"),
+        ("RuntimeHook", "litestar_mcp.agent.runtime"),
+        ("ClassifierToolGate", "litestar_mcp.agent.hooks"),
+        ("CompactionHook", "litestar_mcp.agent.hooks"),
+        ("ContextFilterHook", "litestar_mcp.agent.hooks"),
+        ("ModelConsultTool", "litestar_mcp.agent.hooks"),
+        ("OutputScreeningHook", "litestar_mcp.agent.hooks"),
+        ("ReflectAndRetryHook", "litestar_mcp.agent.hooks"),
+        ("ToolCallIntegrityHook", "litestar_mcp.agent.hooks"),
+        ("BufferedSessionStore", "litestar_mcp.agent.sessions"),
+        ("SessionRevisionConflictError", "litestar_mcp.agent.sessions"),
+        ("SessionSnapshot", "litestar_mcp.agent.sessions"),
+        ("SessionStateError", "litestar_mcp.agent.sessions"),
+        ("GoogleProvider", "litestar_mcp.agent.providers.google"),
+    ],
+)
+def test_agent_runtime_and_provider_exports_resolve_lazily(export_name: str, module_path: str) -> None:
+    """Resolving runtime, hook, session, and provider symbols on litestar_mcp.agent keeps extras unloaded."""
+    with _isolated_sys_modules(_is_agent_hook_or_provider_isolation_module):
+        import litestar_mcp.agent as agent_pkg
+
+        assert "litestar_mcp.agent.hooks" not in sys.modules
+        assert "litestar_mcp.agent.runtime" not in sys.modules
+        assert "litestar_mcp.agent.providers.google" not in sys.modules
+        assert "google.genai" not in sys.modules
+
+        assert export_name in agent_pkg.__all__
+        assert export_name in dir(agent_pkg)
+
+        resolved = getattr(agent_pkg, export_name)
+        canonical_module = importlib.import_module(module_path)
+        assert resolved is getattr(canonical_module, export_name)
+        assert "google.genai" not in sys.modules
+        assert "google.auth" not in sys.modules
+        assert "litestar_queues" not in sys.modules
+        assert "a2a" not in sys.modules
+        if module_path != "litestar_mcp.agent.runtime":
+            assert "litestar_mcp.agent.runtime" not in sys.modules
+
+
+def _is_agent_bridge_or_environment_isolation_module(name: str) -> bool:
+    return name in {
+        "litestar_mcp.agent",
+        "litestar_mcp.agent.environment",
+        "litestar_mcp.agent.bridges",
+        "litestar_mcp.agent.bridges.mcp",
+        "litestar_mcp.agent.bridges.a2a",
+        "litestar_mcp.agent.bridges.acp",
+        "litestar_mcp.a2a",
+        "google.genai",
+        "a2a",
+    } or name.startswith(
+        (
+            "litestar_mcp.agent.bridges.",
+            "litestar_mcp.a2a.",
+            "google.genai.",
+            "a2a.",
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("export_name", "module_path"),
+    [
+        ("AgentEnvironment", "litestar_mcp.agent.environment"),
+        ("EnvironmentAccessError", "litestar_mcp.agent.environment"),
+        ("EnvironmentScope", "litestar_mcp.agent.environment"),
+        ("LocalEnvironment", "litestar_mcp.agent.environment"),
+        ("workflow_to_mcp", "litestar_mcp.agent.bridges.mcp"),
+    ],
+)
+def test_agent_bridge_and_environment_lazy_exports_keep_a2a_unloaded(export_name: str, module_path: str) -> None:
+    """Environment and bridge symbols on litestar_mcp.agent resolve lazily via __getattr__ without loading a2a."""
+    with _isolated_sys_modules(_is_agent_bridge_or_environment_isolation_module):
+        import litestar_mcp.agent as agent_pkg
+
+        assert "litestar_mcp.agent.environment" not in sys.modules
+        assert "litestar_mcp.agent.bridges.a2a" not in sys.modules
+        assert "a2a" not in sys.modules
+        assert export_name in agent_pkg.__all__
+        assert export_name in dir(agent_pkg)
+
+        resolved = getattr(agent_pkg, export_name)
+        canonical_module = importlib.import_module(module_path)
+        assert resolved is getattr(canonical_module, export_name)
+        assert "a2a" not in sys.modules
+        assert "litestar_mcp.a2a" not in sys.modules
+        assert "google.genai" not in sys.modules
+
+
+def test_bridges_lazy_a2a_to_tools_export() -> None:
+    """litestar_mcp.agent.bridges lists a2a_to_tools and workflow_to_mcp lazily without importing a2a."""
+    with _isolated_sys_modules(_is_agent_bridge_or_environment_isolation_module):
+        import litestar_mcp.agent.bridges as bridges_pkg
+
+        assert "a2a_to_tools" in bridges_pkg.__all__
+        assert "workflow_to_mcp" in bridges_pkg.__all__
+        assert "a2a_to_tools" in dir(bridges_pkg)
+        assert "workflow_to_mcp" in dir(bridges_pkg)
+        assert "litestar_mcp.agent.bridges.a2a" not in sys.modules
+        assert "litestar_mcp.agent.bridges.mcp" not in sys.modules
+        assert "a2a" not in sys.modules
+
+        resolved = bridges_pkg.workflow_to_mcp
+        assert callable(resolved)
+        assert "a2a" not in sys.modules
+        assert "litestar_mcp.a2a" not in sys.modules
+        assert "litestar_mcp.agent.bridges.a2a" not in sys.modules

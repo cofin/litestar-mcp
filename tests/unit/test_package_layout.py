@@ -121,3 +121,26 @@ def test_root_exposes_cli_subpackage_and_unknown_attributes_raise(monkeypatch: p
         _ = litestar_mcp.mcp.does_not_exist
     with pytest.raises(AttributeError, match="does_not_exist"):
         _ = cli_mod.does_not_exist
+
+
+def test_root_and_agent_subpackage_isolation_subprocess() -> None:
+    """Clean subprocess imports keep environment and a2a.file_uri_policy unloaded until accessed."""
+    root_script = (
+        "import sys; import litestar_mcp; "
+        "assert 'litestar_mcp.agent.environment' not in sys.modules; "
+        "assert 'litestar_mcp.a2a.file_uri_policy' not in sys.modules; "
+        "assert 'a2a' not in sys.modules"
+    )
+    _run_import_isolation_script(root_script)
+
+    agent_script = (
+        "import sys; import litestar_mcp.agent as agent_pkg; "
+        "assert 'litestar_mcp.agent.environment' not in sys.modules; "
+        "assert 'litestar_mcp.agent.bridges.a2a' not in sys.modules; "
+        "assert 'litestar_mcp.a2a' not in sys.modules; "
+        "assert 'a2a' not in sys.modules; "
+        "assert agent_pkg.LocalEnvironment.__name__ == 'LocalEnvironment'; "
+        "assert 'litestar_mcp.agent.environment' in sys.modules; "
+        "assert 'a2a' not in sys.modules"
+    )
+    _run_import_isolation_script(agent_script)

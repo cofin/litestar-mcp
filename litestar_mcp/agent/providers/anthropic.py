@@ -1,12 +1,13 @@
 """Anthropic Messages streaming adapter with signed assistant content replay."""
 
+import base64
 import os
 import secrets
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 from typing_extensions import Required
 
-from litestar_mcp.agent.models import ModelDelta
+from litestar_mcp.agent.models import ModelCapabilities, ModelDelta
 from litestar_mcp.agent.providers._history import WireHistoryMemo
 from litestar_mcp.agent.providers._http import (
     DEFAULT_MAX_FRAME_BYTES,
@@ -16,8 +17,11 @@ from litestar_mcp.agent.providers._http import (
     ProviderToolCall,
     ProviderTransport,
     ProviderUsage,
+    collect_system_text,
     decode_json_object,
     non_negative_int,
+    normalize_output_schema,
+    validate_service_tier,
 )
 from litestar_mcp.core.serialization import to_json
 
@@ -27,15 +31,20 @@ if TYPE_CHECKING:
     import httpx2
     from typing_extensions import Self
 
-    from litestar_mcp.agent.spec import AgentMessage
+    from litestar_mcp.agent.models import GenerationOptions, ServiceTier
+    from litestar_mcp.agent.spec import AgentMessage, ContentPart
     from litestar_mcp.core.tools import Tool, ToolResult
 
 __all__ = ("AnthropicOutputConfig", "AnthropicProvider", "AnthropicThinking")
 
 _ANTHROPIC_BASE_URL = "https://api.anthropic.com/v1"
 _STREAM_ERROR = "Anthropic returned a stream error"
+_HTTP_OVERLOADED = 529
 _VALID_BLOCK_TYPES: "frozenset[str]" = frozenset({"text", "thinking", "redacted_thinking", "tool_use"})
 _COMPLETE_STOP_REASONS: "frozenset[str]" = frozenset({"end_turn", "stop_sequence", "tool_use"})
+_SUPPORTED_SERVICE_TIERS: "tuple[str, ...]" = ("standard", "priority")
+_SERVICE_TIER_MAP: "dict[str, str]" = {"priority": "auto", "standard": "standard_only"}
+_DOCUMENT_EXTENSIONS: "tuple[str, ...]" = (".pdf", ".txt", ".md", ".csv", ".html", ".htm", ".doc", ".docx")
 _ERROR_STATUS_MAP: "dict[str, int]" = {
     "rate_limit_error": 429,
     "api_error": 500,
@@ -73,6 +82,7 @@ class AnthropicProvider:
     """Stream the Anthropic Messages API and retain signed content blocks for replay."""
 
     provider_name = "anthropic"
+    supports_generation_options = True
 
     def __init__(
         self,
@@ -84,6 +94,8 @@ class AnthropicProvider:
         base_url: "str" = _ANTHROPIC_BASE_URL,
         thinking: "AnthropicThinking | None" = None,
         output_config: "AnthropicOutputConfig | None" = None,
+        service_tier: "ServiceTier | None" = None,
+        prompt_caching: "bool" = False,
         client: "httpx2.AsyncClient | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
@@ -92,6 +104,11 @@ class AnthropicProvider:
         if isinstance(max_tokens, bool) or max_tokens <= 0:
             msg = "Anthropic max_tokens must be positive"
             raise ValueError(msg)
+        raw_caching: object = prompt_caching
+        if not isinstance(raw_caching, bool):
+            msg = f"prompt_caching must be a boolean, got {raw_caching!r}"
+            raise TypeError(msg)
+        validate_service_tier(service_tier, _SUPPORTED_SERVICE_TIERS, "AnthropicProvider")
         self.model = model
         resolved_base = base_url.rstrip("/")
         self.api_key = (
@@ -103,12 +120,25 @@ class AnthropicProvider:
         self.anthropic_version = anthropic_version
         self.thinking: dict[str, Any] | None = dict(thinking) if thinking is not None else None
         self.output_config: dict[str, Any] | None = dict(output_config) if output_config is not None else None
+        self.service_tier: ServiceTier | None = service_tier
+        self.prompt_caching = prompt_caching
         self.url = f"{resolved_base}/messages"
         scope = replay_scope if replay_scope is not None else (secrets.token_hex(8) if client is not None else "")
         self.replay_key = f"{self.provider_name}:{self.url}:{scope}"
         self._transport = ProviderTransport(client, max_frame_bytes=max_frame_bytes)
         self._client_supplies_auth = client is not None
         self._history_memo = WireHistoryMemo()
+
+    @property
+    def capabilities(self) -> "ModelCapabilities":
+        """Return model capabilities advertised by ``AnthropicProvider``."""
+        return ModelCapabilities(
+            structured_output=True,
+            prompt_caching=True,
+            multimodal=True,
+            thinking=True,
+            service_tiers=("standard", "priority"),
+        )
 
     async def __aenter__(self) -> "Self":
         """Enter the asynchronous context manager."""
@@ -124,31 +154,73 @@ class AnthropicProvider:
         system_instruction: "str | None",
         messages: "Sequence[AgentMessage]",
         tools: "Sequence[Tool]",
+        options: "GenerationOptions | None" = None,
     ) -> "AsyncIterator[ModelDelta]":
         """Stream one Anthropic Messages request and release tool calls after ``message_stop``."""
+        effective_tier = (
+            options.service_tier if options is not None and options.service_tier is not None else self.service_tier
+        )
+        validated_tier = validate_service_tier(effective_tier, _SUPPORTED_SERVICE_TIERS, "AnthropicProvider")
         if not self.api_key and not self._client_supplies_auth:
             msg = "Anthropic requires an API key"
             raise ValueError(msg)
-        system = [message.content for message in messages if message.role == "system" and message.content]
+
+        use_cache = (
+            options.prompt_caching
+            if options is not None and options.prompt_caching is not None
+            else self.prompt_caching
+        )
+        system = [collect_system_text(message) for message in messages if message.role == "system"]
+        system = [text for text in system if text]
         if system_instruction:
             system.insert(0, system_instruction)
+
+        effective_max_tokens = (
+            options.max_tokens if options is not None and options.max_tokens is not None else self.max_tokens
+        )
         payload: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": self.max_tokens,
+            "max_tokens": effective_max_tokens,
             "messages": self._history(messages),
             "stream": True,
         }
         if system:
-            payload["system"] = "\n\n".join(system)
-        if self.thinking is not None:
+            joined_system = "\n\n".join(system)
+            payload["system"] = (
+                [{"type": "text", "text": joined_system, "cache_control": {"type": "ephemeral"}}]
+                if use_cache
+                else joined_system
+            )
+        if validated_tier is not None:
+            payload["service_tier"] = _SERVICE_TIER_MAP[validated_tier]
+        if options is not None and options.temperature is not None:
+            payload["temperature"] = options.temperature
+        if options is not None and options.thinking_budget is not None:
+            if options.thinking_budget == 0:
+                payload["thinking"] = {"type": "disabled"}
+            else:
+                thinking_payload = dict(self.thinking) if self.thinking is not None else {}
+                thinking_payload["type"] = "enabled"
+                thinking_payload["budget_tokens"] = options.thinking_budget
+                payload["thinking"] = thinking_payload
+        elif self.thinking is not None:
             payload["thinking"] = self.thinking
-        if self.output_config is not None:
-            payload["output_config"] = self.output_config
+
+        output_config = dict(self.output_config) if self.output_config is not None else {}
+        if options is not None and options.response_schema is not None:
+            _, normalized_schema = normalize_output_schema(options.response_schema)
+            output_config["format"] = {"type": "json_schema", "schema": normalized_schema}
+        if output_config:
+            payload["output_config"] = output_config
+
         if tools:
-            payload["tools"] = [
+            wire_tools: list[dict[str, Any]] = [
                 {"name": tool.name, "description": tool.description, "input_schema": tool.input_schema}
                 for tool in tools
             ]
+            if use_cache:
+                wire_tools[-1]["cache_control"] = {"type": "ephemeral"}
+            payload["tools"] = wire_tools
 
         headers = {"anthropic-version": self.anthropic_version}
         if self.api_key:
@@ -199,7 +271,11 @@ class AnthropicProvider:
             raw_content = replay.state.get("content")
             if isinstance(raw_content, list):
                 return role, raw_content
-        content: list[dict[str, Any]] = [{"type": "text", "text": message.content}] if message.content else []
+        content: list[dict[str, Any]] = []
+        for part in message.iter_parts():
+            encoded = _encode_content_part(part)
+            if encoded is not None:
+                content.append(encoded)
         content.extend(
             {"type": "tool_use", "id": call.call_id, "name": call.name, "input": call.arguments}
             for call in message.tool_calls
@@ -272,7 +348,7 @@ class _AnthropicDialectState:
     __slots__ = ("_blocks", "_model", "_open", "_stop_reason", "_stopped", "_usage", "reads_error_body")
 
     def __init__(self) -> "None":
-        self.reads_error_body = False
+        self.reads_error_body = True
         self._blocks: dict[int, _AnthropicBlock] = {}
         self._open: set[int] = set()
         self._usage: dict[str, Any] = {}
@@ -352,6 +428,19 @@ class _AnthropicDialectState:
         )
 
     def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+        if status_code == _HTTP_OVERLOADED:
+            return _HTTP_OVERLOADED
+        if not body:
+            return None
+        try:
+            parsed = decode_json_object(body, _STREAM_ERROR)
+        except ProviderStreamError:
+            return None
+        error = parsed.get("error")
+        if isinstance(error, dict):
+            error_type = error.get("type")
+            if isinstance(error_type, str):
+                return _ERROR_STATUS_MAP.get(error_type)
         return None
 
     def _on_message_start(self, parsed: "dict[str, Any]", out: "list[ModelDelta]") -> "None":
@@ -442,6 +531,44 @@ class _AnthropicDialectState:
         raise ProviderStreamError(_STREAM_ERROR)
 
 
+def _uri_block_type(uri: "str", mime_type: "str | None") -> "str":
+    if isinstance(mime_type, str) and mime_type.strip():
+        return "image" if mime_type.strip().lower().startswith("image/") else "document"
+    clean_uri = uri.split("?", 1)[0].split("#", 1)[0].lower()
+    return "document" if clean_uri.endswith(_DOCUMENT_EXTENSIONS) else "image"
+
+
+def _encode_content_part(part: "ContentPart") -> "dict[str, Any] | None":
+    if part.type == "text":
+        return {"type": "text", "text": part.text} if part.text else None
+    if part.type == "bytes":
+        if part.data is None:
+            msg = "Anthropic bytes content part requires binary data"
+            raise ValueError(msg)
+        if not isinstance(part.mime_type, str) or not part.mime_type.strip():
+            msg = "Anthropic bytes content part requires a non-empty mime_type"
+            raise ValueError(msg)
+        block_type = "image" if part.mime_type.strip().lower().startswith("image/") else "document"
+        return {
+            "type": block_type,
+            "source": {
+                "type": "base64",
+                "media_type": part.mime_type,
+                "data": base64.b64encode(part.data).decode("ascii"),
+            },
+        }
+    if not isinstance(part.uri, str) or not part.uri.strip():
+        msg = "Anthropic uri content part requires a non-empty uri"
+        raise ValueError(msg)
+    return {
+        "type": _uri_block_type(part.uri, part.mime_type),
+        "source": {
+            "type": "url",
+            "url": part.uri,
+        },
+    }
+
+
 def _require_index(value: "Any") -> "int":
     if type(value) is not int:
         raise ProviderStreamError(_STREAM_ERROR)
@@ -454,7 +581,10 @@ def _extract_usage(data: "dict[str, Any]") -> "ProviderUsage | None":
     if input_tokens is None or output_tokens is None:
         return None
     cached = non_negative_int(data.get("cache_read_input_tokens")) or 0
-    created = non_negative_int(data.get("cache_creation_input_tokens"))
+    raw_created = data.get("cache_creation_input_tokens")
+    if raw_created is None:
+        raw_created = data.get("cache_write_input_tokens")
+    created = non_negative_int(raw_created)
     return ProviderUsage(
         input_tokens=input_tokens + cached + (created or 0),
         output_tokens=output_tokens,
