@@ -229,7 +229,7 @@ def agent_to_mcp(
         ValueError: If `mode` is not `"catalog"` or `"tool"`.
     """
     if mode not in {"catalog", "tool"}:
-        msg = f"Unsupported agent_to_mcp mode: {mode!r}; expected 'catalog' or 'tool'"
+        msg = f"Unsupported agent_to_mcp mode: {mode!r}; expected 'catalog' or 'tool'"  # type: ignore[unreachable]
         raise ValueError(msg)
 
     if mode == "tool":

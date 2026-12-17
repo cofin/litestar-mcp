@@ -810,7 +810,7 @@ class Namespace(BaseTransform):
             msg = f"Invalid namespace separator {separator!r}: must be non-empty without whitespace"
             raise ValueError(msg)
         if resource_mode not in ("path", "scheme"):
-            msg = f"Invalid resource_mode {resource_mode!r}: expected 'path' or 'scheme'"
+            msg = f"Invalid resource_mode {resource_mode!r}: expected 'path' or 'scheme'"  # type: ignore[unreachable]
             raise ValueError(msg)
         self._prefix = prefix
         self._separator = separator
@@ -1487,7 +1487,7 @@ class VersionFilter(BaseTransform):
         exclude_keys = frozenset(parse_version_key(v) for v in raw_exclude) if raw_exclude is not None else frozenset()
 
         if deduplicate not in ("highest", "all"):
-            msg = f"Invalid deduplicate mode {deduplicate!r}: expected 'highest' or 'all'"
+            msg = f"Invalid deduplicate mode {deduplicate!r}: expected 'highest' or 'all'"  # type: ignore[unreachable]
             raise ValueError(msg)
 
         self._min_version = min_version

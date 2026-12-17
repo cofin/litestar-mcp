@@ -107,7 +107,7 @@ class ResponseCachingMiddleware(MCPMiddleware):
             msg = "ttl_seconds must be a positive integer"
             raise ValueError(msg)
         if cache_scope not in ("private", "public"):
-            msg = "cache_scope must be 'private' or 'public'"
+            msg = "cache_scope must be 'private' or 'public'"  # type: ignore[unreachable]
             raise ValueError(msg)
         self._store: Store | None = store
         self._ttl_seconds = ttl_seconds

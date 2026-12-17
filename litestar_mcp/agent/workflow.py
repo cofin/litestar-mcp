@@ -532,7 +532,7 @@ class DynamicWorkflow:
             _validate_max_parallel_workers(node.max_parallel_workers, node.name)
             _validate_schema(node.output_schema, f"Node '{node.name}' output_schema")
             if isinstance(node, JoinNode) and node.join_mode not in ("all", "any"):
-                msg = f"JoinNode '{node.name}' join_mode must be 'all' or 'any'"
+                msg = f"JoinNode '{node.name}' join_mode must be 'all' or 'any'"  # type: ignore[unreachable]
                 raise ValueError(msg)
             self.nodes[node.name] = node
             if isinstance(node, ClassifierNode) and node.routes is not None:

@@ -161,7 +161,7 @@ class PromptMessage:
 
     def __post_init__(self) -> "None":
         if self.role not in {"user", "assistant"}:
-            msg = f"MCP prompt roles are 'user' or 'assistant', got {self.role!r}"
+            msg = f"MCP prompt roles are 'user' or 'assistant', got {self.role!r}"  # type: ignore[unreachable]
             raise ValueError(msg)
 
     @classmethod

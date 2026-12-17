@@ -234,7 +234,7 @@ class CompletionRegistration(msgspec.Struct, frozen=True, kw_only=True):
             msg = f"Completion handler must be callable, got {type(self.handler).__name__}"
             raise TypeError(msg)
         if self.ref_type is not None and self.ref_type not in ("ref/prompt", "ref/resource"):
-            msg = f"Unsupported completion ref_type: {self.ref_type!r}"
+            msg = f"Unsupported completion ref_type: {self.ref_type!r}"  # type: ignore[unreachable]
             raise ValueError(msg)
         if self.target is not None:
             _validate_non_empty_string(self.target, "target")
