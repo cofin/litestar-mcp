@@ -1,5 +1,6 @@
 """Durable workflow execution engine and tasks for litestar-queues."""
 
+import logging
 import math
 import time
 from collections import Counter
@@ -25,8 +26,9 @@ from litestar_mcp.agent.workflow import (
     WorkflowNode,
     _build_graph_index,
     _compute_reachable,
+    _iter_route_targets,
     _match_routed_edges,
-    _should_skip_unconditional_edges,
+    _tolerates_failure,
     _validate_node_output,
     run_workflow_node,
     should_skip,
@@ -61,6 +63,8 @@ __all__ = (
     "watch_workflow",
 )
 
+logger = logging.getLogger(__name__)
+
 ADVANCE_TASK = "litestar_mcp.workflow.advance"
 EXECUTE_NODE_TASK = "litestar_mcp.workflow.execute_node"
 WATCHDOG_TASK = "litestar_mcp.workflow.watchdog"
@@ -88,13 +92,6 @@ async def _reset_node_attempt_identities(
     total_attempts = max(1, configured_max, observed_attempt)
     for attempt_num in range(1, total_attempts + 1):
         await service.reset_task_identity(_node_task_key(run_id, node_name, attempt_num))
-
-
-def _normalize_routes(routes: tuple[str, ...] | str) -> tuple[str, ...]:
-    """Normalize RouteDecision.routes to a tuple of route keys."""
-    if isinstance(routes, str):
-        return (routes,)
-    return tuple(routes)
 
 
 def _resolve_routed_output(record: NodeRecord) -> Any:
@@ -215,7 +212,7 @@ class WorkflowRegistry:
             schema_map = self._response_schemas.setdefault(workflow.name, {})
             for key, schema in response_schemas.items():
                 schema_map[key] = schema
-                schema_map.setdefault(schema.__qualname__, schema)
+                schema_map[f"{schema.__module__}.{schema.__qualname__}"] = schema
 
     def get(self, name: str) -> DynamicWorkflow:
         """Retrieve a registered DynamicWorkflow by name.
@@ -314,7 +311,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
         self.run_timeout_seconds = run_timeout_seconds
         self._queue_plugin: QueuePlugin | None = None
         self._app: Litestar | None = None
-        self._interrupt_schemas: dict[str, type[Any]] = {}
+        self._interrupt_schemas: dict[tuple[str, str], type[Any]] = {}
 
     def register(
         self,
@@ -388,7 +385,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
         Raises:
             ImproperlyConfiguredException: If immediate execution backend is used with watchdog.
         """
-        self.registry.get(workflow)
+        definition = self.registry.get(workflow)
         service = self._queue_service()
         execution_backend = getattr(service.config, "execution_backend", None)
         if execution_backend == "immediate" and self.watchdog_interval is not None:
@@ -401,6 +398,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
         run = WorkflowRun(
             run_id=run_id,
             workflow=workflow,
+            node_names=tuple(definition.nodes),
             state=dict(initial_state or {}),
         )
         await self.store.create_run(run)
@@ -428,14 +426,20 @@ class DurableWorkflowEngine(InitPluginProtocol):
         Raises:
             KeyError: If the workflow run does not exist.
         """
-        run = await self.store.get_run(run_id)
+        run, nodes = await self._load_run(run_id)
         if run is None:
             msg = f"Unknown workflow run: {run_id!r}"
             raise KeyError(msg)
-        wf = self.registry.get(run.workflow)
-        nodes = await self.store.get_nodes(run_id, wf.nodes.keys())
-        ctx = self.store.to_context(run, nodes)
-        return run, ctx
+        return run, self.store.to_context(run, nodes)
+
+    async def _load_run(self, run_id: str) -> tuple[WorkflowRun | None, dict[str, NodeRecord]]:
+        """Read each node once for both pause detection and context reconstruction."""
+        run = await self.store.get_run_record(run_id)
+        if run is None:
+            return None, {}
+        nodes = await self.store.get_nodes(run_id, run.node_names or self.registry.get(run.workflow).nodes)
+        self.store.restore_interrupts(run, nodes)
+        return run, nodes
 
     async def advance(self, run_id: str) -> RunStatus | None:
         """Advance a durable workflow run by scheduling ready nodes or finalizing terminal state.
@@ -446,20 +450,16 @@ class DurableWorkflowEngine(InitPluginProtocol):
         Returns:
             The updated RunStatus, or None if run does not exist.
         """
-        run = await self.store.get_run(run_id)
-        if run is None:
-            return None
-        if run.status in ("completed", "failed", "cancelled", "paused"):
-            return run.status
-        if run.pending_interrupts:
-            updated_paused = await self.store.set_run_status(run_id, "paused")
-            return updated_paused.status
-
+        run, nodes = await self._load_run(run_id)
+        if run is None or run.status != "running":
+            return run.status if run is not None else None
         wf = self.registry.get(run.workflow)
-        nodes = await self.store.get_nodes(run_id, wf.nodes.keys())
         service = self._queue_service()
         ready_nodes = await self._resolve_ready_and_untaken(run_id, wf, nodes)
 
+        for record in nodes.values():
+            if record.status == "retrying":
+                await self._enqueue_retry(service, run_id, record)
         for name in ready_nodes:
             await service.enqueue(
                 execute_workflow_node,
@@ -506,11 +506,12 @@ class DurableWorkflowEngine(InitPluginProtocol):
         nodes: Mapping[str, NodeRecord],
     ) -> RunStatus:
         """Finalize run status and release task reservations once all nodes are settled."""
-        any_failed = any(r.status == "failed" for r in nodes.values())
-        status: RunStatus = "failed" if any_failed else "completed"
-        error = (
-            next((r.error for r in nodes.values() if r.status == "failed" and r.error), None) if any_failed else None
-        )
+        index = _build_graph_index(workflow)
+        failures = [
+            r for r in nodes.values() if r.status == "failed" and not _tolerates_failure(workflow, index, r.node)
+        ]
+        status: RunStatus = "failed" if failures else "completed"
+        error = next((r.error for r in failures if r.error), None)
         updated_run = await self.store.set_run_status(run_id, status, error=error)
         await self._reset_node_identities(service, run_id, workflow, nodes)
         return updated_run.status
@@ -523,20 +524,26 @@ class DurableWorkflowEngine(InitPluginProtocol):
             node: Target node name to execute.
             attempt: 1-based execution attempt number.
         """
-        if not await self._should_execute_attempt(run_id, node, attempt):
+        run, nodes = await self._load_run(run_id)
+        if run is None or run.status in ("completed", "failed", "cancelled"):
             return
-
-        run = await self.store.get_run(run_id)
-        if run is None or run.status in ("completed", "failed", "cancelled", "paused"):
+        existing = nodes.get(node)
+        if existing is not None and (existing.status != "retrying" or attempt < existing.attempt):
+            return
+        if run.status == "paused":
+            service = self._queue_service()
+            await service.reset_task_identity(_node_task_key(run_id, node, attempt))
+            latest = await self.store.get_run(run_id)
+            if latest is not None and latest.status == "running":
+                await service.enqueue(advance_workflow, run_id=run_id, queue=self._queue)
             return
 
         wf = self.registry.get(run.workflow)
         node_def = wf.nodes[node]
         index = _build_graph_index(wf)
-        nodes = await self.store.get_nodes(run_id, wf.nodes.keys())
         ctx = self.store.to_context(run, nodes)
 
-        if should_skip(node_def, ctx) or _should_skip_unconditional_edges(node, node_def, ctx, index.uncond_preds):
+        if should_skip(node_def, ctx, predecessors=index.uncond_preds[node]):
             await self.store.put_node(run_id, NodeRecord(node=node, status="skipped", attempt=attempt))
         else:
             try:
@@ -545,6 +552,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
                         node_def,
                         ctx,
                         runtime_factory=self.runtime_factory,
+                        workflow=wf,
                     )
                 await self._record_node_success(run_id, node, raw_output, node_def, attempt)
             except RequestInput as exc:
@@ -557,15 +565,6 @@ class DurableWorkflowEngine(InitPluginProtocol):
         service = self._queue_service()
         await service.enqueue(advance_workflow, run_id=run_id, queue=self._queue)
 
-    async def _should_execute_attempt(self, run_id: str, node: str, attempt: int) -> bool:
-        """Return True when the node has not settled and is eligible for this attempt."""
-        existing = await self.store.get_node(run_id, node)
-        if existing is None:
-            return True
-        if existing.status in ("completed", "skipped", "failed", "cancelled", "paused"):
-            return False
-        return not (existing.status == "retrying" and attempt < existing.attempt)
-
     async def _record_node_success(
         self,
         run_id: str,
@@ -575,12 +574,12 @@ class DurableWorkflowEngine(InitPluginProtocol):
         attempt: int,
     ) -> None:
         """Validate and persist a completed node outcome unless the run already terminated."""
-        latest_run = await self.store.get_run(run_id)
+        latest_run = await self.store.get_run_record(run_id)
         if latest_run is None or latest_run.status in ("completed", "failed", "cancelled"):
             return
         if isinstance(raw_output, RouteDecision):
             unwrapped_output = raw_output.output
-            routes: tuple[str, ...] | None = _normalize_routes(raw_output.routes)
+            routes: tuple[str, ...] | None = _iter_route_targets(raw_output.routes)
         else:
             unwrapped_output = raw_output
             routes = None
@@ -615,13 +614,17 @@ class DurableWorkflowEngine(InitPluginProtocol):
         exc: RequestInput,
         attempt: int,
     ) -> None:
-        """Persist WorkflowInterrupt, mark node paused, and transition run status to paused."""
-        latest_run = await self.store.get_run(run_id)
+        """Publish the pause on the node key without replacing the shared run state."""
+        latest_run = await self.store.get_run_record(run_id)
         if latest_run is None or latest_run.status in ("completed", "failed", "cancelled"):
             return
         if exc.response_schema is not None:
-            self._interrupt_schemas[exc.interrupt_id] = exc.response_schema
-        schema_name = exc.response_schema.__qualname__ if exc.response_schema is not None else None
+            self._interrupt_schemas[run_id, exc.interrupt_id] = exc.response_schema
+        schema_name = (
+            f"{exc.response_schema.__module__}.{exc.response_schema.__qualname__}"
+            if exc.response_schema is not None
+            else None
+        )
         interrupt = WorkflowInterrupt(
             interrupt_id=exc.interrupt_id,
             node=node,
@@ -631,11 +634,22 @@ class DurableWorkflowEngine(InitPluginProtocol):
             response_schema_name=schema_name,
         )
         await self.store.put_interrupt(run_id, interrupt)
-        await self.store.put_node(run_id, NodeRecord(node=node, status="paused", attempt=attempt))
-        pending = list(latest_run.pending_interrupts)
-        if exc.interrupt_id not in pending:
-            pending.append(exc.interrupt_id)
-        await self.store.set_run_status(run_id, "paused", pending_interrupts=pending)
+        await self.store.put_node(
+            run_id, NodeRecord(node=node, status="paused", attempt=attempt, interrupt_id=exc.interrupt_id)
+        )
+
+    async def _enqueue_retry(self, service: "QueueService", run_id: str, record: NodeRecord) -> None:
+        """Schedule the stored attempt at its original deadline, retaining any live reservation."""
+        delay = (record.next_retry_at or 0) - time.time()
+        await service.enqueue(
+            execute_workflow_node,
+            run_id=run_id,
+            node=record.node,
+            attempt=record.attempt,
+            key=_node_task_key(run_id, record.node, record.attempt),
+            run_after=delay if delay > 0 else None,
+            queue=self._queue,
+        )
 
     async def _handle_node_exception(
         self,
@@ -651,7 +665,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
             True when a retry was scheduled (or run already terminated), False when
             terminal failure was written and `advance_workflow` should be enqueued.
         """
-        latest_run = await self.store.get_run(run_id)
+        latest_run = await self.store.get_run_record(run_id)
         if latest_run is None or latest_run.status in ("completed", "failed", "cancelled"):
             return True
         error_text = f"{type(exc).__name__}: {exc}"
@@ -666,27 +680,14 @@ class DurableWorkflowEngine(InitPluginProtocol):
                     attempt=attempt,
                 ),
             )
-            delay = node_def.retry.get_retry_delay(attempt)
-            next_attempt = attempt + 1
-            await self.store.put_node(
-                run_id,
-                NodeRecord(
-                    node=node,
-                    status="retrying",
-                    attempt=next_attempt,
-                    next_retry_at=time.time() + delay,
-                ),
-            )
-            service = self._queue_service()
-            await service.enqueue(
-                execute_workflow_node,
-                run_id=run_id,
+            record = NodeRecord(
                 node=node,
-                attempt=next_attempt,
-                key=_node_task_key(run_id, node, next_attempt),
-                run_after=delay if delay > 0 else None,
-                queue=self._queue,
+                status="retrying",
+                attempt=attempt + 1,
+                next_retry_at=time.time() + node_def.retry.get_retry_delay(attempt),
             )
+            await self.store.put_node(run_id, record)
+            await self._enqueue_retry(self._queue_service(), run_id, record)
             return True
         await self.store.put_node(
             run_id,
@@ -720,39 +721,52 @@ class DurableWorkflowEngine(InitPluginProtocol):
         if run is None:
             msg = f"Unknown workflow run: {run_id!r}"
             raise KeyError(msg)
+        wf = self.registry.get(run.workflow)
         if run.status != "paused":
             msg = f"Cannot resume workflow '{run.workflow}' from status '{run.status}' (expected 'paused')"
             raise ValueError(msg)
 
-        wf = self.registry.get(run.workflow)
         interrupt_map = await self.store.get_interrupts(run_id, run.pending_interrupts)
-        pending_list = [interrupt_map[iid] for iid in run.pending_interrupts if iid in interrupt_map]
+        missing = set(run.pending_interrupts).difference(interrupt_map)
+        if missing:
+            msg = f"Missing pending interrupts for run {run_id!r}: {sorted(missing)}"
+            raise ValueError(msg)
+        pending_list = [interrupt_map[iid] for iid in run.pending_interrupts]
         node_counts = Counter(intr.node for intr in pending_list)
-        resolved, remaining_ids = self._resolve_resume_inputs(wf, pending_list, node_counts, dict(inputs or {}))
+        resolved, remaining_ids = self._resolve_resume_inputs(run, wf, pending_list, node_counts, dict(inputs or {}))
 
         service = self._queue_service()
         merged_resume_inputs = dict(run.resume_inputs)
-        for intr, validated_val, unwrapped, routes in resolved:
+        for intr, validated_val, _, _ in resolved:
             merged_resume_inputs[intr.interrupt_id] = validated_val
             if node_counts[intr.node] == 1:
                 merged_resume_inputs[intr.node] = validated_val
+        staged = await self.store.set_run_status(
+            run_id,
+            "paused",
+            pending_interrupts=run.pending_interrupts,
+            resume_inputs=merged_resume_inputs,
+            resolving_interrupts={intr.interrupt_id: routes for intr, _, _, routes in resolved},
+        )
+        if staged.status != "paused":
+            return staged.status
+        for intr, _, unwrapped, routes in resolved:
             await self._apply_resolved_interrupt(service, run_id, wf, intr, unwrapped, routes)
-
-        if remaining_ids:
-            updated_paused = await self.store.set_run_status(
-                run_id,
-                "paused",
-                pending_interrupts=remaining_ids,
-                resume_inputs=merged_resume_inputs,
-            )
-            return updated_paused.status
 
         updated_run = await self.store.set_run_status(
             run_id,
-            "running",
-            pending_interrupts=[],
-            resume_inputs=merged_resume_inputs,
+            "paused" if remaining_ids else "running",
+            pending_interrupts=remaining_ids,
+            resolving_interrupts={},
         )
+        for intr, *_ in resolved:
+            self._interrupt_schemas.pop((run_id, intr.interrupt_id), None)
+            try:
+                await self.store.delete_interrupt(run_id, intr.interrupt_id)
+            except Exception:
+                logger.warning("Resolved interrupt cleanup failed; the record will expire by TTL", exc_info=True)
+        if updated_run.status != "running":
+            return updated_run.status
         await service.enqueue(advance_workflow, run_id=run_id, queue=self._queue)
         if self.watchdog_interval is not None:
             await service.enqueue(
@@ -768,6 +782,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
 
     def _resolve_resume_inputs(
         self,
+        run: WorkflowRun,
         workflow: DynamicWorkflow,
         pending_list: list[WorkflowInterrupt],
         node_counts: Counter[str],
@@ -779,6 +794,11 @@ class DurableWorkflowEngine(InitPluginProtocol):
         remaining_ids: list[str] = []
 
         for intr in pending_list:
+            if intr.interrupt_id in run.resolving_interrupts:
+                saved = run.resume_inputs[intr.interrupt_id]
+                routes = run.resolving_interrupts[intr.interrupt_id]
+                resolved.append((intr, saved, saved["output"] if routes is not None else saved, routes))
+                continue
             if intr.interrupt_id in supplied:
                 raw_val = supplied[intr.interrupt_id]
             elif intr.node in supplied:
@@ -793,10 +813,10 @@ class DurableWorkflowEngine(InitPluginProtocol):
                 remaining_ids.append(intr.interrupt_id)
                 continue
 
-            validated_val = self._validate_interrupt_input(intr, raw_val, wf_schemas)
+            validated_val = self._validate_interrupt_input(run.run_id, intr, raw_val, wf_schemas)
             if isinstance(validated_val, RouteDecision):
                 unwrapped = validated_val.output
-                routes: tuple[str, ...] | None = _normalize_routes(validated_val.routes)
+                routes = _iter_route_targets(validated_val.routes)
             else:
                 unwrapped = validated_val
                 routes = None
@@ -809,16 +829,27 @@ class DurableWorkflowEngine(InitPluginProtocol):
 
     def _validate_interrupt_input(
         self,
+        run_id: str,
         intr: WorkflowInterrupt,
         raw_val: Any,
         wf_schemas: Mapping[str, type[Any]],
     ) -> Any:
         """Validate raw resume input against in-memory or workflow-registered response schema."""
-        schema = self._interrupt_schemas.get(intr.interrupt_id)
+        schema = self._interrupt_schemas.get((run_id, intr.interrupt_id))
         if schema is None and intr.response_schema_name is not None:
-            schema = wf_schemas.get(intr.response_schema_name)
+            matches = {
+                candidate
+                for candidate in wf_schemas.values()
+                if intr.response_schema_name
+                in (candidate.__qualname__, f"{candidate.__module__}.{candidate.__qualname__}")
+            }
+            if len(matches) > 1:
+                msg = f"Ambiguous response_schema {intr.response_schema_name!r} for interrupt {intr.interrupt_id!r}"
+                raise ValueError(msg)
+            schema = next(iter(matches), None)
             if schema is None:
-                schema = wf_schemas.get(intr.response_schema_name.rsplit(".", 1)[-1])
+                msg = f"Unknown response_schema {intr.response_schema_name!r} for interrupt {intr.interrupt_id!r}"
+                raise ValueError(msg)
         if schema is None:
             return raw_val
         try:
@@ -837,9 +868,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
         unwrapped: Any,
         routes: tuple[str, ...] | None,
     ) -> None:
-        """Delete a resolved interrupt and clear or commit its node outcome."""
-        await self.store.delete_interrupt(run_id, intr.interrupt_id)
-        self._interrupt_schemas.pop(intr.interrupt_id, None)
+        """Clear or commit a node before removing its pending interrupt."""
         existing_node = await self.store.get_node(run_id, intr.node)
         if intr.rerun_on_resume:
             await self.store.clear_node(run_id, intr.node)
@@ -876,7 +905,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
         Raises:
             KeyError: If the workflow run does not exist.
         """
-        run = await self.store.get_run(run_id)
+        run = await self.store.get_run_record(run_id)
         if run is None:
             msg = f"Unknown workflow run: {run_id!r}"
             raise KeyError(msg)
@@ -900,7 +929,7 @@ class DurableWorkflowEngine(InitPluginProtocol):
         Returns:
             The resulting RunStatus, or None if run does not exist.
         """
-        run = await self.store.get_run(run_id)
+        run = await self.store.get_run_record(run_id)
         if run is None:
             return None
         if run.status in ("completed", "failed", "cancelled", "paused"):
@@ -908,9 +937,12 @@ class DurableWorkflowEngine(InitPluginProtocol):
 
         service = self._queue_service()
         if time.time() - run.created_at >= self.run_timeout_seconds:
-            updated_run = await self.store.set_run_status(run_id, "failed", error="workflow timed out")
             wf = self.registry.get(run.workflow)
-            nodes = await self.store.get_nodes(run_id, wf.nodes.keys())
+            nodes = await self.store.get_nodes(run_id, wf.nodes)
+            self.store.restore_interrupts(run, nodes)
+            if run.pending_interrupts:
+                return "paused"
+            updated_run = await self.store.set_run_status(run_id, "failed", error="workflow timed out")
             await self._reset_node_identities(service, run_id, wf, nodes)
             return updated_run.status
 

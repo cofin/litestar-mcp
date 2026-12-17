@@ -2,6 +2,7 @@
 
 import base64
 import os
+import re
 import secrets
 from collections.abc import Mapping
 from inspect import isawaitable
@@ -11,7 +12,13 @@ from uuid import uuid4
 
 import anyio.to_thread
 
-from litestar_mcp.agent.models import VALID_SERVICE_TIERS, ModelCapabilities, ModelDelta
+from litestar_mcp.agent.models import (
+    VALID_SERVICE_TIERS,
+    ModelCapabilities,
+    ModelDelta,
+    _build_interaction_input,
+    _parse_interaction_step,
+)
 from litestar_mcp.agent.providers._history import WireHistoryMemo
 from litestar_mcp.agent.providers._http import (
     DEFAULT_MAX_FRAME_BYTES,
@@ -29,7 +36,6 @@ from litestar_mcp.agent.providers._http import (
 from litestar_mcp.agent.spec import ProviderReplay
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.schema_builder import type_to_json_schema, unwrap_root_object_schema
-from litestar_mcp.core.serialization import to_json
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
@@ -188,6 +194,7 @@ class GoogleProvider:
                 messages=messages,
                 tools=tools,
                 options=options,
+                background=False,
             )
             for delta in self._decode_interaction_deltas(interaction):
                 yield delta
@@ -449,7 +456,7 @@ class GoogleProvider:
         previous_interaction_id: "str | None",
         input_data: "Any | None",
     ) -> "dict[str, Any]":
-        system_texts, turns = _build_interactions_input(messages)
+        system_texts, turns = _build_interaction_input(messages)
         payload: dict[str, Any] = {
             "model": self._model_id(),
             "input": input_data if input_data is not None else turns,
@@ -471,8 +478,11 @@ class GoogleProvider:
         if gen_config:
             payload["generation_config"] = gen_config
         if options is not None and options.response_schema is not None:
-            payload["response_mime_type"] = "application/json"
-            payload["response_format"] = _resolve_response_schema(options.response_schema)
+            payload["response_format"] = {
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": _resolve_response_schema(options.response_schema),
+            }
         effective_tier = (
             options.service_tier if options is not None and options.service_tier is not None else self.service_tier
         )
@@ -501,7 +511,7 @@ class GoogleProvider:
             else self.thinking_level
         )
         if thinking_level is not None:
-            config["thinking_level"] = thinking_level
+            config["thinking_level"] = thinking_level.lower()
         thinking_budget = (
             options.thinking_budget
             if options is not None and options.thinking_budget is not None
@@ -553,13 +563,17 @@ class GoogleProvider:
         deltas: list[ModelDelta] = []
         tool_calls: list[ProviderToolCall] = []
         seen_ids: set[str] = set()
-        outputs = interaction.get("outputs")
+        if interaction.get("status") not in ("completed", "requires_action"):
+            raise ProviderStreamError(_INCOMPLETE_MESSAGE)
+        outputs = interaction.get("steps") or interaction.get("outputs")
         if isinstance(outputs, list):
             for item in outputs:
                 if not isinstance(item, dict):
                     continue
                 item_type = item.get("type")
-                if item_type == "thought":
+                if item_type == "model_output" or (item_type == "thought" and isinstance(item.get("summary"), list)):
+                    deltas.extend(_parse_interaction_step(item))
+                elif item_type == "thought":
                     thought_text = _extract_interaction_text(item)
                     if thought_text:
                         deltas.append(ModelDelta(event_type="thought", text=thought_text, thought=thought_text))
@@ -595,6 +609,8 @@ class GoogleProvider:
             )
             return deltas
 
+        if interaction.get("status") == "requires_action" and not tool_calls:
+            raise ProviderStreamError(_INCOMPLETE_MESSAGE)
         usage = _extract_interaction_usage(interaction.get("usage") or interaction.get("usageMetadata"))
         raw_model = interaction.get("model")
         response_model = raw_model if isinstance(raw_model, str) and raw_model else self.model
@@ -797,6 +813,9 @@ class _GoogleDialectState:
 
 
 def _resolve_vertex_base_url(location: "str") -> "str":
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", location):
+        msg = "Invalid Vertex AI location"
+        raise ValueError(msg)
     if location == "global":
         return _VERTEX_GLOBAL_BASE_URL
     if location in _VERTEX_REP_LOCATIONS:
@@ -913,60 +932,6 @@ def _append_role_parts(contents: "list[dict[str, Any]]", role: "str", parts: "li
         contents[-1]["parts"].extend(parts)
     else:
         contents.append({"role": role, "parts": list(parts)})
-
-
-def _build_interactions_input(messages: "Sequence[AgentMessage]") -> "tuple[list[str], list[dict[str, Any]]]":
-    system_texts: list[str] = []
-    turns: list[dict[str, Any]] = []
-    for message in messages:
-        if message.role == "system":
-            text = collect_system_text(message)
-            if text:
-                system_texts.append(text)
-            continue
-        if message.role == "tool":
-            tool_items: list[dict[str, Any]] = [
-                {
-                    "type": "function_result",
-                    "call_id": result.call_id,
-                    "name": result.name,
-                    "result": (
-                        to_json({"error": result.error or "Tool failed"})
-                        if result.is_error
-                        else to_json(result.content)
-                    ),
-                }
-                for result in message.tool_results
-            ]
-            if tool_items:
-                turns.append({"role": "user", "content": tool_items})
-            continue
-
-        content_items: list[dict[str, Any]] = []
-        for part in message.iter_parts():
-            if part.type == "text":
-                content_items.append({"type": "text", "text": part.text or ""})
-            elif part.type == "bytes":
-                encoded = base64.b64encode(part.data or b"").decode("ascii")
-                content_items.append({"type": "data", "mime_type": part.mime_type, "data": encoded})
-            else:
-                item: dict[str, Any] = {"type": "uri", "uri": part.uri}
-                if part.mime_type is not None:
-                    item["mime_type"] = part.mime_type
-                content_items.append(item)
-        content_items.extend(
-            {
-                "type": "function_call",
-                "id": call.call_id,
-                "name": call.name,
-                "arguments": dict(call.arguments),
-            }
-            for call in message.tool_calls
-        )
-        if content_items:
-            role = "model" if message.role == "assistant" else "user"
-            turns.append({"role": role, "content": content_items})
-    return system_texts, turns
 
 
 def _extract_interaction_text(item: "dict[str, Any]") -> "str":

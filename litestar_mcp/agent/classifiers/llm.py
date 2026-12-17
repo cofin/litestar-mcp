@@ -120,7 +120,7 @@ def _build_classification_prompt(
         "Answer formats per question type:\n"
         '- choice: {"choice": "<valid label>", "probabilities": {"<label>": <float>}, "confidence": <float>}\n'
         '- binary: {"probability": <float between 0.0 and 1.0>, "confidence": <float>}\n'
-        '- score: {"score": <float>, "probabilities": {"<level>": <float>}, "confidence": <float>}\n'
+        '- score: {"score": <zero-based level index, fractional values allowed>, "probabilities": {"<level>": <float>}, "confidence": <float>}\n'
         '- refusal: {"refused": true, "reason": "<explanation>"}'
     )
     sections.append(f"Questions:\n{questions_json}")

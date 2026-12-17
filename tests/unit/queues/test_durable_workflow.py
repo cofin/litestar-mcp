@@ -1127,3 +1127,331 @@ async def test_durable_workflow_routed_decision_and_response_schema_resume(persi
         assert await service.get_task_identity(f"wf-node:{schema_run_id}:gate") is None
         with pytest.raises(ValueError, match="Cannot resume"):
             await engine.resume(schema_run_id, inputs={})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("retry", [False, True])
+async def test_resume_requeues_attempt_consumed_while_paused(retry: bool) -> None:
+    """Only the attempt consumed while paused needs a new reservation."""
+    calls: list[str] = []
+
+    def _work(_ctx: WorkflowContext) -> str:
+        calls.append("work")
+        if retry and len(calls) == 1:
+            raise TimeoutError
+        return "done"
+
+    def _approve(_ctx: WorkflowContext) -> str:
+        msg = "Approve?"
+        raise RequestInput(msg, interrupt_id="approval")
+
+    wf = DynamicWorkflow(name="paused_attempt")
+    work = WorkflowNode(name="work", handler=_work, retry=RetryConfig(max_attempts=2, initial_delay=0.0))
+    if retry:
+        wf.add_node(work)
+    wf.add_node("approve", handler=_approve)
+    if not retry:
+        wf.add_node(work)
+    app, engine, plugin = _make_engine_and_app([wf], watchdog_interval=None)
+    async with AsyncTestClient(app):
+        service = plugin.config.get_service(app.state)
+        run_id = await engine.start(wf.name)
+        await _drain_worker_steps(service, plugin.config.worker, steps=5)
+        run, _ = await engine.snapshot(run_id)
+        assert run.status == "paused"
+        assert len(calls) == int(retry)
+        if retry:
+            assert await service.get_task_identity(f"wf-node:{run_id}:work") is not None
+        await engine.resume(run_id, {"approval": True})
+        await _drain(service, plugin.config.worker, engine, run_id)
+        run, ctx = await engine.snapshot(run_id)
+        assert run.status == "completed"
+        assert ctx.node_outputs["work"] == "done"
+        record = await engine.store.get_node(run_id, "work")
+        assert record is not None and record.attempt == len(calls) == 1 + int(retry)
+
+
+@pytest.mark.anyio
+async def test_concurrent_interrupts_survive_stale_run_status() -> None:
+    """Paused nodes remain discoverable after a competing run update."""
+    both_started = anyio.Event()
+
+    async def _first(_ctx: WorkflowContext) -> str:
+        await both_started.wait()
+        msg = "First?"
+        raise RequestInput(msg, interrupt_id="one")
+
+    async def _second(_ctx: WorkflowContext) -> str:
+        both_started.set()
+        msg = "Second?"
+        raise RequestInput(msg, interrupt_id="two")
+
+    wf = DynamicWorkflow(name="parallel_input")
+    wf.add_node("first", handler=_first)
+    wf.add_node("second", handler=_second)
+    app, engine, plugin = _make_engine_and_app([wf], watchdog_interval=None)
+    async with AsyncTestClient(app):
+        run_id = await engine.start(wf.name)
+        async with anyio.create_task_group() as group:
+            group.start_soon(engine.execute_node, run_id, "first")
+            group.start_soon(engine.execute_node, run_id, "second")
+        await engine.store.set_run_status(run_id, "paused", pending_interrupts=["two"])
+        run, _ = await engine.snapshot(run_id)
+        assert set(run.pending_interrupts) == {"one", "two"}
+        assert await engine.resume(run_id, {"one": 1}) == "paused"
+        assert await engine.resume(run_id, {"two": 2}) == "running"
+        await _drain(plugin.config.get_service(app.state), plugin.config.worker, engine, run_id)
+        run, ctx = await engine.snapshot(run_id)
+        assert run.status == "completed"
+        assert ctx.node_outputs == {"first": 1, "second": 2}
+
+
+@pytest.mark.anyio
+async def test_resume_scopes_schemas_and_rejects_missing_interrupts() -> None:
+    """Reusing an interrupt ID in another run must not change the expected type."""
+
+    def _ask(ctx: WorkflowContext) -> str:
+        msg = "Value?"
+        raise RequestInput(msg, interrupt_id="value", response_schema=int if ctx.state["number"] else str)
+
+    wf = DynamicWorkflow(name="typed")
+    wf.add_node("ask", handler=_ask)
+    app, engine, _ = _make_engine_and_app([wf], watchdog_interval=None, execution_backend="immediate")
+    async with AsyncTestClient(app):
+        first = await engine.start(wf.name, {"number": True})
+        second = await engine.start(wf.name, {"number": False})
+        with pytest.raises(ValueError, match="response_schema validation"):
+            await engine.resume(first, {"value": "no"})
+        assert await engine.resume(first, {"value": 1}) == "completed"
+        engine._interrupt_schemas.clear()
+        with pytest.raises(ValueError, match="Unknown response_schema"):
+            await engine.resume(second, {"value": "yes"})
+        await engine.store.delete_interrupt(second, "value")
+        with pytest.raises(ValueError, match="Missing pending interrupts"):
+            await engine.resume(second, {"value": "yes"})
+        run, _ = await engine.snapshot(second)
+        assert run.status == "paused"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failed_key", [":node:ask", ":run"])
+async def test_resume_retries_failed_resolution_write(failed_key: str) -> None:
+    """Retrying a failed store write retains both the interrupt and its response."""
+
+    class UnavailableStore(MemoryStore):
+        unavailable = False
+        writes = 0
+
+        async def set(self, key: str, value: str | bytes, expires_in: int | timedelta | None = None) -> None:
+            if self.unavailable and key.endswith(failed_key):
+                self.writes += 1
+                if failed_key != ":run" or self.writes == 2:
+                    raise OSError
+            await super().set(key, value, expires_in=expires_in)
+
+    def _ask(_ctx: WorkflowContext) -> str:
+        msg = "Approve?"
+        raise RequestInput(msg, interrupt_id="approval")
+
+    wf = DynamicWorkflow(name="recover")
+    wf.add_node("ask", handler=_ask)
+    store = UnavailableStore()
+    engine = DurableWorkflowEngine([wf], store=store, watchdog_interval=None)
+    plugin = QueuePlugin(
+        QueueConfig(queue_backend="memory", execution_backend="immediate", worker=WorkerConfig(placement="external"))
+    )
+    async with AsyncTestClient(Litestar(plugins=[plugin, engine])):
+        run_id = await engine.start(wf.name)
+        store.unavailable = True
+        with pytest.raises(OSError):
+            await engine.resume(run_id, {"approval": True})
+        assert await engine.store.get_interrupt(run_id, "approval") is not None
+        store.unavailable = False
+        run, _ = await engine.snapshot(run_id)
+        assert run.resume_inputs["approval"] is True
+        assert await engine.resume(run_id) == "completed"
+        _, ctx = await engine.snapshot(run_id)
+        assert ctx.resume_inputs["approval"] is ctx.node_outputs["ask"] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_join_uses_declared_and_explicit_predecessors(failed: bool) -> None:
+    """A successful explicit edge activates a join despite a skipped or tolerated failed dependency."""
+
+    def _fail(_ctx: WorkflowContext) -> str:
+        raise TimeoutError
+
+    wf = DynamicWorkflow(name="mixed")
+    wf.add_node("optional", handler=_fail, condition=lambda _ctx: failed)
+    wf.add_node("other", handler=lambda _ctx: "done")
+    wf.add_node(JoinNode(name="join", depends_on=["optional"], allow_failed=True))
+    wf.add_edge("other", "join")
+    app, engine, plugin = _make_engine_and_app([wf], watchdog_interval=None)
+    async with AsyncTestClient(app):
+        run_id = await engine.start(wf.name)
+        await _drain(plugin.config.get_service(app.state), plugin.config.worker, engine, run_id)
+        run, ctx = await engine.snapshot(run_id)
+        assert run.status == "completed"
+        assert ctx.node_outputs["join"] == {"other": "done"}
+
+
+@pytest.mark.anyio
+async def test_late_interrupt_does_not_restore_resolved_sibling() -> None:
+    """A sibling that finishes pausing after resume must publish only outstanding requests."""
+    started = anyio.Event()
+    request = anyio.Event()
+    writing = anyio.Event()
+    release = anyio.Event()
+
+    class DelayedStore(MemoryStore):
+        async def set(self, key: str, value: str | bytes, expires_in: int | timedelta | None = None) -> None:
+            if key.endswith(":node:late"):
+                writing.set()
+                await release.wait()
+            await super().set(key, value, expires_in=expires_in)
+
+    def _first(_ctx: WorkflowContext) -> str:
+        msg = "First?"
+        raise RequestInput(msg, interrupt_id="first-input")
+
+    async def _late(_ctx: WorkflowContext) -> str:
+        started.set()
+        await request.wait()
+        msg = "Second?"
+        raise RequestInput(msg, interrupt_id="late-input")
+
+    wf = DynamicWorkflow(name="late_request")
+    wf.add_node("first", handler=_first)
+    wf.add_node("late", handler=_late)
+    engine = DurableWorkflowEngine([wf], store=DelayedStore(), watchdog_interval=None)
+    plugin = QueuePlugin(QueueConfig(queue_backend="memory", worker=WorkerConfig(placement="external")))
+    async with AsyncTestClient(Litestar(plugins=[plugin, engine])) as client:
+        run_id = await engine.start(wf.name)
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as group:
+                group.start_soon(engine.execute_node, run_id, "late")
+                await started.wait()
+                await engine.execute_node(run_id, "first")
+                request.set()
+                await writing.wait()
+                assert await engine.resume(run_id, {"first-input": "a"}) == "running"
+                release.set()
+        run, _ = await engine.snapshot(run_id)
+        assert run.pending_interrupts == ["late-input"]
+        await engine.resume(run_id, {"late-input": "b"})
+        await _drain(plugin.config.get_service(client.app.state), plugin.config.worker, engine, run_id)
+        run, ctx = await engine.snapshot(run_id)
+        assert run.status == "completed"
+        assert ctx.node_outputs == {"first": "a", "late": "b"}
+
+
+@pytest.mark.anyio
+async def test_delayed_run_write_cannot_restore_resolved_interrupt() -> None:
+    """Stale run metadata must not override an already committed node result."""
+    writing = anyio.Event()
+    release = anyio.Event()
+
+    class DelayedStore(MemoryStore):
+        delay = False
+
+        async def set(self, key: str, value: str | bytes, expires_in: int | timedelta | None = None) -> None:
+            if self.delay and key.endswith(":run"):
+                self.delay = False
+                writing.set()
+                await release.wait()
+            await super().set(key, value, expires_in=expires_in)
+
+    wf = DynamicWorkflow(name="delayed_run")
+    wf.add_node("first", handler=lambda _ctx: None)
+    wf.add_node("second", handler=lambda _ctx: None)
+    store = DelayedStore()
+    engine = DurableWorkflowEngine([wf], store=store, watchdog_interval=None)
+    plugin = QueuePlugin(QueueConfig(queue_backend="memory", worker=WorkerConfig(placement="external")))
+    async with AsyncTestClient(Litestar(plugins=[plugin, engine])) as client:
+        run_id = await engine.start(wf.name)
+        await engine.store.put_interrupt(run_id, WorkflowInterrupt(node="first", interrupt_id="one"))
+        await engine.store.put_interrupt(run_id, WorkflowInterrupt(node="second", interrupt_id="two"))
+        await engine.store.put_node(run_id, NodeRecord(node="first", status="paused", interrupt_id="one"))
+        await engine.store.put_node(run_id, NodeRecord(node="second", status="paused", interrupt_id="two"))
+
+        async def _write_snapshot() -> None:
+            run, _ = await engine.snapshot(run_id)
+            assert run.pending_interrupts == ["one", "two"]
+            await engine.store.set_run_status(run_id, "paused", pending_interrupts=run.pending_interrupts)
+
+        store.delay = True
+        with anyio.fail_after(5):
+            async with anyio.create_task_group() as group:
+                group.start_soon(_write_snapshot)
+                await writing.wait()
+                assert await engine.resume(run_id, {"one": 1}) == "paused"
+                assert await engine.store.get_interrupt(run_id, "one") is None
+                release.set()
+        run = await engine.store.get_run(run_id)
+        assert run is not None and run.pending_interrupts == ["two"]
+        await engine.resume(run_id, {"two": 2})
+        await _drain(plugin.config.get_service(client.app.state), plugin.config.worker, engine, run_id)
+        run, ctx = await engine.snapshot(run_id)
+        assert run.status == "completed"
+        assert ctx.node_outputs == {"first": 1, "second": 2}
+
+
+@pytest.mark.anyio
+async def test_resume_advances_when_interrupt_cleanup_fails() -> None:
+    """A delete failure leaves a TTL-bound record without blocking downstream nodes."""
+
+    class UnavailableStore(MemoryStore):
+        async def delete(self, key: str) -> None:
+            if key.endswith(":interrupt:approval"):
+                raise OSError
+            await super().delete(key)
+
+    def _ask(_ctx: WorkflowContext) -> str:
+        msg = "Approve?"
+        raise RequestInput(msg, interrupt_id="approval")
+
+    wf = DynamicWorkflow(name="cleanup")
+    wf.add_node("ask", handler=_ask)
+    wf.add_node("after", handler=lambda ctx: ctx.node_outputs["ask"], depends_on=["ask"])
+    engine = DurableWorkflowEngine([wf], store=UnavailableStore(), watchdog_interval=None)
+    plugin = QueuePlugin(
+        QueueConfig(queue_backend="memory", execution_backend="immediate", worker=WorkerConfig(placement="external"))
+    )
+    async with AsyncTestClient(Litestar(plugins=[plugin, engine])):
+        run_id = await engine.start(wf.name)
+        assert await engine.resume(run_id, {"approval": True}) == "completed"
+        assert await engine.store.get_interrupt(run_id, "approval") is not None
+        run, ctx = await engine.snapshot(run_id)
+        assert not run.pending_interrupts
+        assert ctx.node_outputs["after"] is True
+
+
+@pytest.mark.anyio
+async def test_resume_distinguishes_schemas_with_the_same_class_name() -> None:
+    """A restarted worker must resolve a qualified name and reject ambiguous short names."""
+    billing = msgspec.defstruct("Answer", [("amount", int)], module="billing")
+    shipping = msgspec.defstruct("Answer", [("address", str)], module="shipping")
+
+    def _ask(_ctx: WorkflowContext) -> str:
+        msg = "Address?"
+        raise RequestInput(msg, interrupt_id="value", response_schema=shipping)
+
+    wf = DynamicWorkflow(name="schemas")
+    wf.add_node("ask", handler=_ask)
+    app, engine, _ = _make_engine_and_app([wf], watchdog_interval=None, execution_backend="immediate")
+    async with AsyncTestClient(app):
+        run_id = await engine.start(wf.name)
+        interrupt = await engine.store.get_interrupt(run_id, "value")
+        assert interrupt is not None and interrupt.response_schema_name == "shipping.Answer"
+        engine._interrupt_schemas.clear()
+        engine.register(wf, response_schemas={"bill": billing, "ship": shipping})
+        with pytest.raises(ValueError, match="response_schema validation"):
+            await engine.resume(run_id, {"value": {"amount": 3}})
+        interrupt.response_schema_name = "Answer"
+        await engine.store.put_interrupt(run_id, interrupt)
+        with pytest.raises(ValueError, match="Ambiguous response_schema"):
+            await engine.resume(run_id, {"value": {"amount": 3}})
+        interrupt.response_schema_name = "shipping.Answer"
+        await engine.store.put_interrupt(run_id, interrupt)
+        assert await engine.resume(run_id, {"value": {"address": "Main"}}) == "completed"

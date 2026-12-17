@@ -1,7 +1,8 @@
 """Skills over MCP extension tests: advertisement and wire methods."""
 
 import base64
-from pathlib import Path  # noqa: TC003
+import os
+from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
 
@@ -929,6 +930,19 @@ def test_load_skill_from_markdown_accepts_str_bytes_and_path(tmp_path: "Path", s
     assert entry["uri"] == "skill://custom-skill/SKILL.md"
     assert entry["frontmatter"]["name"] == "custom-skill"
     assert len(entry["resources"]) == 2
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Named pipes require POSIX")
+def test_load_skill_from_markdown_rejects_fifo_before_open(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "SKILL.md"
+    os.mkfifo(path)
+
+    def unexpected_open(*args: Any, **kwargs: Any) -> None:
+        pytest.fail("A named pipe must not be opened")
+
+    monkeypatch.setattr(os, "open", unexpected_open)
+    with pytest.raises(ImproperlyConfiguredException, match="not a regular file"):
+        load_skill_from_markdown(path)
 
 
 @pytest.mark.parametrize("oversize_kind", ["str", "bytes", "path"])

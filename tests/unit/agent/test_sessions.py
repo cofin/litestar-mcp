@@ -45,10 +45,12 @@ class _MinimalThreeMethodStore:
     def __init__(self) -> None:
         self.data: dict[tuple[str, str], list[AgentMessage]] = {}
         self.save_count = 0
+        self.mutex = anyio.Lock()
 
     @asynccontextmanager
     async def lock(self, owner: str, session_id: str) -> AsyncIterator[None]:
-        yield
+        async with self.mutex:
+            yield
 
     async def load(self, owner: str, session_id: str) -> list[AgentMessage] | None:
         msgs = self.data.get((owner, session_id))
@@ -228,6 +230,19 @@ async def test_memory_session_store_refcounted_lock_cleanup_and_eviction_safety(
 
     assert max_active == 1
     assert ("alice", "sess-1") not in store._locks
+
+
+@pytest.mark.anyio
+async def test_litestar_store_session_owner_does_not_alias_user_state() -> None:
+    store = LitestarStoreSessionStore(MemoryStore(), ttl_seconds=3600)
+    await store.save_snapshot("alice", "s1", SessionSnapshot(user_state={"role": "editor"}))
+    assert await store.load("user_state", "alice") is None
+    messages = [AgentMessage(role="user", content="hello")]
+    await store.save("user_state", "alice", messages)
+    assert await store.load("user_state", "alice") == messages
+    snapshot = await store.load_snapshot("alice", "s1")
+    assert snapshot is not None
+    assert snapshot.user_state == {"role": "editor"}
 
 
 @pytest.mark.anyio
@@ -559,7 +574,7 @@ async def test_litestar_store_single_writer_keys_ttl_and_legacy_json() -> None:
     assert upgraded.user_state == {"role": "admin"}
 
     assert ("custom:sess:app_state", 120) in raw_store.set_calls
-    assert ("custom:sess:user_state:alice", 120) in raw_store.set_calls
+    assert ("custom:sess:state:user:alice", 120) in raw_store.set_calls
     assert ("custom:sess:alice:legacy-1", 120) in raw_store.set_calls
 
     raw_app = await raw_store.get("custom:sess:app_state")
@@ -698,7 +713,9 @@ async def test_buffered_session_store_with_minimal_three_method_backing() -> Non
     backing = _MinimalThreeMethodStore()
     buffered = BufferedSessionStore(backing)
 
-    await buffered.save("alice", "s1", [AgentMessage(role="user", content="msg1")])
+    async with buffered.lock("alice", "s1"):
+        await buffered.save("alice", "s1", [AgentMessage(role="user", content="msg1")])
+        assert backing.mutex.locked()
     assert backing.save_count == 0
     assert await buffered.load("alice", "s1") == [AgentMessage(role="user", content="msg1")]
 

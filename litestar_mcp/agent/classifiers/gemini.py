@@ -1,6 +1,7 @@
 """Gemini Decisions API classifier adapter over ``httpx2``."""
 
 import os
+import re
 from inspect import isawaitable
 from typing import TYPE_CHECKING, Any
 
@@ -108,7 +109,9 @@ class GeminiDecisionsClassifier:
         payload = {
             "model": self.model,
             "input": content,
-            "questions": {qid: _encode_question(question) for qid, question in validated.items()},
+            "questions": {
+                qid: _encode_question(qid, question, default_description="") for qid, question in validated.items()
+            },
         }
         raw = await self._transport.post_json(
             self.url,
@@ -138,6 +141,9 @@ class GeminiDecisionsClassifier:
                 return {"Authorization": f"Bearer {access_token}"}
             if self._client_supplies_auth:
                 return {}
+            if self.base_url != _resolve_vertex_base_url(self.location):
+                msg = "Custom Vertex AI endpoints require a token_provider or authenticated client"
+                raise ValueError(msg)
             access_token = await self._resolve_adc_token()
             return {"Authorization": f"Bearer {access_token}"}
 
@@ -159,6 +165,9 @@ class GeminiDecisionsClassifier:
 
 
 def _resolve_vertex_base_url(location: "str") -> "str":
+    if not re.fullmatch(r"[a-z][a-z0-9-]*", location):
+        msg = "Invalid Vertex AI location"
+        raise ValueError(msg)
     if location == "global":
         return _VERTEX_GLOBAL_BASE_URL
     if location in _VERTEX_REP_LOCATIONS:

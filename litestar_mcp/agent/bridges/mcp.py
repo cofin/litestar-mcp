@@ -2,6 +2,7 @@
 
 import copy
 from collections.abc import Callable, Mapping, Sequence
+from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import httpx2
@@ -11,7 +12,7 @@ from litestar.handlers import BaseRouteHandler
 
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.spec import Agent, AgentGroup
-from litestar_mcp.agent.workflow import WorkflowContext, WorkflowEngine
+from litestar_mcp.agent.workflow import WorkflowContext, WorkflowEngine, _collect_workflow_edges
 from litestar_mcp.core.schema_builder import (
     cached_schema_for_handler,
     type_to_json_schema,
@@ -287,6 +288,18 @@ def _resolve_workflow_parameters(raw_input_schema: Any) -> dict[str, Any]:
     return type_to_json_schema(raw_input_schema)
 
 
+def _workflow_progress_total(workflow: "DynamicWorkflow") -> float | None:
+    """Omit the total when routing can revisit nodes."""
+    graph = TopologicalSorter({name: node.depends_on for name, node in workflow.nodes.items()})
+    for edge in _collect_workflow_edges(workflow):
+        graph.add(edge.target, edge.source)
+    try:
+        graph.prepare()
+    except CycleError:
+        return None
+    return float(len(workflow.nodes))
+
+
 async def _run_workflow_for_mcp(
     workflow: "DynamicWorkflow",
     engine: WorkflowEngine,
@@ -297,12 +310,12 @@ async def _run_workflow_for_mcp(
     """Execute `workflow` through `engine`, streaming `notifications/progress` when requested."""
     tool_ctx = current_tool_context()
     mcp_ctx = get_mcp_request_context(default=None)
-    total_nodes = float(len(workflow.nodes))
     run_id = ""
     outputs: dict[str, Any] = {}
     final_ctx: WorkflowContext | None = None
 
     if mcp_ctx is not None and mcp_ctx.progress_token is not None:
+        total_nodes = _workflow_progress_total(workflow)
         completed_count = 0
         async for event in engine.stream_run(workflow, initial_state, tool_context=tool_ctx):
             run_id = event.run_id
@@ -330,6 +343,8 @@ async def _run_workflow_for_mcp(
         run_id = final_ctx.run_id
         outputs = dict(final_ctx.node_outputs)
 
+    if final_ctx is not None and final_ctx.status != "completed":
+        raise MCPToolErrorResult({"error": f"Workflow {final_ctx.status}", "run_id": run_id}, status_code=409)
     if has_output_schema:
         return dict(final_ctx.state) if final_ctx is not None else outputs
     return {"run_id": run_id, "outputs": outputs}

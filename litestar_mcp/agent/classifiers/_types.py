@@ -1,6 +1,5 @@
 """Classifier question, answer, and protocol definitions."""
 
-import math
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import msgspec
@@ -27,6 +26,8 @@ __all__ = (
     "ScoreAnswer",
     "validate_questions",
 )
+
+_ROUNDING_TOLERANCE = 1e-6
 
 MIN_CHOICE_OPTIONS = 2
 """Minimum number of labels allowed in a ``Choice`` question."""
@@ -82,7 +83,7 @@ class Binary(msgspec.Struct, frozen=True, kw_only=True):
     def __post_init__(self) -> "None":
         """Validate that threshold is a non-bool number in ``[0.0, 1.0]``."""
         threshold = self.threshold
-        if type(threshold) not in (int, float) or not (0.0 <= float(threshold) <= 1.0):
+        if type(threshold) not in (int, float) or not (0.0 <= threshold <= 1.0):
             msg = "Binary threshold must be a numeric float between 0.0 and 1.0"
             raise ValueError(msg)
 
@@ -206,22 +207,17 @@ def validate_questions(questions: "Mapping[str, Question]") -> "dict[str, Questi
     return validated
 
 
-def _encode_question(question: "Question") -> "dict[str, Any]":
+def _encode_question(name: str, question: Question, *, default_description: str | None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"instructions": question.instructions or name}
     if isinstance(question, Binary):
-        payload: dict[str, Any] = {"type": "noul"}
-        if question.instructions is not None:
-            payload["instructions"] = question.instructions
-        return payload
-    if isinstance(question, Choice):
-        payload = {"type": "choice", "labels": list(question.labels)}
-        if question.instructions is not None:
-            payload["instructions"] = question.instructions
-        if question.criteria is not None:
-            payload["criteria"] = dict(question.criteria)
-        return payload
-    payload = {"type": "score", "levels": list(question.levels)}
-    if question.instructions is not None:
-        payload["instructions"] = question.instructions
+        payload["type"] = "noul"
+    elif isinstance(question, Choice):
+        payload["type"] = "choice"
+        criteria = question.criteria or {}
+        payload["criteria"] = {label: criteria.get(label, default_description) for label in question.labels}
+    else:
+        payload["type"] = "score"
+        payload["criteria"] = list(question.levels)
     return payload
 
 
@@ -231,6 +227,7 @@ def _decode_decisions_response(
     *,
     default_model: "str",
     provider_label: "str",
+    named_answers: bool = False,
     usage_keys: "tuple[str, ...]" = ("usage", "usage_metadata"),
     input_token_keys: "tuple[str, ...]" = ("input_tokens", "prompt_tokens", "prompt_token_count", "promptTokenCount"),
     output_token_keys: "tuple[str, ...]" = (
@@ -242,11 +239,26 @@ def _decode_decisions_response(
     error_cls: "type[Exception]" = ValueError,
 ) -> "ClassifierResponse":
     raw_answers = raw.get("answers")
+    if named_answers:
+        if not isinstance(raw_answers, list):
+            msg = f"{provider_label} response is missing an answers list"
+            raise error_cls(msg)
+        indexed: dict[str, Any] = {}
+        for entry in raw_answers:
+            name = entry.get("name") if isinstance(entry, dict) else None
+            if not isinstance(name, str) or name not in questions or name in indexed:
+                msg = f"{provider_label} returned an invalid or duplicate answer name"
+                raise error_cls(msg)
+            indexed[name] = entry
+        raw_answers = indexed
     if not isinstance(raw_answers, dict):
         msg = f"{provider_label} response is missing an answers mapping"
         raise error_cls(msg)
 
-    answers = {qid: _decode_answer(raw_answers.get(qid), question) for qid, question in questions.items()}
+    answers = {
+        qid: _decode_answer(raw_answers.get(qid), question, binary_type="predicate" if named_answers else "noul")
+        for qid, question in questions.items()
+    }
     usage_meta: Any = None
     for usage_key in usage_keys:
         candidate = raw.get(usage_key)
@@ -266,7 +278,7 @@ def _decode_decisions_response(
     )
 
 
-def _decode_answer(raw_entry: "Any", question: "Question") -> "Answer":
+def _decode_answer(raw_entry: "Any", question: "Question", *, binary_type: str | None = None) -> "Answer":
     if not isinstance(raw_entry, dict):
         reason = "Missing answer for question" if raw_entry is None else "Invalid answer payload"
         return RefusalAnswer(reason=reason)
@@ -276,21 +288,72 @@ def _decode_answer(raw_entry: "Any", question: "Question") -> "Answer":
         return RefusalAnswer(reason=refusal_reason, raw_payload=dict(raw_entry))
 
     confidence = _extract_float(raw_entry.get("confidence"))
-    probabilities = _extract_probabilities(raw_entry.get("probabilities"))
-
+    probabilities = raw_entry.get("probabilities")
+    if binary_type is not None:
+        error = _decision_error(raw_entry, question, binary_type, confidence)
+        if error:
+            return RefusalAnswer(reason=error, raw_payload=raw_entry)
     if isinstance(question, Binary):
-        return _decode_binary_answer(raw_entry, question, confidence)
-    if isinstance(question, Choice):
-        return _decode_choice_answer(raw_entry, question, probabilities, confidence)
-    return _decode_score_answer(raw_entry, question, probabilities, confidence)
+        key = "noul" if binary_type == "noul" else "probability"
+        return _decode_binary_answer(raw_entry, question, confidence, key)
+    distribution = (
+        _extract_probabilities(probabilities)
+        if binary_type is None
+        else _decision_probabilities(probabilities, question, named=binary_type == "predicate")
+    )
+    if distribution is None:
+        return RefusalAnswer(reason="Invalid probabilities", raw_payload=raw_entry)
+    return (
+        _decode_choice_answer(raw_entry, question, distribution, confidence)
+        if isinstance(question, Choice)
+        else _decode_score_answer(raw_entry, question, distribution, confidence)
+    )
+
+
+def _decision_error(
+    entry: dict[str, Any], question: Question, binary_type: str, confidence: float | None
+) -> str | None:
+    expected = binary_type if isinstance(question, Binary) else "choice" if isinstance(question, Choice) else "score"
+    if entry.get("type") != expected:
+        return "Invalid answer type"
+    if entry.get("confidence") is not None and confidence is None:
+        return "Invalid confidence"
+    if isinstance(question, Choice) and "choice" not in entry:
+        return "Missing choice"
+    return None
+
+
+def _decision_probabilities(value: Any, question: Choice | Score, *, named: bool) -> dict[str, float] | None:
+    labels = question.labels if isinstance(question, Choice) else question.levels
+    if named:
+        if not isinstance(value, list):
+            return None
+        indexed: dict[str, Any] = {}
+        for item in value:
+            key = item.get("value") if isinstance(item, dict) else None
+            if type(key) is not (str if isinstance(question, Choice) else int) or str(key) in indexed:
+                return None
+            indexed[str(key)] = item.get("probability")
+        value = indexed
+    if not isinstance(value, dict) or len(value) != len(labels):
+        return None
+    result: dict[str, float] = {}
+    for index, label in enumerate(labels):
+        key = label if isinstance(question, Choice) else str(index)
+        probability = _extract_float(value.get(key))
+        if probability is None:
+            return None
+        result[label] = probability
+    return result
 
 
 def _decode_binary_answer(
     raw_entry: "dict[str, Any]",
     question: "Binary",
     confidence: "float | None",
+    key: str,
 ) -> "Answer":
-    probability = _extract_float(raw_entry.get("probability"))
+    probability = _extract_float(raw_entry.get(key))
     if probability is None:
         return RefusalAnswer(reason="Missing or invalid binary probability", raw_payload=dict(raw_entry))
     return BinaryAnswer(
@@ -322,7 +385,7 @@ def _decode_score_answer(
     probabilities: "dict[str, float]",
     confidence: "float | None",
 ) -> "Answer":
-    score_val = _extract_float(raw_entry.get("score"))
+    score_val = _extract_float(raw_entry.get("score"), len(question.levels) - 1)
     if score_val is None:
         return RefusalAnswer(reason="Missing or invalid rubric score", raw_payload=dict(raw_entry))
     raw_legend = raw_entry.get("legend")
@@ -353,11 +416,12 @@ def _extract_refusal_reason(raw_entry: "dict[str, Any]") -> "str | None":
     return None
 
 
-def _extract_float(value: "Any") -> "float | None":
+def _extract_float(value: "Any", maximum: float = 1.0) -> "float | None":
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    numeric = float(value)
-    return numeric if math.isfinite(numeric) else None
+    if not -_ROUNDING_TOLERANCE <= value <= maximum + _ROUNDING_TOLERANCE:
+        return None
+    return min(max(float(value), 0.0), float(maximum))
 
 
 def _extract_probabilities(value: "Any") -> "dict[str, float]":

@@ -4,6 +4,7 @@ import hashlib
 import hmac
 import inspect
 import logging
+import math
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
@@ -11,7 +12,7 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import msgspec
 
-from litestar_mcp.agent.spec import AgentMessage
+from litestar_mcp.agent.spec import FINISH_TASK_TOOL_NAME, AgentMessage
 from litestar_mcp.agent.streaming import AgentStreamFrame
 from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT
 from litestar_mcp.core.serialization import encode_json
@@ -20,7 +21,7 @@ from litestar_mcp.core.tools import Tool, ToolResult
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
 
-    from litestar_mcp.agent.classifiers._types import Answer, Classifier, ClassifierResponse, Question
+    from litestar_mcp.agent.classifiers._types import Answer, Classifier, Question
     from litestar_mcp.agent.models import GenerationOptions, ModelClient
     from litestar_mcp.agent.runtime import HookContext, HookSuppress, ModelHookRequest, TurnResponse
     from litestar_mcp.core.tools import ToolCall
@@ -500,7 +501,9 @@ class ClassifierToolGate(_BaseRuntimeHook):
         if not isinstance(raw_builder, str) and not callable(raw_builder):
             msg = "question_builder must be a prompt string or callable"
             raise TypeError(msg)
-        if self.min_score is not None and isinstance(self.min_score, bool):
+        if self.min_score is not None and (
+            type(self.min_score) not in (int, float) or not math.isfinite(self.min_score)
+        ):
             msg = f"min_score must be a float or None, got {self.min_score!r}"
             raise ValueError(msg)
 
@@ -523,29 +526,23 @@ class ClassifierToolGate(_BaseRuntimeHook):
         msg = f"question_builder must return a Question, Mapping, or str, got {type(built).__name__}"
         raise TypeError(msg)
 
-    def _is_answer_allowed(self, answer: "Answer") -> "bool":
-        """Evaluate one decoded classifier answer against configured gate thresholds."""
-        from litestar_mcp.agent.classifiers._types import (
-            BinaryAnswer,
-            ChoiceAnswer,
-            RefusalAnswer,
-            ScoreAnswer,
+    def _is_answer_allowed(self, question: "Question", answer: "Answer") -> "bool":
+        """Require an answer of the requested kind before applying the tool policy."""
+        from litestar_mcp.agent.classifiers._types import Binary, BinaryAnswer, Choice, ChoiceAnswer, ScoreAnswer
+
+        if isinstance(question, Binary):
+            return isinstance(answer, BinaryAnswer) and answer.passed and question.threshold <= answer.probability <= 1
+        if isinstance(question, Choice):
+            return (
+                isinstance(answer, ChoiceAnswer)
+                and answer.choice in question.labels
+                and (self.allowed_labels is None or answer.choice in self.allowed_labels)
+            )
+        return (
+            isinstance(answer, ScoreAnswer)
+            and 0 <= answer.score <= len(question.levels) - 1
+            and (self.min_score is None or answer.score >= self.min_score)
         )
-
-        if isinstance(answer, RefusalAnswer):
-            return False
-        if isinstance(answer, BinaryAnswer):
-            return bool(answer.passed)
-        if isinstance(answer, ChoiceAnswer):
-            return self.allowed_labels is None or answer.choice in self.allowed_labels
-        return isinstance(answer, ScoreAnswer) and (self.min_score is None or answer.score >= self.min_score)
-
-    def _is_response_allowed(self, response: "ClassifierResponse") -> "bool":
-        """Return True only when all decoded classifier answers satisfy configured gates."""
-        answers = response.answers
-        if not answers:
-            return False
-        return all(self._is_answer_allowed(answer) for answer in answers.values())
 
     def _reject_result(self, call: "ToolCall") -> "ToolResult":
         """Build a standardized error `ToolResult` blocking tool execution."""
@@ -573,7 +570,9 @@ class ClassifierToolGate(_BaseRuntimeHook):
             if not questions:
                 return self._reject_result(call)
             response = await self.classifier.classify(payload, questions)
-            allowed = self._is_response_allowed(response)
+            allowed = response.answers.keys() == questions.keys() and all(
+                self._is_answer_allowed(question, response.answers[key]) for key, question in questions.items()
+            )
         except Exception:
             _logger.warning("Classifier tool gate failed for %s; failing closed", call.name, exc_info=True)
             return self._reject_result(call)
@@ -667,9 +666,29 @@ class OutputScreeningHook(_BaseRuntimeHook):
         buffers: dict[str, str] = ctx.state.setdefault(_SCREENING_BUFFER_STATE_KEY, {})
         if frame.event_type == "delta":
             return await self._on_delta_frame(ctx, frame, buffers)
+        if frame.event_type == "tool_call" and ctx.agent.mode == "task" and frame.tool_name == FINISH_TASK_TOOL_NAME:
+            frame = msgspec.structs.replace(frame, payload=None)
+            return await self._on_terminal_frame(ctx, frame, buffers) or frame
         if frame.event_type in {"complete", "tool_call"}:
             return await self._on_terminal_frame(ctx, frame, buffers)
         return None
+
+    async def after_tool(self, ctx: "HookContext", call: "ToolCall", result: "ToolResult") -> "ToolResult | None":
+        """Screen task results before the runtime uses them as assistant output."""
+        if ctx.agent.mode != "task" or result.name != FINISH_TASK_TOOL_NAME or result.is_error:
+            return None
+        value = result.content if result.content is not None else call.arguments
+        text = value if isinstance(value, str) else encode_json(value).decode("utf-8")
+        screened = await self._screen_text(text, ctx)
+        if screened == text:
+            return None
+        assistant = ctx.messages[-1]
+        assistant.provider_replay = None
+        assistant.tool_calls = [
+            msgspec.structs.replace(item, arguments={"result": screened}) if item.call_id == call.call_id else item
+            for item in assistant.tool_calls
+        ]
+        return msgspec.structs.replace(result, content=screened)
 
     async def after_model(
         self,

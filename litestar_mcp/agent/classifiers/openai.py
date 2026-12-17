@@ -1,13 +1,14 @@
 """OpenAI Decisions API classifier adapter over ``httpx2``."""
 
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from litestar_mcp.agent.classifiers._types import (
+    Binary,
+    Choice,
     ClassifierResponse,
     Question,
     _decode_decisions_response,
-    _encode_question,
     validate_questions,
 )
 from litestar_mcp.agent.providers._http import (
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 
 __all__ = ("OpenAIDecisionsClassifier",)
 
+_MAX_SCORE_LEVELS = 10
 _OPENAI_BASE_URL = "https://api.openai.com/v1"
 
 
@@ -69,7 +71,7 @@ class OpenAIDecisionsClassifier:
         payload = {
             "model": self.model,
             "input": content,
-            "questions": {qid: _encode_question(question) for qid, question in validated.items()},
+            "questions": [self._encode_question(qid, question) for qid, question in validated.items()],
         }
         raw = await self._transport.post_json(
             self.url,
@@ -82,7 +84,7 @@ class OpenAIDecisionsClassifier:
             validated,
             default_model=self.model,
             provider_label="OpenAI Decisions API",
-            usage_keys=("usage", "usage_metadata"),
+            named_answers=True,
             error_cls=ProviderStreamError,
         )
 
@@ -93,3 +95,25 @@ class OpenAIDecisionsClassifier:
             msg = "OpenAI Decisions API requires an API key"
             raise ValueError(msg)
         return {"Authorization": f"Bearer {self.api_key}"}
+
+    @staticmethod
+    def _encode_question(name: str, question: Question) -> dict[str, Any]:
+        payload: dict[str, Any] = {"name": name, "instructions": question.instructions or name}
+        if isinstance(question, Binary):
+            payload["type"] = "predicate"
+        elif isinstance(question, Choice):
+            payload["type"] = "choice"
+            criteria = question.criteria or {}
+            payload["choices"] = [
+                {"value": label, "description": criteria[label]} if label in criteria else {"value": label}
+                for label in question.labels
+            ]
+        else:
+            if len(question.levels) > _MAX_SCORE_LEVELS:
+                msg = f"OpenAI Decisions accepts at most {_MAX_SCORE_LEVELS} levels for {name!r}"
+                raise ValueError(msg)
+            payload["type"] = "score"
+            payload["levels"] = [
+                {"label": str(index), "description": level} for index, level in enumerate(question.levels)
+            ]
+        return payload

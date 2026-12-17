@@ -114,7 +114,8 @@ async def test_tool_loop_and_frames() -> None:
 
 
 @pytest.mark.anyio
-async def test_delegation_emits_agent_transfer() -> None:
+@pytest.mark.parametrize("single_turn", [False, True])
+async def test_delegation_emits_agent_transfer(single_turn: bool) -> None:
     """AgentGroup delegation emits agent_transfer frame."""
     coordinator_responses = [
         [
@@ -131,7 +132,7 @@ async def test_delegation_emits_agent_transfer() -> None:
     ]
     model = MockModelClient(responses=coordinator_responses)
     coordinator = Agent(name="coordinator", model=model)
-    specialist = Agent(name="specialist", model=model)
+    specialist = Agent(name="specialist", model=model, mode="single_turn" if single_turn else "chat")
     group = AgentGroup(coordinator=coordinator, specialists=[specialist])
     runtime = AgentRuntime(target=group)
 
@@ -141,6 +142,8 @@ async def test_delegation_emits_agent_transfer() -> None:
 
     event_types = [f.event_type for f in received_frames]
     assert "agent_transfer" in event_types
+    assert received_frames[-1].payload is not None
+    assert received_frames[-1].payload["output"] == "Specialist handled the query."
     transfer_frame = next(f for f in received_frames if f.event_type == "agent_transfer")
     assert transfer_frame.agent_name == "specialist"
 
@@ -1343,6 +1346,8 @@ async def test_deferred_service_tier_fails_closed_with_streaming(source: str) ->
 
     response = await runtime.run_turn(turn_req)
     assert response.output == "non-streaming ok"
+    assert model.call_history[0]["options"] == GenerationOptions(service_tier="deferred", stream=False)
+    assert deferred_opts.stream is None
 
 
 @pytest.mark.anyio
@@ -1436,3 +1441,29 @@ async def test_cancelled_tool_batch_sealing(cancel_mode: str) -> None:
         assert tool_results[0].content == 16
         assert tool_results[1].is_error is True
         assert tool_results[1].content == {"error": "Tool call cancelled"}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("phase", ["after_model", "after_run", "on_event"])
+async def test_hook_timeout_never_reports_success(phase: str) -> None:
+    async def stall(*args: Any) -> None:
+        await anyio.sleep_forever()
+
+    class SlowHook(RuntimeHook):
+        pass
+
+    hook = SlowHook()
+    setattr(hook, phase, stall)
+    runtime = AgentRuntime(
+        Agent(name="bot", model=MockModelClient(responses=[[ModelDelta(event_type="delta", text="ok")]])),
+        budget=TurnBudget(timeout_seconds=0.05),
+        hooks=[hook],
+    )
+    send, receive = anyio.create_memory_object_stream[AgentStreamFrame](8)
+    async with send, receive:
+        with anyio.fail_after(2), pytest.raises(BudgetExceededError):
+            await runtime.produce(TurnRequest(user_message="hello"), send)
+        await send.aclose()
+        events = [frame.event_type async for frame in receive]
+        assert events[-1] == "error"
+        assert "complete" not in events

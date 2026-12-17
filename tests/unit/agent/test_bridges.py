@@ -41,7 +41,7 @@ from litestar_mcp.agent.bridges.mcp import (
 from litestar_mcp.agent.models import MockModelClient, ModelDelta
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest, TurnResponse
 from litestar_mcp.agent.spec import Agent, AgentGroup
-from litestar_mcp.agent.workflow import DynamicWorkflow, WorkflowContext
+from litestar_mcp.agent.workflow import DynamicWorkflow, RequestInput, WorkflowContext
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.serialization import decode_json, to_json
 from litestar_mcp.core.tools import tool
@@ -1102,25 +1102,7 @@ def test_agent_to_mcp_rejects_invalid_mode(bad_mode: str) -> None:
         agent_to_mcp(agent, mode=cast("Any", bad_mode))
 
 
-@pytest.mark.anyio
-async def test_workflow_to_mcp_executes_and_reports_progress() -> None:
-    """workflow_to_mcp runs multi-node workflows and emits notifications/progress frames when requested."""
-    wf = DynamicWorkflow(name="multi_step")
-
-    def step_one(ctx: WorkflowContext) -> str:
-        ctx.state["first"] = f"in:{ctx.state.get('topic', '')}"
-        return str(ctx.state["first"])
-
-    def step_two(ctx: WorkflowContext) -> str:
-        return f"{ctx.node_outputs['step_one']}->done"
-
-    def skipped_step(ctx: WorkflowContext) -> str:
-        return "unreachable"
-
-    wf.add_node("step_one", handler=step_one)
-    wf.add_node("step_two", handler=step_two, depends_on=["step_one"])
-    wf.add_node("skipped_step", handler=skipped_step, depends_on=["step_one"], condition=lambda _ctx: False)
-
+async def _stream_workflow(wf: DynamicWorkflow) -> list[dict[str, Any]]:
     plugin = workflow_to_mcp(wf, path="/mcp")
     app = Litestar(plugins=[plugin])
 
@@ -1152,7 +1134,7 @@ async def test_workflow_to_mcp_executes_and_reports_progress() -> None:
                 "id": "call-wf",
                 "method": "tools/call",
                 "params": {
-                    "name": "multi_step",
+                    "name": wf.name,
                     "arguments": {"input": {"topic": "alpha"}},
                     "_meta": {"progressToken": "wf-1"},
                 },
@@ -1162,7 +1144,66 @@ async def test_workflow_to_mcp_executes_and_reports_progress() -> None:
             assert stream_resp.status_code == 200
             raw_lines = [line async for line in stream_resp.aiter_lines()]
 
-    frames = [decode_json(line.removeprefix("data:").strip()) for line in raw_lines if line.startswith("data:")]
+    return [decode_json(line.removeprefix("data:").strip()) for line in raw_lines if line.startswith("data:")]
+
+
+@pytest.mark.anyio
+async def test_workflow_to_mcp_cycle_omits_progress_total() -> None:
+    wf = DynamicWorkflow(name="repeat")
+
+    def step(ctx: WorkflowContext) -> str:
+        return "stop" if "step" in ctx.node_outputs else "again"
+
+    wf.add_node("step", handler=step, loop_entry=True)
+    wf.add_edge("step", "step", route="again")
+    frames = await _stream_workflow(wf)
+    progress = [frame["params"] for frame in frames if frame.get("method") == "notifications/progress"]
+    assert [params["progress"] for params in progress] == [1.0, 2.0]
+    assert all("total" not in params for params in progress)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream", [True, False])
+async def test_workflow_to_mcp_reports_paused_run_as_error(stream: bool) -> None:
+    wf = DynamicWorkflow(name="approval")
+
+    def approve(ctx: WorkflowContext) -> None:
+        raise RequestInput
+
+    wf.add_node("approve", handler=approve)
+    if stream:
+        frames = await _stream_workflow(wf)
+        assert frames[-1]["result"]["isError"] is True
+        assert "paused" in frames[-1]["result"]["content"][0]["text"]
+    else:
+        plugin = workflow_to_mcp(wf)
+        Litestar(plugins=[plugin])
+        (wf_tool,) = mcp_to_tools(plugin)
+        with pytest.raises(MCPToolErrorResult) as exc:
+            await wf_tool.execute({"input": {}})
+        assert exc.value.content["error"] == "Workflow paused"
+
+
+@pytest.mark.anyio
+async def test_workflow_to_mcp_executes_and_reports_progress() -> None:
+    """workflow_to_mcp runs multi-node workflows and emits notifications/progress frames when requested."""
+    wf = DynamicWorkflow(name="multi_step")
+
+    def step_one(ctx: WorkflowContext) -> str:
+        ctx.state["first"] = f"in:{ctx.state.get('topic', '')}"
+        return str(ctx.state["first"])
+
+    def step_two(ctx: WorkflowContext) -> str:
+        return f"{ctx.node_outputs['step_one']}->done"
+
+    def skipped_step(ctx: WorkflowContext) -> str:
+        return "unreachable"
+
+    wf.add_node("step_one", handler=step_one)
+    wf.add_node("step_two", handler=step_two, depends_on=["step_one"])
+    wf.add_node("skipped_step", handler=skipped_step, depends_on=["step_one"], condition=lambda _ctx: False)
+
+    frames = await _stream_workflow(wf)
     progress_frames = [f for f in frames if f.get("method") == "notifications/progress"]
     assert len(progress_frames) == 3
     assert [f["params"]["progress"] for f in progress_frames] == [1.0, 2.0, 3.0]

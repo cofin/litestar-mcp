@@ -16,7 +16,13 @@ from litestar.di import Provide
 from litestar.plugins import InitPluginProtocol
 
 from litestar_mcp.agent.guards import BudgetExceededError, TurnBudget
-from litestar_mcp.agent.models import GoogleGenAIClient, ModelClient, ModelDelta, stream_turn_with_options
+from litestar_mcp.agent.models import (
+    GenerationOptions,
+    GoogleGenAIClient,
+    ModelClient,
+    ModelDelta,
+    stream_turn_with_options,
+)
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER, MemorySessionStore, SessionStore
 from litestar_mcp.agent.spec import (
     FINISH_TASK_TOOL_NAME,
@@ -36,7 +42,6 @@ if TYPE_CHECKING:
     from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
     from litestar.config.app import AppConfig
 
-    from litestar_mcp.agent.models import GenerationOptions
     from litestar_mcp.core.context import ToolContext
 
 CompactionHook = Callable[[list[AgentMessage]], Awaitable[list[AgentMessage]] | list[AgentMessage]]
@@ -140,6 +145,8 @@ class HookContext:
     """Scratch dictionary shared across hooks within a single turn."""
     token_usage: "dict[str, int]" = field(default_factory=dict)
     """Aggregated token usage counts updated during model streaming."""
+    deadline: float = float("inf")
+    """Monotonic time when the turn budget expires."""
 
 
 @dataclass(slots=True)
@@ -350,14 +357,15 @@ def _process_delta(
     return None
 
 
-async def _invoke_hook(hook: "RuntimeHook", method_name: "str", *args: "Any") -> "Any":
+async def _invoke_hook(hook: "RuntimeHook", method_name: "str", ctx: "HookContext", *args: "Any") -> "Any":
     """Invoke an optional synchronous or asynchronous hook method if present on `hook`."""
     fn = getattr(hook, method_name, None)
     if not callable(fn):
         return None
-    result = fn(*args)
+    result = fn(ctx, *args)
     if inspect.isawaitable(result):
-        return await result
+        with anyio.fail_after(max(ctx.deadline - anyio.current_time(), 0.0)):
+            return await result
     return result
 
 
@@ -539,7 +547,12 @@ class AgentRuntime(InitPluginProtocol):
         else:
             store_owner = ANONYMOUS_OWNER
             if turn.session_id:
-                existing = await self.sessions.load(ANONYMOUS_OWNER, turn.session_id)
+                try:
+                    with anyio.fail_after(self.budget.timeout_seconds):
+                        existing = await self.sessions.load(ANONYMOUS_OWNER, turn.session_id)
+                except TimeoutError as exc:
+                    msg = f"Turn timed out after {self.budget.timeout_seconds}s"
+                    raise BudgetExceededError(msg) from exc
                 sid = turn.session_id if existing is not None else uuid4().hex
             else:
                 sid = uuid4().hex
@@ -831,15 +844,7 @@ class AgentRuntime(InitPluginProtocol):
         hooks: "Sequence[RuntimeHook]",
         hook_ctx: "HookContext",
     ) -> "TurnResponse":
-        """Emit completion frame, invoke `after_run` hooks, and finalize span metrics."""
-        await emit(
-            AgentStreamFrame(
-                event_type="complete",
-                turn_id=tid,
-                agent_name=active_agent.name,
-                payload={"output": output_text, "token_usage": token_usage},
-            )
-        )
+        """Run completion hooks before reporting success to the consumer."""
         response = TurnResponse(
             session_id=sid,
             turn_id=tid,
@@ -850,6 +855,14 @@ class AgentRuntime(InitPluginProtocol):
         )
         for hook in hooks:
             await _invoke_hook(hook, "after_run", hook_ctx, response)
+        await emit(
+            AgentStreamFrame(
+                event_type="complete",
+                turn_id=tid,
+                agent_name=active_agent.name,
+                payload={"output": response.output, "token_usage": token_usage},
+            )
+        )
         self.span_manager.set_usage(
             span,
             token_usage.get("prompt_tokens", 0),
@@ -870,6 +883,7 @@ class AgentRuntime(InitPluginProtocol):
         the turn deadline while consumer backpressure remains outside it. Unexpected
         errors are logged and reported to stream consumers as a generic message.
         """
+        deadline = anyio.current_time() + self.budget.timeout_seconds
         store_owner, sid, tid = await self._resolve_session(turn)
         seq_state = [0]
         all_hooks = (*self.hooks, *turn.hooks)
@@ -887,6 +901,7 @@ class AgentRuntime(InitPluginProtocol):
             turn=turn,
             messages=[],
             token_usage=token_usage,
+            deadline=deadline,
         )
 
         async def emit(frame: "AgentStreamFrame") -> "None":
@@ -912,7 +927,6 @@ class AgentRuntime(InitPluginProtocol):
                         payload={"session_id": sid, "turn_id": tid},
                     )
                 )
-                deadline = anyio.current_time() + self.budget.timeout_seconds
                 active_agent, messages, output_text, token_usage = await self._run_locked_turn(
                     store_owner=store_owner,
                     sid=sid,
@@ -989,7 +1003,8 @@ class AgentRuntime(InitPluginProtocol):
             await lock_cm.__aenter__()
         lock_exc: tuple[Any, Any, Any] = (None, None, None)
         try:
-            history = await self.sessions.load(store_owner, sid)
+            with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
+                history = await self.sessions.load(store_owner, sid)
             messages: list[AgentMessage] = list(history) if history is not None else []
             if turn.user_message:
                 messages.append(AgentMessage(role="user", content=turn.user_message))
@@ -1013,7 +1028,8 @@ class AgentRuntime(InitPluginProtocol):
                 hooks=hooks,
                 is_streaming=is_streaming,
             )
-            await self.sessions.save(store_owner, sid, messages)
+            with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
+                await self.sessions.save(store_owner, sid, messages)
             return final_agent, messages, "".join(accumulated_text), token_usage
         except BaseException:
             lock_exc = sys.exc_info()
@@ -1164,6 +1180,18 @@ class AgentRuntime(InitPluginProtocol):
 
         _validate_streaming_options(model_request.options, is_streaming=is_streaming)
         return model_request
+
+    @staticmethod
+    def _resolve_unary_options(model: ModelClient, options: GenerationOptions | None) -> GenerationOptions | None:
+        """Use a non-streaming interaction for deferred turns unless the caller explicitly selected streaming."""
+        if options is not None and options.stream is not None:
+            return options
+        service = options.service_tier if options is not None else None
+        if (service or getattr(model, "service_tier", None)) != "deferred":
+            return options
+        return (
+            msgspec.structs.replace(options, stream=False) if options is not None else GenerationOptions(stream=False)
+        )
 
     async def _invoke_model_step(
         self,
@@ -1333,7 +1361,6 @@ class AgentRuntime(InitPluginProtocol):
         is_streaming: "bool",
     ) -> Agent:
         """Run the multi-turn model calling and tool execution loop."""
-        completed_naturally = False
         total_tool_calls = 0
 
         for turn_idx in range(self.budget.max_turns):
@@ -1356,8 +1383,11 @@ class AgentRuntime(InitPluginProtocol):
 
             turn_text: list[str] = []
             tool_calls: list[ToolCall] = []
+            model_client = self._resolve_model(active_agent)
+            if not is_streaming:
+                model_request.options = self._resolve_unary_options(model_client, model_request.options)
             turn_replay = await self._invoke_model_step(
-                self._resolve_model(active_agent),
+                model_client,
                 model_request,
                 deadline,
                 active_agent,
@@ -1372,13 +1402,16 @@ class AgentRuntime(InitPluginProtocol):
                 hooks=hooks,
             )
 
+            original_text = "".join(turn_text)
             complete_turn_text = await self._apply_after_model_hooks(
                 hooks,
                 hook_ctx,
                 messages,
                 tool_calls,
-                "".join(turn_text),
+                original_text,
             )
+            if complete_turn_text != original_text:
+                turn_replay = None
             if complete_turn_text:
                 accumulated_text.append(complete_turn_text)
 
@@ -1390,8 +1423,7 @@ class AgentRuntime(InitPluginProtocol):
                     turn_replay=turn_replay,
                     turn_idx=turn_idx,
                 ):
-                    completed_naturally = True
-                    break
+                    return active_agent
                 continue
 
             total_tool_calls += len(tool_calls)
@@ -1443,8 +1475,10 @@ class AgentRuntime(InitPluginProtocol):
                 if finish_output is not None:
                     if not "".join(accumulated_text) and finish_output:
                         accumulated_text.append(finish_output)
-                    completed_naturally = True
-                    break
+                    return active_agent
+
+            if active_agent.mode == "single_turn":
+                return active_agent
 
             new_agent, transfer_frame = _check_agent_transfer(self.target, active_agent, tool_calls, tool_results, tid)
             if new_agent is not None:
@@ -1453,15 +1487,8 @@ class AgentRuntime(InitPluginProtocol):
             if transfer_frame is not None:
                 await emit(transfer_frame)
 
-            if active_agent.mode == "single_turn":
-                completed_naturally = True
-                break
-
-        if not completed_naturally:
-            msg = f"Turn budget exceeded (max_turns={self.budget.max_turns})"
-            raise BudgetExceededError(msg)
-
-        return active_agent
+        msg = f"Turn budget exceeded (max_turns={self.budget.max_turns})"
+        raise BudgetExceededError(msg)
 
     @staticmethod
     async def _drain_stream(

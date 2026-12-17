@@ -2033,7 +2033,8 @@ async def test_google_provider_interactions_api_deferred_and_get_interaction() -
     assert seen_calls[0][1] == "https://generativelanguage.googleapis.com/v1beta/interactions"
     assert seen_calls[0][2] is not None
     assert seen_calls[0][2]["service_tier"] == "deferred"
-    assert seen_calls[0][2]["background"] is True
+    assert seen_calls[0][2]["background"] is False
+    assert seen_calls[0][2]["input"][0]["type"] == "user_input"
     assert seen_calls[1][0] == "GET"
     assert seen_calls[1][1] == "https://generativelanguage.googleapis.com/v1beta/interactions/inter-42"
 
@@ -3972,3 +3973,26 @@ async def test_ollama_iter_parts_avoids_duplicate_text(
     if with_image:
         expected_message["images"] = [base64.b64encode(raw_png).decode("ascii")]
     assert captured[0]["messages"] == [expected_message]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", ["completed", "in_progress", "failed", "cancelled", "requires_action"])
+async def test_google_deferred_turn_requires_terminal_steps(status: str) -> None:
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            content=encode_json(
+                {"status": status, "steps": [{"type": "model_output", "content": [{"type": "text", "text": "answer"}]}]}
+            ),
+        )
+
+    async with _mock_client(handler) as client:
+        provider = GoogleProvider(client=client, service_tier="deferred")
+        stream = provider.stream_turn(
+            system_instruction=None, messages=[], tools=[], options=GenerationOptions(stream=False)
+        )
+        if status == "completed":
+            assert [item.text for item in await _collect(stream) if item.event_type == "delta"] == ["answer"]
+        else:
+            with pytest.raises(ProviderStreamError):
+                await _collect(stream)

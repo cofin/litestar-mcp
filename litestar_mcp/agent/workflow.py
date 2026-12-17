@@ -199,6 +199,8 @@ class WorkflowContext:
     """Optional cooperative cancellation signal checked by the scheduler and forwarded to agent turns."""
     tool_context: "ToolContext | None" = None
     """Optional `ToolContext` propagated to `ToolNode` and nested workflow executions."""
+    paused_children: dict[str, "WorkflowContext"] = field(default_factory=dict, init=False, repr=False)
+    """Paused child runs keyed by nested node name, retained only for interrupts that request a rerun."""
     _node_runner: "Callable[..., Awaitable[Any]] | None" = field(default=None, init=False, repr=False)
     _routed_activated: set[str] = field(default_factory=set, init=False, repr=False)
     _raw_outputs: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
@@ -286,11 +288,11 @@ class WorkflowContext:
         return self._raw_outputs.get(node_name, default)
 
     def queue_resume_propagation(self, node_name: str) -> None:
-        """Queue a non-rerun paused node for downstream propagation when execution resumes."""
+        """Queue a settled node for downstream propagation when execution resumes."""
         self._pending_resume_propagations.append(node_name)
 
     def consume_resume_propagations(self) -> list[str]:
-        """Drain and return queued non-rerun node names awaiting downstream propagation."""
+        """Drain and return settled node names awaiting downstream propagation."""
         queued = list(self._pending_resume_propagations)
         self._pending_resume_propagations.clear()
         return queued
@@ -613,34 +615,29 @@ class DynamicWorkflow:
         return ready
 
 
-def should_skip(node: WorkflowNode, ctx: WorkflowContext) -> bool:
+def should_skip(node: WorkflowNode, ctx: WorkflowContext, *, predecessors: Sequence[str] | None = None) -> bool:
     """Determine whether a workflow node should be skipped due to condition or upstream status.
 
     Args:
         node: WorkflowNode to evaluate.
         ctx: Current WorkflowContext.
+        predecessors: Effective unconditional predecessors, including explicit graph edges.
+            Defaults to the node's declared dependencies.
 
     Returns:
         True if the node should be skipped, False otherwise.
     """
     if node.condition is not None and not node.condition(ctx):
         return True
-    if not node.depends_on:
-        return False
-    recorded = [ctx.step_results[dep] for dep in node.depends_on if dep in ctx.step_results]
-    if not recorded:
-        return False
-    if any(r.status == "failed" for r in recorded) and not (isinstance(node, JoinNode) and node.allow_failed):
-        return True
-    if any(r.status == "completed" for r in recorded):
-        return False
-    return not (isinstance(node, JoinNode) and node.join_mode == "any" and len(recorded) < len(node.depends_on))
+    return _should_skip_predecessors(node, ctx, node.depends_on if predecessors is None else predecessors)
 
 
 async def run_workflow_node(
     node: WorkflowNode,
     ctx: WorkflowContext,
     runtime_factory: Callable[[Agent], AgentRuntime] | None = None,
+    *,
+    workflow: DynamicWorkflow | None = None,
 ) -> Any:
     """Execute a single workflow node, tool, classifier, parallel fan-out, nested workflow, or JoinNode.
 
@@ -648,6 +645,7 @@ async def run_workflow_node(
         node: The WorkflowNode definition to execute.
         ctx: Current WorkflowContext.
         runtime_factory: Optional factory callable returning an AgentRuntime for an Agent.
+        workflow: Parent graph for explicit join inputs and classifier routes.
 
     Returns:
         The output produced by the node's target.
@@ -655,7 +653,7 @@ async def run_workflow_node(
     Raises:
         RuntimeError: If the node has no executable target.
     """
-    return await _execute_node_impl(node, ctx, runtime_factory=runtime_factory)
+    return await _execute_node_impl(node, ctx, runtime_factory=runtime_factory, workflow=workflow)
 
 
 async def _execute_node_impl(
@@ -705,7 +703,10 @@ async def _execute_single_node_target(
     if node.agent is not None:
         return await _run_agent_node(node, ctx, runtime_factory=runtime_factory)
     if isinstance(node, JoinNode):
-        return {dep: ctx.node_outputs[dep] for dep in node.depends_on if dep in ctx.node_outputs}
+        inputs = list(node.depends_on)
+        if workflow is not None and workflow.nodes.get(node.name) is node:
+            inputs.extend(edge.source for edge in workflow.edges if edge.target == node.name and edge.route is None)
+        return {dep: ctx.node_outputs[dep] for dep in inputs if dep in ctx.node_outputs}
 
     msg = f"Node '{node.name}' has no executable target"
     raise RuntimeError(msg)
@@ -915,22 +916,34 @@ async def _run_nested_workflow(
     if node.workflow is None:
         msg = f"Node '{node.name}' has no nested workflow"
         raise RuntimeError(msg)
-    if node.input_fn is not None:
-        raw_state = node.input_fn(ctx)
-        if inspect.isawaitable(raw_state):
-            raw_state = await raw_state
-        child_state = dict(raw_state)
-    else:
-        child_state = dict(ctx.state)
     target_engine = engine if engine is not None else WorkflowEngine()
-    child_ctx = await target_engine.execute_run(
-        node.workflow,
-        initial_state=child_state,
-        tool_context=ctx.tool_context,
-        cancel_event=ctx.cancel_event,
-    )
+    child_ctx = ctx.paused_children.pop(node.name, None)
+    if child_ctx is None:
+        if node.input_fn is None:
+            child_state = dict(ctx.state)
+        else:
+            raw_state = node.input_fn(ctx)
+            if inspect.isawaitable(raw_state):
+                raw_state = await raw_state
+            child_state = dict(raw_state)
+        child_ctx = await target_engine.execute_run(
+            node.workflow,
+            initial_state=child_state,
+            tool_context=ctx.tool_context,
+            cancel_event=ctx.cancel_event,
+        )
+    else:
+        interrupt_id = child_ctx.pending_interrupts[0].interrupt_id
+        child_ctx = await target_engine.resume_run(
+            node.workflow,
+            child_ctx,
+            inputs={interrupt_id: ctx.resume_inputs[interrupt_id]},
+            cancel_event=ctx.cancel_event,
+        )
     if child_ctx.status == "paused" and child_ctx.pending_interrupts:
         intr = child_ctx.pending_interrupts[0]
+        if intr.rerun_on_resume:
+            ctx.paused_children[node.name] = child_ctx
         raise RequestInput(
             intr.message,
             interrupt_id=intr.interrupt_id,
@@ -1061,7 +1074,7 @@ class WorkflowEngine:
             else WorkflowContext(state=context_or_state, node_outputs=context_or_state)
         )
 
-        if should_skip(node, ctx):
+        if should_skip(node, ctx, predecessors=_build_graph_index(workflow).uncond_preds[node_name]):
             ctx.step_results[node_name] = StepResult(node_name=node_name, output=None, status="skipped")
             return None
 
@@ -1204,9 +1217,9 @@ class WorkflowEngine:
                     cancel_event=cancel_event,
                     event_send=send_stream,
                 )
-            except cancelled_exc_cls:
-                raise
-            except BaseException as exc:  # noqa: BLE001
+            except BaseException as exc:
+                if isinstance(exc, cancelled_exc_cls):
+                    raise
                 captured_exc = exc
             finally:
                 send_stream.close()
@@ -1392,29 +1405,18 @@ class WorkflowEngine:
     ) -> None:
         """Execute one scheduled node with retries, HITL pause, cancellation, and tracing."""
         if ctx.status == "paused":
-            scheduler.abort_pending_node(node_name)
+            scheduler.finish_node(node_name, settled=False)
             return
         if ctx.cancel_event is not None and ctx.cancel_event.is_set():
             ctx.status = "cancelled"
-            scheduler.abort_pending_node(node_name)
+            scheduler.finish_node(node_name, settled=False)
             tg.cancel_scope.cancel()
             return
 
         node = workflow.nodes[node_name]
-        if should_skip(node, ctx):
-            ctx.step_results[node_name] = StepResult(node_name=node_name, output=None, status="skipped")
-            ctx.node_outputs[node_name] = None
-            ctx.state[node_name] = None
-            _emit_workflow_event(
-                event_send,
-                WorkflowEvent(
-                    event_type="node_skipped",
-                    run_id=ctx.run_id,
-                    workflow_name=workflow.name,
-                    node_name=node_name,
-                ),
-            )
-            scheduler.finish_node(node_name, None, True)
+        if should_skip(node, ctx, predecessors=scheduler.index.uncond_preds[node_name]):
+            scheduler.mark_skipped_record(node_name)
+            scheduler.finish_node(node_name)
             return
 
         try:
@@ -1522,7 +1524,7 @@ class WorkflowEngine:
                 )
             except RequestInput as exc:
                 _record_node_pause(ctx, workflow, node_name, exc, attempt, event_send)
-                scheduler.pause_node(node_name)
+                scheduler.finish_node(node_name, settled=False)
                 return
             except TurnCancelledError as exc:
                 if ctx.cancel_event is not None and ctx.cancel_event.is_set():
@@ -1550,12 +1552,16 @@ class WorkflowEngine:
                         tg.cancel_scope.cancel()
                         return
                     continue
-                _record_node_failure(ctx, workflow, node_name, exc, attempt, event_send)
+                tolerated = _tolerates_failure(workflow, scheduler.index, node_name)
+                _record_node_failure(ctx, workflow, node_name, exc, attempt, event_send, tolerated=tolerated)
+                if tolerated:
+                    scheduler.finish_node(node_name)
+                    return
                 tg.cancel_scope.cancel()
                 raise
 
             _record_node_completion(ctx, workflow, node_name, out, unwrapped_out, attempt, event_send)
-            scheduler.finish_node(node_name, out, False)
+            scheduler.finish_node(node_name)
             return
 
     async def run(
@@ -1802,7 +1808,6 @@ class _GraphScheduler:
     index: _GraphIndex
     send_channel: "MemoryObjectSendStream[str]"
     emit: Callable[[WorkflowEvent], None] | None = None
-    active_tasks: int = 0
     in_flight: set[str] = field(default_factory=set)
     settled_gen: dict[str, int] = field(default_factory=lambda: defaultdict(int))
     consumed_gen: dict[str, dict[str, int]] = field(default_factory=lambda: defaultdict(dict))
@@ -1819,32 +1824,21 @@ class _GraphScheduler:
         if target in self.in_flight:
             return
         self.in_flight.add(target)
-        self.active_tasks += 1
         self.send_channel.send_nowait(target)
 
-    def finish_node(self, node_name: str, raw_out: Any, was_skipped: bool) -> None:
-        """Propagate completion or skip from a finished node and close when idle."""
-        self.settled_gen[node_name] += 1
+    def finish_node(self, node_name: str, *, settled: bool = True) -> None:
+        """Release a worker, propagating only results that reached a terminal state."""
         self.in_flight.discard(node_name)
-        is_cancelled = self.ctx.cancel_event is not None and self.ctx.cancel_event.is_set()
-        if self.ctx.status != "paused" and not is_cancelled:
-            self.propagate(node_name, raw_out, was_skipped)
-        self.active_tasks -= 1
-        if self.active_tasks == 0:
-            self.send_channel.close()
-
-    def pause_node(self, node_name: str) -> None:
-        """Settle a paused node without scheduling downstream nodes and close when idle."""
-        self.in_flight.discard(node_name)
-        self.active_tasks -= 1
-        if self.active_tasks == 0:
-            self.send_channel.close()
-
-    def abort_pending_node(self, node_name: str) -> None:
-        """Drop a queued node before execution on pause or cancellation and close when idle."""
-        self.in_flight.discard(node_name)
-        self.active_tasks -= 1
-        if self.active_tasks == 0:
+        if settled:
+            result = self.ctx.step_results[node_name]
+            if result.status != "skipped":
+                self.settled_gen[node_name] += 1
+            if self.ctx.status == "paused":
+                self.ctx.queue_resume_propagation(node_name)
+            elif self.ctx.cancel_event is None or not self.ctx.cancel_event.is_set():
+                self.propagate(node_name)
+                self.resolve_deferred_untaken()
+        if not self.in_flight:
             self.send_channel.close()
 
     def mark_skipped_record(self, target: str) -> None:
@@ -1898,16 +1892,13 @@ class _GraphScheduler:
         )
         return all_settled and none_completed
 
-    def propagate(self, source: str, raw_out: Any, was_skipped: bool) -> None:
-        """Propagate completion or skip downstream and resolve untaken routed branches."""
-        if was_skipped:
+    def propagate(self, source: str) -> None:
+        """Propagate a settled result before checking which routed branches remain reachable."""
+        result = self.ctx.step_results[source]
+        if result.status != "completed":
             self._propagate_skipped(source)
-        else:
-            self.propagate_completed(source, raw_out)
-        self.resolve_deferred_untaken()
-
-    def propagate_completed(self, source: str, raw_out: Any) -> None:
-        """Schedule downstream targets unlocked by a completed node."""
+            return
+        raw_out = self.ctx.get_raw_output(source, result.output)
         for target in self.index.uncond_targets[source]:
             if self._can_schedule_uncond(target, source):
                 self.record_consumed(target)
@@ -1940,9 +1931,9 @@ class _GraphScheduler:
                 continue
             self.record_consumed(target)
             target_node = self.workflow.nodes[target]
-            if _should_skip_unconditional_edges(target, target_node, self.ctx, self.index.uncond_preds):
+            if _should_skip_predecessors(target_node, self.ctx, self.index.uncond_preds[target]):
                 self.mark_skipped_record(target)
-                self.propagate(target, None, True)
+                self.propagate(target)
             else:
                 self.enqueue(target)
         for edge in self.index.routed_out_edges[source]:
@@ -1965,7 +1956,7 @@ class _GraphScheduler:
                     self.deferred_untaken.discard(candidate)
                     self.mark_skipped_record(candidate)
                     progressed = True
-                    self.propagate(candidate, None, True)
+                    self.propagate(candidate)
                     break
             if not progressed:
                 break
@@ -2005,16 +1996,20 @@ def _validate_workflow_output(workflow: DynamicWorkflow, ctx: WorkflowContext) -
         raise ValueError(msg) from exc
 
 
-def _should_skip_unconditional_edges(
-    node_name: str,
-    node: WorkflowNode,
-    ctx: WorkflowContext,
-    uncond_preds: Mapping[str, list[str]],
-) -> bool:
-    """Determine if a node should skip based on its unconditional predecessors."""
-    preds = uncond_preds.get(node_name)
-    if not preds:
+def _tolerates_failure(workflow: DynamicWorkflow, index: _GraphIndex, node_name: str) -> bool:
+    """Continue only if every consumer explicitly allows a failed input."""
+    targets = index.uncond_targets[node_name]
+    if not targets or index.routed_out_edges[node_name]:
         return False
+    for target in targets:
+        node = workflow.nodes[target]
+        if not isinstance(node, JoinNode) or not node.allow_failed:
+            return False
+    return True
+
+
+def _should_skip_predecessors(node: WorkflowNode, ctx: WorkflowContext, preds: Sequence[str]) -> bool:
+    """Check predecessor status without evaluating the worker's condition."""
     recorded = [ctx.step_results[p] for p in preds if p in ctx.step_results]
     if not recorded:
         return False
@@ -2254,6 +2249,8 @@ def _record_node_failure(
     exc: Exception,
     attempt: int,
     event_send: "MemoryObjectSendStream[WorkflowEvent] | None",
+    *,
+    tolerated: bool = False,
 ) -> None:
     """Record terminal node failure state on WorkflowContext and emit node_failed."""
     error_text = f"{type(exc).__name__}: {exc}"
@@ -2263,7 +2260,11 @@ def _record_node_failure(
         status="failed",
         error=error_text,
     )
-    ctx.status = "failed"
+    if tolerated:
+        ctx.node_outputs.pop(node_name, None)
+        ctx.state.pop(node_name, None)
+    else:
+        ctx.status = "failed"
     _emit_workflow_event(
         event_send,
         WorkflowEvent(
@@ -2381,7 +2382,7 @@ def _seed_resumed_scheduler(
     pending_set = set(pending_propagations)
 
     for node_name, result in ctx.step_results.items():
-        if result.status in ("completed", "skipped"):
+        if result.status in ("completed", "skipped", "failed"):
             if node_name in pending_set:
                 prior_gen = ctx.visit_counts.get(node_name, 0) - 1
                 if prior_gen > 0:
@@ -2389,19 +2390,13 @@ def _seed_resumed_scheduler(
             else:
                 scheduler.settled_gen[node_name] = max(ctx.visit_counts.get(node_name, 0), 1)
     for node_name, result in ctx.step_results.items():
-        if result.status in ("completed", "skipped"):
+        if result.status in ("completed", "skipped", "failed"):
             scheduler.record_consumed(node_name)
 
     for pending_name in pending_propagations:
-        if (
-            pending_name in workflow.nodes
-            and pending_name in ctx.step_results
-            and ctx.step_results[pending_name].status == "completed"
-        ):
+        if pending_name in workflow.nodes:
             scheduler.settled_gen[pending_name] = max(ctx.visit_counts.get(pending_name, 0), 1)
-            raw_out = ctx.get_raw_output(pending_name, ctx.step_results[pending_name].output)
-            scheduler.propagate_completed(pending_name, raw_out)
-            scheduler.resolve_deferred_untaken()
+            scheduler.propagate(pending_name)
 
     for node_name, node in workflow.nodes.items():
         if node_name in ctx.step_results or node_name in scheduler.in_flight:
@@ -2411,17 +2406,18 @@ def _seed_resumed_scheduler(
         routed_ready = not has_routed_in or node_name in scheduler.routed_activated or node.loop_entry
         preds = index.uncond_preds[node_name]
         preds_settled = all(
-            p in ctx.step_results and ctx.step_results[p].status in ("completed", "skipped") for p in preds
+            p in ctx.step_results and ctx.step_results[p].status in ("completed", "skipped", "failed") for p in preds
         )
         if is_entry or (routed_ready and preds_settled and (bool(preds) or node_name in scheduler.routed_activated)):
-            if preds and _should_skip_unconditional_edges(node_name, node, ctx, index.uncond_preds):
+            if preds and _should_skip_predecessors(node, ctx, preds):
                 scheduler.mark_skipped_record(node_name)
-                scheduler.propagate(node_name, None, True)
+                scheduler.propagate(node_name)
             else:
                 scheduler.record_consumed(node_name)
                 scheduler.enqueue(node_name)
 
-    if scheduler.active_tasks == 0:
+    scheduler.resolve_deferred_untaken()
+    if not scheduler.in_flight:
         scheduler.send_channel.close()
 
 

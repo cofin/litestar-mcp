@@ -96,17 +96,33 @@ Pass any model adapter to an individual agent or as `default_model` on the runti
 
 | Provider Class | Target API | Default Model | Package Requirement |
 | :--- | :--- | :--- | :--- |
-| `GoogleGenAIClient` | Google Gemini and Vertex AI via SDK (use `gemini-4-neon` for frontier reasoning) | `gemini-4-hydrogen` | `litestar-mcp[google-genai]` |
-| `GoogleProvider` | Zero-SDK Gemini Developer, Vertex AI, and Interactions API | `gemini-4-hydrogen` | Base package |
+| `GoogleGenAIClient` | Gemini and Vertex AI via SDK | `gemini-4-hydrogen` | `litestar-mcp[google-genai]` |
+| `GoogleProvider` | Gemini and Vertex AI over HTTP | `gemini-4-hydrogen` | Base package |
 | `AnthropicProvider` | Anthropic Messages API with optional extended thinking | `claude-sonnet-5-5` | Base package |
 | `OpenAIProvider` | OpenAI Responses API with optional reasoning config | `gpt-6.2-sol` | Base package |
 | `AzureOpenAIProvider` | Azure OpenAI v1 Responses API by deployment name | `gpt-6.2-sol` | Base package |
-| `OpenAICompatibleProvider` | OpenAI-compatible Chat Completions profiles (`openai`, `groq`, `deepseek`, `mistral`, `xai`, `openrouter`, `vllm`) | Per-profile (`gpt-6.2-sol` for `openai`) | Base package |
+| `OpenAICompatibleProvider` | Chat Completions | Per-profile (`gpt-6.2-sol` for `openai`) | Base package |
 | `OpenRouterProvider` | OpenRouter with upstream provider routing policies | `google/gemini-4-hydrogen` | Base package |
 | `OllamaProvider` | Local or remote Ollama servers with tool calling | `gemma4` | Base package |
 | `BedrockProvider` | Amazon Bedrock ConverseStream with SigV4 or API keys | `global.anthropic.claude-sonnet-5-5` | Base package |
 
-Import `GoogleGenAIClient` from `litestar_mcp.agent` and the eight HTTP providers from `litestar_mcp.agent.providers`. All built-in providers preserve provider replay metadata and Gemini thought signatures across multi-step tool calls automatically.
+Import `GoogleGenAIClient` from `litestar_mcp.agent` and the eight HTTP providers from `litestar_mcp.agent.providers`. Both Google clients use Hydrogen by default. For more complex reasoning, pass `model="gemini-4-neon"` to either client.
+
+For Azure, pass `deployment` if your deployment name differs from the default. For Bedrock, the default profile permits global routing. Pass a regional profile if your application requires one. For local Ollama, run `ollama pull gemma4` first.
+
+`OpenAICompatibleProvider` selects the model by profile unless you pass `model`:
+
+| Profile | Default model |
+| :--- | :--- |
+| `openai` | `gpt-6.2-sol` |
+| `groq` | `openai/gpt-oss-120b` |
+| `deepseek` | `deepseek-flash` |
+| `mistral` | `mistral-large-latest` |
+| `xai` | `grok-4.7` |
+| `openrouter` | `google/gemini-4-hydrogen` |
+| `vllm` | Pass the model name served by your deployment. |
+
+For classification, `GeminiDecisionsClassifier` uses `gemini-decision-2`. `OpenAIDecisionsClassifier` uses `gpt-6-luna`, and `TypesafeDecisionsClassifier` uses `jev-latest`.
 
 ```python title="docs/examples/agent/coffee_shop_agent.py"
 --8<-- "docs/examples/agent/coffee_shop_agent.py:94:118"

@@ -60,10 +60,14 @@ class WorkflowRun(msgspec.Struct, kw_only=True):
     """Optional error description recorded when `status` transitions to `failed`."""
     created_at: float = msgspec.field(default_factory=time.time)
     """Unix epoch timestamp (seconds) when the workflow run was created."""
+    node_names: tuple[str, ...] = ()
+    """Graph order used to discover paused nodes without listing store keys."""
     pending_interrupts: list[str] = msgspec.field(default_factory=list)
     """Ordered list of unresolved interrupt identifiers awaiting human-in-the-loop input."""
     resume_inputs: dict[str, Any] = msgspec.field(default_factory=dict)
     """Validated resume inputs keyed by `interrupt_id` and unambiguous node name."""
+    resolving_interrupts: dict[str, tuple[str, ...] | None] = msgspec.field(default_factory=dict)
+    """Validated interrupt IDs and optional routes awaiting durable node updates."""
     cancel_reason: str | None = None
     """Optional cancellation reason recorded when `status` transitions to `cancelled`."""
 
@@ -85,6 +89,8 @@ class NodeRecord(msgspec.Struct, kw_only=True):
     """Unix epoch timestamp (seconds) scheduled for the next retry when `status` is `retrying`."""
     visit_count: int = 1
     """Execution visit count for bounded routed cycle tracking."""
+    interrupt_id: str | None = None
+    """Identifier of the pending interrupt when this node is paused."""
     routes: tuple[str, ...] | None = None
     """Optional selected route keys when the node returned a `RouteDecision`."""
 
@@ -145,11 +151,31 @@ class WorkflowStore:
         Returns:
             The decoded WorkflowRun record or None if not found.
         """
-        run_key = self._run_key(run_id)
-        data = await self.store.get(run_key)
+        run = await self.get_run_record(run_id)
+        if run is not None and run.node_names and run.status in ("running", "paused"):
+            nodes = await self.get_nodes(run_id, run.node_names)
+            self.restore_interrupts(run, nodes)
+        return run
+
+    async def get_run_record(self, run_id: str) -> WorkflowRun | None:
+        """Load only the run key for terminal checks or callers already fetching nodes."""
+        data = await self.store.get(self._run_key(run_id))
         if data is None:
             return None
         return decode_json(data, target_type=WorkflowRun)
+
+    @staticmethod
+    def restore_interrupts(run: WorkflowRun, nodes: Mapping[str, NodeRecord]) -> None:
+        """Rebuild active pauses from node-owned requests and unfinished resolution writes."""
+        if run.status not in ("running", "paused"):
+            return
+        pending = dict.fromkeys(run.resolving_interrupts)
+        for name in run.node_names or nodes.keys():
+            record = nodes.get(name)
+            if record is not None and record.status == "paused" and record.interrupt_id is not None:
+                pending[record.interrupt_id] = None
+        run.pending_interrupts = list(pending)
+        run.status = "paused" if pending else "running"
 
     async def set_run_status(
         self,
@@ -160,6 +186,7 @@ class WorkflowStore:
         cancel_reason: str | None = None,
         pending_interrupts: list[str] | None = None,
         resume_inputs: dict[str, Any] | None = None,
+        resolving_interrupts: dict[str, tuple[str, ...] | None] | None = None,
     ) -> WorkflowRun:
         """Update the status and optional metadata of a workflow run.
 
@@ -174,6 +201,7 @@ class WorkflowStore:
             cancel_reason: Optional reason recorded when transitioning to cancelled.
             pending_interrupts: Optional replacement list of active interrupt IDs.
             resume_inputs: Optional replacement mapping of validated resume inputs.
+            resolving_interrupts: Optional validated interrupts awaiting node updates.
 
         Returns:
             The updated (or unchanged terminal) WorkflowRun record.
@@ -181,7 +209,7 @@ class WorkflowStore:
         Raises:
             KeyError: If the workflow run does not exist.
         """
-        run = await self.get_run(run_id)
+        run = await self.get_run_record(run_id)
         if run is None:
             raise KeyError(run_id)
         if run.status in ("completed", "failed", "cancelled"):
@@ -194,6 +222,8 @@ class WorkflowStore:
             run.pending_interrupts = list(pending_interrupts)
         if resume_inputs is not None:
             run.resume_inputs = dict(resume_inputs)
+        if resolving_interrupts is not None:
+            run.resolving_interrupts = dict(resolving_interrupts)
         payload = encode_json(run)
         await self.store.set(self._run_key(run_id), payload, expires_in=self.ttl_seconds)
         return run

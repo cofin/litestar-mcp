@@ -68,8 +68,10 @@ class TypesafeDecisionsClassifier:
         headers = self._auth_headers()
         payload = {
             "model": self.model,
-            "input": content,
-            "questions": {qid: _encode_question(question) for qid, question in validated.items()},
+            "state": content,
+            "questions": {
+                qid: _encode_question(qid, question, default_description=None) for qid, question in validated.items()
+            },
         }
         raw = await self._transport.post_json(
             self.url,

@@ -44,8 +44,6 @@ from litestar_mcp.agent.workflow import (
     WorkflowEngine,
     WorkflowEvent,
     WorkflowNode,
-    _build_graph_index,
-    _should_skip_unconditional_edges,
     run_workflow_node,
     should_skip,
 )
@@ -1381,6 +1379,7 @@ async def test_request_input_pause_in_routed_cycle_visit_two_no_rerun() -> None:
     ("run_a", "run_b", "expected_c_status"),
     [
         (True, False, "completed"),
+        (False, True, "completed"),
         (False, False, "skipped"),
     ],
 )
@@ -1401,35 +1400,98 @@ async def test_mixed_depends_on_and_unconditional_edge_skip_behavior(
     assert ctx.step_results["c"].status == expected_c_status
 
 
-@pytest.mark.parametrize(
-    ("allow_failed", "expected_skip"),
-    [
-        (False, True),
-        (True, False),
-    ],
-)
-def test_should_skip_unconditional_edges_checks_all_preds_with_depends_on(
-    allow_failed: bool,
-    expected_skip: bool,
-) -> None:
-    """_should_skip_unconditional_edges inspects add_edge failures even when depends_on is non-empty."""
-    wf = DynamicWorkflow("mixed-skip-check")
-    wf.add_node("a", handler=lambda _c: "ok")
-    wf.add_node("b", handler=lambda _c: "fail")
-    if allow_failed:
-        wf.add_node(JoinNode(name="c", depends_on=("a",), allow_failed=True))
-    else:
-        wf.add_node("c", handler=lambda _c: "c", depends_on=["a"])
-    wf.add_edge("b", "c")
+@pytest.mark.anyio
+@pytest.mark.parametrize("allow_failed", [True, False])
+@pytest.mark.parametrize(("dependency", "edge"), [("ok", "bad"), ("bad", "ok")])
+async def test_join_handles_failed_branch_after_retries(allow_failed: bool, dependency: str, edge: str) -> None:
+    """Only a tolerant join can continue when its upstream handler exhausts retries."""
+    attempts = 0
 
-    index = _build_graph_index(wf)
-    ctx = WorkflowContext(
-        step_results={
-            "a": StepResult(node_name="a", output="ok", status="completed"),
-            "b": StepResult(node_name="b", output=None, status="failed", error="boom"),
-        }
-    )
-    assert _should_skip_unconditional_edges("c", wf.nodes["c"], ctx, index.uncond_preds) is expected_skip
+    def fail(_: WorkflowContext) -> None:
+        nonlocal attempts
+        attempts += 1
+        msg = "branch failed"
+        raise ValueError(msg)
+
+    wf = DynamicWorkflow("failed-branch")
+    wf.add_node("ok", handler=lambda _: "good")
+    wf.add_node("bad", handler=fail, retry=RetryConfig(max_attempts=2, initial_delay=0))
+    wf.add_node(JoinNode(name="join", depends_on=(dependency,), allow_failed=allow_failed))
+    wf.add_edge(edge, "join")
+    wf.add_node("after", handler=lambda c: c["join"], depends_on=["join"])
+    if not allow_failed:
+        with pytest.raises(ValueError, match="branch failed"):
+            await WorkflowEngine().execute_run(wf)
+    else:
+        ctx = await WorkflowEngine().execute_run(wf)
+        assert ctx.status == "completed"
+        assert ctx.step_results["bad"].status == "failed"
+        assert ctx.step_results["bad"].error == "ValueError: branch failed"
+        assert ctx.node_outputs["after"] == {"ok": "good"}
+    assert attempts == 2
+
+
+@pytest.mark.anyio
+async def test_resume_delivers_route_completed_during_pause_once() -> None:
+    """A running router can settle after a sibling requests input."""
+    started = anyio.Event()
+    release = anyio.Event()
+
+    async def route(_: WorkflowContext) -> RouteDecision:
+        started.set()
+        await release.wait()
+        return RouteDecision("yes", output="payload")
+
+    async def ask(_: WorkflowContext) -> None:
+        await started.wait()
+        release.set()
+        msg = "Continue?"
+        raise RequestInput(msg)
+
+    wf = DynamicWorkflow("late-route")
+    wf.add_node("ask", handler=ask)
+    wf.add_node("route", handler=route)
+    wf.add_node("taken", handler=lambda c: c["route"])
+    wf.add_node("other", handler=lambda _: "wrong branch")
+    wf.add_routes("route", {"yes": "taken", DEFAULT_ROUTE: "other"})
+    engine = WorkflowEngine()
+    paused = await engine.execute_run(wf)
+    assert paused.status == "paused"
+    assert paused.node_outputs == {"route": "payload"}
+    resumed = await engine.resume_run(wf, paused, inputs={"ask": True})
+    assert resumed.status == "completed"
+    assert resumed.node_outputs["taken"] == "payload"
+    assert resumed.visit_counts == {"ask": 1, "route": 1, "taken": 1}
+    assert resumed.step_results["other"].status == "skipped"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("input_key", ["nested", "approval-id"])
+async def test_nested_rerun_resumes_child_without_replaying_completed_steps(input_key: str) -> None:
+    """The resumed child sees its own interrupt and runs both downstream steps."""
+    calls: list[str] = []
+
+    def ask(ctx: WorkflowContext) -> str:
+        calls.append(ctx.run_id)
+        if "ask" not in ctx.resume_inputs:
+            msg = "Approve?"
+            raise RequestInput(msg, interrupt_id="approval-id", rerun_on_resume=True, response_schema=str)
+        return str(ctx.resume_inputs["ask"])
+
+    child = DynamicWorkflow("child")
+    child.add_node("start", handler=lambda c: calls.append(c.run_id))
+    child.add_node("ask", handler=ask, depends_on=["start"])
+    child.add_node("finish", handler=lambda c: f"accepted:{c['ask']}", depends_on=["ask"])
+    parent = DynamicWorkflow("parent")
+    parent.add_node("nested", workflow=child)
+    parent.add_node("after", handler=lambda c: c["nested"]["finish"], depends_on=["nested"])
+    engine = WorkflowEngine()
+    paused = await engine.execute_run(parent)
+    assert paused.status == "paused"
+    resumed = await engine.resume_run(parent, paused, inputs={input_key: "yes"})
+    assert resumed.status == "completed"
+    assert resumed.node_outputs["after"] == "accepted:yes"
+    assert calls == [calls[0]] * 3
 
 
 @pytest.mark.anyio

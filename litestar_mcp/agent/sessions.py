@@ -473,7 +473,7 @@ class LitestarStoreSessionStore:
 
     def _format_user_state_key(self, owner: "str") -> "str":
         """Format single-writer storage key for owner-scoped state."""
-        return f"{self._key_prefix}:user_state:{quote(owner, safe='')}"
+        return f"{self._key_prefix}:state:user:{quote(owner, safe='')}"
 
     def _decode_record(self, raw: "bytes") -> "_StoredSessionRecord":
         """Decode stored session record, preserving legacy `list[AgentMessage]` JSON compatibility."""
@@ -634,6 +634,7 @@ class BufferedSessionStore:
     def __init__(self, backing: "SessionStore | None" = None) -> "None":
         """Initialize buffered store wrapping `backing` or a default `MemorySessionStore`."""
         self._backing: SessionStore = backing if backing is not None else MemorySessionStore()
+        self._held_locks: set[tuple[str, str, int]] = set()
         self._buffer: dict[tuple[str, str], _SessionRecord] = {}
         self._dirty: set[tuple[str, str]] = set()
         self._baseline_revisions: dict[tuple[str, str], int] = {}
@@ -648,9 +649,19 @@ class BufferedSessionStore:
         """Underlying `SessionStore` receiving flushed session writes."""
         return self._backing
 
-    def lock(self, owner: "str", session_id: "str") -> "AbstractAsyncContextManager[None]":
-        """Delegate per-session locking to the backing `SessionStore`."""
-        return self._backing.lock(owner, session_id)
+    @asynccontextmanager
+    async def lock(self, owner: "str", session_id: "str") -> "AsyncIterator[None]":
+        """Acquire the backing lock only once per session and task, including nested saves."""
+        key = (owner, session_id, anyio.get_current_task().id)
+        if key in self._held_locks:
+            yield
+            return
+        async with self._backing.lock(owner, session_id):
+            self._held_locks.add(key)
+            try:
+                yield
+            finally:
+                self._held_locks.remove(key)
 
     async def _load_backing_snapshot(self, owner: "str", session_id: "str") -> "SessionSnapshot | None":
         """Load snapshot from backing store, supporting legacy 3-method `SessionStore` backends."""

@@ -67,7 +67,7 @@ class _NoAliasSafeLoader(yaml.SafeLoader):  # type: ignore[misc]
 def _read_file_bounded(path: "Path", max_bytes: "int") -> "bytes":
     """Open `path` without following symlinks and read at most `max_bytes + 1` bytes."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
     try:
         file_stat = os.fstat(fd)
     except BaseException:
@@ -1072,10 +1072,14 @@ def parse_skill_uri(uri: "str") -> "tuple[str, str] | None":
 def _read_bounded_skill_bytes(path: "Path", *, skill_name: "str", remaining: "int", max_bytes: "int") -> "bytes":
     """Read one skill file with `lstat` pre-check and `O_NOFOLLOW` byte bound."""
     try:
-        candidate_size = path.lstat().st_size
+        candidate = path.lstat()
     except OSError as exc:
         msg = f"Failed to read {path}: {exc}"
         raise ImproperlyConfiguredException(msg) from exc
+    if not stat.S_ISREG(candidate.st_mode):
+        msg = f"Skill file is not a regular file: {path}"
+        raise ImproperlyConfiguredException(msg)
+    candidate_size = candidate.st_size
     if candidate_size > remaining:
         reached = (max_bytes - remaining) + candidate_size
         msg = f"Skill '{skill_name}' exceeds max_bytes_per_skill={max_bytes} (reached {reached} bytes)"

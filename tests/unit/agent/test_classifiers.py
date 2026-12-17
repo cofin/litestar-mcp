@@ -26,7 +26,6 @@ from litestar_mcp.agent.classifiers._types import (
     Score,
     ScoreAnswer,
     _decode_answer,
-    _decode_decisions_response,
     _extract_float,
     validate_questions,
 )
@@ -202,17 +201,20 @@ async def test_gemini_developer_classify_wire_and_decoding() -> None:
                 "model": "gemini-decision-2",
                 "answers": {
                     "route": {
+                        "type": "choice",
                         "choice": "billing",
                         "probabilities": {"billing": 0.92, "support": 0.08},
                         "confidence": 0.9,
                     },
                     "urgent": {
-                        "probability": 0.74,
+                        "type": "noul",
+                        "noul": 0.74,
                         "confidence": 0.8,
                     },
                     "severity": {
-                        "score": 2.5,
-                        "probabilities": {"low": 0.1, "medium": 0.4, "high": 0.5},
+                        "type": "score",
+                        "score": 1.4,
+                        "probabilities": {"0": 0.1, "1": 0.4, "2": 0.5},
                         "confidence": 0.7,
                     },
                     "pii": {
@@ -250,13 +252,12 @@ async def test_gemini_developer_classify_wire_and_decoding() -> None:
     assert req_body["questions"]["urgent"] == {"type": "noul", "instructions": "Is it urgent?"}
     assert req_body["questions"]["route"] == {
         "type": "choice",
-        "labels": ["billing", "support"],
         "instructions": "Pick team",
-        "criteria": {"billing": "Invoices"},
+        "criteria": {"billing": "Invoices", "support": ""},
     }
     assert req_body["questions"]["severity"] == {
         "type": "score",
-        "levels": ["low", "medium", "high"],
+        "criteria": ["low", "medium", "high"],
         "instructions": "Rate severity",
     }
 
@@ -267,7 +268,7 @@ async def test_gemini_developer_classify_wire_and_decoding() -> None:
     )
     assert response["urgent"] == BinaryAnswer(probability=0.74, passed=False, confidence=0.8)
     assert response["severity"] == ScoreAnswer(
-        score=2.5,
+        score=1.4,
         legend=("low", "medium", "high"),
         probabilities={"low": 0.1, "medium": 0.4, "high": 0.5},
         confidence=0.7,
@@ -296,7 +297,7 @@ async def test_gemini_binary_threshold_boundaries(
     expected_passed: bool,
 ) -> None:
     def handler(_: httpx2.Request) -> httpx2.Response:
-        return _json_response({"answers": {"check": {"probability": probability}}})
+        return _json_response({"answers": {"check": {"type": "noul", "noul": probability}}})
 
     async with _mock_client(handler) as http_client:
         classifier = GeminiDecisionsClassifier(api_key="test-token-placeholder", client=http_client)
@@ -320,7 +321,7 @@ async def test_gemini_vertex_token_provider_authorization(token_factory: Callabl
     def handler(request: httpx2.Request) -> httpx2.Response:
         seen_urls.append(str(request.url))
         seen_auth.append(request.headers["authorization"])
-        return _json_response({"answers": {"ok": {"probability": 0.9}}})
+        return _json_response({"answers": {"ok": {"type": "noul", "noul": 0.9}}})
 
     async with _mock_client(handler) as http_client:
         classifier = GeminiDecisionsClassifier(
@@ -624,35 +625,45 @@ async def test_bearer_decisions_classifier_wire_and_decoding(
 
     def handler(request: httpx2.Request) -> httpx2.Response:
         captured.append((str(request.url), dict(request.headers), decode_json(request.content)))
-        return _json_response(
-            {
-                "model": expected_model,
-                "answers": {
-                    "route": {
-                        "choice": "support",
-                        "probabilities": {"billing": 0.2, "support": 0.8},
-                        "confidence": 0.88,
-                    },
-                    "urgent": {
-                        "probability": 0.75,
-                        "confidence": 0.82,
-                    },
-                    "severity": {
-                        "score": 1.5,
-                        "probabilities": {"low": 0.5, "high": 0.5},
-                        "confidence": 0.7,
-                    },
-                    "pii": {
-                        "refused": True,
-                        "reason": "Redacted policy",
-                    },
+        answers: Any
+        if classifier_cls is OpenAIDecisionsClassifier:
+            answers = [
+                {"name": "urgent", "type": "predicate", "probability": 0.75, "confidence": 0.82},
+                {
+                    "name": "route",
+                    "type": "choice",
+                    "choice": "support",
+                    "confidence": 0.88,
+                    "probabilities": [
+                        {"value": "support", "probability": 0.8},
+                        {"value": "billing", "probability": 0.2},
+                    ],
                 },
-                "usage": usage_payload,
+                {
+                    "name": "severity",
+                    "type": "score",
+                    "score": 0.5,
+                    "confidence": 0.7,
+                    "probabilities": [{"value": 1, "probability": 0.5}, {"value": 0, "probability": 0.5}],
+                },
+                {"name": "pii", "type": "refusal", "reason": "Redacted policy"},
+            ]
+        else:
+            answers = {
+                "route": {
+                    "type": "choice",
+                    "choice": "support",
+                    "probabilities": {"billing": 0.2, "support": 0.8},
+                    "confidence": 0.88,
+                },
+                "urgent": {"type": "noul", "noul": 0.75, "confidence": 0.82},
+                "severity": {"type": "score", "score": 0.5, "probabilities": {"0": 0.5, "1": 0.5}, "confidence": 0.7},
+                "pii": {"refused": True, "reason": "Redacted policy"},
             }
-        )
+        return _json_response({"model": expected_model, "answers": answers, "usage": usage_payload})
 
     questions: dict[str, Question] = {
-        "route": Choice(labels=("billing", "support"), instructions="Route ticket"),
+        "route": Choice(labels=("billing", "support"), instructions="Route ticket", criteria={"billing": "Invoices"}),
         "urgent": Binary(instructions="Is it urgent?", threshold=0.75),
         "severity": Score(levels=("low", "high"), instructions="Rate severity"),
         "pii": Binary(instructions="Contains PII?"),
@@ -670,8 +681,37 @@ async def test_bearer_decisions_classifier_wire_and_decoding(
     else:
         assert "authorization" not in req_headers
     assert req_body["model"] == expected_model
-    assert req_body["input"] == "Need help with account"
-    assert req_body["questions"]["urgent"] == {"type": "noul", "instructions": "Is it urgent?"}
+    if classifier_cls is OpenAIDecisionsClassifier:
+        assert req_body["input"] == "Need help with account"
+        assert req_body["questions"] == [
+            {
+                "name": "route",
+                "type": "choice",
+                "instructions": "Route ticket",
+                "choices": [{"value": "billing", "description": "Invoices"}, {"value": "support"}],
+            },
+            {"name": "urgent", "type": "predicate", "instructions": "Is it urgent?"},
+            {
+                "name": "severity",
+                "type": "score",
+                "instructions": "Rate severity",
+                "levels": [{"label": "0", "description": "low"}, {"label": "1", "description": "high"}],
+            },
+            {"name": "pii", "type": "predicate", "instructions": "Contains PII?"},
+        ]
+    else:
+        assert "input" not in req_body
+        assert req_body["state"] == "Need help with account"
+        assert req_body["questions"] == {
+            "route": {
+                "type": "choice",
+                "instructions": "Route ticket",
+                "criteria": {"billing": "Invoices", "support": None},
+            },
+            "urgent": {"type": "noul", "instructions": "Is it urgent?"},
+            "severity": {"type": "score", "instructions": "Rate severity", "criteria": ["low", "high"]},
+            "pii": {"type": "noul", "instructions": "Contains PII?"},
+        }
 
     assert response["route"] == ChoiceAnswer(
         choice="support",
@@ -680,7 +720,7 @@ async def test_bearer_decisions_classifier_wire_and_decoding(
     )
     assert response["urgent"] == BinaryAnswer(probability=0.75, passed=True, confidence=0.82)
     assert response["severity"] == ScoreAnswer(
-        score=1.5,
+        score=0.5,
         legend=("low", "high"),
         probabilities={"low": 0.5, "high": 0.5},
         confidence=0.7,
@@ -786,7 +826,7 @@ def _isolated_classifiers_package() -> Iterator[Any]:
             [
                 '{"route":{"choice":"billing","probabilities":{"billing":0.95,"support":0.05},"confidence":0.9},',
                 '"urgent":{"probability":0.75,"confidence":0.8},',
-                '"severity":{"score":2.2,"probabilities":{"low":0.1,"high":0.9},"confidence":0.85},',
+                '"severity":{"score":0.9,"probabilities":{"low":0.1,"high":0.9},"confidence":0.85},',
                 '"pii":{"refused":true,"reason":"Redacted"}}',
             ],
             110,
@@ -798,7 +838,7 @@ def _isolated_classifiers_package() -> Iterator[Any]:
                 "```json\n",
                 '{"answers":{"route":{"choice":"billing","probabilities":{"billing":0.95,"support":0.05},"confidence":0.9},',
                 '"urgent":{"probability":0.75,"confidence":0.8},',
-                '"severity":{"score":2.2,"probabilities":{"low":0.1,"high":0.9},"confidence":0.85},',
+                '"severity":{"score":0.9,"probabilities":{"low":0.1,"high":0.9},"confidence":0.85},',
                 '"pii":{"refused":true,"reason":"Redacted"}}}',
                 "\n```",
             ],
@@ -811,7 +851,7 @@ def _isolated_classifiers_package() -> Iterator[Any]:
                 "```\n",
                 '{"route":{"choice":"billing","probabilities":{"billing":0.95,"support":0.05},"confidence":0.9},',
                 '"urgent":{"probability":0.75,"confidence":0.8},',
-                '"severity":{"score":2.2,"probabilities":{"low":0.1,"high":0.9},"confidence":0.85},',
+                '"severity":{"score":0.9,"probabilities":{"low":0.1,"high":0.9},"confidence":0.85},',
                 '"pii":{"refused":true,"reason":"Redacted"}}',
                 "\n```",
             ],
@@ -875,7 +915,7 @@ async def test_llm_classifier_decodes_json_and_usage(
     )
     assert response["urgent"] == BinaryAnswer(probability=0.75, passed=True, confidence=0.8)
     assert response["severity"] == ScoreAnswer(
-        score=2.2,
+        score=0.9,
         legend=("low", "high"),
         probabilities={"low": 0.1, "high": 0.9},
         confidence=0.85,
@@ -1075,6 +1115,8 @@ def test_classifiers_package_unknown_attribute_raises() -> None:
     ("raw_value", "expected"),
     [
         (0.5, 0.5),
+        (-1e-7, 0.0),
+        (1.0000001, 1.0),
         (1, 1.0),
         (0, 0.0),
         (float("nan"), None),
@@ -1115,55 +1157,122 @@ def test_decode_answer_rejects_non_finite_floats(non_finite: float) -> None:
     "classifier_cls",
     [GeminiDecisionsClassifier, OpenAIDecisionsClassifier, TypesafeDecisionsClassifier],
 )
-@pytest.mark.parametrize("non_finite", [float("nan"), float("inf"), float("-inf")])
+@pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf"), 1.01, -0.1, True, "1", None])
 @pytest.mark.anyio
-async def test_decisions_classifiers_reject_non_finite_floats_in_response(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_decisions_classifiers_reject_invalid_numbers(
     classifier_cls: type[GeminiDecisionsClassifier]
     | type[OpenAIDecisionsClassifier]
     | type[TypesafeDecisionsClassifier],
-    non_finite: float,
+    invalid: Any,
 ) -> None:
-    payload: dict[str, Any] = {
-        "answers": {
-            "flag": {"probability": non_finite},
-            "rubric": {"score": non_finite},
-            "route": {
-                "choice": "yes",
-                "confidence": non_finite,
-                "probabilities": {"yes": 0.9, "no": non_finite},
+    def handler(_: httpx2.Request) -> httpx2.Response:
+        if classifier_cls is OpenAIDecisionsClassifier:
+            return _json_response(
+                {
+                    "answers": [
+                        {"name": "flag", "type": "predicate", "probability": invalid},
+                        {
+                            "name": "rubric",
+                            "type": "score",
+                            "score": invalid,
+                            "probabilities": [{"value": 0, "probability": 1}, {"value": 1, "probability": 0}],
+                        },
+                        {
+                            "name": "route",
+                            "type": "choice",
+                            "choice": "yes",
+                            "probabilities": [
+                                {"value": "yes", "probability": invalid},
+                                {"value": "no", "probability": 0},
+                            ],
+                        },
+                    ]
+                }
+            )
+        return _json_response(
+            {
+                "answers": {
+                    "flag": {"type": "noul", "noul": invalid},
+                    "rubric": {"type": "score", "score": invalid, "probabilities": {"0": 1, "1": 0}},
+                    "route": {"type": "choice", "choice": "yes", "probabilities": {"yes": invalid, "no": 0}},
+                }
+            }
+        )
+
+    async with _mock_client(handler) as client:
+        response = await classifier_cls(client=client).classify(
+            "sample",
+            {
+                "flag": Binary(),
+                "rubric": Score(levels=("low", "high")),
+                "route": Choice(labels=("yes", "no")),
             },
-        }
-    }
-
-    async def fake_post_json(*args: Any, **kwargs: Any) -> dict[str, Any]:
-        return payload
-
-    classifier = classifier_cls(api_key="test-token-placeholder")
-    monkeypatch.setattr(ProviderTransport, "post_json", fake_post_json)
-    response = await classifier.classify(
-        "sample",
-        {
-            "flag": Binary(),
-            "rubric": Score(levels=("low", "high")),
-            "route": Choice(labels=("yes", "no")),
-        },
-    )
-
+        )
     assert isinstance(response["flag"], RefusalAnswer)
     assert isinstance(response["rubric"], RefusalAnswer)
-    assert response["route"] == ChoiceAnswer(choice="yes", probabilities={"yes": 0.9}, confidence=None)
+    assert isinstance(response["route"], RefusalAnswer)
 
-    direct = _decode_decisions_response(
-        payload,
+
+@pytest.mark.parametrize("answers", [{}, [None], [{"name": "other"}], [{"name": "q"}, {"name": "q"}]])
+@pytest.mark.anyio
+async def test_openai_invalid_answer_names(answers: Any) -> None:
+    async with _mock_client(lambda _: _json_response({"answers": answers})) as client:
+        with pytest.raises(ProviderStreamError, match="answer"):
+            await OpenAIDecisionsClassifier(client=client).classify("sample", {"q": Binary()})
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"type": "predicate", "probability": 0.5},
+        {"type": "score", "score": 0.5, "probabilities": {}},
         {
-            "flag": Binary(),
-            "rubric": Score(levels=("low", "high")),
-            "route": Choice(labels=("yes", "no")),
+            "type": "score",
+            "score": 0.5,
+            "probabilities": [{"value": False, "probability": 0.5}, {"value": 1, "probability": 0.5}],
         },
-        default_model="test-model",
-        provider_label="Test API",
-    )
-    assert isinstance(direct["flag"], RefusalAnswer)
-    assert isinstance(direct["rubric"], RefusalAnswer)
-    assert direct["route"] == ChoiceAnswer(choice="yes", probabilities={"yes": 0.9}, confidence=None)
+        {
+            "type": "score",
+            "score": 0.5,
+            "probabilities": [{"value": 0, "probability": 0.5}, {"value": 0, "probability": 0.5}],
+        },
+        {"type": "score", "score": 0.5, "probabilities": [{"value": 0, "probability": 0.5}]},
+    ],
+)
+@pytest.mark.anyio
+async def test_openai_malformed_score(entry: dict[str, Any]) -> None:
+    async with _mock_client(lambda _: _json_response({"answers": [{"name": "q", **entry}]})) as client:
+        response = await OpenAIDecisionsClassifier(client=client).classify(
+            "sample", {"q": Score(levels=("low", "high"))}
+        )
+    assert isinstance(response["q"], RefusalAnswer)
+
+
+@pytest.mark.anyio
+async def test_openai_level_limit() -> None:
+    classifier = OpenAIDecisionsClassifier(api_key="test-token-placeholder")
+    with pytest.raises(ValueError, match="10 levels"):
+        await classifier.classify("sample", {"q": Score(levels=[str(i) for i in range(11)])})
+
+
+@pytest.mark.anyio
+async def test_vertex_custom_endpoint_requires_explicit_auth() -> None:
+    classifier = GeminiDecisionsClassifier(vertexai=True, project="proj", base_url="https://proxy.example.test")
+    with pytest.raises(ValueError, match="token_provider"):
+        await classifier.classify("sample", {"q": Binary()})
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"type": "noul", "noul": 0.9, "confidence": 1.1},
+        {"type": "noul", "noul": 0.9, "confidence": True},
+        {"type": "noul", "probability": 0.9},
+        {"type": "predicate", "noul": 0.9},
+    ],
+)
+@pytest.mark.anyio
+async def test_gemini_rejects_malformed_binary_answers(entry: dict[str, Any]) -> None:
+    async with _mock_client(lambda _: _json_response({"answers": {"q": entry}})) as client:
+        response = await GeminiDecisionsClassifier(client=client).classify("sample", {"q": Binary()})
+    assert isinstance(response["q"], RefusalAnswer)

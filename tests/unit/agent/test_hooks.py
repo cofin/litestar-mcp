@@ -35,7 +35,7 @@ from litestar_mcp.agent.runtime import (
     TurnRequest,
 )
 from litestar_mcp.agent.sessions import MemorySessionStore
-from litestar_mcp.agent.spec import Agent, AgentMessage
+from litestar_mcp.agent.spec import Agent, AgentMessage, ProviderReplay
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.core.tools import Tool, ToolCall, ToolResult, tool
 
@@ -546,6 +546,9 @@ async def test_tool_call_integrity_hook_verifies_and_blocks_inside_runtime(scena
         (ClassifierResponse(answers={"allow": ScoreAnswer(score=0.5)}), None, 0.7, False),
         (ClassifierResponse(answers={"allow": RefusalAnswer(reason="policy")}), None, None, False),
         (ClassifierResponse(answers={}), None, None, False),
+        (ClassifierResponse(answers={"other": BinaryAnswer(probability=1.0, passed=True)}), None, None, False),
+        (ClassifierResponse(answers={"allow": ChoiceAnswer(choice="safe")}), None, None, False),
+        (ClassifierResponse(answers={"allow": BinaryAnswer(probability=2.0, passed=True)}), None, None, False),
         (RuntimeError("classifier unavailable"), None, None, False),
     ],
 )
@@ -564,10 +567,17 @@ async def test_classifier_tool_gate_allows_and_blocks_in_runtime(
         executed.append(value)
         return value
 
+    def build_question(call: ToolCall, ctx: HookContext) -> Question | str:
+        if allowed_labels is not None:
+            return Choice(labels=("safe", "unsafe"))
+        if min_score is not None:
+            return Score(levels=("low", "high"))
+        return "Should this tool call run?"
+
     classifier = _FakeClassifier(outcome)
     gate = ClassifierToolGate(
         classifier=classifier,
-        question_builder="Should this tool call run?",
+        question_builder=build_question,
         allowed_labels=allowed_labels,
         min_score=min_score,
         reject_message="Blocked by classifier gate",
@@ -923,3 +933,35 @@ async def test_model_consult_tool_closes_stream_on_error() -> None:
     with pytest.raises(RuntimeError, match="stream interrupted"):
         await consult("trigger failure")
     assert state["closed"] is True
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_screen_task_result_before_publication(streaming: bool) -> None:
+    model = MockModelClient(
+        responses=[
+            [
+                ModelDelta(
+                    event_type="tool_call", tool_name="finish_task", call_id="done", arguments={"result": "private"}
+                ),
+                ModelDelta(
+                    event_type="usage",
+                    provider_replay=ProviderReplay(provider_key="test", model="test", state={"text": "private"}),
+                ),
+            ]
+        ]
+    )
+    runtime = AgentRuntime(
+        Agent(name="worker", mode="task", model=model),
+        hooks=[OutputScreeningHook(screener=lambda text, _ctx: "private" not in text)],
+    )
+    turn = TurnRequest(user_message="go")
+    if streaming:
+        frames = [frame async for frame in runtime.stream(turn)]
+        assert frames[-1].payload is not None
+        assert frames[-1].payload["output"] == "[REDACTED]"
+        assert "private" not in repr(frames)
+    else:
+        response = await runtime.run_turn(turn)
+        assert response.output == "[REDACTED]"
+        assert "private" not in repr(response.messages)

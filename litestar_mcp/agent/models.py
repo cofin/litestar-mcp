@@ -615,6 +615,10 @@ def _parse_interaction_deltas(interaction: "Any", default_model: "str") -> "list
         if isinstance(output_text, str) and output_text:
             deltas.append(ModelDelta(event_type="delta", text=output_text))
 
+    status = _normalize_finish_reason(_read_attr_or_key(interaction, "status"))
+    if status != "completed" and not (status == "requires_action" and any(d.event_type == "tool_call" for d in deltas)):
+        msg = f"Google interaction did not complete: {status}"
+        raise ValueError(msg)
     usage_delta = _build_interaction_usage_delta(interaction, default_model)
     if usage_delta is not None:
         deltas.append(usage_delta)
