@@ -1,5 +1,6 @@
 import asyncio
 import json
+import time
 from collections.abc import AsyncGenerator
 from types import MappingProxyType, SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -22,6 +23,7 @@ from a2a.types import (
     AgentExtension,
     AgentInterface,
     AgentSkill,
+    ListTasksRequest,
     Message,
     Part,
     Role,
@@ -31,7 +33,7 @@ from a2a.types import (
     TaskStatus,
     TaskStatusUpdateEvent,
 )
-from a2a.utils.errors import TaskNotFoundError
+from a2a.utils.errors import InvalidParamsError, TaskNotFoundError
 from anyio.lowlevel import checkpoint
 from google.protobuf.json_format import MessageToDict  # type: ignore[import-untyped]
 from litestar import Litestar, Request, get, post
@@ -48,7 +50,8 @@ from litestar.testing import AsyncTestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.a2a import A2AConfig, LitestarA2A
-from litestar_mcp.a2a.plugin import _JsonRpcTransport, _LitestarUser
+from litestar_mcp.a2a.file_uri_policy import FileUriPolicy, FileUriPolicyError, validate_file_uri
+from litestar_mcp.a2a.plugin import BoundedInMemoryTaskStore, _JsonRpcTransport, _LitestarUser
 from litestar_mcp.core import _typing
 
 if TYPE_CHECKING:
@@ -1154,7 +1157,14 @@ def test_card_interface_may_include_a_mount_prefix(url: str) -> None:
     card = make_card()
     card.supported_interfaces[0].url = url
 
-    LitestarA2A(card, AsyncMock())
+    plugin = LitestarA2A(card, AsyncMock())
+    app = Litestar(plugins=[plugin])
+
+    assert plugin.config.path == "/a2a"
+    assert plugin.agent_card.supported_interfaces[0].url == url
+    route_paths = {route_obj.path for route_obj in app.routes}
+    assert "/a2a" in route_paths
+    assert "/.well-known/agent-card.json" in route_paths
 
 
 def test_card_interface_path_must_end_with_the_mount() -> None:
@@ -1169,7 +1179,9 @@ def test_card_interface_accepts_a_1_0_patch_version() -> None:
     card = make_card()
     card.supported_interfaces[0].protocol_version = "1.0.2"
 
-    LitestarA2A(card, AsyncMock())
+    plugin = LitestarA2A(card, AsyncMock())
+    assert plugin.agent_card.supported_interfaces[0].protocol_version == "1.0.2"
+    assert plugin.config.path == "/a2a"
 
 
 @pytest.mark.anyio
@@ -1561,3 +1573,242 @@ def test_a2a_asyncapi_metadata_preserves_user_route_opt(monkeypatch: pytest.Monk
         app.route_handler_method_map["/a2a/tasks/{task_segment:str}"]["GET"].opt[_typing.ASYNCAPI_OPT_KEY]
         == custom_meta
     )
+
+
+@pytest.mark.parametrize(
+    ("uri", "policy", "should_accept"),
+    [
+        (
+            "https://cdn.example.com/reports/q1.pdf",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            True,
+        ),
+        (
+            "http://cdn.example.com/reports/q1.pdf",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            False,
+        ),
+        (
+            "http://cdn.example.com/reports/q1.pdf",
+            FileUriPolicy(allowed_schemes=("https", "http"), allowed_hosts=("cdn.example.com",)),
+            True,
+        ),
+        (
+            "file:///etc/passwd",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            False,
+        ),
+        (
+            "data:text/plain,hi",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            False,
+        ),
+        (
+            "https://user:pass@cdn.example.com/a",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            False,
+        ),
+        (
+            "https://cdn.example.com/a/../secret",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            False,
+        ),
+        (
+            "https://cdn.example.com/%2e%2e/secret",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            False,
+        ),
+        (
+            "https://127.0.0.1/a",
+            FileUriPolicy(allowed_hosts=("127.0.0.1",)),
+            False,
+        ),
+        (
+            "https://169.254.169.254/latest",
+            FileUriPolicy(allowed_hosts=("169.254.169.254",)),
+            False,
+        ),
+        (
+            "https://[::ffff:127.0.0.1]/a",
+            FileUriPolicy(allowed_hosts=("[::ffff:127.0.0.1]",)),
+            False,
+        ),
+        (
+            "https://cdn.example.com/a#x",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            False,
+        ),
+        (
+            "https://evil.example.com/a",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
+            False,
+        ),
+        (
+            "https://cdn.example.com/a",
+            FileUriPolicy(),
+            False,
+        ),
+        (
+            "gs://my-bucket/reports/q1.pdf",
+            FileUriPolicy(allowed_schemes=("gs",)),
+            True,
+        ),
+        (
+            "gs://my-bucket/%2e%2e/secret.pdf",
+            FileUriPolicy(allowed_schemes=("gs",)),
+            False,
+        ),
+        (
+            "gs://other-bucket/reports/q1.pdf",
+            FileUriPolicy(allowed_schemes=("gs",), allowed_hosts=("my-bucket",)),
+            False,
+        ),
+        (
+            "https://cdn.example.com/public/q1.pdf",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",), allowed_path_prefixes=("/public/",)),
+            True,
+        ),
+        (
+            "https://cdn.example.com/private/q1.pdf",
+            FileUriPolicy(allowed_hosts=("cdn.example.com",), allowed_path_prefixes=("/public/",)),
+            False,
+        ),
+    ],
+)
+def test_file_uri_policy_accepts_allowlisted_https_and_rejects_unsafe_uris(
+    uri: str,
+    policy: FileUriPolicy,
+    should_accept: bool,
+) -> None:
+    """FileUriPolicy accepts allowlisted safe URIs and fails closed on unsafe schemes, traversal, userinfo, and SSRF."""
+    if should_accept:
+        assert validate_file_uri(uri, policy=policy) == uri
+    else:
+        with pytest.raises(FileUriPolicyError):
+            validate_file_uri(uri, policy=policy)
+
+
+@pytest.mark.parametrize("bad_max_tasks", [0, -1, True])
+def test_a2a_config_validates_max_tasks(bad_max_tasks: Any) -> None:
+    """A2AConfig and BoundedInMemoryTaskStore reject non-positive or boolean max_tasks."""
+    with pytest.raises(ValueError, match="max_tasks"):
+        A2AConfig(max_tasks=bad_max_tasks)
+    with pytest.raises(ValueError, match="max_tasks"):
+        BoundedInMemoryTaskStore(max_tasks=bad_max_tasks)
+
+
+@pytest.mark.parametrize("bad_ttl", [0.0, -5.0, float("nan"), float("inf"), True])
+def test_a2a_config_validates_max_tasks_and_task_ttl_seconds(bad_ttl: Any) -> None:
+    """A2AConfig and BoundedInMemoryTaskStore reject non-positive, non-finite, or boolean TTLs."""
+    with pytest.raises(ValueError, match="task_ttl_seconds"):
+        A2AConfig(task_ttl_seconds=bad_ttl)
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        BoundedInMemoryTaskStore(ttl_seconds=bad_ttl)
+
+
+@pytest.mark.anyio
+async def test_bounded_in_memory_task_store_evicts_lru_and_expired_per_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """BoundedInMemoryTaskStore enforces per-owner LRU eviction, MRU refresh, delete, and TTL expiry."""
+    now = 100.0
+    monkeypatch.setattr(time, "monotonic", lambda: now)
+
+    store = BoundedInMemoryTaskStore(max_tasks=2, ttl_seconds=10.0)
+    owner_a_ctx = ServerCallContext(user=_LitestarUser({"id": "owner-a"}))
+    owner_b_ctx = ServerCallContext(user=_LitestarUser({"id": "owner-b"}))
+
+    task_a1 = Task(id="a-1", context_id="ctx-a", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+    task_a2 = Task(id="a-2", context_id="ctx-a", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+    task_a3 = Task(id="a-3", context_id="ctx-a", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+    task_b1 = Task(id="b-1", context_id="ctx-b", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+
+    await store.save(task_a1, owner_a_ctx)
+    await store.save(task_a2, owner_a_ctx)
+    await store.save(task_b1, owner_b_ctx)
+
+    now = 102.0
+    await store.save(task_a1, owner_a_ctx)
+    await store.save(task_a3, owner_a_ctx)
+
+    assert await store.get("a-2", owner_a_ctx) is None
+    assert await store.get("a-1", owner_a_ctx) is not None
+    assert await store.get("a-3", owner_a_ctx) is not None
+    assert await store.get("b-1", owner_b_ctx) is not None
+
+    await store.delete("a-1", owner_a_ctx)
+    assert await store.get("a-1", owner_a_ctx) is None
+    listed_after_delete = await store.list(ListTasksRequest(), owner_a_ctx)
+    assert [task.id for task in listed_after_delete.tasks] == ["a-3"]
+
+    now = 113.0
+    assert await store.get("a-3", owner_a_ctx) is None
+    assert await store.get("b-1", owner_b_ctx) is None
+    listed_expired = await store.list(ListTasksRequest(), owner_a_ctx)
+    assert list(listed_expired.tasks) == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("transport_mode", ["jsonrpc", "rest"])
+async def test_litestar_a2a_enforces_file_uri_policy_across_jsonrpc_and_rest(transport_mode: str) -> None:
+    """LitestarA2A rejects unsafe inbound Part.url before invoking the executor and allows allowlisted HTTPS URLs."""
+
+    class _RecordingExecutor(AgentExecutor):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def execute(self, context: Any, event_queue: Any) -> None:
+            self.calls += 1
+            await event_queue.enqueue_event(
+                Message(message_id="exec-reply", role=Role.ROLE_AGENT, parts=[Part(text="ok")])
+            )
+
+        async def cancel(self, context: Any, event_queue: Any) -> None: ...
+
+    executor = _RecordingExecutor()
+    card = make_card()
+    config = A2AConfig(
+        file_uri_policy=FileUriPolicy(allowed_hosts=("files.example.com",)),
+        max_tasks=16,
+        task_ttl_seconds=120.0,
+    )
+    plugin = LitestarA2A(card, executor, config=config)
+    assert isinstance(plugin.request_handler, DefaultRequestHandler)
+    assert isinstance(plugin.request_handler.task_store, BoundedInMemoryTaskStore)
+
+    app = Litestar(plugins=[plugin])
+    unsafe_request = SendMessageRequest(
+        message=Message(
+            message_id="msg-unsafe",
+            role=Role.ROLE_USER,
+            parts=[Part(url="https://127.0.0.1/secret")],
+        )
+    )
+    safe_request = SendMessageRequest(
+        message=Message(
+            message_id="msg-safe",
+            role=Role.ROLE_USER,
+            parts=[Part(url="https://files.example.com/report.pdf")],
+        )
+    )
+
+    async with AsyncTestClient(app=app) as http_client:
+        http_client.headers["A2A-Version"] = "1.0"
+        if transport_mode == "jsonrpc":
+            rpc_transport = JsonRpcTransport(http_client, card, "http://testserver.local/a2a")
+            with pytest.raises(InvalidParamsError):
+                await rpc_transport.send_message(unsafe_request)
+            assert executor.calls == 0
+
+            safe_response = await rpc_transport.send_message(safe_request)
+            assert safe_response.message.message_id == "exec-reply"
+            assert executor.calls == 1
+        else:
+            rest_transport = RestTransport(http_client, card, "http://testserver.local/a2a")
+            with pytest.raises(InvalidParamsError):
+                await rest_transport.send_message(unsafe_request)
+            assert executor.calls == 0
+
+            safe_response = await rest_transport.send_message(safe_request)
+            assert safe_response.message.message_id == "exec-reply"
+            assert executor.calls == 1

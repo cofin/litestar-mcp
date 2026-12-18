@@ -1148,7 +1148,7 @@ async def test_legacy_sse_async_notification_handler_reentrant_failing_and_close
             assert await transport.call_tool("greet", {"name": "Failing"}) == "hello Failing"
             await asyncio.sleep(0.05)
             assert any(
-                record.exc_info is not None and "async notification boom" in str(record.exc_info[1])
+                isinstance(record.exc_info, tuple) and "async notification boom" in str(record.exc_info[1])
                 for record in logged_records
             )
 

@@ -565,7 +565,7 @@ def export_aistudio_project(
         IsADirectoryError: When exporting a ZIP archive to an existing directory path.
     """
     if output_format not in {"auto", "dir", "zip"}:
-        msg = f"Unsupported output_format {output_format!r}; expected 'auto', 'dir', or 'zip'"
+        msg = f"Unsupported output_format {output_format!r}; expected 'auto', 'dir', or 'zip'"  # type: ignore[unreachable]
         raise ValueError(msg)
 
     spec = inspect_app_for_aistudio(app_or_plugin, config=config)

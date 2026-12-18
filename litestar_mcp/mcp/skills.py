@@ -35,6 +35,7 @@ __all__ = (
     "filter_skills",
     "guess_skill_mime_type",
     "load_skill",
+    "load_skill_from_markdown",
     "parse_frontmatter",
     "parse_skill_uri",
     "verify_skill_file",
@@ -66,7 +67,7 @@ class _NoAliasSafeLoader(yaml.SafeLoader):  # type: ignore[misc]
 def _read_file_bounded(path: "Path", max_bytes: "int") -> "bytes":
     """Open `path` without following symlinks and read at most `max_bytes + 1` bytes."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
-    fd = os.open(path, flags)
+    fd = os.open(path, flags | getattr(os, "O_NONBLOCK", 0))
     try:
         file_stat = os.fstat(fd)
     except BaseException:
@@ -1071,10 +1072,14 @@ def parse_skill_uri(uri: "str") -> "tuple[str, str] | None":
 def _read_bounded_skill_bytes(path: "Path", *, skill_name: "str", remaining: "int", max_bytes: "int") -> "bytes":
     """Read one skill file with `lstat` pre-check and `O_NOFOLLOW` byte bound."""
     try:
-        candidate_size = path.lstat().st_size
+        candidate = path.lstat()
     except OSError as exc:
         msg = f"Failed to read {path}: {exc}"
         raise ImproperlyConfiguredException(msg) from exc
+    if not stat.S_ISREG(candidate.st_mode):
+        msg = f"Skill file is not a regular file: {path}"
+        raise ImproperlyConfiguredException(msg)
+    candidate_size = candidate.st_size
     if candidate_size > remaining:
         reached = (max_bytes - remaining) + candidate_size
         msg = f"Skill '{skill_name}' exceeds max_bytes_per_skill={max_bytes} (reached {reached} bytes)"
@@ -1198,6 +1203,47 @@ def load_skill(
         frontmatter=frontmatter,
         files=tuple(skill_files),
     )
+
+
+def load_skill_from_markdown(
+    source: "str | bytes | Path",
+    *,
+    files: "Mapping[str, str | bytes | SkillFile] | None" = None,
+    max_bytes: "int" = 16_777_216,
+) -> "Skill":
+    """Load and validate a single `Skill` from Markdown text, bytes, or a regular `Path`."""
+    if isinstance(max_bytes, bool) or not isinstance(max_bytes, int) or max_bytes <= 0:
+        msg = "max_bytes must be positive"
+        raise ValueError(msg)
+
+    raw_source: Any = source
+    if isinstance(raw_source, Path):
+        if raw_source.is_symlink():
+            msg = f"Skill markdown file {raw_source} must not be a symlink"
+            raise ImproperlyConfiguredException(msg)
+        data = _read_bounded_skill_bytes(
+            raw_source,
+            skill_name=raw_source.stem,
+            remaining=max_bytes,
+            max_bytes=max_bytes,
+        )
+        return Skill.from_content(data, files=files)
+
+    if isinstance(raw_source, str):
+        raw_size = len(raw_source.encode("utf-8"))
+        if raw_size > max_bytes:
+            msg = f"Skill markdown exceeds max_bytes={max_bytes} (reached {raw_size} bytes)"
+            raise ImproperlyConfiguredException(msg)
+        return Skill.from_content(raw_source, files=files)
+
+    if isinstance(raw_source, bytes):
+        if len(raw_source) > max_bytes:
+            msg = f"Skill markdown exceeds max_bytes={max_bytes} (reached {len(raw_source)} bytes)"
+            raise ImproperlyConfiguredException(msg)
+        return Skill.from_content(raw_source, files=files)
+
+    msg = f"load_skill_from_markdown expected str, bytes, or Path, got {type(raw_source).__name__}"
+    raise TypeError(msg)
 
 
 def _blank_skill_request(app_ref: "Litestar | None") -> "Request[Any, Any, Any]":

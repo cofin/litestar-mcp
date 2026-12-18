@@ -81,8 +81,8 @@ from litestar_mcp.core.serialization import decode_json, encode_json
                     SessionConfigOption(
                         id="model",
                         name="Model",
-                        current_value="gemini-2.5-flash",
-                        options=[{"value": "gemini-2.5-flash", "label": "Flash"}],
+                        current_value="gemini-4-hydrogen",
+                        options=[{"value": "gemini-4-hydrogen", "label": "Hydrogen"}],
                     ),
                 ],
             ),

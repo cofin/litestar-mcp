@@ -22,7 +22,8 @@ from litestar_mcp.a2a.a2ui import (
     parse_a2a_extension_headers,
 )
 from litestar_mcp.a2a.config import A2AConfig
-from litestar_mcp.a2a.plugin import LitestarA2A
+from litestar_mcp.a2a.file_uri_policy import FileUriPolicy, FileUriPolicyError
+from litestar_mcp.a2a.plugin import BoundedInMemoryTaskStore, LitestarA2A
 
 __all__ = (
     "A2UI_A2A_EXTENSION",
@@ -30,6 +31,9 @@ __all__ = (
     "X_A2A_EXTENSION_HEADER",
     "A2AA2UIConfig",
     "A2AConfig",
+    "BoundedInMemoryTaskStore",
+    "FileUriPolicy",
+    "FileUriPolicyError",
     "LitestarA2A",
     "attach_a2ui_extension",
     "build_a2ui_agent_extension",

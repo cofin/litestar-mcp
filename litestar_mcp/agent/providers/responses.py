@@ -1,15 +1,17 @@
 """OpenAI and Azure OpenAI adapters for streaming stateless Responses API calls."""
 
+import base64
 import os
 import secrets
 from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, Literal, TypedDict
 from urllib.parse import urlsplit
 
-from litestar_mcp.agent.models import ModelDelta
+from litestar_mcp.agent.models import ModelCapabilities, ModelDelta
 from litestar_mcp.agent.providers._history import WireHistoryMemo
 from litestar_mcp.agent.providers._http import (
     DEFAULT_MAX_FRAME_BYTES,
+    ProviderHTTPError,
     ProviderStreamError,
     ProviderStreamSummary,
     ProviderToolCall,
@@ -17,6 +19,8 @@ from litestar_mcp.agent.providers._http import (
     ProviderUsage,
     decode_json_object,
     non_negative_int,
+    normalize_output_schema,
+    validate_service_tier,
 )
 from litestar_mcp.core.serialization import to_json
 
@@ -26,15 +30,30 @@ if TYPE_CHECKING:
     import httpx2
     from typing_extensions import Self
 
-    from litestar_mcp.agent.spec import AgentMessage
+    from litestar_mcp.agent.models import GenerationOptions, ServiceTier
+    from litestar_mcp.agent.spec import AgentMessage, ContentPart
     from litestar_mcp.core.tools import Tool
 
 __all__ = ("AzureOpenAIProvider", "OpenAIProvider", "OpenAIReasoning")
 
 _OPENAI_BASE_URL = "https://api.openai.com/v1"
 _STREAM_ERROR = "Responses returned a stream error"
+_HTTP_OVERLOADED = 529
 _TERMINAL_EVENTS: "frozenset[str]" = frozenset({"response.completed", "response.failed", "response.incomplete"})
 _AZURE_TRUSTED_SUFFIXES: "tuple[str, ...]" = (".openai.azure.com", ".services.ai.azure.com")
+_SUPPORTED_SERVICE_TIERS: "tuple[str, ...]" = ("flex", "standard", "priority")
+_SERVICE_TIER_MAP: "dict[str, str]" = {
+    "flex": "flex",
+    "standard": "default",
+    "priority": "priority",
+}
+_ERROR_STATUS_MAP: "dict[str, int]" = {
+    "overloaded": _HTTP_OVERLOADED,
+    "overloaded_error": _HTTP_OVERLOADED,
+    "server_overloaded": _HTTP_OVERLOADED,
+    "rate_limit_exceeded": 429,
+    "rate_limit_error": 429,
+}
 
 
 class OpenAIReasoning(TypedDict, total=False):
@@ -50,19 +69,23 @@ class OpenAIProvider:
     """Stream OpenAI Responses API calls and retain stateless replay items."""
 
     provider_name = "openai"
+    supports_generation_options = True
 
     def __init__(
         self,
-        model: "str",
+        model: "str" = "gpt-6.2-sol",
         *,
         api_key: "str | None" = None,
         base_url: "str" = _OPENAI_BASE_URL,
         reasoning: "OpenAIReasoning | None" = None,
+        service_tier: "ServiceTier | None" = None,
+        prompt_cache_key: "str | None" = None,
         client: "httpx2.AsyncClient | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
     ) -> "None":
         """Initialize the OpenAI Responses streaming adapter."""
+        validate_service_tier(service_tier, _SUPPORTED_SERVICE_TIERS, type(self).__name__)
         self.model = model
         resolved_base = base_url.rstrip("/")
         self.api_key = (
@@ -71,12 +94,25 @@ class OpenAIProvider:
             else (os.getenv("OPENAI_API_KEY") if resolved_base == _OPENAI_BASE_URL else None)
         )
         self.reasoning: dict[str, Any] | None = dict(reasoning) if reasoning is not None else None
+        self.service_tier: ServiceTier | None = service_tier
+        self.prompt_cache_key: str | None = prompt_cache_key
         self.url = f"{resolved_base}/responses"
         scope = replay_scope if replay_scope is not None else (secrets.token_hex(8) if client is not None else "")
         self.replay_key = f"{self.provider_name}:{self.url}:{scope}"
         self._transport = ProviderTransport(client, max_frame_bytes=max_frame_bytes)
         self._client_supplies_auth = client is not None
         self._history_memo = WireHistoryMemo()
+
+    @property
+    def capabilities(self) -> "ModelCapabilities":
+        """Return model capabilities advertised by this Responses provider."""
+        return ModelCapabilities(
+            structured_output=True,
+            prompt_caching=True,
+            multimodal=True,
+            thinking=True,
+            service_tiers=("flex", "standard", "priority"),
+        )
 
     async def __aenter__(self) -> "Self":
         """Enter the asynchronous context manager."""
@@ -92,8 +128,14 @@ class OpenAIProvider:
         system_instruction: "str | None",
         messages: "Sequence[AgentMessage]",
         tools: "Sequence[Tool]",
+        options: "GenerationOptions | None" = None,
     ) -> "AsyncIterator[ModelDelta]":
         """Stream text, reasoning summaries, and completed tool calls from one Responses request."""
+        effective_tier = (
+            options.service_tier if options is not None and options.service_tier is not None else self.service_tier
+        )
+        validated_tier = validate_service_tier(effective_tier, _SUPPORTED_SERVICE_TIERS, type(self).__name__)
+
         payload: dict[str, Any] = {
             "model": self.model,
             "input": self._history(messages),
@@ -103,8 +145,33 @@ class OpenAIProvider:
         }
         if system_instruction:
             payload["instructions"] = system_instruction
-        if self.reasoning is not None:
+        if options is not None and options.thinking_level is not None:
+            reasoning_payload = dict(self.reasoning) if self.reasoning is not None else {}
+            reasoning_payload["effort"] = options.thinking_level
+            payload["reasoning"] = reasoning_payload
+        elif self.reasoning is not None:
             payload["reasoning"] = self.reasoning
+        if validated_tier is not None:
+            payload["service_tier"] = _SERVICE_TIER_MAP[validated_tier]
+        if options is not None and options.temperature is not None:
+            payload["temperature"] = options.temperature
+        if options is not None and options.max_tokens is not None:
+            payload["max_output_tokens"] = options.max_tokens
+        if options is not None and options.response_schema is not None:
+            schema_name, unwrapped_schema = normalize_output_schema(options.response_schema)
+            payload["text"] = {
+                "format": {
+                    "type": "json_schema",
+                    "name": schema_name,
+                    "schema": unwrapped_schema,
+                    "strict": True,
+                }
+            }
+        effective_cache_key = (
+            options.cache_key if options is not None and options.cache_key is not None else self.prompt_cache_key
+        )
+        if effective_cache_key is not None:
+            payload["prompt_cache_key"] = effective_cache_key
         if tools:
             payload["tools"] = [
                 {
@@ -169,7 +236,13 @@ class OpenAIProvider:
                 text = to_json({"error": result.error}) if result.is_error else to_json(result.content)
                 outputs.append({"type": "function_call_output", "call_id": result.call_id, "output": text})
             return outputs
-        items: list[dict[str, Any]] = [{"role": message.role, "content": message.content}] if message.content else []
+        items: list[dict[str, Any]] = []
+        if message.parts:
+            content_parts = [_encode_content_part(part) for part in message.iter_parts()]
+            if content_parts:
+                items.append({"role": message.role, "content": content_parts})
+        elif message.content:
+            items.append({"role": message.role, "content": message.content})
         items.extend(
             {
                 "type": "function_call",
@@ -189,12 +262,14 @@ class AzureOpenAIProvider(OpenAIProvider):
 
     def __init__(
         self,
-        deployment: "str",
+        deployment: "str" = "gpt-6.2-sol",
         *,
         endpoint: "str | None" = None,
         api_key: "str | None" = None,
         token_provider: "Callable[[], str | Awaitable[str]] | None" = None,
         reasoning: "OpenAIReasoning | None" = None,
+        service_tier: "ServiceTier | None" = None,
+        prompt_cache_key: "str | None" = None,
         client: "httpx2.AsyncClient | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
@@ -226,6 +301,8 @@ class AzureOpenAIProvider(OpenAIProvider):
             api_key=key or "",
             base_url=base_url,
             reasoning=reasoning,
+            service_tier=service_tier,
+            prompt_cache_key=prompt_cache_key,
             client=client,
             replay_scope=replay_scope,
             max_frame_bytes=max_frame_bytes,
@@ -254,7 +331,7 @@ class _ResponsesDialectState:
     __slots__ = ("_items", "_published", "_summary", "reads_error_body")
 
     def __init__(self) -> "None":
-        self.reads_error_body = False
+        self.reads_error_body = True
         self._items: dict[int, Any] = {}
         self._published: list[str] = []
         self._summary: ProviderStreamSummary | None = None
@@ -281,6 +358,9 @@ class _ResponsesDialectState:
                 raise ProviderStreamError(_STREAM_ERROR)
             self._items[index] = parsed.get("item")
         elif kind == "error":
+            mapped_status = _resolve_error_status(parsed)
+            if mapped_status is not None:
+                raise ProviderHTTPError(mapped_status)
             raise ProviderStreamError(_STREAM_ERROR)
         elif kind in _TERMINAL_EVENTS:
             self._summary = self._build_terminal(kind, parsed.get("response"), out)
@@ -294,7 +374,15 @@ class _ResponsesDialectState:
         return self._summary
 
     def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
-        return None
+        if status_code == _HTTP_OVERLOADED:
+            return _HTTP_OVERLOADED
+        if not body:
+            return None
+        try:
+            parsed = decode_json_object(body, _STREAM_ERROR)
+        except ProviderStreamError:
+            return None
+        return _resolve_error_status(parsed)
 
     def _build_terminal(
         self,
@@ -430,3 +518,35 @@ def _parse_tool_call(item: "dict[str, Any]") -> "ProviderToolCall":
         raise ProviderStreamError(msg)
     parsed = decode_json_object(raw_arguments, "Responses function arguments must be a JSON object")
     return ProviderToolCall(call_id=call_id, name=name, arguments=parsed)
+
+
+def _encode_content_part(part: "ContentPart") -> "dict[str, Any]":
+    if part.type == "text":
+        return {"type": "input_text", "text": part.text or ""}
+    if part.type == "bytes":
+        if part.data is None:
+            msg = "OpenAI bytes content part requires binary data"
+            raise ValueError(msg)
+        if not isinstance(part.mime_type, str) or not part.mime_type.strip():
+            msg = "OpenAI bytes content part requires a non-empty mime_type"
+            raise ValueError(msg)
+        encoded = base64.b64encode(part.data).decode("ascii")
+        return {"type": "input_image", "image_url": f"data:{part.mime_type};base64,{encoded}"}
+    if not isinstance(part.uri, str) or not part.uri.strip():
+        msg = "OpenAI uri content part requires a non-empty uri"
+        raise ValueError(msg)
+    return {"type": "input_image", "image_url": part.uri}
+
+
+def _resolve_error_status(payload: "dict[str, Any]") -> "int | None":
+    error = payload.get("error")
+    candidates = (error, payload) if isinstance(error, dict) else (payload,)
+    for candidate in candidates:
+        raw_status = candidate.get("status")
+        if type(raw_status) is int and raw_status in {429, _HTTP_OVERLOADED}:
+            return raw_status
+        for field_name in ("code", "type"):
+            raw_code = candidate.get(field_name)
+            if isinstance(raw_code, str) and (mapped := _ERROR_STATUS_MAP.get(raw_code.lower())) is not None:
+                return mapped
+    return None

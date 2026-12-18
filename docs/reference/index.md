@@ -106,9 +106,16 @@ Optional integrations are split into focused subpackages so extra dependencies l
   <div class="lm-card">
     <div>
       <h3><a href="agents-and-workflows.md">Agents, Sessions &amp; Workflows</a></h3>
-      <p>Agent and group specs, guarded runtime, chat controller, session stores, model providers, and DAGs.</p>
+      <p>Agent and group specs, guarded runtime, chat controller, session stores, and DAG workflows.</p>
     </div>
     <a href="agents-and-workflows.md">Agents &amp; Workflows API &rarr;</a>
+  </div>
+  <div class="lm-card">
+    <div>
+      <h3><a href="model-providers.md">Model Providers &amp; Resilience</a></h3>
+      <p>Built-in model providers, capability metadata, generation options, failover, and HTTP transports.</p>
+    </div>
+    <a href="model-providers.md">Model Providers API &rarr;</a>
   </div>
   <div class="lm-card">
     <div>
@@ -142,4 +149,4 @@ Optional integrations are split into focused subpackages so extra dependencies l
 
 ## Release History
 
-See the [Changelog](../changelog.md) for release notes and changes from `v0.1.0` through `v0.24.1`.
+See the [Changelog](../changelog.md) for release notes and changes from `v0.1.0` through `v0.25.0`.

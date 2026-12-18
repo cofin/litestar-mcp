@@ -401,7 +401,8 @@ def _raw_iter(value: "Any") -> "Iterator[Any]":
     """Obtain an iterator from an already validated safe iterable."""
     if isinstance(value, _BoundedIterator):
         return value.raw_iterator()
-    return iter(value)
+    iterator: Iterator[Any] = iter(value)
+    return iterator
 
 
 def _validate_assign_target(target: "ast.AST") -> "None":

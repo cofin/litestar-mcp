@@ -65,7 +65,7 @@ def resolve_asgi_server(preferred: "Literal['auto', 'uvicorn', 'granian']" = "au
         ValueError: If `preferred` is not `"auto"`, `"uvicorn"`, or `"granian"`.
     """
     if preferred not in {"auto", "uvicorn", "granian"}:
-        msg = f"Unsupported ASGI server {preferred!r}; expected 'auto', 'uvicorn', or 'granian'."
+        msg = f"Unsupported ASGI server {preferred!r}; expected 'auto', 'uvicorn', or 'granian'."  # type: ignore[unreachable]
         raise ValueError(msg)
 
     has_uvicorn = importlib.util.find_spec("uvicorn") is not None

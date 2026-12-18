@@ -124,7 +124,7 @@ class Elicit:
             msg = "Elicit message must be a non-empty string"
             raise ValueError(msg)
         if self.mode not in ("form", "url"):
-            msg = f"Unsupported Elicit mode {self.mode!r}; expected 'form' or 'url'"
+            msg = f"Unsupported Elicit mode {self.mode!r}; expected 'form' or 'url'"  # type: ignore[unreachable]
             raise ValueError(msg)
         if self.request_key is not None and (not isinstance(self.request_key, str) or not self.request_key.strip()):
             msg = "Elicit request_key must be a non-empty string"
@@ -174,7 +174,7 @@ class Resolve:
             msg = "Resolve resolver must be callable"
             raise TypeError(msg)
         if self.mode not in (None, "form", "url"):
-            msg = f"Unsupported Resolve mode {self.mode!r}; expected None, 'form', or 'url'"
+            msg = f"Unsupported Resolve mode {self.mode!r}; expected None, 'form', or 'url'"  # type: ignore[unreachable]
             raise ValueError(msg)
         if self.request_key is not None and (not isinstance(self.request_key, str) or not self.request_key.strip()):
             msg = "Resolve request_key must be a non-empty string"

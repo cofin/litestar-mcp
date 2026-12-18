@@ -4,6 +4,8 @@ import hashlib
 import logging
 import math
 import re
+import time
+from collections import OrderedDict
 from collections.abc import Mapping
 from contextlib import aclosing
 from inspect import isawaitable
@@ -23,9 +25,10 @@ from a2a.server.jsonrpc_models import (
     JSONRPCError,
     MethodNotFoundError,
 )
+from a2a.server.owner_resolver import resolve_user_scope
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.request_handlers.response_helpers import build_error_response
-from a2a.server.tasks import InMemoryTaskStore
+from a2a.server.tasks import InMemoryTaskStore, TaskStore
 from a2a.types import (
     AgentCard,
     CancelTaskRequest,
@@ -69,6 +72,7 @@ from litestar_mcp.a2a.a2ui import (
     parse_a2a_extension_headers,
 )
 from litestar_mcp.a2a.config import A2AConfig
+from litestar_mcp.a2a.file_uri_policy import FileUriPolicyError, validate_message_file_uris
 from litestar_mcp.core import _typing
 from litestar_mcp.core._asyncapi import A2AAsyncAPIKind, build_a2a_sse_metadata
 from litestar_mcp.core._streaming import StreamCleanupMiddleware, prefetch_stream, start_stream
@@ -77,7 +81,9 @@ from litestar_mcp.core.serialization import to_json
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
 
+    from a2a.server.owner_resolver import OwnerResolver
     from a2a.server.request_handlers import RequestHandler
+    from a2a.types import ListTasksResponse
     from anyio.streams.memory import MemoryObjectSendStream
     from litestar.config.app import AppConfig
 
@@ -286,6 +292,10 @@ class _JsonRpcTransport:
         if not self._required_extensions <= requested:
             raise ExtensionSupportRequiredError
         if isinstance(params, SendMessageRequest) and params.HasField("message"):
+            try:
+                validate_message_file_uris(params.message, policy=self.config.file_uri_policy)
+            except FileUriPolicyError as exc:
+                raise A2AInvalidParamsError(message=str(exc)) from exc
             a2ui_caps = extract_a2a_a2ui_capabilities(params.message)
             if a2ui_caps is not None:
                 context.state["a2ui_renderer_capabilities"] = a2ui_caps
@@ -798,6 +808,92 @@ class _HttpJsonTransport:
         return await self._run_unary(request, "GetExtendedAgentCard", params)
 
 
+class BoundedInMemoryTaskStore(TaskStore):
+    """Owner-scoped in-memory A2A TaskStore enforcing per-owner LRU capacity and TTL expiration."""
+
+    def __init__(
+        self,
+        *,
+        owner_resolver: "OwnerResolver | None" = None,
+        max_tasks: "int" = 1024,
+        ttl_seconds: "float" = 3600.0,
+        use_copying: "bool" = True,
+    ) -> "None":
+        """Initialize the bounded in-memory task store.
+
+        Args:
+            owner_resolver: Optional callback deriving the task owner key from `ServerCallContext`.
+            max_tasks: Maximum number of tasks retained per owner before evicting the oldest task.
+            ttl_seconds: Time-to-live in seconds before retained tasks expire.
+            use_copying: Whether the underlying `InMemoryTaskStore` deep-copies saved and returned tasks.
+        """
+        if isinstance(max_tasks, bool) or max_tasks <= 0:
+            msg = "max_tasks must be a positive integer"
+            raise ValueError(msg)
+        if isinstance(ttl_seconds, bool) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
+            msg = "ttl_seconds must be positive and finite"
+            raise ValueError(msg)
+        effective_resolver = owner_resolver if owner_resolver is not None else resolve_user_scope
+        self._owner_resolver: OwnerResolver = effective_resolver
+        self._max_tasks = max_tasks
+        self._ttl_seconds = float(ttl_seconds)
+        self._store = InMemoryTaskStore(owner_resolver=effective_resolver, use_copying=use_copying)
+        self._lock = anyio.Lock()
+        self._expiry_by_owner: dict[str, OrderedDict[str, float]] = {}
+
+    async def _purge_expired(self, owner: "str", context: "ServerCallContext", now: "float") -> "None":
+        owner_tasks = self._expiry_by_owner.get(owner)
+        if not owner_tasks:
+            return
+        expired_ids = [task_id for task_id, expires_at in owner_tasks.items() if expires_at <= now]
+        for task_id in expired_ids:
+            del owner_tasks[task_id]
+            await self._store.delete(task_id, context)
+        if not owner_tasks:
+            self._expiry_by_owner.pop(owner, None)
+
+    async def save(self, task: "Task", context: "ServerCallContext") -> "None":
+        """Persist or update a task, purging expired entries and evicting oldest per-owner LRU entries."""
+        async with self._lock:
+            owner = self._owner_resolver(context)
+            now = time.monotonic()
+            await self._purge_expired(owner, context, now)
+            owner_tasks = self._expiry_by_owner.setdefault(owner, OrderedDict())
+            existed = task.id in owner_tasks
+            owner_tasks[task.id] = now + self._ttl_seconds
+            if existed:
+                owner_tasks.move_to_end(task.id)
+            await self._store.save(task, context)
+            while len(owner_tasks) > self._max_tasks:
+                evicted_id, _ = owner_tasks.popitem(last=False)
+                await self._store.delete(evicted_id, context)
+
+    async def get(self, task_id: "str", context: "ServerCallContext") -> "Task | None":
+        """Retrieve a non-expired task by ID for the resolved owner."""
+        async with self._lock:
+            owner = self._owner_resolver(context)
+            await self._purge_expired(owner, context, time.monotonic())
+            return await self._store.get(task_id, context)
+
+    async def list(self, params: "ListTasksRequest", context: "ServerCallContext") -> "ListTasksResponse":
+        """List non-expired tasks matching `params` for the resolved owner."""
+        async with self._lock:
+            owner = self._owner_resolver(context)
+            await self._purge_expired(owner, context, time.monotonic())
+            return await self._store.list(params, context)
+
+    async def delete(self, task_id: "str", context: "ServerCallContext") -> "None":
+        """Delete a task by ID from both the underlying store and per-owner tracking."""
+        async with self._lock:
+            owner = self._owner_resolver(context)
+            await self._store.delete(task_id, context)
+            owner_tasks = self._expiry_by_owner.get(owner)
+            if owner_tasks is not None:
+                owner_tasks.pop(task_id, None)
+                if not owner_tasks:
+                    self._expiry_by_owner.pop(owner, None)
+
+
 class LitestarA2A(InitPluginProtocol):
     """Register an A2A 1.0 request handler on Litestar-native routes.
 
@@ -823,7 +919,7 @@ class LitestarA2A(InitPluginProtocol):
         Args:
             agent_card: Agent card advertised at the well-known card route.
             request_handler: An A2A ``RequestHandler``, or an ``AgentExecutor`` that is
-                wrapped in ``DefaultRequestHandler`` with an ``InMemoryTaskStore``.
+                wrapped in ``DefaultRequestHandler`` with a ``BoundedInMemoryTaskStore``.
             config: Route and protocol configuration. Defaults to ``A2AConfig()``.
         """
         self.config = config or A2AConfig()
@@ -836,7 +932,10 @@ class LitestarA2A(InitPluginProtocol):
         self.request_handler: RequestHandler = (
             DefaultRequestHandler(
                 agent_executor=request_handler,
-                task_store=InMemoryTaskStore(),
+                task_store=BoundedInMemoryTaskStore(
+                    max_tasks=self.config.max_tasks,
+                    ttl_seconds=self.config.task_ttl_seconds,
+                ),
                 agent_card=effective_card,
             )
             if isinstance(request_handler, AgentExecutor)

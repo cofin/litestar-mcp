@@ -131,7 +131,7 @@ def test_span_manager_enabled_with_mock_tracer() -> None:
         agent_group="research",
         session_id="sess-123",
         turn_id="turn-456",
-        model="gemini-3.8-flash",
+        model="gemini-4-hydrogen",
     )
     assert agent_span is not None
     assert agent_span.name == "invoke_agent analyst"
@@ -140,7 +140,7 @@ def test_span_manager_enabled_with_mock_tracer() -> None:
     assert agent_span.attributes[LITESTAR_MCP_AGENT_GROUP] == "research"
     assert agent_span.attributes[GEN_AI_CONVERSATION_ID] == "sess-123"
     assert agent_span.attributes[LITESTAR_MCP_TURN_ID] == "turn-456"
-    assert agent_span.attributes[GEN_AI_REQUEST_MODEL] == "gemini-3.8-flash"
+    assert agent_span.attributes[GEN_AI_REQUEST_MODEL] == "gemini-4-hydrogen"
     assert agent_span.attributes["service.name"] == "litestar-mcp-test"
 
     manager.set_usage(agent_span, prompt_tokens=100, completion_tokens=25)

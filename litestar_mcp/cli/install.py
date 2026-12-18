@@ -279,7 +279,7 @@ def _build_entry(
     force: "bool",
 ) -> "dict[str, Any]":
     if mode not in {"stdio", "bridge", "http"}:
-        msg = f"Unsupported transport mode {mode!r}; expected 'stdio', 'bridge', or 'http'."
+        msg = f"Unsupported transport mode {mode!r}; expected 'stdio', 'bridge', or 'http'."  # type: ignore[unreachable]
         raise ValueError(msg)
 
     if mode == "http":
@@ -856,7 +856,7 @@ def resolve_host_config_path(
         msg = f"Unsupported host target {target!r}; expected one of {', '.join(HOST_TARGETS)}."
         raise ValueError(msg)
     if scope not in {"user", "project"}:
-        msg = f"Unsupported scope {scope!r}; expected 'user' or 'project'."
+        msg = f"Unsupported scope {scope!r}; expected 'user' or 'project'."  # type: ignore[unreachable]
         raise ValueError(msg)
 
     if config_path is not None:
@@ -934,7 +934,7 @@ def plan_host_install(
         msg = f"Unsupported host target {target!r}; expected one of {', '.join(HOST_TARGETS)}."
         raise ValueError(msg)
     if config_format not in {"auto", "json", "toml"}:
-        msg = f"Unsupported config format {config_format!r}; expected 'auto', 'json', or 'toml'."
+        msg = f"Unsupported config format {config_format!r}; expected 'auto', 'json', or 'toml'."  # type: ignore[unreachable]
         raise ValueError(msg)
 
     _validate_no_control_chars(server_name, label="server_name")

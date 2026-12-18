@@ -1,5 +1,8 @@
 """Shared ``httpx2`` streaming transport and dialect abstractions for model providers."""
 
+import math
+import re
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import httpx2
@@ -11,10 +14,14 @@ from litestar_mcp.agent.providers._eventstream import EventStreamDecoder, EventS
 from litestar_mcp.agent.providers._sigv4 import SigV4Credentials, sign_sigv4_headers
 from litestar_mcp.agent.spec import ProviderReplay
 from litestar_mcp.core.exceptions import LitestarMCPError
+from litestar_mcp.core.schema_builder import type_to_output_schema, unwrap_root_object_schema
 from litestar_mcp.core.serialization import decode_json, encode_json
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Mapping
+    from collections.abc import AsyncIterator, Collection
+
+    from litestar_mcp.agent.models import ServiceTier
+    from litestar_mcp.agent.spec import AgentMessage
 
 __all__ = (
     "DEFAULT_MAX_FRAME_BYTES",
@@ -26,8 +33,11 @@ __all__ = (
     "ProviderToolCall",
     "ProviderTransport",
     "ProviderUsage",
+    "collect_system_text",
     "decode_json_object",
     "non_negative_int",
+    "normalize_output_schema",
+    "validate_service_tier",
 )
 
 DEFAULT_MAX_FRAME_BYTES = 1_048_576
@@ -35,11 +45,14 @@ DEFAULT_MAX_FRAME_BYTES = 1_048_576
 _MIN_FRAME_BYTES = 16
 _HTTP_OK_MIN = 200
 _HTTP_OK_MAX = 300
+_HTTP_OVERLOADED = 529
+_SCHEMA_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
 ProviderDialect = Literal[
     "openai_chat",
     "responses",
     "anthropic",
+    "google",
     "ollama_ndjson",
     "bedrock_eventstream",
 ]
@@ -50,10 +63,19 @@ class ProviderHTTPError(LitestarMCPError):
 
     status_code: "int"
     """HTTP status code returned or mapped by the model provider."""
+    retry_after: "float | None"
+    """Optional retry delay in seconds parsed from provider response headers."""
 
-    def __init__(self, status_code: "int", message: "str | None" = None) -> "None":
-        """Initialize the error with the provider HTTP status code."""
+    def __init__(
+        self,
+        status_code: "int",
+        message: "str | None" = None,
+        *,
+        retry_after: "float | None" = None,
+    ) -> "None":
+        """Initialize the error with the provider HTTP status code and optional retry hint."""
         self.status_code = status_code
+        self.retry_after = retry_after
         super().__init__(message or f"Model provider returned HTTP {status_code}")
 
 
@@ -212,6 +234,44 @@ class ProviderTransport:
                 arguments=call.arguments,
             )
 
+    async def post_json(
+        self,
+        url: "str",
+        *,
+        headers: "Mapping[str, str]",
+        payload: "Mapping[str, Any]",
+        error_message: "str" = "Model provider returned invalid JSON",
+    ) -> "dict[str, Any]":
+        """POST a JSON payload over ``httpx2.AsyncClient`` and decode a JSON object response."""
+        client = self._ensure_client()
+        response = await client.post(
+            url,
+            headers={"Content-Type": "application/json", "Accept": "application/json", **headers},
+            content=encode_json(payload),
+            follow_redirects=False,
+        )
+        if response.status_code < _HTTP_OK_MIN or response.status_code >= _HTTP_OK_MAX:
+            raise ProviderHTTPError(response.status_code, retry_after=_parse_retry_after(response.headers))
+        return decode_json_object(response.content, error_message)
+
+    async def get_json(
+        self,
+        url: "str",
+        *,
+        headers: "Mapping[str, str]",
+        error_message: "str" = "Model provider returned invalid JSON",
+    ) -> "dict[str, Any]":
+        """GET a JSON endpoint over ``httpx2.AsyncClient`` and decode a JSON object response."""
+        client = self._ensure_client()
+        response = await client.get(
+            url,
+            headers={"Accept": "application/json", **headers},
+            follow_redirects=False,
+        )
+        if response.status_code < _HTTP_OK_MIN or response.status_code >= _HTTP_OK_MAX:
+            raise ProviderHTTPError(response.status_code, retry_after=_parse_retry_after(response.headers))
+        return decode_json_object(response.content, error_message)
+
     async def aclose(self) -> "None":
         """Close an internally created ``httpx2.AsyncClient``."""
         if self._client is not None and self._owns_client:
@@ -248,6 +308,7 @@ class ProviderTransport:
 
     async def _raise_http_error(self, response: "httpx2.Response", state: "DialectState") -> "None":
         status = response.status_code
+        retry_after = _parse_retry_after(response.headers)
         error_body = b""
         if state.reads_error_body:
             collected = bytearray()
@@ -258,7 +319,11 @@ class ProviderTransport:
                 collected.extend(chunk[:remaining])
             error_body = bytes(collected)
         mapped = state.map_error_status(status, response.headers, error_body)
-        raise ProviderHTTPError(mapped if mapped is not None else status)
+        resolved_status = mapped if mapped is not None else status
+        if resolved_status == _HTTP_OVERLOADED and retry_after is not None:
+            msg = f"Model provider returned HTTP {resolved_status} (retry after {retry_after:g}s)"
+            raise ProviderHTTPError(resolved_status, msg, retry_after=retry_after)
+        raise ProviderHTTPError(resolved_status, retry_after=retry_after)
 
     async def _consume_sse(
         self,
@@ -378,6 +443,62 @@ def non_negative_int(value: "Any") -> "int | None":
     if type(value) is int and value >= 0:
         return value
     return None
+
+
+def validate_service_tier(
+    tier: "ServiceTier | None",
+    supported: "Collection[str]",
+    provider: "str",
+) -> "str | None":
+    """Validate an optional service tier against a provider's supported tier set."""
+    if tier is None:
+        return None
+    if not isinstance(tier, str) or tier not in supported:
+        supported_list = ", ".join(sorted(supported))
+        msg = f"{provider} does not support service_tier {tier!r}; supported tiers: {supported_list}"
+        raise ValueError(msg)
+    return tier
+
+
+def normalize_output_schema(schema: "type[Any] | Mapping[str, Any]") -> "tuple[str, dict[str, Any]]":
+    """Normalize a JSON Schema mapping or Python type into ``(name, unwrapped_schema)``."""
+    if isinstance(schema, Mapping):
+        resolved = unwrap_root_object_schema(dict(schema))
+        if not resolved:
+            msg = "Response schema mapping must not be empty"
+            raise ValueError(msg)
+        return _normalize_schema_name(resolved.get("title")), resolved
+
+    built = type_to_output_schema(schema)
+    if built is None:
+        msg = f"Response schema type {schema!r} must resolve to a JSON Schema object"
+        raise ValueError(msg)
+    raw_name = built.get("title") or getattr(schema, "__name__", None)
+    return _normalize_schema_name(raw_name), built
+
+
+def _normalize_schema_name(raw_name: "Any") -> "str":
+    if not isinstance(raw_name, str) or not raw_name.strip():
+        return "output"
+    cleaned = _SCHEMA_NAME_RE.sub("_", raw_name.strip()).strip("-")
+    return cleaned or "output"
+
+
+def _parse_retry_after(headers: "httpx2.Headers") -> "float | None":
+    raw = headers.get("retry-after")
+    if not raw:
+        return None
+    try:
+        seconds = float(raw.strip())
+    except ValueError:
+        return None
+    return seconds if math.isfinite(seconds) and seconds >= 0.0 else None
+
+
+def collect_system_text(message: "AgentMessage") -> "str":
+    """Join non-empty text parts from a system message with blank lines."""
+    text_parts = [part.text for part in message.iter_parts() if part.type == "text" and part.text]
+    return "\n\n".join(text_parts)
 
 
 def _usage_delta(summary: "ProviderStreamSummary", replay: "ProviderReplay | None") -> "ModelDelta":

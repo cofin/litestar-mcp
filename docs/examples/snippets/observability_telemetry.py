@@ -68,7 +68,7 @@ async def summarize_notes() -> dict[str, int]:
 
 notes_agent = Agent(
     name="notes_assistant",
-    model="gemini-3.8-flash",
+    model="gemini-4-hydrogen",
     instructions="Summarize and audit notes for the current workspace.",
 )
 agent_runtime = AgentRuntime(notes_agent, span_manager=span_manager)

@@ -1,10 +1,11 @@
 """Streaming Ollama adapter using the native NDJSON chat API."""
 
+import base64
 import secrets
 from functools import partial
 from typing import TYPE_CHECKING, Any, Literal
 
-from litestar_mcp.agent.models import ModelDelta
+from litestar_mcp.agent.models import ModelCapabilities, ModelDelta
 from litestar_mcp.agent.providers._history import WireHistoryMemo
 from litestar_mcp.agent.providers._http import (
     DEFAULT_MAX_FRAME_BYTES,
@@ -15,6 +16,8 @@ from litestar_mcp.agent.providers._http import (
     ProviderUsage,
     decode_json_object,
     non_negative_int,
+    normalize_output_schema,
+    validate_service_tier,
 )
 from litestar_mcp.agent.providers.chat import _scoped_replay, _tool_result_content, _tool_schema
 
@@ -24,6 +27,7 @@ if TYPE_CHECKING:
     import httpx2
     from typing_extensions import Self
 
+    from litestar_mcp.agent.models import GenerationOptions, ServiceTier
     from litestar_mcp.agent.spec import AgentMessage
     from litestar_mcp.core.tools import Tool
 
@@ -31,7 +35,9 @@ __all__ = ("OllamaProvider",)
 
 _STREAM_ERROR = "Ollama returned a stream error"
 _INVALID_CALL = "Ollama returned an invalid tool call"
+_HTTP_OVERLOADED = 529
 _COMPLETE_DONE_REASONS: "frozenset[str]" = frozenset({"stop", "tool_calls"})
+_SUPPORTED_SERVICE_TIERS: "tuple[str, ...]" = ("standard",)
 
 
 class OllamaProvider:
@@ -39,28 +45,43 @@ class OllamaProvider:
 
     provider_name = "ollama"
     operation = "chat"
+    supports_generation_options = True
 
     def __init__(
         self,
-        model: "str",
+        model: "str" = "gemma4",
         *,
         base_url: "str" = "http://localhost:11434",
         api_key: "str | None" = None,
+        service_tier: "ServiceTier | None" = None,
         client: "httpx2.AsyncClient | None" = None,
         think: "bool | Literal['low', 'medium', 'high'] | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
     ) -> "None":
         """Initialize the Ollama native NDJSON streaming adapter."""
+        validate_service_tier(service_tier, _SUPPORTED_SERVICE_TIERS, "OllamaProvider")
         self.model = model
         endpoint = base_url.rstrip("/")
         self.url = endpoint if endpoint.endswith("/api/chat") else f"{endpoint}/api/chat"
         self.api_key = api_key
+        self.service_tier: ServiceTier | None = service_tier
         scope = replay_scope if replay_scope is not None else (secrets.token_hex(8) if client is not None else "")
         self.replay_key = f"ollama:chat:{self.url}:{scope}"
         self._think = think
         self._transport = ProviderTransport(client, max_frame_bytes=max_frame_bytes)
         self._history_memo = WireHistoryMemo()
+
+    @property
+    def capabilities(self) -> "ModelCapabilities":
+        """Return model capabilities advertised by ``OllamaProvider``."""
+        return ModelCapabilities(
+            structured_output=True,
+            prompt_caching=False,
+            multimodal=True,
+            thinking=True,
+            service_tiers=("standard",),
+        )
 
     async def __aenter__(self) -> "Self":
         """Enter the asynchronous context manager."""
@@ -76,15 +97,36 @@ class OllamaProvider:
         system_instruction: "str | None",
         messages: "Sequence[AgentMessage]",
         tools: "Sequence[Tool]",
+        options: "GenerationOptions | None" = None,
     ) -> "AsyncIterator[ModelDelta]":
         """Stream text and release completed tool calls after the native ``done`` frame."""
+        effective_tier = (
+            options.service_tier if options is not None and options.service_tier is not None else self.service_tier
+        )
+        validate_service_tier(effective_tier, _SUPPORTED_SERVICE_TIERS, "OllamaProvider")
+
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": self._history(messages, system_instruction),
             "stream": True,
         }
-        if self._think is not None:
+        if options is not None and options.thinking_level is not None:
+            payload["think"] = options.thinking_level
+        elif options is not None and options.include_thoughts is not None:
+            payload["think"] = options.include_thoughts
+        elif self._think is not None:
             payload["think"] = self._think
+        if options is not None:
+            ollama_options: dict[str, Any] = {}
+            if options.temperature is not None:
+                ollama_options["temperature"] = options.temperature
+            if options.max_tokens is not None:
+                ollama_options["num_predict"] = options.max_tokens
+            if ollama_options:
+                payload["options"] = ollama_options
+            if options.response_schema is not None:
+                _, unwrapped_schema = normalize_output_schema(options.response_schema)
+                payload["format"] = unwrapped_schema
         if tools:
             payload["tools"] = [_tool_schema(tool) for tool in tools]
         headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
@@ -155,7 +197,29 @@ class OllamaProvider:
                 }
                 for result, name in zip(message.tool_results, names, strict=True)
             ]
-        wire: dict[str, Any] = {"role": message.role, "content": message.content}
+        if not message.parts:
+            wire: dict[str, Any] = {"role": message.role, "content": message.content}
+        else:
+            text_parts: list[str] = []
+            images: list[str] = []
+            for part in message.iter_parts():
+                if part.type == "text":
+                    if part.text:
+                        text_parts.append(part.text)
+                elif part.type == "bytes":
+                    if part.data is None:
+                        msg = "Ollama bytes content part requires binary data"
+                        raise ValueError(msg)
+                    if not isinstance(part.mime_type, str) or not part.mime_type.strip():
+                        msg = "Ollama bytes content part requires a non-empty mime_type"
+                        raise ValueError(msg)
+                    images.append(base64.b64encode(part.data).decode("ascii"))
+                else:
+                    msg = "Ollama does not support uri content parts; pass inline bytes instead"
+                    raise ValueError(msg)
+            wire = {"role": message.role, "content": "\n\n".join(text_parts)}
+            if images:
+                wire["images"] = images
         if message.role == "assistant":
             replay = _scoped_replay(message, self.replay_key, self.model)
             if isinstance(replay.get("thinking"), str):
@@ -277,6 +341,8 @@ class _OllamaDialectState:
         )
 
     def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+        if status_code == _HTTP_OVERLOADED:
+            return _HTTP_OVERLOADED
         return None
 
 
