@@ -82,6 +82,14 @@ class ProviderHTTPError(LitestarMCPError):
 class ProviderStreamError(LitestarMCPError, ValueError):
     """Raised when a model provider stream is malformed, truncated, or incomplete."""
 
+    finish_reason: "str | None"
+    """Optional terminal finish or stop reason reported before the stream failed."""
+
+    def __init__(self, message: "str", *, finish_reason: "str | None" = None) -> "None":
+        """Initialize the error with a message and optional terminal finish reason."""
+        self.finish_reason = finish_reason
+        super().__init__(message)
+
 
 class ProviderUsage(msgspec.Struct, frozen=True, gc=False, kw_only=True):
     """Normalized token accounting extracted from a completed provider stream."""
@@ -225,7 +233,7 @@ class ProviderTransport:
         )
         yield _usage_delta(summary, replay)
         if not summary.complete:
-            raise ProviderStreamError(incomplete_message)
+            raise _incomplete_stream_error(incomplete_message, summary.finish_reason)
         for call in summary.tool_calls:
             yield ModelDelta(
                 event_type="tool_call",
@@ -515,3 +523,10 @@ def _usage_delta(summary: "ProviderStreamSummary", replay: "ProviderReplay | Non
         cost_usd=summary.cost_usd,
         provider_replay=replay,
     )
+
+
+def _incomplete_stream_error(message: "str", finish_reason: "str | None") -> "ProviderStreamError":
+    if finish_reason:
+        detail = f"{message} (finish_reason={finish_reason})"
+        return ProviderStreamError(detail, finish_reason=finish_reason)
+    return ProviderStreamError(message)

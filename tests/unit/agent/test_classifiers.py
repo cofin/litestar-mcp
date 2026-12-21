@@ -35,6 +35,7 @@ from litestar_mcp.agent.classifiers.openai import OpenAIDecisionsClassifier
 from litestar_mcp.agent.classifiers.typesafe import TypesafeDecisionsClassifier
 from litestar_mcp.agent.models import GenerationOptions, MockModelClient, ModelDelta
 from litestar_mcp.agent.providers._http import ProviderHTTPError, ProviderStreamError, ProviderTransport
+from litestar_mcp.agent.providers.google import GoogleProvider
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json, encode_json
 
@@ -97,6 +98,8 @@ def test_classifier_response_mapping_access() -> None:
     assert response["priority"] == answer
     assert response.get("priority") == answer
     assert response.get("missing") is None
+    assert response.thought_tokens is None
+    assert response.finish_reason is None
     with pytest.raises(KeyError):
         _ = response["missing"]
 
@@ -730,6 +733,8 @@ async def test_bearer_decisions_classifier_wire_and_decoding(
     assert pii_answer.reason == "Redacted policy"
     assert response.input_tokens == expected_input
     assert response.output_tokens == expected_output
+    assert response.thought_tokens is None
+    assert response.finish_reason is None
     assert response.model == expected_model
     assert response.raw_usage == usage_payload
 
@@ -925,7 +930,13 @@ async def test_llm_classifier_decodes_json_and_usage(
     assert pii_answer.reason == "Redacted"
     assert response.input_tokens == expected_input
     assert response.output_tokens == expected_output
+    assert response.thought_tokens is None
+    assert response.finish_reason is None
     assert response.model == expected_model
+    if expected_input is not None:
+        assert response.raw_usage == {"completion_tokens": expected_output, "prompt_tokens": expected_input}
+    else:
+        assert response.raw_usage is None
 
 
 @pytest.mark.parametrize(
@@ -987,6 +998,334 @@ async def test_llm_classifier_malformed_output_raises_provider_stream_error(bad_
     classifier = LlmClassifier(mock)
     with pytest.raises(ProviderStreamError):
         await classifier.classify("sample", {"ok": Binary()})
+
+
+@pytest.mark.parametrize(
+    ("usage_deltas", "expected_input", "expected_output", "expected_thought", "expected_finish", "expected_raw"),
+    [
+        (
+            [
+                ModelDelta(
+                    event_type="usage",
+                    prompt_tokens=40,
+                    completion_tokens=12,
+                    thought_tokens=64,
+                    finish_reason="STOP",
+                )
+            ],
+            40,
+            12,
+            64,
+            "STOP",
+            {"completion_tokens": 12, "prompt_tokens": 40, "thought_tokens": 64},
+        ),
+        (
+            [
+                ModelDelta(
+                    event_type="usage",
+                    prompt_tokens=40,
+                    completion_tokens=12,
+                    thought_tokens=0,
+                    finish_reason="STOP",
+                )
+            ],
+            40,
+            12,
+            0,
+            "STOP",
+            {"completion_tokens": 12, "prompt_tokens": 40, "thought_tokens": 0},
+        ),
+        (
+            [
+                ModelDelta(
+                    event_type="usage",
+                    prompt_tokens=40,
+                    completion_tokens=12,
+                    thought_tokens=None,
+                    finish_reason="STOP",
+                )
+            ],
+            40,
+            12,
+            None,
+            "STOP",
+            {"completion_tokens": 12, "prompt_tokens": 40},
+        ),
+        (
+            [
+                ModelDelta(
+                    event_type="usage",
+                    prompt_tokens=20,
+                    completion_tokens=5,
+                    thought_tokens=15,
+                    finish_reason="end_turn",
+                ),
+                ModelDelta(
+                    event_type="usage",
+                    prompt_tokens=10,
+                    completion_tokens=7,
+                    thought_tokens=25,
+                    finish_reason="STOP",
+                ),
+                ModelDelta(event_type="usage", finish_reason=None),
+                ModelDelta(event_type="usage", finish_reason=""),
+            ],
+            30,
+            12,
+            40,
+            "STOP",
+            {"completion_tokens": 12, "prompt_tokens": 30, "thought_tokens": 40},
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_llm_classifier_propagates_thought_tokens_and_finish_reason(
+    usage_deltas: list[ModelDelta],
+    expected_input: int | None,
+    expected_output: int,
+    expected_thought: int | None,
+    expected_finish: str | None,
+    expected_raw: dict[str, Any],
+) -> None:
+    deltas = [
+        ModelDelta(event_type="thought", text="not json reasoning", thought="not json reasoning"),
+        ModelDelta(event_type="delta", text='{"ok":{"probability":0.9}}'),
+        *usage_deltas,
+    ]
+    classifier = LlmClassifier(MockModelClient(responses=[deltas]))
+    response = await classifier.classify("sample", {"ok": Binary()})
+
+    assert response["ok"] == BinaryAnswer(probability=0.9, passed=True)
+    assert response.input_tokens == expected_input
+    assert response.output_tokens == expected_output
+    assert response.thought_tokens == expected_thought
+    assert response.finish_reason == expected_finish
+    assert response.raw_usage == expected_raw
+
+
+@pytest.mark.parametrize(
+    ("text", "finish_reason", "completion_tokens", "thought_tokens", "max_tokens", "expected_message"),
+    [
+        (
+            "",
+            "MAX_TOKENS",
+            0,
+            256,
+            256,
+            "LlmClassifier response was truncated (finish_reason=MAX_TOKENS, output_tokens=0, thought_tokens=256, max_tokens=256)",
+        ),
+        (
+            '{"ok":{"prob',
+            "MAX_TOKENS",
+            12,
+            244,
+            256,
+            "LlmClassifier response was truncated (finish_reason=MAX_TOKENS, output_tokens=12, thought_tokens=244, max_tokens=256)",
+        ),
+        (
+            '{"ok":{"probability":0.9}}',
+            "MAX_TOKENS",
+            16,
+            0,
+            None,
+            "LlmClassifier response was truncated (finish_reason=MAX_TOKENS, output_tokens=16, thought_tokens=0)",
+        ),
+        (
+            '{"ok":',
+            "max_tokens",
+            64,
+            None,
+            64,
+            "LlmClassifier response was truncated (finish_reason=max_tokens, output_tokens=64, max_tokens=64)",
+        ),
+        (
+            '{"ok":',
+            "length",
+            32,
+            None,
+            None,
+            "LlmClassifier response was truncated (finish_reason=length, output_tokens=32)",
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_llm_classifier_truncation_raises_provider_stream_error(
+    text: str,
+    finish_reason: str,
+    completion_tokens: int,
+    thought_tokens: int | None,
+    max_tokens: int | None,
+    expected_message: str,
+) -> None:
+    deltas = [
+        ModelDelta(event_type="delta", text=text),
+        ModelDelta(
+            event_type="usage",
+            prompt_tokens=50,
+            completion_tokens=completion_tokens,
+            thought_tokens=thought_tokens,
+            finish_reason=finish_reason,
+        ),
+    ]
+    options = GenerationOptions(max_tokens=max_tokens) if max_tokens is not None else None
+    classifier = LlmClassifier(MockModelClient(responses=[deltas]), options=options)
+
+    with pytest.raises(ProviderStreamError) as exc_info:
+        await classifier.classify("sample", {"ok": Binary()})
+
+    assert str(exc_info.value) == expected_message
+    assert exc_info.value.finish_reason == finish_reason
+    assert "invalid JSON" not in str(exc_info.value)
+
+
+@pytest.mark.anyio
+async def test_llm_classifier_truncation_from_provider_error_without_usage_delta() -> None:
+    upstream_error = ProviderStreamError("upstream failed", finish_reason="MAX_TOKENS")
+
+    class _FailingClient:
+        async def stream_turn(
+            self,
+            *,
+            system_instruction: str | None,
+            messages: Sequence[Any],
+            tools: Sequence[Any],
+        ) -> AsyncIterator[ModelDelta]:
+            yield ModelDelta(event_type="delta", text='{"ok":')
+            raise upstream_error
+
+    classifier = LlmClassifier(_FailingClient(), options=GenerationOptions(max_tokens=64))
+    with pytest.raises(ProviderStreamError) as exc_info:
+        await classifier.classify("sample", {"ok": Binary()})
+
+    assert str(exc_info.value) == "LlmClassifier response was truncated (finish_reason=MAX_TOKENS, max_tokens=64)"
+    assert exc_info.value.finish_reason == "MAX_TOKENS"
+    assert exc_info.value.__cause__ is upstream_error
+
+
+@pytest.mark.anyio
+async def test_llm_classifier_malformed_output_with_stop_finish_reason() -> None:
+    mock = MockModelClient(
+        responses=[
+            [
+                ModelDelta(event_type="delta", text="{bad"),
+                ModelDelta(event_type="usage", prompt_tokens=10, completion_tokens=2, finish_reason="STOP"),
+            ]
+        ]
+    )
+    classifier = LlmClassifier(mock)
+    with pytest.raises(ProviderStreamError, match="LlmClassifier model returned invalid JSON") as exc_info:
+        await classifier.classify("sample", {"ok": Binary()})
+
+    assert exc_info.value.finish_reason is None
+
+
+def _google_payload_response(payload: dict[str, Any], *, stream: bool) -> httpx2.Response:
+    if stream:
+        return httpx2.Response(
+            200,
+            headers={"content-type": "text/event-stream"},
+            content=b"data: " + encode_json(payload) + b"\n\n",
+        )
+    return _json_response(payload)
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.parametrize(
+    ("candidate", "usage_metadata", "expected_output", "expected_thought"),
+    [
+        (
+            {"content": {"role": "model", "parts": [{"text": '{"ok":{"prob'}]}, "finishReason": "MAX_TOKENS"},
+            {"promptTokenCount": 80, "candidatesTokenCount": 12, "thoughtsTokenCount": 244},
+            12,
+            244,
+        ),
+        (
+            {"finishReason": "MAX_TOKENS"},
+            {"promptTokenCount": 80, "thoughtsTokenCount": 256},
+            0,
+            256,
+        ),
+    ],
+)
+@pytest.mark.anyio
+async def test_llm_classifier_google_provider_max_tokens_truncation(
+    stream: bool,
+    candidate: dict[str, Any],
+    usage_metadata: dict[str, int],
+    expected_output: int,
+    expected_thought: int,
+) -> None:
+    payload = {"modelVersion": "gemini-4-hydrogen", "candidates": [candidate], "usageMetadata": usage_metadata}
+    async with _mock_client(lambda _: _google_payload_response(payload, stream=stream)) as client:
+        provider = GoogleProvider(api_key="test-token-placeholder", client=client)
+        options = GenerationOptions(max_tokens=256, thinking_level="MEDIUM", stream=stream)
+        classifier = LlmClassifier(provider, options=options)
+        with pytest.raises(ProviderStreamError) as exc_info:
+            await classifier.classify("sample", {"ok": Binary()})
+
+    expected = (
+        f"LlmClassifier response was truncated (finish_reason=MAX_TOKENS, "
+        f"output_tokens={expected_output}, thought_tokens={expected_thought}, max_tokens=256)"
+    )
+    assert str(exc_info.value) == expected
+    assert exc_info.value.finish_reason == "MAX_TOKENS"
+    assert isinstance(exc_info.value.__cause__, ProviderStreamError)
+    assert exc_info.value.__cause__.finish_reason == "MAX_TOKENS"
+    assert "invalid JSON" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.anyio
+async def test_llm_classifier_google_provider_stop_propagates_thought_tokens(stream: bool) -> None:
+    payload = {
+        "modelVersion": "gemini-4-hydrogen",
+        "candidates": [
+            {
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        {"thought": True, "text": "Checking condition"},
+                        {"text": '{"ok":{"probability":0.85}}'},
+                    ],
+                },
+                "finishReason": "STOP",
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 90, "candidatesTokenCount": 11, "thoughtsTokenCount": 42},
+    }
+    async with _mock_client(lambda _: _google_payload_response(payload, stream=stream)) as client:
+        provider = GoogleProvider(api_key="test-token-placeholder", client=client)
+        classifier = LlmClassifier(provider, options=GenerationOptions(stream=stream, include_thoughts=True))
+        response = await classifier.classify("sample", {"ok": Binary()})
+
+    assert response["ok"] == BinaryAnswer(probability=0.85, passed=True)
+    assert response.input_tokens == 90
+    assert response.output_tokens == 11
+    assert response.thought_tokens == 42
+    assert response.finish_reason == "STOP"
+    assert response.model == "gemini-4-hydrogen"
+    assert response.raw_usage == {"completion_tokens": 11, "prompt_tokens": 90, "thought_tokens": 42}
+
+
+@pytest.mark.parametrize("stream", [True, False])
+@pytest.mark.anyio
+async def test_llm_classifier_google_provider_safety_error_passes_through(stream: bool) -> None:
+    payload = {
+        "candidates": [{"content": {"role": "model", "parts": [{"text": "blocked"}]}, "finishReason": "SAFETY"}],
+        "usageMetadata": {"promptTokenCount": 15, "candidatesTokenCount": 1},
+    }
+    async with _mock_client(lambda _: _google_payload_response(payload, stream=stream)) as client:
+        provider = GoogleProvider(api_key="test-token-placeholder", client=client)
+        classifier = LlmClassifier(provider, options=GenerationOptions(stream=stream))
+        with pytest.raises(ProviderStreamError) as exc_info:
+            await classifier.classify("sample", {"ok": Binary()})
+
+    message = str(exc_info.value)
+    assert "did not complete" in message
+    assert "finish_reason=SAFETY" in message
+    assert "truncated" not in message
+    assert exc_info.value.finish_reason == "SAFETY"
+    assert exc_info.value.__cause__ is None
 
 
 @pytest.mark.parametrize(

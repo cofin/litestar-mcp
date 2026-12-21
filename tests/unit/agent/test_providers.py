@@ -2182,15 +2182,17 @@ async def test_google_provider_maps_http_errors_to_provider_http_error(status_co
 
 
 @pytest.mark.parametrize(
-    ("sse_events", "pattern"),
+    ("sse_events", "pattern", "expected_finish_reason"),
     [
         (
             [(None, '{"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}')],
-            "did not complete",
+            r"did not complete generation successfully$",
+            None,
         ),
         (
             [(None, '{"candidates":[{"content":{"parts":[{"text":"blocked"}]},"finishReason":"SAFETY"}]}')],
-            "did not complete",
+            r"did not complete generation successfully \(finish_reason=SAFETY\)",
+            "SAFETY",
         ),
         (
             [
@@ -2200,14 +2202,19 @@ async def test_google_provider_maps_http_errors_to_provider_http_error(status_co
                 )
             ],
             "duplicate tool call IDs",
+            None,
         ),
     ],
 )
 @pytest.mark.anyio
-async def test_google_provider_stream_error_guards(sse_events: list[tuple[str | None, str]], pattern: str) -> None:
+async def test_google_provider_stream_error_guards(
+    sse_events: list[tuple[str | None, str]],
+    pattern: str,
+    expected_finish_reason: str | None,
+) -> None:
     async with _mock_client(lambda _: _sse_response(_sse_bytes(sse_events))) as http_client:
         provider = GoogleProvider(api_key="test-token-placeholder", client=http_client)
-        with pytest.raises(ProviderStreamError, match=pattern):
+        with pytest.raises(ProviderStreamError, match=pattern) as exc_info:
             await _collect(
                 provider.stream_turn(
                     system_instruction=None,
@@ -2215,6 +2222,65 @@ async def test_google_provider_stream_error_guards(sse_events: list[tuple[str | 
                     tools=[],
                 )
             )
+    assert exc_info.value.finish_reason == expected_finish_reason
+
+
+@pytest.mark.parametrize("mode", ["stream", "unary", "deferred_candidates"])
+@pytest.mark.anyio
+async def test_google_provider_max_tokens_yields_usage_and_raises(mode: str) -> None:
+    payload: dict[str, Any] = {
+        "modelVersion": "gemini-4-hydrogen",
+        "candidates": [
+            {
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        {"text": "partial"},
+                        {"functionCall": {"id": "call-1", "name": "ping", "args": {}}},
+                    ],
+                },
+                "finishReason": "MAX_TOKENS",
+            }
+        ],
+        "usageMetadata": {"promptTokenCount": 30, "candidatesTokenCount": 12, "thoughtsTokenCount": 52},
+    }
+    if mode == "deferred_candidates":
+        payload["status"] = "completed"
+
+    def handler(_: httpx2.Request) -> httpx2.Response:
+        if mode == "stream":
+            return _sse_response(_sse_bytes([(None, encode_json(payload).decode("utf-8"))]))
+        return httpx2.Response(200, headers={"content-type": "application/json"}, content=encode_json(payload))
+
+    options = (
+        GenerationOptions(service_tier="deferred", stream=False)
+        if mode == "deferred_candidates"
+        else GenerationOptions(stream=mode == "stream")
+    )
+    seen: list[ModelDelta] = []
+    async with _mock_client(handler) as http_client:
+        provider = GoogleProvider(api_key="test-token-placeholder", client=http_client)
+        stream = provider.stream_turn(
+            system_instruction=None,
+            messages=[AgentMessage(role="user", content="Hi")],
+            tools=[],
+            options=options,
+        )
+        with pytest.raises(ProviderStreamError) as exc_info:
+            while (delta := await anext(stream, None)) is not None:
+                seen.append(delta)
+
+    assert "did not complete" in str(exc_info.value)
+    assert "finish_reason=MAX_TOKENS" in str(exc_info.value)
+    assert exc_info.value.finish_reason == "MAX_TOKENS"
+    assert [item.event_type for item in seen] == ["delta", "usage"]
+    assert seen[0].text == "partial"
+    usage = seen[1]
+    assert usage.prompt_tokens == 30
+    assert usage.completion_tokens == 12
+    assert usage.thought_tokens == 52
+    assert usage.finish_reason == "MAX_TOKENS"
+    assert usage.provider_replay is None
 
 
 @pytest.mark.anyio
@@ -3994,5 +4060,6 @@ async def test_google_deferred_turn_requires_terminal_steps(status: str) -> None
         if status == "completed":
             assert [item.text for item in await _collect(stream) if item.event_type == "delta"] == ["answer"]
         else:
-            with pytest.raises(ProviderStreamError):
+            with pytest.raises(ProviderStreamError) as exc_info:
                 await _collect(stream)
+            assert exc_info.value.finish_reason == status
