@@ -623,11 +623,11 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         (
             DOCS_DIR / "reference/index.md",
             (
-                "v0.25.0",
+                "v0.25.1",
                 "plugin-and-config.md",
                 "cli.md",
             ),
-            ("v0.24.1",),
+            ("v0.25.0",),
         ),
         (
             DOCS_DIR / "reference/completions-elicitation-and-cli.md",

@@ -8,6 +8,18 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.25.1 (2026-12-21)
+
+### Bug Fixes
+
+- **Surface truncation errors and thought tokens in `LlmClassifier`.** `ClassifierResponse` adds optional `thought_tokens` and `finish_reason` fields. `LlmClassifier.classify()` populates both fields and includes `thought_tokens` in `raw_usage` when reported. When a model stops with `MAX_TOKENS`, `max_tokens`, or `length`, `LlmClassifier` raises `ProviderStreamError` with the finish reason and token counts instead of reporting generic invalid JSON. `ProviderStreamError` adds an optional `finish_reason` attribute, and `ProviderTransport` appends it to incomplete-stream error messages. `GoogleProvider` marks `MAX_TOKENS` as incomplete across streaming, non-streaming, and deferred candidate responses. It yields the final usage delta, withholds partial tool calls and replay state, and then raises `ProviderStreamError`. ([#170](https://github.com/cofin/litestar-mcp/issues/170))
+
+### Changed
+
+- **Update CodeQL GitHub Actions.** Bumped `github/codeql-action/init` and `github/codeql-action/analyze` from `v4.39.5` to `v4.39.7`. ([#162](https://github.com/cofin/litestar-mcp/pull/162), [#167](https://github.com/cofin/litestar-mcp/pull/167))
+
+---
+
 ## v0.25.0 (2026-12-17)
 
 ### Features

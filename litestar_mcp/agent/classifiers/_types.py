@@ -166,8 +166,12 @@ class ClassifierResponse(msgspec.Struct, frozen=True, kw_only=True):
     """Input token count reported by the classifier backend, if available."""
     output_tokens: "int" = 0
     """Output token count reported by the classifier backend."""
+    thought_tokens: "int | None" = None
+    """Reasoning token count reported by the classifier backend, if available."""
     model: "str | None" = None
     """Resolved model identifier returned or configured for classification."""
+    finish_reason: "str | None" = None
+    """Terminal stop or finish reason reported by the classifier backend, if available."""
     raw_usage: "dict[str, Any] | None" = None
     """Optional raw usage metadata mapping from the provider response."""
 

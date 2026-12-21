@@ -28,6 +28,7 @@ from litestar_mcp.agent.providers._http import (
     ProviderToolCall,
     ProviderTransport,
     ProviderUsage,
+    _incomplete_stream_error,
     _usage_delta,
     collect_system_text,
     decode_json_object,
@@ -38,7 +39,7 @@ from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.schema_builder import type_to_json_schema, unwrap_root_object_schema
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 
     import httpx2
     from typing_extensions import Self
@@ -55,7 +56,7 @@ _VERTEX_REP_LOCATIONS: "frozenset[str]" = frozenset({"us", "eu"})
 _CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 _STREAM_ERROR = "Google returned a stream error"
 _INCOMPLETE_MESSAGE = "Google did not complete generation successfully"
-_COMPLETE_FINISH_REASONS: "frozenset[str]" = frozenset({"STOP", "MAX_TOKENS"})
+_COMPLETE_FINISH_REASONS: "frozenset[str]" = frozenset({"STOP"})
 _PASSTHROUGH_ERROR_STATUSES: "frozenset[int]" = frozenset({429, 500, 502, 503, 504, 529})
 _ERROR_STATUS_MAP: "dict[str, int]" = {
     "DEADLINE_EXCEEDED": 504,
@@ -209,7 +210,6 @@ class GoogleProvider:
             options=options,
             effective_tier=effective_tier,
         )
-        state = _GoogleDialectState()
         if not is_streaming:
             raw = await self._transport.post_json(
                 self._generate_url(),
@@ -217,27 +217,11 @@ class GoogleProvider:
                 payload=payload,
                 error_message="Google returned invalid JSON",
             )
-            deltas: list[ModelDelta] = []
-            state.consume_payload(raw, deltas)
-            for delta in deltas:
+            for delta in self._iter_payload_deltas(raw):
                 yield delta
-            summary = state.finish()
-            replay = (
-                ProviderReplay(provider_key=self.replay_key, model=self.model, state=summary.replay)
-                if summary.replay is not None
-                else None
-            )
-            yield _usage_delta(summary, replay)
-            if not summary.complete:
-                raise ProviderStreamError(_INCOMPLETE_MESSAGE)
-            for call in summary.tool_calls:
-                yield ModelDelta(
-                    event_type="tool_call",
-                    call_id=call.call_id,
-                    tool_name=call.name,
-                    arguments=call.arguments,
-                )
             return
+
+        state = _GoogleDialectState()
 
         async for delta in self._transport.stream_deltas(
             self._stream_url(),
@@ -559,12 +543,36 @@ class GoogleProvider:
 
         return system_texts, contents
 
-    def _decode_interaction_deltas(self, interaction: "dict[str, Any]") -> "list[ModelDelta]":
+    def _iter_payload_deltas(self, payload: "dict[str, Any]") -> "Iterator[ModelDelta]":
+        state = _GoogleDialectState()
+        deltas: list[ModelDelta] = []
+        state.consume_payload(payload, deltas)
+        yield from deltas
+        summary = state.finish()
+        replay = (
+            ProviderReplay(provider_key=self.replay_key, model=self.model, state=summary.replay)
+            if summary.replay is not None
+            else None
+        )
+        yield _usage_delta(summary, replay)
+        if not summary.complete:
+            raise _incomplete_stream_error(_INCOMPLETE_MESSAGE, summary.finish_reason)
+        for call in summary.tool_calls:
+            yield ModelDelta(
+                event_type="tool_call",
+                call_id=call.call_id,
+                tool_name=call.name,
+                arguments=call.arguments,
+            )
+
+    def _decode_interaction_deltas(self, interaction: "dict[str, Any]") -> "Iterator[ModelDelta]":
         deltas: list[ModelDelta] = []
         tool_calls: list[ProviderToolCall] = []
         seen_ids: set[str] = set()
-        if interaction.get("status") not in ("completed", "requires_action"):
-            raise ProviderStreamError(_INCOMPLETE_MESSAGE)
+        raw_status = interaction.get("status")
+        finish_reason = raw_status if isinstance(raw_status, str) and raw_status else None
+        if raw_status not in ("completed", "requires_action"):
+            raise _incomplete_stream_error(_INCOMPLETE_MESSAGE, finish_reason)
         outputs = interaction.get("steps") or interaction.get("outputs")
         if isinstance(outputs, list):
             for item in outputs:
@@ -589,33 +597,14 @@ class GoogleProvider:
                     seen_ids.add(call.call_id)
                     tool_calls.append(call)
         elif isinstance(interaction.get("candidates"), list):
-            state = _GoogleDialectState()
-            state.consume_payload(interaction, deltas)
-            summary = state.finish()
-            replay = (
-                ProviderReplay(provider_key=self.replay_key, model=self.model, state=summary.replay)
-                if summary.replay is not None
-                else None
-            )
-            deltas.append(_usage_delta(summary, replay))
-            deltas.extend(
-                ModelDelta(
-                    event_type="tool_call",
-                    call_id=call.call_id,
-                    tool_name=call.name,
-                    arguments=call.arguments,
-                )
-                for call in summary.tool_calls
-            )
-            return deltas
+            yield from self._iter_payload_deltas(interaction)
+            return
 
-        if interaction.get("status") == "requires_action" and not tool_calls:
-            raise ProviderStreamError(_INCOMPLETE_MESSAGE)
+        if raw_status == "requires_action" and not tool_calls:
+            raise _incomplete_stream_error(_INCOMPLETE_MESSAGE, finish_reason)
         usage = _extract_interaction_usage(interaction.get("usage") or interaction.get("usageMetadata"))
         raw_model = interaction.get("model")
         response_model = raw_model if isinstance(raw_model, str) and raw_model else self.model
-        raw_status = interaction.get("status")
-        finish_reason = raw_status if isinstance(raw_status, str) and raw_status else None
         interaction_id = interaction.get("id") if isinstance(interaction.get("id"), str) else None
         replay_state: dict[str, Any] = {}
         if interaction_id is not None:
@@ -646,7 +635,7 @@ class GoogleProvider:
             )
             for call in tool_calls
         )
-        return deltas
+        yield from deltas
 
 
 class _GoogleDialectState:
