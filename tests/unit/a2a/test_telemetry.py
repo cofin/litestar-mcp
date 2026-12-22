@@ -13,6 +13,7 @@ from opentelemetry.trace import SpanKind
 
 pytest.importorskip("a2a", reason="requires litestar-mcp[a2a]")
 
+from a2a.plugins import manager as plugin_manager
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandler
@@ -132,12 +133,12 @@ async def test_global_plugins_keep_running_and_are_not_duplicated(monkeypatch: p
     """Tracing is added to the global plugins, unless they already trace requests."""
     telemetry, exporter = _tracing()
     noop = _NoopPlugin()
-    monkeypatch.setattr("a2a.plugins.manager._global_manager", a2a_plugins.sequential(noop))
+    monkeypatch.setattr(plugin_manager, "_global_manager", a2a_plugins.sequential(noop))
     manager: Any = build_a2a_plugins(telemetry)
     assert manager is not None
     assert manager.plugins[0].plugins == (noop,)
 
-    monkeypatch.setattr("a2a.plugins.manager._global_manager", manager)
+    monkeypatch.setattr(plugin_manager, "_global_manager", manager)
     assert build_a2a_plugins(telemetry) is None
     await _send(LitestarA2A(_card(), _EchoExecutor(), A2AConfig(telemetry=telemetry)))
     assert len(exporter.get_finished_spans()) == 1
@@ -153,7 +154,7 @@ async def test_custom_handler_takes_the_plugins_directly(
     Without them, the SDK's older tracing stays on so the handler keeps its spans.
     """
     telemetry, exporter = _tracing()
-    monkeypatch.setattr("a2a.utils.telemetry.otel_enabled", True)
+    monkeypatch.setattr(legacy_telemetry, "otel_enabled", True)
     card = _card()
     handler = DefaultRequestHandler(
         agent_executor=_EchoExecutor(),

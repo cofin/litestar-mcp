@@ -912,7 +912,7 @@ async def test_token_info_verifier_cache_is_bounded_and_expires(monkeypatch: pyt
     """Cached results end at the TTL or the token expiration, and failures are never cached."""
     _patch_public_dns(monkeypatch)
     now = 1_000_000.0
-    monkeypatch.setattr("litestar_mcp.mcp.auth.verifiers.time.time", lambda: now)
+    monkeypatch.setattr(time, "time", lambda: now)
     lookups: list[str] = []
 
     async def handler(request: httpx2.Request) -> httpx2.Response:
