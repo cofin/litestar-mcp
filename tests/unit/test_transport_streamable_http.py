@@ -10,13 +10,30 @@ import pytest
 from litestar_mcp.core.serialization import encode_json
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError
 from litestar_mcp.mcp.app import MCP
-from litestar_mcp.mcp.client import MCPClientError
+from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.content import MCPToolResult
 from litestar_mcp.mcp.providers import RemoteMCPClient
 from litestar_mcp.mcp.service import get_mcp_request_context
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 from litestar_mcp.mcp.transports import BaseMCPClientTransport, MCPClientTransport, StreamableHTTPTransport
 from litestar_mcp.mcp.transports.base import extract_tool_call_result
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(("method", "read_timeout"), [("tasks/result", None), ("tasks/get", 7.0)])
+async def test_client_waits_for_tasks_result_without_a_read_timeout(method: str, read_timeout: float | None) -> None:
+    """`tasks/result` answers when the task finishes, so only that call has no read limit."""
+    timeouts: list[dict[str, float | None]] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        timeouts.append(request.extensions["timeout"])
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}}, request=request)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), timeout=7.0) as http:
+        client = MCPStreamableHTTPClient("https://example.com/mcp", client=http, protocol_version="2025-11-25")
+        await client.request(method, {"taskId": "task-1"})
+
+    assert timeouts == [{"connect": 7.0, "read": read_timeout, "write": 7.0, "pool": 7.0}]
 
 
 def _build_test_mcp_server() -> MCP:

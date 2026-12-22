@@ -79,6 +79,13 @@ def prepare_mcp_request(
     return prepared
 
 
+def mcp_request_timeout(method: "Any", timeout: "httpx2.Timeout") -> "httpx2.Timeout":
+    """Return `timeout` without a read limit for `tasks/result`, which waits until the task finishes."""
+    if method != "tasks/result":
+        return timeout
+    return httpx2.Timeout(connect=timeout.connect, read=None, write=timeout.write, pool=timeout.pool)
+
+
 def mcp_request_headers(
     message: "dict[str, Any]",
     *,
@@ -328,10 +335,12 @@ class MCPStreamableHTTPClient:
             ),
         )
 
-        response = await self._get_client().post(
+        http = self._get_client()
+        response = await http.post(
             self.endpoint,
             json=prepared,
             headers=req_headers,
+            timeout=mcp_request_timeout(method, http.timeout),
         )
         if response.status_code == httpx2.codes.ACCEPTED:
             return {}

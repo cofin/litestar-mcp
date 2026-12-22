@@ -4,6 +4,7 @@ import ast
 import copy
 import math
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any, ClassVar, Final, cast
 
 import anyio
@@ -1213,7 +1214,8 @@ class _ASTSandboxEvaluator:
             raise CodeModeError(msg)
         awaitable.consumed = True
         try:
-            return await self._call_next(awaitable.name, dict(awaitable.arguments), self._context)
+            context = replace(self._context, _run_inline=True) if self._context is not None else None
+            return await self._call_next(awaitable.name, dict(awaitable.arguments), context)
         except JSONRPCErrorException as exc:
             msg = f"Tool {awaitable.name!r} failed: {exc.error.message}"
             raise CodeModeError(msg) from exc

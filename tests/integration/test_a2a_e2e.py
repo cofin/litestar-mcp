@@ -445,20 +445,24 @@ def test_mcp_route_on_the_a2a_path_is_rejected_in_either_order(order: str) -> No
             Litestar(plugins=plugins)
 
 
-def _stream_scope() -> dict[str, Any]:
+def _stream_scope(path: str = "/a2a", version: str = "1.0") -> dict[str, Any]:
     return {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.4"},
         "http_version": "1.1",
         "method": "POST",
-        "path": "/a2a",
-        "raw_path": b"/a2a",
+        "path": path,
+        "raw_path": path.encode(),
         "query_string": b"",
         "root_path": "",
         "scheme": "http",
         "server": ("testserver", 80),
         "client": ("testclient", 1),
-        "headers": [(b"host", b"testserver"), (b"content-type", b"application/json"), (b"a2a-version", b"1.0")],
+        "headers": [
+            (b"host", b"testserver"),
+            (b"content-type", b"application/json"),
+            (b"a2a-version", version.encode()),
+        ],
     }
 
 
@@ -519,6 +523,68 @@ async def test_disconnect_awaits_handler_finalization(position: str) -> None:
     assert all(task is not None and task.done() for task in tasks)
     if position == "prefetch":
         assert not messages
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("path", "version", "payload"),
+    [
+        ("/a2a", "1.0", send_payload("SendStreamingMessage")),
+        (
+            "/a2a",
+            "0.3",
+            _rpc_body(
+                "message/stream",
+                {"message": {"messageId": "m-1", "role": "user", "parts": [{"kind": "text", "text": "hello"}]}},
+            ),
+        ),
+        (
+            "/a2a/v1/message:stream",
+            "0.3",
+            {"message": {"messageId": "m-1", "role": "ROLE_USER", "content": [{"text": "hello"}]}},
+        ),
+    ],
+    ids=["1.0-jsonrpc", "0.3-jsonrpc", "0.3-rest"],
+)
+async def test_disconnect_with_a_full_buffer_awaits_handler_finalization(
+    path: str, version: str, payload: dict[str, Any]
+) -> None:
+    """A handler that is waiting for a slow client is closed before the request ends, in both versions."""
+    first_sent = asyncio.Event()
+    finalized = asyncio.Event()
+
+    class Handler(RecordingHandler):
+        async def on_message_send_stream(
+            self, params: Any, context: ServerCallContext | None = None
+        ) -> AsyncGenerator[Any, None]:
+            try:
+                while True:
+                    yield Task(id="task-1", context_id="ctx-1", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+            finally:
+                await anyio.lowlevel.checkpoint()
+                finalized.set()
+
+    app = Litestar(plugins=[LitestarA2A(make_card(), Handler())])
+    requested = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal requested
+        if not requested:
+            requested = True
+            return {"type": "http.request", "body": json.dumps(payload).encode()}
+        await first_sent.wait()
+        await anyio.wait_all_tasks_blocked()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body" and message.get("body"):
+            first_sent.set()
+            await asyncio.Event().wait()
+
+    with anyio.fail_after(2):
+        await app(cast("Any", _stream_scope(path, version)), cast("Any", receive), cast("Any", send))
+
+    assert finalized.is_set()
 
 
 @pytest.mark.anyio

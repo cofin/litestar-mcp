@@ -14,6 +14,8 @@ For guides, see [Protocol Bridges](../agents/protocol-bridges.md), [A2A Protocol
 
 ::: litestar_mcp.a2a.plugin.LitestarA2A
 
+::: litestar_mcp.a2a.telemetry.build_a2a_plugins
+
 ## Protocol Bridges
 
 ::: litestar_mcp.agent.bridges.mcp.agent_to_mcp

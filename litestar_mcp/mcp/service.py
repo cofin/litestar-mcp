@@ -89,7 +89,6 @@ from litestar_mcp.mcp.tasks import (
     PrincipalProxy,
     TaskLookupError,
     TaskRecord,
-    TaskStateError,
     ToolTaskCall,
     extract_principal_snapshot,
     rehydrate_security_scope,
@@ -439,6 +438,7 @@ class MCPRequestContext:
     _confirmed_action: str | None = None
     _elicitation_values: "Mapping[str, Any] | None" = None
     _exact_version: bool = False
+    _run_inline: bool = False
 
     def __post_init__(self) -> "None":
         if self.ui_capabilities is None and isinstance(self.client_capabilities, Mapping):
@@ -1992,8 +1992,8 @@ class MCPHandlerService:
             max_blob_bytes=self.config.max_blob_bytes,
         )
 
-    def _include_tool_execution(self, protocol_version: "str | None") -> "bool":
-        """Return whether `tools/list` should advertise `execution.taskSupport` for `protocol_version`."""
+    def _supports_2025_11_25_tasks(self, protocol_version: "str | None") -> "bool":
+        """Return whether tasks are enabled and `protocol_version` has the `2025-11-25` per-tool task rules."""
         return protocol_version == _MCP_2025_11_25 and self.task_config is not None and self.task_store is not None
 
     def build_tool_entries(
@@ -2003,7 +2003,7 @@ class MCPHandlerService:
         protocol_version: "str | None" = None,
     ) -> "list[dict[str, Any]]":
         """Build the unpaginated list of advertised MCP tool specifications."""
-        include_execution = self._include_tool_execution(protocol_version)
+        include_execution = self._supports_2025_11_25_tasks(protocol_version)
         tools: list[dict[str, Any]] = []
         for name, handler in sorted(self.discovered_tools.items()):
             if not should_include_handler(name, handler_tags(handler), self.config):
@@ -2735,11 +2735,15 @@ class MCPHandlerService:
         *,
         cache: "dict[int, list[ToolDescriptor]] | None" = None,
     ) -> "list[ToolDescriptor]":
-        """Collect unpaginated `ToolDescriptor`s across `providers` with first-registered precedence."""
+        """Collect unpaginated `ToolDescriptor`s across `providers` with first-registered precedence.
+
+        The first provider is this server's own. Tools from the others never run
+        as tasks here, so their `task_support` is cleared.
+        """
         collected: list[ToolDescriptor] = []
         seen_keys: dict[tuple[str, str | None], str] = {}
         seen_names: dict[str, str] = {}
-        for provider in providers:
+        for index, provider in enumerate(providers):
             provider_descs = list(await provider.list_tools(context))
             if cache is not None:
                 cache[id(provider)] = provider_descs
@@ -2765,7 +2769,7 @@ class MCPHandlerService:
                     )
                 seen_keys[key] = provider.name
                 seen_names.setdefault(desc.name, provider.name)
-                collected.append(desc)
+                collected.append(msgspec.structs.replace(desc, task_support=None) if index else desc)
         return collected
 
     async def _collect_raw_resources(
@@ -2928,11 +2932,8 @@ class MCPHandlerService:
         if self._has_pipeline():
             effective_context = _context_with_frozen_params_meta(params, context)
             descriptors = await self.collect_tool_descriptors(effective_context)
-            include_execution = self._include_tool_execution(context.protocol_version)
-            tools = [
-                desc.to_mcp_dict(include_execution=include_execution and desc.source_provider == "local")
-                for desc in descriptors
-            ]
+            include_execution = self._supports_2025_11_25_tasks(context.protocol_version)
+            tools = [desc.to_mcp_dict(include_execution=include_execution) for desc in descriptors]
         else:
             tools = self.build_tool_entries(
                 include_app_only=self._include_app_only_tools(context),
@@ -2982,6 +2983,7 @@ class MCPHandlerService:
             if protected_retry:
                 raise _invalid_continuation()
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
+        await self._reject_unsupported_task(tool_name, params, context)
 
         if self._has_pipeline() and self.registry is not None:
             tool_args = params.get("arguments", {})
@@ -3181,15 +3183,19 @@ class MCPHandlerService:
                 context,
             )
 
-        task_support = self._resolve_tool_task_support(handler, metadata)
-        client_caps = context.client_capabilities or {}
-        extensions = client_caps.get("extensions", {})
+        task_support = None if context._run_inline else self._resolve_tool_task_support(handler, metadata)  # noqa: SLF001
+        uses_2025_tasks = context.protocol_version != MCP_PROTOCOL_VERSION
+        extensions = (context.client_capabilities or {}).get("extensions", {})
         task_capable = isinstance(extensions, Mapping) and TASKS_EXTENSION in extensions
-        if not task_capable and context.protocol_version != MCP_PROTOCOL_VERSION:
-            task_capable = isinstance(client_caps.get("tasks"), Mapping) or isinstance(params.get("task"), Mapping)
+        if not task_capable and uses_2025_tasks:
+            task_capable = isinstance(params.get("task"), Mapping)
         task_store = self.task_store
         tasks_ready = self.task_config is not None and task_store is not None and task_capable
         if task_support == "required" and not tasks_ready:
+            if uses_2025_tasks:
+                raise JSONRPCErrorException(
+                    JSONRPCError(code=METHOD_NOT_FOUND, message=f"Tool '{tool_name}' must be called as a task")
+                )
             raise JSONRPCErrorException(
                 JSONRPCError(
                     code=MISSING_REQUIRED_CLIENT_CAPABILITY,
@@ -3231,6 +3237,7 @@ class MCPHandlerService:
         raw_executor = None if force_in_process or self.task_config is None else self.task_config.executor
         executor = None if isinstance(raw_executor, (bool, str)) else raw_executor
 
+        ttl_ms = _requested_task_ttl(params) if uses_2025_tasks else None
         if executor is not None:
             req_scope = cast("dict[str, Any]", context.request.scope) if context.request is not None else {}
             principal_snapshot = extract_principal_snapshot(
@@ -3260,7 +3267,7 @@ class MCPHandlerService:
                 session_id=context.session_id,
                 log_level=context.log_level,
             )
-            record = await task_store.create(context.owner_id, local=False)
+            record = await task_store.create(context.owner_id, ttl_ms, local=False)
             call = msgspec.structs.replace(call, task_id=record.task_id)
             await task_store.set_dispatch(record.task_id, call)
             try:
@@ -3275,9 +3282,9 @@ class MCPHandlerService:
                 with contextlib.suppress(TaskLookupError):
                     await task_store.fail(record.task_id, submit_error)
                 raise JSONRPCErrorException(submit_error) from exc
-            return {"resultType": "task", **record.to_dict()}
+            return _task_created_result(record, context)
 
-        record = await task_store.create(context.owner_id)
+        record = await task_store.create(context.owner_id, ttl_ms)
         bg_request = context.request
         if bg_request is not None:
             bg_scope = dict(cast("dict[str, Any]", bg_request.scope))
@@ -3302,7 +3309,26 @@ class MCPHandlerService:
         )
         background_task = asyncio.create_task(self._run_task(record, tool_name, handler, tool_args, bg_context))
         await task_store.attach_runner(record.task_id, background_task)
-        return {"resultType": "task", **record.to_dict()}
+        return _task_created_result(record, context)
+
+    async def _reject_unsupported_task(
+        self,
+        tool_name: "str",
+        params: "dict[str, Any]",
+        context: "MCPRequestContext",
+    ) -> "None":
+        """Reject a `2025-11-25` task request for a tool that `tools/list` does not offer as a task.
+
+        A server without tasks enabled ignores `params.task`, as that version requires.
+        """
+        if not self._supports_2025_11_25_tasks(context.protocol_version) or not isinstance(params.get("task"), Mapping):
+            return
+        descriptors = await self.collect_tool_descriptors(_context_with_frozen_params_meta(params, context))
+        modes = {desc.task_support for desc in descriptors if desc.name == tool_name}
+        if modes and modes.isdisjoint({"optional", "required"}):
+            raise JSONRPCErrorException(
+                JSONRPCError(code=METHOD_NOT_FOUND, message=f"Tool '{tool_name}' cannot be called as a task")
+            )
 
     def _openapi_resource_enabled(self) -> "bool":
         return (
@@ -4238,13 +4264,13 @@ class MCPHandlerService:
             )
         except ValueError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
-        payload: dict[str, Any] = {"tasks": [record.to_dict() for record in records]}
+        payload: dict[str, Any] = {"tasks": [record.to_task_dict() for record in records]}
         if next_cursor is not None:
             payload["nextCursor"] = next_cursor
         return payload
 
     async def tasks_result(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
-        """Return the terminal `CallToolResult` or stored error for an owned task on `2025-*`."""
+        """Wait for an owned task on `2025-*`, then return its `CallToolResult` or raise its stored error."""
         if context.protocol_version == MCP_PROTOCOL_VERSION:
             raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Method not found: tasks/result"))
         if self.task_store is None:
@@ -4253,13 +4279,9 @@ class MCPHandlerService:
         if not isinstance(task_id, str) or not task_id:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'taskId'"))
         try:
-            record = await self.task_store.get_result(task_id, context.owner_id)
+            record = await self.task_store.wait_for_result(task_id, context.owner_id)
         except TaskLookupError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
-        except TaskStateError as exc:
-            raise JSONRPCErrorException(
-                JSONRPCError(code=INVALID_PARAMS, message=str(exc), data={"taskId": task_id})
-            ) from exc
 
         if record.status == "failed":
             raise JSONRPCErrorException(record.error or JSONRPCError(code=INTERNAL_ERROR, message="Task failed"))
@@ -4294,7 +4316,7 @@ class MCPHandlerService:
             record = await self.task_store.get(task_id, context.owner_id)
         except TaskLookupError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
-        return record.to_dict()
+        return record.to_dict() if context.protocol_version == MCP_PROTOCOL_VERSION else record.to_task_dict()
 
     async def tasks_update(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Supply interactive input responses to a task awaiting client input and resume execution."""
@@ -4359,7 +4381,12 @@ class MCPHandlerService:
         return {}
 
     async def tasks_cancel(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
-        """Request cancellation of an in-flight MCP background task."""
+        """Request cancellation of an in-flight MCP background task.
+
+        On `2025-*`, the cancelled task is saved before it is returned, and a
+        task that already finished is an error. `2026-07-28` returns an empty
+        acknowledgement in both cases.
+        """
         _require_tasks_capability(context)
         if self.task_store is None:
             raise JSONRPCErrorException(JSONRPCError(code=METHOD_NOT_FOUND, message="Task store not configured"))
@@ -4367,16 +4394,30 @@ class MCPHandlerService:
         if not isinstance(task_id, str) or not task_id:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'taskId'"))
         try:
-            raw_executor = self.task_config.executor if self.task_config is not None else None
-            executor = None if isinstance(raw_executor, (bool, str)) else raw_executor
-            if executor is not None and not self.task_store.has_local_runner(task_id):
-                record = await self.task_store.get(task_id, context.owner_id)
-                await executor.cancel(record)
-            else:
-                await self.task_store.cancel(task_id, context.owner_id)
+            record = await self.task_store.get(task_id, context.owner_id)
+            if not record.is_terminal():
+                raw_executor = self.task_config.executor if self.task_config is not None else None
+                executor = None if isinstance(raw_executor, (bool, str)) else raw_executor
+                if executor is not None and not self.task_store.has_local_runner(task_id):
+                    await executor.cancel(record)
+                else:
+                    await self.task_store.cancel(task_id, context.owner_id)
+                if context.protocol_version != MCP_PROTOCOL_VERSION:
+                    record = await self.task_store.mark_cancelled(task_id)
+                    if record.status == "cancelled":
+                        return record.to_task_dict()
         except TaskLookupError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
-        return {}
+        if context.protocol_version == MCP_PROTOCOL_VERSION:
+            return {}
+        status = record.to_task_dict()["status"]
+        raise JSONRPCErrorException(
+            JSONRPCError(
+                code=INVALID_PARAMS,
+                message=f"Cannot cancel task: already in terminal status '{status}'",
+                data={"taskId": task_id, "status": status},
+            )
+        )
 
     def _make_task_progress_reporter(
         self,
@@ -4768,6 +4809,26 @@ def _validate_prompt_arguments(raw_args: "Any") -> "dict[str, str]":
             )
         validated[str(arg_key)] = arg_val
     return validated
+
+
+def _requested_task_ttl(params: "dict[str, Any]") -> "int | None":
+    """Return the `task.ttl` that a `2025-*` caller asked for, in milliseconds."""
+    task = params.get("task")
+    ttl = task.get("ttl") if isinstance(task, Mapping) else None
+    if ttl is None:
+        return None
+    if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or not 0 <= ttl < math.inf:
+        raise JSONRPCErrorException(
+            JSONRPCError(code=INVALID_PARAMS, message="The 'task.ttl' parameter must be a non-negative number")
+        )
+    return int(ttl)
+
+
+def _task_created_result(record: "TaskRecord", context: "MCPRequestContext") -> "dict[str, Any]":
+    """Build the `tools/call` response for a created task in the caller's protocol version."""
+    if context.protocol_version == MCP_PROTOCOL_VERSION:
+        return {"resultType": "task", **record.to_dict()}
+    return {"resultType": "task", "task": record.to_task_dict()}
 
 
 def _require_tasks_capability(context: "MCPRequestContext") -> None:

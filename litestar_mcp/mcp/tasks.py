@@ -42,6 +42,7 @@ __all__ = (
 
 DEFAULT_PROTOCOL_VERSION: str = "2026-07-28"
 TERMINAL_TASK_STATUSES = frozenset({"completed", "failed", "cancelled"})
+_RESULT_POLL_SECONDS = 0.05
 _PRINCIPAL_ATTR_KEYS: tuple[str, ...] = (
     "id",
     "sub",
@@ -242,6 +243,30 @@ class TaskRecord:
             }
         return payload
 
+    def to_task_dict(self) -> dict[str, Any]:
+        """Return the `Task` object that the `2025-*` protocol versions use.
+
+        The final result and error are left out because clients on those
+        versions read them through `tasks/result`. A tool result with `isError`
+        counts as `failed`, as `2025-11-25` defines it.
+        """
+        tool_failed = self.result is not None and self.result.get("isError") is True
+        payload: dict[str, Any] = {
+            "taskId": self.task_id,
+            "status": "failed" if tool_failed else self.status,
+            "createdAt": _format_datetime(self.created_at),
+            "lastUpdatedAt": _format_datetime(self.last_updated_at),
+            "ttl": self.ttl_ms,
+        }
+        if self.poll_interval_ms is not None:
+            payload["pollInterval"] = self.poll_interval_ms
+        status_message = "The tool returned an error." if tool_failed else self.status_message
+        if status_message is not None:
+            payload["statusMessage"] = status_message
+        if self.input_requests is not None:
+            payload["inputRequests"] = self.input_requests
+        return payload
+
 
 @dataclass(slots=True)
 class _OwnerLockEntry:
@@ -338,9 +363,11 @@ class MCPTaskStore:
         return record
 
     async def attach_runner(self, task_id: str, runner: asyncio.Task[Any]) -> None:
-        """Attach a process-local runner to a durable task."""
+        """Attach a process-local runner to a durable task, or stop it if the task was already cancelled."""
         async with self._lock:
             record = await self._load(task_id)
+            if record.status == "cancelled":
+                runner.cancel()
             if record.is_terminal() or runner.done():
                 self._discard_local_state(task_id)
                 return
@@ -404,6 +431,24 @@ class MCPTaskStore:
         if not record.is_terminal():
             msg = f"Task is not completed (status={record.status})"
             raise TaskStateError(msg)
+        return record
+
+    async def wait_for_result(self, task_id: str, owner_id: str | None) -> TaskRecord:
+        """Wait until a task owned by ``owner_id`` finishes, then return its record.
+
+        The task may run on another server, so this polls the shared store
+        instead of waiting on process-local state.
+
+        Raises:
+            TaskLookupError: If the task is missing, expires, or belongs to another owner.
+        """
+        interval = self.poll_interval_ms / 1000
+        delay = min(_RESULT_POLL_SECONDS, interval)
+        record = await self.get(task_id, owner_id)
+        while not record.is_terminal():
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, interval)
+            record = await self.get(task_id, owner_id)
         return record
 
     async def list_tasks(

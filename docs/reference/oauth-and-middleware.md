@@ -28,6 +28,8 @@ For guides, see [OAuth 2.1](../security/oauth.md), [Authentication](../security/
 
 ::: litestar_mcp.mcp.auth.verifiers.IntrospectionTokenVerifier
 
+::: litestar_mcp.mcp.auth.verifiers.TokenInfoVerifier
+
 ::: litestar_mcp.mcp.auth.verifiers.JWTVerifier
 
 ## Upstream Providers

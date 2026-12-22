@@ -22,7 +22,7 @@ from litestar_mcp.core.exceptions import BridgeConnectionError, BridgeMessageToo
 from litestar_mcp.core.jsonrpc import JSONRPCError, error_response
 from litestar_mcp.core.schema_builder import _HEADER_TOKEN, iter_mcp_header_fields
 from litestar_mcp.core.serialization import from_json, to_json
-from litestar_mcp.mcp.client import mcp_request_headers, prepare_mcp_request
+from litestar_mcp.mcp.client import mcp_request_headers, mcp_request_timeout, prepare_mcp_request
 from litestar_mcp.mcp.routes import (
     MCP_FALLBACK_SESSION_VERSION,
     MCP_METHOD_HEADER,
@@ -364,6 +364,7 @@ class _StreamableHTTPBridgeClient:
             self._endpoint,
             json=prepared,
             headers=headers,
+            timeout=mcp_request_timeout(prepared.get("method"), self._client.timeout),
         ) as response:
             if response.status_code == HTTP_202_ACCEPTED:
                 return False
@@ -503,8 +504,13 @@ class _StreamableHTTPBridgeClient:
 
     @staticmethod
     def _is_legacy_handshake_or_ping(message: dict[str, Any]) -> bool:
-        if message.get("method") not in {"initialize", "ping"}:
-            return False
+        """Return whether ``message`` belongs to the `2025-*` handshake.
+
+        `2026-07-28` has no `initialize`, so that method is always legacy.
+        """
+        method = message.get("method")
+        if method != "ping":
+            return method == "initialize"
         params = message.get("params")
         meta = params.get("_meta") if isinstance(params, dict) else None
         return not (isinstance(meta, dict) and "io.modelcontextprotocol/protocolVersion" in meta)

@@ -977,7 +977,7 @@ def validate_oauth_readiness(
                             "StaticTokenVerifier is configured; static shared bearer tokens are intended for "
                             "development or CI."
                         ),
-                        remediation="Use JWTVerifier or IntrospectionTokenVerifier in production.",
+                        remediation="Use JWTVerifier, IntrospectionTokenVerifier, or TokenInfoVerifier in production.",
                     )
                 )
             if (

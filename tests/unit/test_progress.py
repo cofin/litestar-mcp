@@ -340,7 +340,7 @@ async def test_inprocess_promoted_progress_routes_to_session_sse_not_listen_stre
                 {"name": "promoted_progress", "arguments": {}, "_meta": {"progressToken": "pt-1"}},
             )
             assert task_result["resultType"] == "task"
-            task_id = task_result["taskId"]
+            task_id = task_result["task"]["taskId"]
 
             listen_body, listen_headers = mcp_envelope(
                 "subscriptions/listen",
@@ -431,18 +431,11 @@ async def test_inprocess_promoted_log_and_missing_token() -> None:
                 {"name": "promoted_log_missing", "arguments": {}},
             )
             assert task_result["resultType"] == "task"
-            task_id = task_result["taskId"]
+            task_id = task_result["task"]["taskId"]
 
-            final_record: dict[str, Any] = {}
-            for _ in range(100):
-                final_record = await session_client.request("tasks/get", {"taskId": task_id})
-                if final_record.get("status") == "completed":
-                    break
-                await asyncio.sleep(0.01)
-
-            assert final_record["status"] == "completed"
-            assert final_record["result"]["isError"] is True
-            assert "did not supply a progress token" in final_record["result"]["content"][0]["text"]
+            final_result = await session_client.request("tasks/result", {"taskId": task_id})
+            assert final_result["isError"] is True
+            assert "did not supply a progress token" in final_result["content"][0]["text"]
 
             while True:
                 event = await asyncio.wait_for(session_events.get(), timeout=2.0)

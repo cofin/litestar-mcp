@@ -83,11 +83,7 @@ def test_clean_wheel_base_and_a2a_extra(tmp_path: Path) -> None:
     a2a_probe = tmp_path / "probe_a2a.py"
     a2a_probe.write_text(
         snippet.read_text()
-        + "\nfrom litestar_mcp.a2a import A2AConfig\n"
-        + "app = build()\n"
-        + "assert isinstance(app, Litestar)\n"
-        + "compat_app = Litestar(plugins=[LitestarA2A(card, EchoExecutor(), A2AConfig(enable_v0_3_compat=True))])\n"
-        + "assert isinstance(compat_app, Litestar)\n"
+        + "\napp = build()\nassert isinstance(app, Litestar)\n"
         + _COMMON_PROBE
         + 'assert "a2a.compat.v0_3.jsonrpc_adapter" not in sys.modules\n'
         + 'assert "a2a.compat.v0_3.rest_adapter" not in sys.modules\n'

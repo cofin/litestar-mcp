@@ -427,6 +427,55 @@ async def test_a2a_to_tools_extracts_message_payload_from_client() -> None:
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("interfaces", "sent_version"),
+    [
+        ([("JSONRPC", "1.0")], "1.0"),
+        ([("JSONRPC", "0.3")], "0.3"),
+        ([("HTTP+JSON", "1.0"), ("JSONRPC", "0.3")], "0.3"),
+    ],
+)
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_a2a_to_tools_calls_either_protocol_version_over_a_shared_client(
+    interfaces: list[tuple[str, str]],
+    sent_version: str,
+    streaming: bool,
+) -> None:
+    """A shared HTTP client sends the version of the interface that the SDK picks from the card."""
+    model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="Versioned reply")]])
+    agent = Agent(name="versioned_agent", description="Versioned agent", model=model)
+    app = Litestar(plugins=[agent_to_a2a(agent, path="/a2a", base_url="http://testserver", streaming=streaming)])
+    card = AgentCard(
+        name="versioned_agent",
+        description="Versioned agent",
+        version="1.0.0",
+        capabilities=AgentCapabilities(streaming=streaming),
+        supported_interfaces=[
+            AgentInterface(url="http://testserver/a2a", protocol_binding=binding, protocol_version=version)
+            for binding, version in interfaces
+        ],
+    )
+    sent_versions: list[str | None] = []
+
+    async def _record_version(request: httpx2.Request) -> None:
+        sent_versions.append(request.headers.get("A2A-Version"))
+
+    transport = httpx2.ASGITransport(app=cast("Any", app))
+    async with httpx2.AsyncClient(
+        transport=transport,
+        base_url="http://testserver",
+        event_hooks={"request": [_record_version]},
+    ) as shared:
+        tools = await a2a_to_tools(card, streaming=streaming, httpx_client=shared)
+        result = await tools[0].execute({"prompt": "Hello", "context_id": "ctx-version"})
+
+    assert result["text"] == "Versioned reply"
+    assert result["state"] == "TASK_STATE_COMPLETED"
+    assert result["context_id"] == "ctx-version"
+    assert sent_versions == [sent_version]
+
+
+@pytest.mark.anyio
 async def test_a2a_to_tools_uses_client_config_httpx_client_for_discovery() -> None:
     """a2a_to_tools reuses client_config.httpx_client for card discovery when httpx_client is omitted."""
     model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="Configured client reply")]])

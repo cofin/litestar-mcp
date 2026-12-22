@@ -1838,6 +1838,44 @@ def test_initialize_with_mcp_meta_without_modern_headers_stays_legacy(meta: dict
 @pytest.mark.parametrize(
     "meta",
     [
+        {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+        {"io.modelcontextprotocol/clientInfo": {"name": "legacy-client", "version": "1.0"}},
+        {"io.modelcontextprotocol/clientCapabilities": {"sampling": {}}},
+    ],
+)
+def test_2025_session_request_with_mcp_meta_uses_the_session_version(version: str, meta: dict[str, Any]) -> None:
+    """A session request without a version header stays on the version that the session negotiated."""
+    with TestClient(app=_app()) as client:
+        initialized = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": version, "capabilities": {}},
+            },
+        )
+        resp = client.post(
+            "/mcp",
+            headers={"Mcp-Session-Id": initialized.headers["mcp-session-id"]},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"_meta": meta}},
+        )
+        unknown = client.post(
+            "/mcp",
+            headers={"Mcp-Session-Id": "unknown"},
+            json={"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {"_meta": meta}},
+        )
+
+    assert resp.status_code == 200
+    assert resp.headers["mcp-protocol-version"] == version
+    assert [entry["name"] for entry in resp.json()["result"]["tools"]] == ["a_tool", "z_tool"]
+    assert unknown.status_code == 404
+
+
+@pytest.mark.parametrize("version", ["2025-11-25", "2025-06-18", "2025-03-26"])
+@pytest.mark.parametrize(
+    "meta",
+    [
         {"io.modelcontextprotocol/protocolVersion": "2025-11-25"},
         {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
         {"io.modelcontextprotocol/clientInfo": {"name": "legacy-client", "version": "1.0"}},

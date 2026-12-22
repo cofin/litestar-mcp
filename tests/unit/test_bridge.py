@@ -169,6 +169,33 @@ async def test_bridge_uses_exact_custom_endpoint_for_all_requests(monkeypatch: p
 
 
 @pytest.mark.anyio
+async def test_bridge_waits_for_tasks_result_without_a_read_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from litestar_mcp.mcp import bridge
+
+    read_timeouts: dict[str, float | None] = {}
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        payload = json.loads(request.content)
+        read_timeouts[payload["method"]] = request.extensions["timeout"]["read"]
+        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": {}}, request=request)
+
+    _patch_async_client(monkeypatch, handler)
+    exit_code = await bridge.run_stdio_streamable_http_bridge(
+        ENDPOINT,
+        sse_read_timeout=9.0,
+        stdin=BridgeQueuedBytesSource(
+            _bridge_rpc_line("tasks/get", {"taskId": "task-1"}, msg_id=1),
+            _bridge_rpc_line("tasks/result", {"taskId": "task-1"}, msg_id=2),
+        ),
+        stdout=BridgeBytesSink(),
+        stderr=io.StringIO(),
+    )
+
+    assert exit_code == 0
+    assert read_timeouts == {"tasks/get": 9.0, "tasks/result": None}
+
+
+@pytest.mark.anyio
 async def test_bridge_adds_modern_metadata_and_lazy_custom_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     from litestar_mcp.mcp import bridge
 
@@ -1225,6 +1252,41 @@ async def test_bridge_failed_reinitialize_clears_prior_session_state(
     assert MCP_PROTOCOL_VERSION_HEADER.lower() not in post_requests[1].headers
     assert MCP_SESSION_ID_HEADER.lower() not in post_requests[1].headers
     assert all(req.method != "DELETE" for req in requests)
+
+
+@pytest.mark.anyio
+async def test_bridge_sends_initialize_with_mcp_meta_as_a_2025_handshake() -> None:
+    """`initialize` carries no `2026-07-28` headers, even when `_meta` names a protocol version."""
+    app = Litestar(plugins=[LitestarMCP(MCPConfig(base_path="/mcp", enable_get_sse=False))])
+    transport = _RecordingBridgeTransport(app)
+    stdout = BridgeBytesSink()
+
+    async with app.lifespan():
+        with anyio.fail_after(5):
+            exit_code = await run_stdio_streamable_http_bridge(
+                "http://mcp-stdio/mcp",
+                transport=transport,
+                stdin=BridgeQueuedBytesSource(
+                    _bridge_rpc_line(
+                        "initialize",
+                        {
+                            "protocolVersion": "2025-11-25",
+                            "capabilities": {},
+                            "_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"},
+                        },
+                        msg_id=1,
+                    ),
+                ),
+                stdout=stdout,
+                stderr=io.StringIO(),
+            )
+
+    assert exit_code == 0
+    response = decode_json(bytes(stdout.buffer.splitlines()[0]))
+    assert response["result"]["protocolVersion"] == "2025-11-25"
+    init_headers = transport.requests[0][1]
+    assert MCP_PROTOCOL_VERSION_HEADER.lower() not in init_headers
+    assert "mcp-method" not in init_headers
 
 
 @pytest.mark.anyio

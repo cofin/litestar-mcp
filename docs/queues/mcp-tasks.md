@@ -46,6 +46,8 @@ Control how each tool participates in background execution with `@mcp_tool` or r
 | `task_support="required"` | Required | Requires task support on both client and server, rejecting other clients |
 | `mcp_task=False` or omitted | Forbidden | Always runs inline inside the tool call request |
 
+A 2026-07-28 client is task-capable when it declares the `io.modelcontextprotocol/tasks` extension. A 2025-* client asks for a task on each call instead, as shown in [Task Calls on 2025-11-25](#task-calls-on-2025-11-25).
+
 A task moves through five states: working, input required, completed, failed, and cancelled. Once a task reaches completed, failed, or cancelled, later updates are ignored.
 
 ---
@@ -101,16 +103,62 @@ Every task record binds to the authenticated caller who created it. Another call
 
 Unauthenticated servers isolate anonymous callers only by random task IDs. Configure authentication middleware before exposing background tasks to multiple users.
 
-Protocol behavior differs slightly across negotiated MCP revisions:
+Task methods and payloads differ between MCP versions:
 
-- On 2026-07-28 clients, task status, progress updates, and final results all return from `tasks/get`. Calling `tasks/list` or `tasks/result` returns JSON-RPC error -32601.
-- On 2025-* clients, `tasks/list` paginates per-owner tasks through MCPTaskStore.list_tasks (capped by MCPTaskConfig.max_tasks_per_owner), and `tasks/result` returns terminal outputs through MCPTaskStore.get_result.
+| Behavior | 2026-07-28 | 2025-* |
+| :--- | :--- | :--- |
+| Created task | Task fields at the top level of the result | Task fields inside `task` |
+| Lifetime and polling fields | `ttlMs` and `pollIntervalMs` | `ttl` and `pollInterval` |
+| Final output | Returned by `tasks/get` | Returned by `tasks/result`, which waits until the task finishes |
+| Listing tasks | Not available, returns error -32601 | `tasks/list`, capped by `max_tasks_per_owner` |
+| `tasks/cancel` | Empty acknowledgement | The cancelled task, or error -32602 if it already finished |
+
+### Task Calls on 2025-11-25
+
+When tasks are enabled, `tools/list` tells 2025-11-25 clients which tools can run as tasks:
+
+```json title="tools/list entry"
+{
+  "name": "build_report",
+  "inputSchema": {"type": "object"},
+  "execution": {"taskSupport": "optional"}
+}
+```
+
+Add `task` to the `tools/call` parameters to start one:
+
+```json title="tools/call params"
+{
+  "name": "build_report",
+  "arguments": {"quarter": "Q3"},
+  "task": {}
+}
+```
+
+The response contains the new task. Poll it with `tasks/get`, or call `tasks/result` to wait for the output:
+
+```json title="tools/call result"
+{
+  "task": {
+    "taskId": "4f1c0c5e0f0e4c0f9a53b1f7c1f3a2d8",
+    "status": "working",
+    "createdAt": "2026-12-22T18:00:00Z",
+    "lastUpdatedAt": "2026-12-22T18:00:00Z",
+    "ttl": 300000,
+    "pollInterval": 1000
+  }
+}
+```
+
+A call without `task` runs inline on an optional tool and returns error -32601 on a required tool. A call with `task` on a tool that does not support it also returns -32601. Tools from mounted or proxied servers always run inline, so they are listed without `execution`.
+
+To ask for a shorter or longer lifetime, send `"task": {"ttl": 600000}` in milliseconds. The server caps it at `max_ttl_ms`.
 
 ---
 
 ## Error Handling
 
-Normal application failures inside a tool handler mark the task completed with `isError` set to true so the model can inspect the error text and recover. This covers invalid arguments, guard rejections, HTTP exceptions, and standard Python exceptions.
+Normal application failures inside a tool handler mark the task completed with `isError` set to true so the model can inspect the error text and recover. This covers invalid arguments, guard rejections, HTTP exceptions, and standard Python exceptions. On 2025-* versions these tasks have the status `failed`, as that specification requires, and `tasks/result` still returns the error text.
 
 Explicit protocol errors mark the task failed with a structured JSON-RPC error payload instead.
 

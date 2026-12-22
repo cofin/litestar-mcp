@@ -100,6 +100,9 @@ if TYPE_CHECKING:
         StaticTokenVerifier as StaticTokenVerifier,
     )
     from litestar_mcp.mcp.auth import (
+        TokenInfoVerifier as TokenInfoVerifier,
+    )
+    from litestar_mcp.mcp.auth import (
         TokenVerifier as TokenVerifier,
     )
     from litestar_mcp.mcp.auth import (
@@ -338,6 +341,7 @@ __all__ = (
     "StreamableHTTPTransport",
     "TelemetryMiddleware",
     "TimingMiddleware",
+    "TokenInfoVerifier",
     "TokenVerifier",
     "Tool",
     "ToolTransform",
@@ -379,6 +383,7 @@ _EXPORT_MODULE_MAP: dict[str, str] = {
     "OAuthProxyConfig": "litestar_mcp.mcp.auth",
     "ProtectedResourceMetadata": "litestar_mcp.mcp.auth",
     "StaticTokenVerifier": "litestar_mcp.mcp.auth",
+    "TokenInfoVerifier": "litestar_mcp.mcp.auth",
     "TokenVerifier": "litestar_mcp.mcp.auth",
     "UpstreamOAuthProviderConfig": "litestar_mcp.mcp.auth",
     "VerifiedToken": "litestar_mcp.mcp.auth",

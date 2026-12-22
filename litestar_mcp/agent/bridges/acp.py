@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from litestar_mcp.acp.client import ACPClient, SessionUpdateHandler
     from litestar_mcp.agent.sessions import SessionStore
     from litestar_mcp.agent.spec import Agent, AgentGroup
+    from litestar_mcp.core.observability import TelemetryConfig
 
 __all__ = (
     "acp_to_a2a",
@@ -432,6 +433,7 @@ def acp_to_a2a(
     auth: Any | None = None,
     route_opt: dict[str, Any] | None = None,
     enable_http_json: bool = True,
+    telemetry: "TelemetryConfig | None" = None,
 ) -> "LitestarA2A":
     """Expose a remote `ACPClient` as an A2A 1.0 `LitestarA2A` plugin.
 
@@ -453,6 +455,7 @@ def acp_to_a2a(
         auth: Optional authentication policy merged into `opt["auth"]` on A2A routes.
         route_opt: Optional route `opt` mapping applied to A2A transport routes.
         enable_http_json: Whether to mount and advertise the A2A 1.0 HTTP+JSON transport.
+        telemetry: Optional OpenTelemetry tracing for incoming A2A requests.
 
     Returns:
         Configured `LitestarA2A` plugin instance.
@@ -467,7 +470,7 @@ def acp_to_a2a(
     except ImportError as exc:
         raise MissingDependencyError(package="a2a-sdk", extra="a2a") from exc
 
-    from litestar_mcp.a2a import A2AConfig, LitestarA2A
+    from litestar_mcp.a2a import A2AConfig, LitestarA2A, build_a2a_plugins
     from litestar_mcp.agent.bridges.a2a import _default_owner_resolver
 
     effective_resolver = owner_resolver or _default_owner_resolver
@@ -505,6 +508,7 @@ def acp_to_a2a(
         agent_executor=_build_acp_a2a_executor(client, cwd, owner_resolver=effective_resolver),
         task_store=effective_task_store,
         agent_card=card,
+        plugins=build_a2a_plugins(telemetry),
     )
     config = A2AConfig(
         path=route_path,

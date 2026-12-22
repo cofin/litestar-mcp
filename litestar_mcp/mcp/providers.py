@@ -315,9 +315,6 @@ def _tool_descriptor_from_dict(
         if isinstance(raw_icons, list)
         else None
     )
-    raw_execution = item.get("execution")
-    raw_task_support = raw_execution.get("taskSupport") if isinstance(raw_execution, Mapping) else None
-    task_support = raw_task_support if raw_task_support in {"optional", "required", "forbidden"} else None
     meta, version = _extract_meta_and_version(item.get("_meta"))
     return ToolDescriptor(
         name=raw_name,
@@ -332,7 +329,6 @@ def _tool_descriptor_from_dict(
         tags=tags,
         source_provider=source_provider,
         original_name=raw_name,
-        task_support=task_support,
     )
 
 
@@ -803,7 +799,11 @@ class MountedServerProvider:
         version: "str | None" = None,
         exact_version: "bool" = False,
     ) -> "dict[str, Any]":
-        """Invoke a tool on the mounted child server, propagating context identity and version metadata."""
+        """Invoke a tool on the mounted child server, propagating context identity and version metadata.
+
+        The tool always runs inline. A task would live in the child's store,
+        where clients of the parent server cannot reach it.
+        """
         service = self._resolve_service()
         child_context, outgoing_meta = _build_child_context_and_meta(
             context,
@@ -813,7 +813,7 @@ class MountedServerProvider:
         params: dict[str, Any] = {"name": name, "arguments": dict(arguments)}
         if outgoing_meta is not None:
             params["_meta"] = outgoing_meta
-        return await service.tools_call(params, child_context)
+        return await service.tools_call(params, replace(child_context, _run_inline=True))
 
     async def list_resources(self, context: "MCPRequestContext | None" = None) -> "Sequence[ResourceDescriptor]":
         """Collect all unpaginated static resource descriptors from the mounted child server."""

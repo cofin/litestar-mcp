@@ -9,8 +9,11 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx2
 import pytest
+from litestar import Litestar
 from litestar.stores.memory import MemoryStore
+from litestar.testing import AsyncTestClient
 
+from litestar_mcp import LitestarMCP, MCPConfig, OAuthAuthConfig, OAuthMetadataConfig, TokenInfoVerifier
 from litestar_mcp.core.serialization import encode_json
 from litestar_mcp.mcp.auth.providers import TokenEndpointAuthMethod, UpstreamOAuthProviderConfig, oidc_provider
 from litestar_mcp.mcp.auth.proxy import (
@@ -23,6 +26,7 @@ from litestar_mcp.mcp.auth.proxy import (
     RegisteredClient,
 )
 from litestar_mcp.mcp.auth.security import generate_pkce_pair, verify_pkce_s256
+from tests.unit.conftest import mcp_envelope
 
 _DEFAULT_AUTH_METHOD: TokenEndpointAuthMethod = "client_secret_post"
 
@@ -999,3 +1003,60 @@ async def test_expired_pending_authorization_and_proxy_auth_code_are_rejected() 
         )
     assert code_exc.value.error == "invalid_grant"
     assert await store.get("mcp-oauth:code:expired-code") is None
+
+
+@pytest.mark.anyio
+async def test_proxied_opaque_token_authenticates_an_mcp_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The opaque token that the proxy returns from the provider can call the MCP server."""
+    _patch_dns(monkeypatch)
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        if str(request.url) == "https://idp.example.com/token":
+            return httpx2.Response(200, json={"access_token": "opaque-token", "token_type": "Bearer"})
+        if request.content != b"access_token=opaque-token":
+            return httpx2.Response(400, json={"error": "invalid_token"})
+        expires = str(int(time.time()) + 3600)
+        return httpx2.Response(200, json={"sub": "user-1", "aud": "upstream-client-1", "exp": expires})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
+        service = _make_proxy(http_client=http_client)
+        client = await service.register_client({"redirect_uris": ["http://localhost:8765/cb"]})
+        verifier, challenge = generate_pkce_pair()
+        upstream_url = await service.start_authorization(
+            client_id=client["client_id"],
+            redirect_uri="http://localhost:8765/cb",
+            response_type="code",
+            code_challenge=challenge,
+            code_challenge_method="S256",
+        )
+        state = parse_qs(urlsplit(upstream_url).query)["state"][0]
+        redirect = await service.handle_callback(state=state, code="upstream-code")
+        tokens = await service.exchange_token(
+            {
+                "grant_type": "authorization_code",
+                "code": parse_qs(urlsplit(redirect).query)["code"][0],
+                "client_id": client["client_id"],
+                "redirect_uri": "http://localhost:8765/cb",
+                "code_verifier": verifier,
+            }
+        )
+
+        oauth = OAuthAuthConfig(
+            verifier=TokenInfoVerifier(audience="upstream-client-1", http_client=http_client),
+            metadata=OAuthMetadataConfig(
+                resource="https://mcp.example.com/mcp",
+                authorization_servers=("https://mcp.example.com",),
+            ),
+        )
+        app = Litestar(plugins=[LitestarMCP(MCPConfig(oauth=oauth))])
+        body, headers = mcp_envelope("tools/list", {})
+        async with AsyncTestClient(app=app) as mcp_client:
+            accepted = await mcp_client.post(
+                "/mcp", json=body, headers={**headers, "Authorization": f"Bearer {tokens['access_token']}"}
+            )
+            refused = await mcp_client.post(
+                "/mcp", json=body, headers={**headers, "Authorization": "Bearer another-token"}
+            )
+
+    assert accepted.status_code == 200
+    assert refused.status_code == 401

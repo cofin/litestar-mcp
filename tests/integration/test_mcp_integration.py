@@ -119,16 +119,8 @@ async def _verify_interop_session_features(
         },
     )
     assert task_call.get("resultType") == "task"
-    task_id = task_call["taskId"]
-
-    task_status: dict[str, Any] = {}
-    for _ in range(250):
-        task_status = await client.request("tasks/get", {"taskId": task_id})
-        if task_status.get("status") == "completed":
-            break
-        await asyncio.sleep(0.02)
-
-    assert json.loads(task_status["result"]["content"][0]["text"]) == {
+    task_result = await client.request("tasks/result", {"taskId": task_call["task"]["taskId"]})
+    assert json.loads(task_result["content"][0]["text"]) == {
         "status": "ok",
         "label": "alpha",
     }

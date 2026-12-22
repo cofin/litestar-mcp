@@ -20,9 +20,11 @@ Select the **A2A: Multi-Tenant Lanes** tab below to trace how tenant routing and
 
 On every JSON-RPC or HTTP+JSON request, the plugin checks three sources in order to populate `context.tenant`:
 
-1. **Request payload**: A non-empty tenant field inside the parsed A2A request message takes top priority.
-2. **URL path parameter**: Every JSON-RPC and HTTP+JSON route also mounts a tenant-prefixed variant such as `/a2a/{tenant}`. You can also place the tenant prefix at the root with `A2AConfig(path="/{tenant:str}/a2a")`.
+1. **URL path parameter**: Every JSON-RPC and HTTP+JSON route also mounts a tenant-prefixed variant such as `/a2a/{tenant}`. A request whose payload names a different tenant is rejected.
+2. **Request payload**: Without a tenant in the URL, the plugin uses a non-empty tenant field from the parsed A2A request message.
 3. **Fallback HTTP header**: When neither the payload nor the URL includes a tenant, the plugin checks the header named by `tenant_header` (default X-A2A-Tenant). Set it to None to turn off header fallback.
+
+A2A 0.3 requests have no tenant field, so send the tenant in the URL or the header. On 0.3 HTTP+JSON paths such as `/a2a/v1/message:send`, `v1` is part of the protocol path, so use the header there.
 
 ---
 

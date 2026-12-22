@@ -621,7 +621,11 @@ def _is_modern_2026_rpc(request: "Request[Any, Any, Any]", rpc_request: "JSONRPC
         return True
     if request.headers.get(MCP_METHOD_HEADER) is not None or request.headers.get(MCP_NAME_HEADER) is not None:
         return True
-    if rpc_request.method == "initialize" or header_version is not None:
+    if (
+        rpc_request.method == "initialize"
+        or header_version is not None
+        or request.headers.get(MCP_SESSION_ID_HEADER) is not None
+    ):
         return False
     params = rpc_request.params if isinstance(rpc_request.params, dict) else {}
     meta = params.get("_meta")
@@ -1081,10 +1085,10 @@ def _build_request_context(
     body_version = meta.get("io.modelcontextprotocol/protocolVersion")
     if header_version:
         resolved_version = header_version
-    elif isinstance(body_version, str) and body_version:
-        resolved_version = body_version
     elif session is not None:
         resolved_version = session.protocol_version
+    elif isinstance(body_version, str) and body_version:
+        resolved_version = body_version
     else:
         resolved_version = MCP_PROTOCOL_VERSION
     owner_id = _request_owner_id(request)
