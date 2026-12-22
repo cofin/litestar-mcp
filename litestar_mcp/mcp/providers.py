@@ -132,8 +132,10 @@ class ToolDescriptor(msgspec.Struct, frozen=True, kw_only=True):
     """Name of the originating provider."""
     original_name: str | None = None
     """Original upstream tool name prior to renaming transforms."""
+    task_support: str | None = None
+    """Optional MCP task support mode (`"optional"`, `"required"`, or `"forbidden"`)."""
 
-    def to_mcp_dict(self) -> "dict[str, Any]":
+    def to_mcp_dict(self, *, include_execution: "bool" = False) -> "dict[str, Any]":
         """Render this descriptor as a deep-copied MCP `tools/list` wire dict."""
         entry: dict[str, Any] = {
             "name": self.name,
@@ -144,6 +146,8 @@ class ToolDescriptor(msgspec.Struct, frozen=True, kw_only=True):
             entry["outputSchema"] = copy.deepcopy(self.output_schema)
         if self.annotations is not None:
             entry["annotations"] = copy.deepcopy(self.annotations)
+        if include_execution and self.task_support in {"optional", "required"}:
+            entry["execution"] = {"taskSupport": self.task_support}
         if self.title is not None:
             entry["title"] = self.title
         if self.icons is not None:
@@ -311,6 +315,9 @@ def _tool_descriptor_from_dict(
         if isinstance(raw_icons, list)
         else None
     )
+    raw_execution = item.get("execution")
+    raw_task_support = raw_execution.get("taskSupport") if isinstance(raw_execution, Mapping) else None
+    task_support = raw_task_support if raw_task_support in {"optional", "required", "forbidden"} else None
     meta, version = _extract_meta_and_version(item.get("_meta"))
     return ToolDescriptor(
         name=raw_name,
@@ -325,6 +332,7 @@ def _tool_descriptor_from_dict(
         tags=tags,
         source_provider=source_provider,
         original_name=raw_name,
+        task_support=task_support,
     )
 
 

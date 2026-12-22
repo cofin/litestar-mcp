@@ -27,8 +27,14 @@ from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, JSONRPCErr
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.completions import CompletionContext, mcp_completion
+from litestar_mcp.mcp.providers import (
+    PromptDescriptor,
+    ResourceDescriptor,
+    ResourceTemplateDescriptor,
+    ToolDescriptor,
+)
 from litestar_mcp.mcp.routes import MCP_OWNER_ID_SCOPE_KEY
-from litestar_mcp.mcp.service import TASKS_EXTENSION
+from litestar_mcp.mcp.service import TASKS_EXTENSION, MCPHandlerService, MCPRequestContext
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 from litestar_mcp.mcp.tasks import (
     MCPTaskStore,
@@ -36,6 +42,7 @@ from litestar_mcp.mcp.tasks import (
     ToolTaskCall,
     extract_principal_snapshot,
 )
+from litestar_mcp.mcp.transforms import VersionFilter
 from litestar_mcp.utils import mcp_tool
 from tests.unit.conftest import mcp_envelope, mcp_post
 
@@ -120,6 +127,222 @@ def test_task_support_is_server_policy_not_tool_wire_metadata() -> None:
         tools = _rpc(client, "tools/list")["result"]["tools"]
 
     assert all("execution" not in tool for tool in tools)
+
+
+@pytest.mark.parametrize(
+    ("protocol_version", "tasks_enabled", "expected_execution"),
+    [
+        (
+            "2025-11-25",
+            True,
+            {"optional_task": {"taskSupport": "optional"}, "required_task": {"taskSupport": "required"}},
+        ),
+        ("2025-11-25", False, {}),
+        ("2025-06-18", True, {}),
+        ("2025-03-26", True, {}),
+    ],
+)
+def test_tools_list_emits_execution_task_support_only_for_2025_11_25_when_enabled(
+    protocol_version: str,
+    tasks_enabled: bool,
+    expected_execution: dict[str, dict[str, str]],
+) -> None:
+    """Verify execution.taskSupport appears only for 2025-11-25 when tasks are enabled."""
+
+    @get("/optional", sync_to_thread=False)
+    @mcp_tool(name="optional_task", task_support="optional")
+    def optional_task() -> dict[str, str]:
+        return {"ok": "1"}
+
+    @get("/required", sync_to_thread=False)
+    @mcp_tool(name="required_task", task_support="required")
+    def required_task() -> dict[str, str]:
+        return {"ok": "1"}
+
+    @get("/forbidden", sync_to_thread=False)
+    @mcp_tool(name="forbidden_task", task_support="forbidden")
+    def forbidden_task() -> dict[str, str]:
+        return {"ok": "1"}
+
+    @get("/default", sync_to_thread=False)
+    @mcp_tool(name="default_task")
+    def default_task() -> dict[str, str]:
+        return {"ok": "1"}
+
+    plugin = LitestarMCP(MCPConfig(tasks=tasks_enabled))
+    app = Litestar(route_handlers=[optional_task, required_task, forbidden_task, default_task], plugins=[plugin])
+    with TestClient(app=app) as client:
+        response = client.post(
+            "/mcp",
+            headers={"MCP-Protocol-Version": protocol_version},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {"_meta": {"io.modelcontextprotocol/clientInfo": {"name": "legacy"}}},
+            },
+        )
+        assert response.status_code == 200
+        tools = response.json()["result"]["tools"]
+        actual = {entry["name"]: entry["execution"] for entry in tools if "execution" in entry}
+        assert actual == expected_execution
+
+        modern_tools = _rpc(client, "tools/list")["result"]["tools"]
+        assert all("execution" not in entry for entry in modern_tools)
+
+    service = MCPHandlerService(
+        config=plugin.config,
+        discovered_tools=plugin.discovered_tools,
+        discovered_resources=plugin.discovered_resources,
+        discovered_prompts=plugin.discovered_prompts,
+        app_ref=app,
+        registry=plugin.registry,
+        task_store=plugin.task_store,
+    )
+    assert all("execution" not in entry for entry in service.build_tool_entries())
+
+
+def test_tools_list_emits_execution_task_support_via_session_and_transform_pipeline() -> None:
+    """Verify 2025-11-25 session negotiation and transform pipelines preserve execution.taskSupport."""
+
+    @get("/job-v1", sync_to_thread=False)
+    @mcp_tool(name="job", version="1.0.0", task_support="optional")
+    def job_v1() -> dict[str, str]:
+        return {"v": "1"}
+
+    @get("/job-v2", sync_to_thread=False)
+    @mcp_tool(name="job", version="2.0.0", task_support="required")
+    def job_v2() -> dict[str, str]:
+        return {"v": "2"}
+
+    app = Litestar(
+        route_handlers=[job_v1, job_v2],
+        plugins=[LitestarMCP(MCPConfig(tasks=True, transforms=[VersionFilter(max_version="1.0.0")]))],
+    )
+    with TestClient(app=app) as client:
+        init_resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {}},
+            },
+        )
+        session_id = init_resp.headers["mcp-session-id"]
+        legacy_tools = client.post(
+            "/mcp",
+            headers={"Mcp-Session-Id": session_id},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        ).json()["result"]["tools"]
+        assert legacy_tools[0]["name"] == "job"
+        assert legacy_tools[0]["execution"] == {"taskSupport": "optional"}
+
+        modern_tools = _rpc(client, "tools/list")["result"]["tools"]
+        assert "execution" not in modern_tools[0]
+
+
+@pytest.mark.anyio
+async def test_tools_list_omits_execution_task_support_without_task_store_or_for_remote_providers() -> None:
+    """Verify execution.taskSupport is omitted when task_store is None and for non-local providers."""
+
+    class _RemoteProvider:
+        @property
+        def name(self) -> str:
+            return "remote"
+
+        async def list_tools(self, context: MCPRequestContext | None = None) -> list[ToolDescriptor]:
+            del context
+            return [
+                ToolDescriptor(
+                    name="remote_job",
+                    description="Remote job",
+                    input_schema={"type": "object", "properties": {}},
+                    source_provider="remote",
+                    task_support="optional",
+                )
+            ]
+
+        async def call_tool(
+            self,
+            name: str,
+            arguments: dict[str, Any],
+            context: MCPRequestContext | None = None,
+            *,
+            version: str | None = None,
+        ) -> dict[str, Any]:
+            del name, arguments, context, version
+            return {"content": []}
+
+        async def list_resources(self, context: MCPRequestContext | None = None) -> list[ResourceDescriptor]:
+            del context
+            return []
+
+        async def list_resource_templates(
+            self, context: MCPRequestContext | None = None
+        ) -> list[ResourceTemplateDescriptor]:
+            del context
+            return []
+
+        async def read_resource(
+            self,
+            uri: str,
+            context: MCPRequestContext | None = None,
+            *,
+            version: str | None = None,
+        ) -> dict[str, Any]:
+            del uri, context, version
+            return {"contents": []}
+
+        async def list_prompts(self, context: MCPRequestContext | None = None) -> list[PromptDescriptor]:
+            del context
+            return []
+
+        async def get_prompt(
+            self,
+            name: str,
+            arguments: dict[str, str],
+            context: MCPRequestContext | None = None,
+            *,
+            version: str | None = None,
+        ) -> dict[str, Any]:
+            del name, arguments, context, version
+            return {"messages": []}
+
+    @get("/local-job", sync_to_thread=False)
+    @mcp_tool(name="local_job", task_support="optional")
+    def local_job() -> dict[str, str]:
+        return {"ok": "1"}
+
+    plugin = LitestarMCP(MCPConfig(tasks=True, providers=[_RemoteProvider()]))
+    app = Litestar(route_handlers=[local_job], plugins=[plugin])
+
+    with TestClient(app=app) as client:
+        resp = client.post(
+            "/mcp",
+            headers={"MCP-Protocol-Version": "2025-11-25"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert resp.status_code == 200
+        by_name = {entry["name"]: entry for entry in resp.json()["result"]["tools"]}
+        assert by_name["local_job"]["execution"] == {"taskSupport": "optional"}
+        assert "execution" not in by_name["remote_job"]
+
+    service_no_store = MCPHandlerService(
+        config=plugin.config,
+        discovered_tools=plugin.discovered_tools,
+        discovered_resources=plugin.discovered_resources,
+        discovered_prompts=plugin.discovered_prompts,
+        app_ref=app,
+        registry=plugin.registry,
+        task_store=None,
+    )
+    assert all("execution" not in entry for entry in service_no_store.build_tool_entries(protocol_version="2025-11-25"))
+    listed = await service_no_store.tools_list(
+        {},
+        MCPRequestContext(client_id="c1", owner_id="u1", protocol_version="2025-11-25"),
+    )
+    assert all("execution" not in entry for entry in listed["tools"])
 
 
 def test_optional_tool_uses_task_for_capable_client_and_sync_fallback_otherwise() -> None:

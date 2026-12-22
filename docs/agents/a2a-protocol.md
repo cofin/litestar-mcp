@@ -20,7 +20,7 @@ When you pass an executor directly, the plugin wraps it in a default request han
 
 ## Endpoints
 
-Every execution request must send the `A2A-Version: 1.0` header. JSON-RPC notifications without an ID return HTTP 204 without invoking your handler.
+Every A2A 1.0 execution request must send the `A2A-Version: 1.0` header. When `enable_v0_3_compat` is enabled, A2A 0.3.0 requests accept `0.3`, `0.3.0`, or an omitted header. JSON-RPC notifications without an ID return HTTP 204 without invoking your handler.
 
 | Surface | Route Paths | Purpose |
 | :--- | :--- | :--- |
@@ -39,12 +39,25 @@ Pass an `A2AConfig` instance to customize routes, guards, tenant headers, and ca
 
 - **Mount paths**: Customize the base mount path (`path`) and public card path (`agent_card_path`).
 - **Access control**: Protect execution routes with Litestar `guards`, `auth`, or `route_opt` while setting public card options separately through `agent_card_route_opt`.
-- **Transport toggles**: Turn off REST routes with `enable_http_json=False` or include A2A routes in OpenAPI with `include_in_schema=True`.
+- **Transport toggles**: Turn off REST routes with `enable_http_json=False`, enable opt-in A2A 0.3.0 compatibility with `enable_v0_3_compat=True`, or include A2A routes in OpenAPI with `include_in_schema=True`.
 - **Tenant verification**: Pass a `context_builder` callback to verify tenant membership and enrich the call context before handlers run.
 
 Litestar applies your application's CSRF policy to unsafe A2A requests while leaving GET card discovery open. Cookie-session clients must send the configured CSRF token. For machine clients without session cookies, exempt A2A routes via `route_opt` on plain Litestar apps or pick allowed mechanisms via `auth` with `SecurityPlugin`. See [Mechanism Policies and CSRF](../security/litestar-security.md#mechanism-policies-and-csrf).
 
 See [A2A, Bridges & Transports API](../reference/a2a-and-bridges.md) for the full configuration reference.
+
+---
+
+## A2A 0.3.0 compatibility
+
+Set `enable_v0_3_compat=True` on `A2AConfig` to serve A2A 0.3.0 clients alongside A2A 1.0 using `a2a.compat.v0_3` from `a2a-sdk` (`a2a-sdk>=1.4`). The option is off by default and raises `MissingDependencyError` at plugin initialization when `a2a.compat.v0_3` is unavailable.
+
+When enabled, the plugin shares your configured `context_builder`, `guards`, `auth` policy, `file_uri_policy`, and `TaskStore` across both protocol versions:
+
+- `GET /.well-known/agent-card.json` serves a merged dual-version card with top-level `protocolVersion` set to `0.3.0` alongside `supportedInterfaces`.
+- `POST /a2a` accepts A2A 0.3.0 JSON-RPC methods (`message/send`, `message/stream`, `tasks/get`, `tasks/cancel`, `tasks/resubscribe`, `tasks/pushNotificationConfig/*`, and `agent/getAuthenticatedExtendedCard`) with `A2A-Version: 0.3`, `0.3.0`, or an omitted header.
+- When `enable_http_json` is also enabled, the plugin mounts the matching `/v1/message:send`, `/v1/message:stream`, `/v1/tasks/{id}`, `/v1/tasks/{id}:cancel`, `/v1/tasks/{id}:subscribe`, `/v1/tasks/{id}/pushNotificationConfigs`, `/v1/tasks/{id}/pushNotificationConfigs/{push_id}`, and `/v1/card` endpoints under `path`.
+- The `/v1/*` routes are unprefixed, so pass tenant identifiers through the configured `tenant_header` (`X-A2A-Tenant` by default). Enabling compatibility reserves the literal `v1` path segment under `path` ahead of the `{tenant}` segment on A2A 1.0 HTTP+JSON routes.
 
 ---
 

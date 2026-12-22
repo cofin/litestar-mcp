@@ -6,8 +6,8 @@ from typing import Annotated, Any, TypedDict
 import msgspec
 import pytest
 from litestar import Litestar, Request, get, post
-from litestar.di import Provide
-from litestar.params import CookieParameter, HeaderParameter, Parameter, ParameterKwarg, QueryParameter
+from litestar.di import NamedDependency, Provide
+from litestar.params import CookieParameter, HeaderParameter, Parameter, ParameterKwarg, QueryParameter, SkipValidation
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, mcp_resource, mcp_tool, validate_tool_descriptions
@@ -235,7 +235,10 @@ class TestHandlerSignature:
             dependencies={"task_service": Provide(provide_task_service)},
             sync_to_thread=False,
         )
-        def hello(name: "FromQuery[str]") -> "dict[str, str]":
+        def hello(
+            name: "FromQuery[str]",
+            task_service: "NamedDependency[SkipValidation[_IntrospectionTaskService]]",
+        ) -> "dict[str, str]":
             return {"hello": name}
 
         app = Litestar(route_handlers=[hello])

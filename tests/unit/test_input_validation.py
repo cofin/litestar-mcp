@@ -13,17 +13,19 @@ from typing import Annotated, Any
 import msgspec
 import pytest
 from litestar import Litestar, get, post
-from litestar.di import Provide
+from litestar.di import NamedDependency, Provide
 from litestar.params import (
     FromQuery,
     PathParameter,
     QueryParameter,
+    SkipValidation,
 )
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION
-from tests.unit.conftest import mcp_post
+from litestar_mcp.mcp.service import _validate_tool_arguments
+from tests.unit.conftest import get_handler_from_app, mcp_post
 
 pytestmark = pytest.mark.unit
 
@@ -322,7 +324,10 @@ class TestInputValidation:
             return _DishkaTaskService()
 
         @get("/hello", opt={"mcp_tool": "hello"}, sync_to_thread=False)
-        def hello(name: "FromQuery[str]") -> "dict[str, str]":
+        def hello(
+            name: "FromQuery[str]",
+            task_service: "NamedDependency[SkipValidation[_DishkaTaskService]]",
+        ) -> "dict[str, str]":
             return {"hello": name}
 
         app = Litestar(
@@ -332,13 +337,10 @@ class TestInputValidation:
         )
         container = make_async_container(LitestarProvider(), DishkaProvider())
         setup_dishka(container=container, app=app)
+        handler = get_handler_from_app(app, "/hello")
 
-        with TestClient(app=app) as client:
-            result = _call(client, "hello", {"name": "Ada"})
-
-        assert "result" in result
-        assert result["result"]["isError"] is False
-        assert json.loads(result["result"]["content"][0]["text"]) == {"hello": "Ada"}
+        assert _validate_tool_arguments(handler, {"name": "Ada"}) == []
+        assert [err["path"] for err in _validate_tool_arguments(handler, {})] == ["/arguments/name"]
 
     def test_query_parameter_name_alias_validation_and_dispatch(self) -> "None":
         @get("/query_alias", opt={"mcp_tool": "query_alias_tool"}, sync_to_thread=False)

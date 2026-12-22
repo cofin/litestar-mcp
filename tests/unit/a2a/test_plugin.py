@@ -1,5 +1,6 @@
 import asyncio
 import json
+import sys
 import time
 from collections.abc import AsyncGenerator
 from types import MappingProxyType, SimpleNamespace
@@ -12,6 +13,8 @@ import pytest
 
 pytest.importorskip("a2a")
 
+from a2a.client.card_resolver import parse_agent_card
+from a2a.client.errors import A2AClientError
 from a2a.client.transports.jsonrpc import JsonRpcTransport
 from a2a.client.transports.rest import RestTransport
 from a2a.server.agent_execution import AgentExecutor
@@ -23,12 +26,22 @@ from a2a.types import (
     AgentExtension,
     AgentInterface,
     AgentSkill,
+    Artifact,
+    CancelTaskRequest,
+    DeleteTaskPushNotificationConfigRequest,
+    GetExtendedAgentCardRequest,
+    GetTaskPushNotificationConfigRequest,
+    GetTaskRequest,
+    ListTaskPushNotificationConfigsRequest,
+    ListTaskPushNotificationConfigsResponse,
     ListTasksRequest,
     Message,
     Part,
     Role,
     SendMessageRequest,
+    SubscribeToTaskRequest,
     Task,
+    TaskPushNotificationConfig,
     TaskState,
     TaskStatus,
     TaskStatusUpdateEvent,
@@ -46,6 +59,7 @@ from litestar.handlers import BaseRouteHandler
 from litestar.middleware import ASGIMiddleware
 from litestar.plugins import InitPluginProtocol
 from litestar.response import ServerSentEvent
+from litestar.routes import HTTPRoute
 from litestar.testing import AsyncTestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
@@ -53,6 +67,7 @@ from litestar_mcp.a2a import A2AConfig, LitestarA2A
 from litestar_mcp.a2a.file_uri_policy import FileUriPolicy, FileUriPolicyError, validate_file_uri
 from litestar_mcp.a2a.plugin import BoundedInMemoryTaskStore, _JsonRpcTransport, _LitestarUser
 from litestar_mcp.core import _typing
+from litestar_mcp.core.exceptions import MissingDependencyError
 
 if TYPE_CHECKING:
     from litestar.config.app import AppConfig
@@ -1812,3 +1827,699 @@ async def test_litestar_a2a_enforces_file_uri_policy_across_jsonrpc_and_rest(tra
             safe_response = await rest_transport.send_message(safe_request)
             assert safe_response.message.message_id == "exec-reply"
             assert executor.calls == 1
+
+
+def _import_v03_compat() -> tuple[Any, Any, Any]:
+    """Import optional a2a.compat.v0_3 helpers, skipping when unavailable."""
+    types_v03 = pytest.importorskip("a2a.compat.v0_3.types")
+    jsonrpc_transport = pytest.importorskip("a2a.compat.v0_3.jsonrpc_transport")
+    rest_transport = pytest.importorskip("a2a.compat.v0_3.rest_transport")
+    return types_v03, jsonrpc_transport.CompatJsonRpcTransport, rest_transport.CompatRestTransport
+
+
+@pytest.mark.anyio
+async def test_v03_compat_disabled_by_default_keeps_1_0_only_behavior() -> None:
+    """Default A2AConfig omits protocolVersion and rejects 0.3 requests."""
+    assert list(A2AConfig.__dataclass_fields__)[-1] == "enable_v0_3_compat"
+    handler = StubHandler()
+    app = Litestar(plugins=[LitestarA2A(make_card(), handler)])
+    assert "/a2a/v1/message:send" not in app.route_handler_method_map
+
+    async with AsyncTestClient(app=app) as client:
+        card = (await client.get("/.well-known/agent-card.json")).json()
+        assert "protocolVersion" not in card
+        assert (await client.get("/a2a/v1/card")).status_code == 404
+
+        rpc_resp = await client.post(
+            "/a2a",
+            headers={"A2A-Version": "0.3.0"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "message/send",
+                "params": {"message": {"messageId": "m1", "role": "user", "parts": [{"kind": "text", "text": "hi"}]}},
+            },
+        )
+        assert rpc_resp.json()["error"]["code"] == -32009
+
+        rest_resp = await client.post("/a2a/v1/message:send", headers={"A2A-Version": "0.3.0"}, json={})
+        assert rest_resp.status_code == 400
+        assert rest_resp.json()["error"]["status"] == "FAILED_PRECONDITION"
+
+    assert handler.contexts == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("declared_v03_version", [None, "0.3", "0.3.0"])
+@pytest.mark.parametrize("enable_http_json", [True, False])
+async def test_v03_compat_serves_dual_version_agent_card(
+    declared_v03_version: str | None,
+    enable_http_json: bool,
+) -> None:
+    """Enabled 0.3 compat serves a merged card with protocolVersion 0.3.0 valid for both SDK parsers."""
+    types_v03, _, _ = _import_v03_compat()
+    card = make_card()
+    card.supported_interfaces.append(
+        AgentInterface(url="https://example.com/a2a", protocol_binding="HTTP+JSON", protocol_version="1.0")
+    )
+    if declared_v03_version is not None:
+        card.supported_interfaces.append(
+            AgentInterface(
+                url="https://example.com/a2a",
+                protocol_binding="JSONRPC",
+                protocol_version=declared_v03_version,
+            )
+        )
+    config = A2AConfig(enable_http_json=enable_http_json, enable_v0_3_compat=True)
+    app = Litestar(plugins=[LitestarA2A(card, StubHandler(), config)])
+    assert ("/a2a/v1/message:send" in app.route_handler_method_map) is enable_http_json
+
+    async with AsyncTestClient(app=app) as client:
+        payload = (await client.get("/.well-known/agent-card.json")).json()
+
+    assert payload["protocolVersion"] == "0.3.0"
+    assert payload["url"] == "https://example.com/a2a"
+    assert payload["preferredTransport"] == "JSONRPC"
+    parsed_v03 = types_v03.AgentCard.model_validate(payload)
+    assert parsed_v03.protocol_version == "0.3.0"
+    parsed_v10 = parse_agent_card(dict(payload))
+    versions = {iface.protocol_version for iface in parsed_v10.supported_interfaces}
+    assert "1.0" in versions
+    v03_bindings = {
+        iface.protocol_binding for iface in parsed_v10.supported_interfaces if iface.protocol_version.startswith("0.3")
+    }
+    assert "JSONRPC" in v03_bindings
+    if declared_v03_version is None and not enable_http_json:
+        assert "HTTP+JSON" not in v03_bindings
+
+
+def test_v03_compat_does_not_import_starlette_adapters() -> None:
+    """Initializing LitestarA2A with enable_v0_3_compat avoids importing Starlette adapter modules."""
+    pytest.importorskip("a2a.compat.v0_3")
+    adapter_names = ("a2a.compat.v0_3.jsonrpc_adapter", "a2a.compat.v0_3.rest_adapter")
+    saved = {name: sys.modules.pop(name) for name in adapter_names if name in sys.modules}
+    try:
+        LitestarA2A(make_card(), StubHandler(), A2AConfig(enable_v0_3_compat=True))
+        assert adapter_names[0] not in sys.modules
+        assert adapter_names[1] not in sys.modules
+    finally:
+        sys.modules.update(saved)
+
+
+class _V03TaskExecutor(AgentExecutor):
+    async def execute(self, context: Any, event_queue: Any) -> None:
+        task_id = context.task_id or "task-v03"
+        context_id = context.context_id or "ctx-v03"
+        await event_queue.enqueue_event(
+            Task(id=task_id, context_id=context_id, status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+        )
+        await event_queue.enqueue_event(
+            Task(
+                id=task_id,
+                context_id=context_id,
+                status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
+                artifacts=[Artifact(artifact_id="art-1", parts=[Part(text="done")])],
+            )
+        )
+
+    async def cancel(self, context: Any, event_queue: Any) -> None:
+        task_id = context.task_id or "task-v03"
+        context_id = context.context_id or "ctx-v03"
+        await event_queue.enqueue_event(
+            Task(id=task_id, context_id=context_id, status=TaskStatus(state=TaskState.TASK_STATE_CANCELED))
+        )
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("version_header", [None, "0.3", "0.3.0"])
+async def test_v03_compat_jsonrpc_and_rest_share_context_guards_auth_and_store(
+    version_header: str | None,
+) -> None:
+    """A2A 0.3.0 JSON-RPC and REST share context_builder, guards, auth opt, extensions, and TaskStore with 1.0."""
+    pytest.importorskip("a2a.compat.v0_3")
+    extension_uri = "https://example.com/extensions/trace"
+    guard_hits = 0
+
+    def require_token(connection: ASGIConnection[Any, Any, Any, Any], _: BaseRouteHandler) -> None:
+        nonlocal guard_hits
+        guard_hits += 1
+        if connection.headers.get("x-api-key") != "secret":
+            raise PermissionDeniedException
+
+    observed_tenants: list[str] = []
+
+    async def enrich_context(request: Request[Any, Any, Any], context: ServerCallContext) -> ServerCallContext:
+        del request
+        observed_tenants.append(context.tenant)
+        if extension_uri in context.requested_extensions:
+            context.state["a2a_activated_extensions"] = {extension_uri}
+        return context
+
+    card = make_card()
+    card.capabilities.extensions.append(AgentExtension(uri=extension_uri))
+    card.supported_interfaces.append(
+        AgentInterface(url="https://example.com/a2a", protocol_binding="HTTP+JSON", protocol_version="1.0")
+    )
+    request_handler = DefaultRequestHandler(
+        agent_executor=_V03TaskExecutor(),
+        task_store=BoundedInMemoryTaskStore(),
+        agent_card=card,
+    )
+    auth_policy = {"policy": "jwt"}
+    config = A2AConfig(
+        guards=[require_token],
+        auth=auth_policy,
+        context_builder=enrich_context,
+        enable_v0_3_compat=True,
+    )
+    app = Litestar(plugins=[LitestarA2A(card, request_handler, config)])
+
+    v03_handlers = [
+        handler
+        for route_obj in app.routes
+        if isinstance(route_obj, HTTPRoute) and route_obj.path.startswith("/a2a/v1/")
+        for handler in route_obj.route_handlers
+        if "OPTIONS" not in handler.http_methods
+    ]
+    assert len(v03_handlers) == 8
+    assert all(handler.opt.get("auth") == auth_policy for handler in v03_handlers)
+
+    headers = {"x-api-key": "secret", "X-A2A-Tenant": "acme", "X-A2A-Extensions": extension_uri}
+    if version_header is not None:
+        headers["A2A-Version"] = version_header
+
+    async with AsyncTestClient(app=app) as client:
+        expected_ext = (200, extension_uri, extension_uri)
+        v10_headers = {"x-api-key": "secret", "X-A2A-Tenant": "acme", "A2A-Version": "1.0"}
+        denied = await client.post("/a2a/v1/message:send", headers={"A2A-Version": "0.3.0"}, json={})
+        assert denied.status_code == 403
+
+        send_resp = await client.post(
+            "/a2a",
+            headers=headers,
+            json={
+                "jsonrpc": "2.0",
+                "id": "req-1",
+                "method": "message/send",
+                "params": {"message": {"messageId": "m-1", "role": "user", "parts": [{"kind": "text", "text": "go"}]}},
+            },
+        )
+        assert (
+            send_resp.status_code,
+            send_resp.headers["A2A-Extensions"],
+            send_resp.headers["X-A2A-Extensions"],
+        ) == expected_ext
+        rpc_task_id = send_resp.json()["result"]["id"]
+
+        v10_get = await client.get(f"/a2a/tasks/{rpc_task_id}", headers=v10_headers)
+        assert (v10_get.status_code, v10_get.json()["id"]) == (200, rpc_task_id)
+
+        rest_send = await client.post(
+            "/a2a/v1/message:send",
+            headers=headers,
+            json={"message": {"messageId": "m-rest", "role": "ROLE_USER", "content": [{"text": "go"}]}},
+        )
+        assert (
+            rest_send.status_code,
+            rest_send.headers["A2A-Extensions"],
+            rest_send.headers["X-A2A-Extensions"],
+        ) == expected_ext
+        rest_task_id = rest_send.json()["task"]["id"]
+
+        v10_get_rest = await client.get(f"/a2a/tasks/{rest_task_id}", headers=v10_headers)
+        assert (v10_get_rest.status_code, v10_get_rest.json()["id"]) == (200, rest_task_id)
+
+        v03_get = await client.get(f"/a2a/v1/tasks/{rpc_task_id}", headers=headers)
+        assert (
+            v03_get.status_code,
+            v03_get.headers["A2A-Extensions"],
+            v03_get.headers["X-A2A-Extensions"],
+        ) == expected_ext
+        assert v03_get.json()["id"] == rpc_task_id
+
+    assert guard_hits == 6
+    assert observed_tenants == ["acme"] * 5
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("transport_mode", ["jsonrpc", "rest"])
+async def test_v03_compat_stream_preserves_extension_headers_across_delayed_events(transport_mode: str) -> None:
+    """Streaming v0.3 responses capture A2A-Extensions and X-A2A-Extensions before suspending on later events."""
+    pytest.importorskip("a2a.compat.v0_3")
+    extension_uri = "https://example.com/extensions/trace"
+
+    async def enrich_context(request: Request[Any, Any, Any], context: ServerCallContext) -> ServerCallContext:
+        del request
+        if extension_uri in context.requested_extensions:
+            context.state["a2a_activated_extensions"] = {extension_uri}
+        return context
+
+    class _DelayedStreamHandler(StubHandler):
+        async def on_message_send_stream(
+            self, params: Any, context: ServerCallContext | None = None
+        ) -> AsyncGenerator[Any, None]:
+            del params, context
+            yield Task(id="task-stream", context_id="ctx-1", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+            await anyio.sleep(0.05)
+            yield TaskStatusUpdateEvent(
+                task_id="task-stream",
+                context_id="ctx-1",
+                status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
+            )
+
+    card = make_card()
+    card.capabilities.extensions.append(AgentExtension(uri=extension_uri))
+    card.supported_interfaces.append(
+        AgentInterface(url="https://example.com/a2a", protocol_binding="HTTP+JSON", protocol_version="1.0")
+    )
+    app = Litestar(
+        plugins=[
+            LitestarA2A(
+                card,
+                _DelayedStreamHandler(),
+                A2AConfig(context_builder=enrich_context, enable_v0_3_compat=True),
+            )
+        ]
+    )
+
+    url = "/a2a" if transport_mode == "jsonrpc" else "/a2a/v1/message:stream"
+    body: dict[str, Any] = (
+        {
+            "jsonrpc": "2.0",
+            "id": "s-1",
+            "method": "message/stream",
+            "params": {"message": {"messageId": "m-s", "role": "user", "parts": [{"kind": "text", "text": "go"}]}},
+        }
+        if transport_mode == "jsonrpc"
+        else {"message": {"messageId": "m-s", "role": "ROLE_USER", "content": [{"text": "go"}]}}
+    )
+    headers = {"A2A-Version": "0.3.0", "X-A2A-Extensions": extension_uri}
+
+    async with AsyncTestClient(app=app) as client:
+        resp = await client.post(url, headers=headers, json=body)
+
+    assert resp.status_code == 200
+    assert resp.headers["A2A-Extensions"] == extension_uri
+    assert resp.headers["X-A2A-Extensions"] == extension_uri
+    data_lines = [line for line in resp.text.splitlines() if line.startswith("data:")]
+    assert len(data_lines) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("headers", "body", "expected_code", "expected_fragment"),
+    [
+        (
+            {"A2A-Version": "0.3.0"},
+            {
+                "jsonrpc": "2.0",
+                "id": "req-unsafe",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "messageId": "m-unsafe",
+                        "role": "user",
+                        "parts": [{"kind": "file", "file": {"uri": "https://127.0.0.1/secret"}}],
+                    }
+                },
+            },
+            -32602,
+            "allowed_hosts",
+        ),
+        (
+            {"A2A-Version": "0.3.0"},
+            {
+                "jsonrpc": "2.0",
+                "id": "req-bad-b64",
+                "method": "message/send",
+                "params": {
+                    "message": {
+                        "messageId": "m-b64",
+                        "role": "user",
+                        "parts": [{"kind": "file", "file": {"bytes": "!!!not-base64!!!"}}],
+                    }
+                },
+            },
+            -32602,
+            None,
+        ),
+        (
+            {"A2A-Version": "1.0"},
+            {
+                "jsonrpc": "2.0",
+                "id": "req-mismatch",
+                "method": "message/send",
+                "params": {"message": {"messageId": "m-2", "role": "user", "parts": [{"kind": "text", "text": "no"}]}},
+            },
+            -32009,
+            None,
+        ),
+        ({"A2A-Version": "0.3.0"}, send_payload("SendMessage"), -32009, None),
+        ({}, send_payload("SendMessage"), -32009, None),
+        (
+            {"A2A-Version": "0.3.0"},
+            {"jsonrpc": "2.0", "id": "req-unk", "method": "nope/method", "params": {}},
+            -32601,
+            None,
+        ),
+        (
+            {},
+            {"jsonrpc": "2.0", "id": "req-no-hdr", "method": "tasks/list", "params": {}},
+            -32601,
+            None,
+        ),
+        (
+            {"A2A-Version": "  "},
+            {"jsonrpc": "2.0", "id": "req-blank", "method": "tasks/get", "params": {"id": "t1"}},
+            -32009,
+            None,
+        ),
+    ],
+)
+async def test_v03_compat_rejects_unsafe_uris_mismatched_versions_and_unknown_methods(
+    headers: dict[str, str],
+    body: dict[str, Any],
+    expected_code: int,
+    expected_fragment: str | None,
+) -> None:
+    """A2A 0.3.0 enforces FileUriPolicy, strict version headers, and method lookup."""
+    pytest.importorskip("a2a.compat.v0_3")
+    handler = StubHandler()
+    config = A2AConfig(
+        file_uri_policy=FileUriPolicy(allowed_hosts=("files.example.com",)),
+        enable_v0_3_compat=True,
+    )
+    app = Litestar(plugins=[LitestarA2A(make_card(), handler, config)])
+    async with AsyncTestClient(app=app) as client:
+        resp = await client.post("/a2a", headers=headers, json=body)
+    error = resp.json()["error"]
+    assert error["code"] == expected_code
+    if expected_fragment is not None:
+        assert expected_fragment in error["message"]
+    assert handler.contexts == []
+
+
+@pytest.mark.anyio
+async def test_v03_compat_stream_midstream_errors_and_not_found_mapping() -> None:
+    """Mid-stream and unary errors preserve typed A2AError on v0.3 JSON-RPC and SSE error framing on REST."""
+    _, compat_rpc_cls, compat_rest_cls = _import_v03_compat()
+
+    class _FailingStreamHandler(StubHandler):
+        async def on_get_task(self, params: Any, context: ServerCallContext | None = None) -> Any:
+            del params, context
+            raise TaskNotFoundError
+
+        async def on_message_send_stream(
+            self, params: Any, context: ServerCallContext | None = None
+        ) -> AsyncGenerator[Any, None]:
+            del params, context
+            yield Task(id="task-1", context_id="ctx-1", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+            raise TaskNotFoundError
+
+    card = make_card()
+    card.supported_interfaces.append(
+        AgentInterface(url="https://example.com/a2a", protocol_binding="HTTP+JSON", protocol_version="1.0")
+    )
+    app = Litestar(plugins=[LitestarA2A(card, _FailingStreamHandler(), A2AConfig(enable_v0_3_compat=True))])
+    req = SendMessageRequest(message=Message(message_id="m-1", role=Role.ROLE_USER, parts=[Part(text="hi")]))
+
+    async with AsyncTestClient(app=app) as client:
+        rpc_transport = compat_rpc_cls(client, card, "http://testserver.local/a2a")
+        with pytest.raises(TaskNotFoundError):
+            _ = [event async for event in rpc_transport.send_message_streaming(req)]
+
+        rest_transport = compat_rest_cls(client, card, "http://testserver.local/a2a")
+        with pytest.raises(A2AClientError):
+            _ = [event async for event in rest_transport.send_message_streaming(req)]
+
+        raw_rest = await client.post(
+            "/a2a/v1/message:stream",
+            headers={"A2A-Version": "0.3.0"},
+            json={"message": {"messageId": "m-1", "role": "ROLE_USER", "content": [{"text": "hi"}]}},
+        )
+        assert "event: error" in raw_rest.text
+
+        rpc_missing = await client.post(
+            "/a2a",
+            headers={"A2A-Version": "0.3.0"},
+            json={"jsonrpc": "2.0", "id": "nf-1", "method": "tasks/get", "params": {"id": "missing"}},
+        )
+        assert rpc_missing.json()["error"]["code"] == -32001
+
+        rest_missing = await client.get("/a2a/v1/tasks/missing", headers={"A2A-Version": "0.3.0"})
+        assert rest_missing.status_code == 404
+
+        rest_unknown_post = await client.post("/a2a/v1/tasks/abc", headers={"A2A-Version": "0.3.0"}, json={})
+        assert rest_unknown_post.status_code == 404
+
+        rest_post_subscribe = await client.post(
+            "/a2a/v1/tasks/task-1:subscribe", headers={"A2A-Version": "0.3.0"}, json={}
+        )
+        assert rest_post_subscribe.status_code == 200
+        assert "task-1" in rest_post_subscribe.text
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("content", "expected_fragment"),
+    [
+        (b"", None),
+        (b"{}", "message"),
+        (b"{not-json", None),
+        (
+            json.dumps(
+                {
+                    "message": {
+                        "messageId": "m-bad",
+                        "role": "ROLE_USER",
+                        "content": [{"file": {"fileWithUri": "https://127.0.0.1/secret"}}],
+                    }
+                }
+            ).encode(),
+            "allowed_hosts",
+        ),
+    ],
+)
+async def test_v03_compat_rest_send_rejects_invalid_payloads(
+    content: bytes,
+    expected_fragment: str | None,
+) -> None:
+    """v0.3 REST message:send rejects empty, missing-message, malformed, and unsafe-URI payloads with 400."""
+    pytest.importorskip("a2a.compat.v0_3")
+    handler = StubHandler()
+    config = A2AConfig(
+        file_uri_policy=FileUriPolicy(allowed_hosts=("files.example.com",)),
+        enable_v0_3_compat=True,
+    )
+    app = Litestar(plugins=[LitestarA2A(make_card(), handler, config)])
+
+    async with AsyncTestClient(app=app) as client:
+        resp = await client.post(
+            "/a2a/v1/message:send",
+            headers={"A2A-Version": "0.3.0", "content-type": "application/json"},
+            content=content,
+        )
+
+    assert resp.status_code == 400
+    if expected_fragment is not None:
+        assert expected_fragment in resp.text
+    assert handler.contexts == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("http_method", "path", "body"),
+    [
+        (
+            "POST",
+            "/a2a/v1/message:send",
+            {"message": {"messageId": "m-1", "role": "ROLE_USER", "content": [{"text": "x"}]}},
+        ),
+        ("GET", "/a2a/v1/tasks/t1", None),
+        ("POST", "/a2a/v1/tasks/t1:subscribe", {}),
+    ],
+)
+async def test_v03_compat_rest_internal_value_errors_return_500_without_leaking(
+    http_method: str,
+    path: str,
+    body: dict[str, Any] | None,
+) -> None:
+    """Internal ValueError exceptions on v0.3 REST routes return HTTP 500 INTERNAL without leaking details."""
+    pytest.importorskip("a2a.compat.v0_3")
+    secret_msg = "secret internal boom"
+
+    class _ValueErrorHandler(StubHandler):
+        async def on_message_send(self, params: Any, context: ServerCallContext | None = None) -> Any:
+            del params, context
+            raise ValueError(secret_msg)
+
+        async def on_get_task(self, params: Any, context: ServerCallContext | None = None) -> Any:
+            del params, context
+            raise ValueError(secret_msg)
+
+        async def on_subscribe_to_task(
+            self, params: Any, context: ServerCallContext | None = None
+        ) -> AsyncGenerator[Any, None]:
+            del context
+            if params is not None:
+                raise ValueError(secret_msg)
+            yield None
+
+    app = Litestar(plugins=[LitestarA2A(make_card(), _ValueErrorHandler(), A2AConfig(enable_v0_3_compat=True))])
+    async with AsyncTestClient(app=app) as client:
+        resp = await client.request(http_method, path, headers={"A2A-Version": "0.3.0"}, json=body)
+
+    assert resp.status_code == 500
+    assert resp.json()["error"]["status"] == "INTERNAL"
+    assert secret_msg not in resp.text
+
+
+@pytest.mark.anyio
+async def test_v03_compat_rest_invalid_extension_activation_returns_500() -> None:
+    """Invalid context_builder extension activation on v0.3 REST returns HTTP 500 INTERNAL."""
+    pytest.importorskip("a2a.compat.v0_3")
+
+    def bad_context(request: Request[Any, Any, Any], context: ServerCallContext) -> ServerCallContext:
+        del request
+        context.state["a2a_activated_extensions"] = {"https://example.com/not-advertised"}
+        return context
+
+    app = Litestar(
+        plugins=[
+            LitestarA2A(
+                make_card(),
+                StubHandler(),
+                A2AConfig(context_builder=bad_context, enable_v0_3_compat=True),
+            )
+        ]
+    )
+    async with AsyncTestClient(app=app) as client:
+        resp = await client.post(
+            "/a2a/v1/message:send",
+            headers={"A2A-Version": "0.3.0"},
+            json={"message": {"messageId": "m-1", "role": "ROLE_USER", "content": [{"text": "x"}]}},
+        )
+
+    assert resp.status_code == 500
+    assert resp.json()["error"]["status"] == "INTERNAL"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("transport_mode", ["jsonrpc", "rest"])
+async def test_v03_compat_sdk_client_round_trip(transport_mode: str) -> None:
+    """Official a2a.compat.v0_3 JSON-RPC and REST transports interoperate across unary, streaming, push, and card."""
+    _, compat_rpc_cls, compat_rest_cls = _import_v03_compat()
+    card = make_card()
+    card.capabilities.push_notifications = True
+    card.supported_interfaces.append(
+        AgentInterface(url="https://example.com/a2a", protocol_binding="HTTP+JSON", protocol_version="1.0")
+    )
+
+    class _PushStubHandler(StubHandler):
+        def __init__(self) -> None:
+            super().__init__()
+            self.configs: dict[str, TaskPushNotificationConfig] = {}
+
+        async def on_get_task(self, params: Any, context: ServerCallContext | None = None) -> Any:
+            return Task(id=params.id, context_id="ctx-1", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+
+        async def on_cancel_task(self, params: Any, context: ServerCallContext | None = None) -> Any:
+            return Task(id=params.id, context_id="ctx-1", status=TaskStatus(state=TaskState.TASK_STATE_CANCELED))
+
+        async def on_create_task_push_notification_config(
+            self, params: Any, context: ServerCallContext | None = None
+        ) -> Any:
+            config_id = params.id or params.task_id
+            saved = TaskPushNotificationConfig(
+                task_id=params.task_id,
+                id=config_id,
+                url=params.url,
+                token=params.token,
+            )
+            self.configs[config_id] = saved
+            return saved
+
+        async def on_get_task_push_notification_config(
+            self, params: Any, context: ServerCallContext | None = None
+        ) -> Any:
+            found = self.configs.get(params.id)
+            if found is None:
+                raise TaskNotFoundError
+            return found
+
+        async def on_list_task_push_notification_configs(
+            self, params: Any, context: ServerCallContext | None = None
+        ) -> Any:
+            matching = [cfg for cfg in self.configs.values() if cfg.task_id == params.task_id]
+            return ListTaskPushNotificationConfigsResponse(configs=matching)
+
+        async def on_delete_task_push_notification_config(
+            self, params: Any, context: ServerCallContext | None = None
+        ) -> Any:
+            self.configs.pop(params.id, None)
+
+    handler = _PushStubHandler()
+    app = Litestar(plugins=[LitestarA2A(card, handler, A2AConfig(enable_v0_3_compat=True))])
+
+    async with AsyncTestClient(app=app) as http_client:
+        transport: Any = (
+            compat_rpc_cls(http_client, card, "http://testserver.local/a2a")
+            if transport_mode == "jsonrpc"
+            else compat_rest_cls(http_client, card, "http://testserver.local/a2a")
+        )
+        sent = await transport.send_message(
+            SendMessageRequest(message=Message(message_id="c-1", role=Role.ROLE_USER, parts=[Part(text="hello")]))
+        )
+        assert sent.message.message_id == "reply"
+
+        events = [
+            event.WhichOneof("payload")
+            async for event in transport.send_message_streaming(
+                SendMessageRequest(message=Message(message_id="c-2", role=Role.ROLE_USER, parts=[Part(text="stream")]))
+            )
+        ]
+        assert events == ["task", "status_update"]
+
+        fetched = await transport.get_task(GetTaskRequest(id="task-9"))
+        assert fetched.id == "task-9"
+        cancelled = await transport.cancel_task(CancelTaskRequest(id="task-9"))
+        assert cancelled.status.state == TaskState.TASK_STATE_CANCELED
+
+        sub_events = [
+            event.WhichOneof("payload") async for event in transport.subscribe(SubscribeToTaskRequest(id="task-9"))
+        ]
+        assert sub_events == ["task"]
+
+        created_cfg = await transport.create_task_push_notification_config(
+            TaskPushNotificationConfig(task_id="task-9", id="cfg-1", url="https://hooks.example.com/a2a")
+        )
+        assert created_cfg.url == "https://hooks.example.com/a2a"
+        got_cfg = await transport.get_task_push_notification_config(
+            GetTaskPushNotificationConfigRequest(task_id="task-9", id="cfg-1")
+        )
+        assert got_cfg.id == "cfg-1"
+        listed_cfg = await transport.list_task_push_notification_configs(
+            ListTaskPushNotificationConfigsRequest(task_id="task-9")
+        )
+        assert len(listed_cfg.configs) == 1
+        await transport.delete_task_push_notification_config(
+            DeleteTaskPushNotificationConfigRequest(task_id="task-9", id="cfg-1")
+        )
+        assert handler.configs == {}
+
+        extended = await transport.get_extended_agent_card(GetExtendedAgentCardRequest())
+        assert extended.name == "Test agent"
+
+        tenant_v10 = await http_client.post(
+            "/a2a/acme/message:send",
+            headers={"A2A-Version": "1.0"},
+            json={"message": {"messageId": "t-1", "role": "ROLE_USER", "parts": [{"text": "tenant"}]}},
+        )
+        assert tenant_v10.status_code == 200
+
+
+def test_v03_compat_raises_missing_dependency_when_sdk_module_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Enabling enable_v0_3_compat without a2a.compat.v0_3 raises MissingDependencyError."""
+    monkeypatch.setitem(sys.modules, "a2a.compat.v0_3.request_handler", None)
+    with pytest.raises(MissingDependencyError, match="a2a-sdk"):
+        LitestarA2A(make_card(), StubHandler(), A2AConfig(enable_v0_3_compat=True))

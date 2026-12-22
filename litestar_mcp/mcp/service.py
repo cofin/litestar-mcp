@@ -161,6 +161,7 @@ __all__ = (
 _logger = logging.getLogger(__name__)
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
+_MCP_2025_11_25 = "2025-11-25"
 SESSION_STORE_NAME: str = "litestar_mcp_sessions"
 """Default Litestar `StoreRegistry` name used by `MCPSessionStore`."""
 TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
@@ -1991,8 +1992,18 @@ class MCPHandlerService:
             max_blob_bytes=self.config.max_blob_bytes,
         )
 
-    def build_tool_entries(self, *, include_app_only: "bool" = True) -> "list[dict[str, Any]]":
+    def _include_tool_execution(self, protocol_version: "str | None") -> "bool":
+        """Return whether `tools/list` should advertise `execution.taskSupport` for `protocol_version`."""
+        return protocol_version == _MCP_2025_11_25 and self.task_config is not None and self.task_store is not None
+
+    def build_tool_entries(
+        self,
+        *,
+        include_app_only: "bool" = True,
+        protocol_version: "str | None" = None,
+    ) -> "list[dict[str, Any]]":
         """Build the unpaginated list of advertised MCP tool specifications."""
+        include_execution = self._include_tool_execution(protocol_version)
         tools: list[dict[str, Any]] = []
         for name, handler in sorted(self.discovered_tools.items()):
             if not should_include_handler(name, handler_tags(handler), self.config):
@@ -2029,6 +2040,10 @@ class MCPHandlerService:
             annotations = resolve_tool_annotations(handler, metadata, self.config)
             if annotations:
                 tool_entry["annotations"] = annotations
+            if include_execution:
+                task_support = self._resolve_tool_task_support(handler, metadata)
+                if task_support in {"optional", "required"}:
+                    tool_entry["execution"] = {"taskSupport": task_support}
             _apply_descriptor_fields(tool_entry, title=title, icons=icons, meta=meta)
             tools.append(tool_entry)
 
@@ -2129,6 +2144,11 @@ class MCPHandlerService:
                     tags=tuple(sorted(tags_set)),
                     source_provider="local",
                     original_name=name,
+                    task_support=(
+                        self._resolve_tool_task_support(handler, metadata)
+                        if self.task_config is not None and self.task_store is not None
+                        else None
+                    ),
                 )
             )
 
@@ -2908,9 +2928,16 @@ class MCPHandlerService:
         if self._has_pipeline():
             effective_context = _context_with_frozen_params_meta(params, context)
             descriptors = await self.collect_tool_descriptors(effective_context)
-            tools = [desc.to_mcp_dict() for desc in descriptors]
+            include_execution = self._include_tool_execution(context.protocol_version)
+            tools = [
+                desc.to_mcp_dict(include_execution=include_execution and desc.source_provider == "local")
+                for desc in descriptors
+            ]
         else:
-            tools = self.build_tool_entries(include_app_only=self._include_app_only_tools(context))
+            tools = self.build_tool_entries(
+                include_app_only=self._include_app_only_tools(context),
+                protocol_version=context.protocol_version,
+            )
         page, next_cursor = _paginate_list(tools, params, self.config.list_page_size)
         result: dict[str, Any] = {"tools": page}
         if next_cursor is not None:

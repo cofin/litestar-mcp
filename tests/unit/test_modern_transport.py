@@ -1799,3 +1799,64 @@ def test_typed_tool_const_constraint_distinguishes_bool_from_int(default_val: in
     with TestClient(app=app) as client:
         res = client.post("/mcp", headers=headers, json=body).json()["result"]
     assert res["isError"] is True
+
+
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"io.modelcontextprotocol/protocolVersion": "2025-11-25"},
+        {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+        {"io.modelcontextprotocol/clientInfo": {"name": "legacy-client", "version": "1.0"}},
+        {"io.modelcontextprotocol/clientCapabilities": {"sampling": {}}},
+    ],
+)
+def test_initialize_with_mcp_meta_without_modern_headers_stays_legacy(meta: dict[str, Any]) -> None:
+    """Verify initialize ignores io.modelcontextprotocol/* _meta keys unless modern headers are sent."""
+    with TestClient(app=_app()) as client:
+        resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "legacy-client", "version": "1.0"},
+                    "_meta": meta,
+                },
+            },
+        )
+
+    assert resp.status_code == 200
+    assert resp.headers["mcp-protocol-version"] == "2025-11-25"
+    assert resp.json()["result"]["protocolVersion"] == "2025-11-25"
+    assert resp.headers.get("mcp-session-id")
+
+
+@pytest.mark.parametrize("version", ["2025-11-25", "2025-06-18", "2025-03-26"])
+@pytest.mark.parametrize(
+    "meta",
+    [
+        {"io.modelcontextprotocol/protocolVersion": "2025-11-25"},
+        {"io.modelcontextprotocol/protocolVersion": "2026-07-28"},
+        {"io.modelcontextprotocol/clientInfo": {"name": "legacy-client", "version": "1.0"}},
+        {"io.modelcontextprotocol/logLevel": "info"},
+        {"io.modelcontextprotocol/subscriptionId": "sub-1"},
+    ],
+)
+def test_explicit_2025_header_overrides_mcp_meta_without_modern_headers(
+    version: str,
+    meta: dict[str, Any],
+) -> None:
+    """Verify explicit supported 2025-* headers keep requests in legacy mode and win response version."""
+    with TestClient(app=_app()) as client:
+        resp = client.post(
+            "/mcp",
+            headers={"MCP-Protocol-Version": version},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {"_meta": meta}},
+        )
+
+    assert resp.status_code == 200
+    assert resp.headers["mcp-protocol-version"] == version
+    assert [tool_entry["name"] for tool_entry in resp.json()["result"]["tools"]] == ["a_tool", "z_tool"]

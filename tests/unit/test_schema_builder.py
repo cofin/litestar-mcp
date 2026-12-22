@@ -10,12 +10,13 @@ from typing import Annotated, Any, Literal, cast
 import msgspec
 import pytest
 import typing_extensions
-from litestar import Response, get, post
+from litestar import Controller, Litestar, Response, Router, get, post
 from litestar.datastructures import State  # noqa: TC002
-from litestar.di import NamedDependency  # noqa: TC002
-from litestar.params import FromQuery, Parameter, ParameterKwarg, QueryParameter, SkipValidation
+from litestar.di import NamedDependency, Provide
+from litestar.params import Dependency, FromQuery, Parameter, ParameterKwarg, QueryParameter, SkipValidation
 from pydantic import BaseModel
 
+from litestar_mcp import MCP, LitestarMCP, tool
 from litestar_mcp.core.schema_builder import (
     _merge_meta_fields,
     basic_type_to_json_schema,
@@ -36,8 +37,9 @@ from litestar_mcp.core.schema_builder import (
     validate_mcp_header_schema,
 )
 from litestar_mcp.mcp.content import MCPBlobResource, MCPInputRequiredResult, MCPResourceLink, MCPToolResult
-from litestar_mcp.utils.handler_signature import _unwrap_annotated
-from tests.unit.conftest import create_app_with_handler
+from litestar_mcp.mcp.service import MCPHandlerService
+from litestar_mcp.utils.handler_signature import _unwrap_annotated, extract_advertised_handler_arguments
+from tests.unit.conftest import create_app_with_handler, get_handler_from_app
 
 
 class UserModel(BaseModel):
@@ -289,7 +291,6 @@ class TestSchemaBuilder:
 
     def test_generate_schema_excludes_di_parameters(self) -> "None":
         """Test that dependency injection parameters are excluded from schema."""
-        from litestar.di import Provide
 
         def provide_config() -> "dict[str, str]":
             return {"setting": "value"}
@@ -986,17 +987,12 @@ class TestDependencyProviderParameters:
 
     @staticmethod
     def _build_handler(handler_func: "Any", dependencies: "dict[str, Any]") -> "Any":
-        from litestar import Litestar
-
-        from tests.unit.conftest import get_handler_from_app
 
         decorated = get("/x", sync_to_thread=False)(handler_func)
         app = Litestar(route_handlers=[decorated], dependencies=dependencies)
         return get_handler_from_app(app, "/x")
 
     def test_direct_provider_params_appear_in_schema(self) -> "None":
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_pagination(limit: "int" = 20, offset: "int" = 0) -> "dict[str, int]":
             return {"limit": limit, "offset": offset}
@@ -1015,7 +1011,6 @@ class TestDependencyProviderParameters:
 
     @pytest.mark.parametrize("provider_package", ["advanced_alchemy", "sqlspec"])
     def test_supported_filter_providers_preserve_wire_aliases(self, provider_package: "str") -> "None":
-        from litestar.params import Dependency
 
         if provider_package == "advanced_alchemy":
             from advanced_alchemy.extensions.litestar.providers import create_filter_dependencies as create_aa_filters
@@ -1048,8 +1043,6 @@ class TestDependencyProviderParameters:
         }
 
     def test_transitive_provider_params_appear_in_schema(self) -> "None":
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_base(
             filter_q: "Annotated[str | None, Parameter(query='q')]" = None,
@@ -1074,8 +1067,6 @@ class TestDependencyProviderParameters:
     def test_provider_framework_kwargs_are_skipped(self) -> "None":
         """Providers that take state/request etc. must not leak those as user input."""
         from litestar import Request
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_context(
             state: "State", request: "Request[Any, Any, Any]", limit: "int" = 10
@@ -1092,8 +1083,6 @@ class TestDependencyProviderParameters:
         assert set(schema["properties"]) == {"limit"}
 
     def test_provider_with_no_params_does_not_break(self) -> "None":
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_thing() -> "dict[str, Any]":
             return {}
@@ -1112,9 +1101,6 @@ class TestDependencyProviderParameters:
         own sig walk emits it first; the provider walk must be a no-op for
         that name rather than raising a wire-name collision.
         """
-        from litestar import Litestar
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_audit(user_id: "str") -> "dict[str, str]":
             return {"user_id": user_id}
@@ -1137,8 +1123,6 @@ class TestDependencyProviderParameters:
         assert set(schema["properties"]) == {"user_id"}
 
     def test_provider_param_wire_alias_round_trips(self) -> "None":
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         from litestar_mcp.utils.handler_signature import parameter_aliases
 
@@ -1159,8 +1143,6 @@ class TestDependencyProviderParameters:
         assert parameter_aliases(h) == {"userId": "user_id"}
 
     def test_provider_query_parameter_name_alias_round_trips(self) -> "None":
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         from litestar_mcp.utils.handler_signature import parameter_aliases
 
@@ -1187,8 +1169,6 @@ class TestDependencyProviderParameters:
         signatures; the BFS visited set keyed on ``id(provider_fn)`` should
         keep the walk O(unique providers) and emit each param once.
         """
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def shared(limit: "int" = 20) -> "int":
             return limit
@@ -1211,8 +1191,6 @@ class TestDependencyProviderParameters:
 
     def test_sync_provider_params_appear_in_schema(self) -> "None":
         """The BFS uses ``inspect.signature`` which handles sync providers identically."""
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         def provide_pagination(limit: "int" = 20, offset: "int" = 0) -> "dict[str, int]":
             return {"limit": limit, "offset": offset}
@@ -1228,8 +1206,6 @@ class TestDependencyProviderParameters:
 
     def test_provider_return_type_does_not_leak_into_schema(self) -> "None":
         """Only the provider's *inputs* matter; the model it returns must not surface its own fields."""
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_filter(q: "str | None" = None) -> "SchemaFilterModel":
             return SchemaFilterModel(limit=20, offset=0)
@@ -1245,7 +1221,6 @@ class TestDependencyProviderParameters:
 
     def test_non_dishka_provider_params_do_not_use_dishka_key_lookup(self, monkeypatch: "pytest.MonkeyPatch") -> "None":
         """Plain Litestar DI must not touch Dishka internals."""
-        from litestar.di import Provide
 
         async def provide_task_service(driver: "FromQuery[str]") -> "dict[str, str]":
             return {"driver": driver}
@@ -1266,8 +1241,6 @@ class TestDependencyProviderParameters:
 
     def test_handler_provider_query_collision_raises(self) -> "None":
         """Two distinct python names aliased to the same wire name -> ValueError."""
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_filter(
             other_id: "Annotated[str | None, Parameter(query='id')]" = None,
@@ -1286,8 +1259,6 @@ class TestDependencyProviderParameters:
 
     def test_handler_provider_same_python_name_dedupes(self) -> "None":
         """Same python name appearing on both handler and provider is a no-op dedupe, not a collision."""
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_audit(limit: "int" = 20) -> "dict[str, int]":
             return {"limit": limit}
@@ -1304,8 +1275,6 @@ class TestDependencyProviderParameters:
 
     def test_provider_header_param_does_not_become_query_alias(self) -> "None":
         """Header-sourced provider params surface under their python name, not as wire aliases."""
-        from litestar.di import Provide
-        from litestar.params import Dependency
 
         async def provide_ctx(
             tenant: "Annotated[str | None, Parameter(header='X-Tenant')]" = None,
@@ -1329,10 +1298,6 @@ class TestDependencyProviderParameters:
     def test_dishka_resolved_provider_param_does_not_appear_in_schema(self) -> "None":
         from dishka import Provider, Scope, make_async_container, provide
         from dishka.integrations.litestar import LitestarProvider, setup_dishka
-        from litestar import Litestar
-        from litestar.di import Provide
-
-        from tests.unit.conftest import get_handler_from_app
 
         class DishkaProvider(Provider):
             scope = Scope.REQUEST
@@ -1345,7 +1310,10 @@ class TestDependencyProviderParameters:
             return _SchemaTaskService()
 
         @get("/hello", opt={"mcp_tool": "hello"}, sync_to_thread=False)
-        def hello(name: "FromQuery[str]") -> "dict[str, str]":
+        def hello(
+            name: "FromQuery[str]",
+            task_service: "NamedDependency[SkipValidation[_SchemaTaskService]]",
+        ) -> "dict[str, str]":
             return {"hello": name}
 
         app = Litestar(
@@ -1359,6 +1327,145 @@ class TestDependencyProviderParameters:
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"name"}
         assert schema["required"] == ["name"]
+
+    def test_unreferenced_inherited_dependencies_do_not_leak_into_schemas_or_prompts(self) -> "None":
+        """App, router, and controller providers are walked only when declared by the handler."""
+
+        def provide_settings(dotenv_filename: "str" = ".env") -> "dict[str, str]":
+            return {"dotenv_filename": dotenv_filename}
+
+        def provide_tenant_scope(tenant_region: "str" = "us") -> "dict[str, str]":
+            return {"tenant_region": tenant_region}
+
+        def provide_pagination(current_page: "int" = 1, page_size: "int" = 25) -> "dict[str, int]":
+            return {"current_page": current_page, "page_size": page_size}
+
+        class ItemController(Controller):
+            path = "/items"
+            dependencies = {"pagination": Provide(provide_pagination, sync_to_thread=False)}
+
+            @get("/", opt={"mcp_tool": "list_items"}, sync_to_thread=False)
+            def list_items(
+                self,
+                pagination: "Annotated[dict[str, int], Dependency(skip_validation=True)]",
+            ) -> "dict[str, int]":
+                return pagination
+
+            @get("/{item_id:str}", opt={"mcp_tool": "get_item", "mcp_prompt": "item_prompt"}, sync_to_thread=False)
+            def get_item(self, item_id: "str") -> "dict[str, str]":
+                return {"item_id": item_id}
+
+        router = Router(
+            path="/api",
+            route_handlers=[ItemController],
+            dependencies={"tenant_scope": Provide(provide_tenant_scope, sync_to_thread=False)},
+        )
+
+        @tool("plain_tool", description="Tool without settings")
+        def plain_tool(label: "str") -> "dict[str, str]":
+            return {"label": label}
+
+        plugin = LitestarMCP()
+        plugin.register_tool(plain_tool)
+        app = Litestar(
+            route_handlers=[router],
+            dependencies={"settings": Provide(provide_settings, sync_to_thread=False)},
+            plugins=[plugin],
+        )
+
+        service = MCPHandlerService(
+            config=plugin.config,
+            discovered_tools=plugin.discovered_tools,
+            discovered_resources=plugin.discovered_resources,
+            discovered_prompts=plugin.discovered_prompts,
+            app_ref=app,
+            registry=plugin.registry,
+        )
+        by_name = {
+            entry["name"]: set(entry["inputSchema"].get("properties", {})) for entry in service.build_tool_entries()
+        }
+        assert by_name["list_items"] == {"current_page", "page_size"}
+        assert by_name["get_item"] == {"item_id"}
+        assert by_name["plain_tool"] == {"label"}
+
+        prompt_handler = get_handler_from_app(app, "/api/items/{item_id:str}")
+        assert extract_advertised_handler_arguments(prompt_handler, path_parameters=("item_id",)) == []
+
+    def test_standalone_mcp_tool_walks_only_referenced_app_dependencies(self) -> "None":
+        """Standalone @mcp.tool exposes parameters only for dependencies it actually declares."""
+
+        def provide_settings(dotenv_filename: "str" = ".env") -> "dict[str, str]":
+            return {"dotenv_filename": dotenv_filename}
+
+        def provide_paging(limit: "int" = 10) -> "dict[str, int]":
+            return {"limit": limit}
+
+        mcp = MCP(
+            "demo",
+            dependencies={
+                "settings": Provide(provide_settings, sync_to_thread=False),
+                "paging": Provide(provide_paging, sync_to_thread=False),
+            },
+        )
+
+        @mcp.tool()
+        def plain(query: "str") -> "dict[str, str]":
+            return {"query": query}
+
+        @mcp.tool()
+        def paged(
+            query: "str", paging: "Annotated[dict[str, int], Dependency(skip_validation=True)]"
+        ) -> "dict[str, Any]":
+            return {"query": query, **paging}
+
+        app = mcp.app
+        assert app is not None
+        service = MCPHandlerService(
+            config=mcp.plugin.config,
+            discovered_tools=mcp.plugin.discovered_tools,
+            discovered_resources=mcp.plugin.discovered_resources,
+            discovered_prompts=mcp.plugin.discovered_prompts,
+            app_ref=app,
+            registry=mcp.plugin.registry,
+        )
+        by_name = {
+            entry["name"]: set(entry["inputSchema"].get("properties", {})) for entry in service.build_tool_entries()
+        }
+        assert by_name["plain"] == {"query"}
+        assert by_name["paged"] == {"query", "limit"}
+
+    def test_variadic_handler_parameters_do_not_match_inherited_dependencies(self) -> "None":
+        """Annotated *args and **kwargs do not trigger inherited dependencies of the same name."""
+
+        def provide_args(leaked_pos: "str" = "a") -> "tuple[str, ...]":
+            return (leaked_pos,)
+
+        def provide_kwargs(leaked_kw: "str" = "b") -> "dict[str, str]":
+            return {"leaked_kw": leaked_kw}
+
+        def provide_real(limit: "int" = 10) -> "dict[str, int]":
+            return {"limit": limit}
+
+        def handler(
+            real: "Annotated[dict[str, int], Dependency(skip_validation=True)]",
+            *args: "Any",
+            **kwargs: "Any",
+        ) -> "dict[str, Any]":
+            return {"real": real, "args": args, "kwargs": kwargs}
+
+        h = self._build_handler(
+            handler,
+            {
+                "args": Provide(provide_args, sync_to_thread=False),
+                "kwargs": Provide(provide_kwargs, sync_to_thread=False),
+                "real": Provide(provide_real, sync_to_thread=False),
+            },
+        )
+        schema = generate_schema_for_handler(h)
+        props = set(schema.get("properties", {}))
+        assert "limit" in props
+        assert "leaked_pos" not in props
+        assert "leaked_kw" not in props
 
 
 class _DefsInner(msgspec.Struct):

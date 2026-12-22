@@ -68,6 +68,8 @@ class A2AConfig:
     """Maximum number of tasks retained per owner in the default `BoundedInMemoryTaskStore`."""
     task_ttl_seconds: float = 3600.0
     """Time-to-live in seconds for tasks retained in the default `BoundedInMemoryTaskStore`."""
+    enable_v0_3_compat: bool = False
+    """Accept A2A 0.3 / 0.3.0 requests and serve a dual-version agent card using `a2a.compat.v0_3`."""
 
     def __post_init__(self) -> None:
         validate_stream_cleanup_timeout(self.stream_cleanup_timeout)
