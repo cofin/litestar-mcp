@@ -93,15 +93,16 @@ When OAuth is enabled, the plugin wires four behaviors automatically:
 
 ## Token Verifiers
 
-Pick one of the three built-in verifiers or implement the `TokenVerifier` protocol:
+Pick a built-in verifier or implement the `TokenVerifier` protocol:
 
 | Verifier | How It Checks Tokens | Best For |
 | :--- | :--- | :--- |
 | `JWTVerifier` | Verifies asymmetric JWT signatures and claims against a cached JWKS URL or static key | Production identity providers issuing JWT access tokens |
 | `IntrospectionTokenVerifier` | Calls an upstream introspection endpoint over `httpx2` and checks active status and claims | Opaque access tokens from an authorization server |
+| `TokenInfoVerifier` | Looks up the token at a provider `tokeninfo` or `userinfo` endpoint and checks the client, expiration, and subject | Opaque access tokens from Google and other OpenID Connect providers |
 | `StaticTokenVerifier` | Matches fixed tokens with constant-time digest lookup and optional expiry | Local development, CI tests, and static service tokens |
 
-Both remote verifiers reject private, loopback, and link-local outbound URLs by default. Pass `allow_private_networks=True` only during local testing.
+The remote verifiers reject private, loopback, and link-local outbound URLs by default. Pass `allow_private_networks=True` only during local testing.
 
 
 ## Upstream PKCE Proxy
@@ -111,16 +112,23 @@ Some upstream providers like Google, GitHub, or Okta do not support dynamic clie
 ```python title="oauth_proxy.py"
 import os
 
-from litestar_mcp import JWTVerifier, LitestarMCP, MCPConfig, OAuthAuthConfig, OAuthMetadataConfig, OAuthProxyConfig
+from litestar_mcp import (
+    LitestarMCP,
+    MCPConfig,
+    OAuthAuthConfig,
+    OAuthMetadataConfig,
+    OAuthProxyConfig,
+    TokenInfoVerifier,
+)
 from litestar_mcp.mcp.auth import google_oauth_provider
 
 upstream = google_oauth_provider(scopes=("openid", "email", "profile"))
 
 oauth_config = OAuthAuthConfig(
-    verifier=JWTVerifier(
-        issuer=upstream.issuer,
-        audience="https://api.example.com/mcp",
-        jwks_uri="https://www.googleapis.com/oauth2/v3/certs",
+    verifier=TokenInfoVerifier(
+        audience=os.environ["GOOGLE_CLIENT_ID"],
+        require_verified_email=True,
+        cache_ttl_seconds=60,
     ),
     metadata=OAuthMetadataConfig(
         resource="https://api.example.com/mcp",
@@ -138,6 +146,25 @@ oauth_config = OAuthAuthConfig(
 
 plugin = LitestarMCP(MCPConfig(oauth=oauth_config, allowed_hosts=["api.example.com"]))
 ```
+
+The proxy returns the provider's own access token to the client. Google access tokens are opaque, so `JWTVerifier` cannot read them. `TokenInfoVerifier` asks Google about each token and accepts only tokens issued to your client ID. If several of your apps share tokens, pass all of their client IDs. With `cache_ttl_seconds` set, a revoked token keeps working until its cached result expires.
+
+Google reports the `email` and `profile` scopes as full URLs, such as `https://www.googleapis.com/auth/userinfo.email`. Use those values in `required_scopes`.
+
+For another OpenID Connect provider with opaque tokens, point the verifier at its `userinfo` endpoint:
+
+```python title="userinfo_verifier.py"
+from litestar_mcp import TokenInfoVerifier
+
+verifier = TokenInfoVerifier(
+    url="https://idp.example.com/userinfo",
+    use_bearer_header=True,
+    audience=None,
+)
+```
+
+!!! warning
+    Most `userinfo` responses do not name the client that a token was issued to. With `audience=None`, your server accepts tokens that the provider issued to any application. Prefer an endpoint that reports `aud` or `azp`.
 
 Prebuilt provider helpers cover Google (`google_oauth_provider`), GitHub (`github_oauth_provider`), and generic OIDC providers such as Okta (`oidc_provider` and `discover_oidc_provider`). The proxy serves authorization metadata, PKCE authorization and token endpoints, dynamic client registration, and client metadata lookup while enforcing redirect allowlists.
 

@@ -8,6 +8,36 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.26.0 (2026-12-22)
+
+### Features
+
+- **Serve A2A 0.3 clients.** `LitestarA2A` now answers A2A 0.3 requests on the same URLs as A2A 1.0, over JSON-RPC and HTTP+JSON. Platforms that still use 0.3 can call an existing agent without extra configuration. The public agent card adds the 0.3 fields and keeps its 1.0 interfaces. Requests without an `A2A-Version` header are treated as 0.3, as the A2A specification requires. `A2AConfig.context_builder` receives 1.0 method names for both versions. ([#175](https://github.com/cofin/litestar-mcp/issues/175))
+- **Verify opaque Google and OpenID Connect access tokens.** Added `TokenInfoVerifier`, which looks up a token at a provider `tokeninfo` or `userinfo` endpoint. It checks `aud` or `azp`, `exp`, `iss`, and `sub`, with optional verified-email and caching settings. `google_oauth_provider` and `OAuthProxyService` returned tokens that no built-in verifier could check. ([#177](https://github.com/cofin/litestar-mcp/issues/177))
+- **Trace A2A requests with OpenTelemetry.** Added `A2AConfig.telemetry`, which takes the same `TelemetryConfig` as `MCPConfig`. `agent_to_a2a` and `acp_to_a2a` accept `telemetry` too, and `build_a2a_plugins` supplies the SDK plugins for a request handler that you create. ([#165](https://github.com/cofin/litestar-mcp/issues/165))
+- **List task support for MCP `2025-11-25` clients.** `tools/list` includes `execution.taskSupport` for tools marked `"optional"` or `"required"` when tasks are enabled. ([#174](https://github.com/cofin/litestar-mcp/issues/174))
+
+### Changed
+
+- **Use the standard task format on MCP `2025-*`.** Clients on these versions now receive the task objects that the `2025-11-25` specification defines. `2026-07-28` payloads are unchanged. Clients that read the old format need these updates: ([#174](https://github.com/cofin/litestar-mcp/issues/174))
+    - `tools/call` returns the new task inside `task`, and only when the call includes a `task` parameter or the client declares the `io.modelcontextprotocol/tasks` extension.
+    - `tasks/get` and `tasks/list` use `ttl` and `pollInterval`. Read the final output from `tasks/result`, which now waits until the task finishes. `MCPStreamableHTTPClient` and the stdio bridge wait for it without a read timeout.
+    - A task whose tool result has `isError` is reported as `failed`.
+    - `task.ttl` sets the task lifetime, capped by `MCPTaskConfig.max_ttl_ms`.
+    - `tasks/cancel` returns the cancelled task, or error `-32602` if it already finished.
+    - Calling a `"required"` tool without `task` returns `-32601`. On `2025-11-25`, sending `task` to a tool that does not support it returns the same error.
+- **Require `a2a-sdk` 1.4.1 or later.** The `a2a` and `all` extras raise their minimum from `a2a-sdk>=1.1.4`. ([#176](https://github.com/cofin/litestar-mcp/pull/176))
+
+### Bug Fixes
+
+- **Keep MCP `2025-*` requests on their own version.** `initialize`, requests with a `2025-*` version header, and session requests are no longer rejected as `2026-07-28` when `params._meta` contains `io.modelcontextprotocol/*` keys. The stdio bridge also sends `initialize` as a `2025-*` handshake in that case. ([#172](https://github.com/cofin/litestar-mcp/issues/172))
+- **List only the dependency parameters that a handler uses.** Parameters from app, router, and controller dependencies no longer appear in `tools/list`, `prompts/list`, or `export-tool-spec` when the handler does not use that dependency. ([#173](https://github.com/cofin/litestar-mcp/issues/173))
+- **Run tools from mounted servers and CodeMode scripts inline.** Clients that support tasks previously received a task from a mounted server that they could not read, and `execute_code` scripts received a task instead of the tool output. Both now return the tool output on every protocol version. ([#176](https://github.com/cofin/litestar-mcp/pull/176))
+- **Stop tasks that are cancelled while they start.** An in-process task cancelled before its runner was attached no longer keeps running. ([#176](https://github.com/cofin/litestar-mcp/pull/176))
+- **Call A2A 0.3 agents through a shared HTTP client.** `a2a_to_tools` no longer forces `A2A-Version: 1.0`, so the SDK sends the version of the interface it selects from the remote card. ([#176](https://github.com/cofin/litestar-mcp/pull/176))
+
+---
+
 ## v0.25.1 (2026-12-21)
 
 ### Bug Fixes

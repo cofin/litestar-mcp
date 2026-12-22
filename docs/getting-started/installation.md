@@ -44,7 +44,7 @@ Install optional extras when you need distributed queues, OAuth JWT helpers, tra
 
 | Extra | Packages Added | What It Enables |
 | :--- | :--- | :--- |
-| `a2a` | `a2a-sdk>=1.1.4`, `protobuf>=5.29.5` | Agent2Agent server plugin (`LitestarA2A`), REST bindings, and agent bridges |
+| `a2a` | `a2a-sdk>=1.4.1`, `protobuf>=5.29.5` | Agent2Agent server plugin (`LitestarA2A`), REST bindings, and agent bridges |
 | `acp` | `websockets>=15.0` | Agent Client Protocol plugin (`LitestarACP`), client, stdio runner, and WebSocket bridge |
 | `google-genai` | `google-genai>=2.29.0` | Google GenAI model adapter (`GoogleGenAIClient`) for the agent runtime |
 | `oauth` | `pyjwt[crypto]>=2.10.1` | OAuth 2.1 JWT verification and authorization proxy helpers |

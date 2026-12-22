@@ -612,18 +612,24 @@ def _validate_origin(request: "Request[Any, Any, Any]", config: "MCPConfig") -> 
 
 
 def _is_modern_2026_rpc(request: "Request[Any, Any, Any]", rpc_request: "JSONRPCRequest") -> "bool":
-    params = rpc_request.params if isinstance(rpc_request.params, dict) else {}
-    meta = params.get("_meta")
     header_version = _header_protocol_version(request)
-    has_mcp_meta = isinstance(meta, dict) and any(k in _MODERN_2026_META_KEYS for k in meta)
-    return (
+    if (
         rpc_request.method == "server/discover"
         or header_version == MCP_PROTOCOL_VERSION
-        or has_mcp_meta
-        or request.headers.get(MCP_METHOD_HEADER) is not None
-        or request.headers.get(MCP_NAME_HEADER) is not None
         or (header_version is not None and header_version not in SUPPORTED_PROTOCOL_VERSIONS)
-    )
+    ):
+        return True
+    if request.headers.get(MCP_METHOD_HEADER) is not None or request.headers.get(MCP_NAME_HEADER) is not None:
+        return True
+    if (
+        rpc_request.method == "initialize"
+        or header_version is not None
+        or request.headers.get(MCP_SESSION_ID_HEADER) is not None
+    ):
+        return False
+    params = rpc_request.params if isinstance(rpc_request.params, dict) else {}
+    meta = params.get("_meta")
+    return isinstance(meta, dict) and any(k in _MODERN_2026_META_KEYS for k in meta)
 
 
 def _has_reshaping_transforms(transforms: "Sequence[Any]") -> "bool":
@@ -1077,12 +1083,12 @@ def _build_request_context(
     a2ui_data_model = extract_a2ui_renderer_data_model(meta)
     header_version = _header_protocol_version(request)
     body_version = meta.get("io.modelcontextprotocol/protocolVersion")
-    if isinstance(body_version, str) and body_version:
-        resolved_version = body_version
-    elif header_version:
+    if header_version:
         resolved_version = header_version
     elif session is not None:
         resolved_version = session.protocol_version
+    elif isinstance(body_version, str) and body_version:
+        resolved_version = body_version
     else:
         resolved_version = MCP_PROTOCOL_VERSION
     owner_id = _request_owner_id(request)

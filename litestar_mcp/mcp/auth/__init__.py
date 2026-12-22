@@ -95,6 +95,9 @@ if TYPE_CHECKING:
         StaticTokenVerifier as StaticTokenVerifier,
     )
     from litestar_mcp.mcp.auth.verifiers import (
+        TokenInfoVerifier as TokenInfoVerifier,
+    )
+    from litestar_mcp.mcp.auth.verifiers import (
         TokenVerifier as TokenVerifier,
     )
 
@@ -113,6 +116,7 @@ __all__ = (
     "ProxyAuthCode",
     "RegisteredClient",
     "StaticTokenVerifier",
+    "TokenInfoVerifier",
     "TokenVerificationError",
     "TokenVerifier",
     "UpstreamOAuthProviderConfig",
@@ -163,6 +167,7 @@ _EXPORT_MODULE_MAP: "dict[str, str]" = {
     "IntrospectionTokenVerifier": "litestar_mcp.mcp.auth.verifiers",
     "JWTVerifier": "litestar_mcp.mcp.auth.verifiers",
     "StaticTokenVerifier": "litestar_mcp.mcp.auth.verifiers",
+    "TokenInfoVerifier": "litestar_mcp.mcp.auth.verifiers",
     "TokenVerifier": "litestar_mcp.mcp.auth.verifiers",
 }
 

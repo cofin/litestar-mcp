@@ -1698,7 +1698,7 @@ async def test_cross_replica_channels_session_sse_forwarding() -> None:
                         },
                     )
                     assert task_res["resultType"] == "task"
-                    task_id = task_res["taskId"]
+                    task_id = task_res["task"]["taskId"]
 
                     worker = Worker(worker_svc, worker_qp.config.worker)
                     try:
@@ -1712,9 +1712,8 @@ async def test_cross_replica_channels_session_sse_forwarding() -> None:
                     frame = await _read_next_sse_frame(lines)
                     assert frame.get("method") == "notifications/tools/list_changed"
 
-                    final_res = await session_client.request("tasks/get", {"taskId": task_id})
-                    assert final_res["status"] == "completed"
-                    assert json.loads(final_res["result"]["content"][0]["text"]) == {"done": True}
+                    final_res = await session_client.request("tasks/result", {"taskId": task_id})
+                    assert json.loads(final_res["content"][0]["text"]) == {"done": True}
             finally:
                 sse_task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
@@ -1850,7 +1849,7 @@ async def test_queued_resume_preserves_progress_and_store_log_level() -> None:
                     "_meta": {"progressToken": "res-tok"},
                 },
             )
-            task_id = task_res["taskId"]
+            task_id = task_res["task"]["taskId"]
 
             service = queue_plugin.config.get_service(app.state)
             worker = Worker(service, queue_plugin.config.worker)
@@ -1873,9 +1872,8 @@ async def test_queued_resume_preserves_progress_and_store_log_level() -> None:
 
             await _assert_resumed_session_events(session_events)
 
-            final_status = await session_client.request("tasks/get", {"taskId": task_id})
-            assert final_status["status"] == "completed"
-            assert json.loads(final_status["result"]["content"][0]["text"]) == {"resumed": True}
+            final_result = await session_client.request("tasks/result", {"taskId": task_id})
+            assert json.loads(final_result["content"][0]["text"]) == {"resumed": True}
         finally:
             sse_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -2060,6 +2058,63 @@ def test_task_dependency_chain_flattens_and_deduplicates_nested_resolvers() -> N
     assert chain.resolvers == (r1, r2, r3)
 
 
+async def _start_2025_task(client: MCPStreamableHTTPClient, text: str) -> str:
+    """Call `slow_echo` as a `2025-11-25` task and return its task ID."""
+    created = await client.request(
+        "tools/call",
+        {"name": "slow_echo", "arguments": {"text": text}, "task": {}},
+    )
+    return cast("str", created["task"]["taskId"])
+
+
+@pytest.mark.anyio
+async def test_queue_executor_2025_task_payloads_wait_and_cancel() -> None:
+    """Queued `2025-11-25` tasks use the nested format, wait in `tasks/result`, and save cancellation."""
+    app, _ = _make_queued_app(executor=QueueTaskExecutor(), execution_backend="local")
+    async with (
+        app.lifespan(),
+        MCPStreamableHTTPClient(
+            "http://testserver.local/mcp",
+            transport=ASGIStreamingTransport(app),
+            protocol_version="2025-11-25",
+        ) as client,
+    ):
+        await client.initialize()
+        created = await client.request(
+            "tools/call",
+            {"name": "slow_echo", "arguments": {"text": "queued"}, "task": {}},
+        )
+        task = created["task"]
+        assert set(created) == {"resultType", "task", "_meta"}
+        assert set(task) == {
+            "taskId",
+            "status",
+            "createdAt",
+            "lastUpdatedAt",
+            "ttl",
+            "pollInterval",
+            "statusMessage",
+        }
+        cancelled_id = await _start_2025_task(client, "cancelled")
+        cancelled = await client.request("tasks/cancel", {"taskId": cancelled_id})
+        assert (cancelled["taskId"], cancelled["status"]) == (cancelled_id, "cancelled")
+        assert (await client.request("tasks/get", {"taskId": cancelled_id}))["status"] == "cancelled"
+
+        waiting = asyncio.create_task(client.request("tasks/result", {"taskId": task["taskId"]}))
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
+
+        queue_plugin = app.plugins.get(QueuePlugin)
+        worker = Worker(queue_plugin.config.get_service(app.state), queue_plugin.config.worker)
+        try:
+            await worker.run_once()
+        finally:
+            await worker.stop()
+        result = await asyncio.wait_for(waiting, timeout=5.0)
+        assert json.loads(result["content"][0]["text"]) == {"echo": "queued"}
+        assert (await client.request("tasks/get", {"taskId": cancelled_id}))["status"] == "cancelled"
+
+
 @pytest.mark.anyio
 async def test_queue_executor_2025_tasks_list_and_tasks_result_owner_isolation() -> None:
     """Verify QueueTaskExecutor supports 2025-11-25 owner-isolated tasks/list and tasks/result."""
@@ -2086,13 +2141,9 @@ async def test_queue_executor_2025_tasks_list_and_tasks_result_owner_isolation()
         await alice_client.initialize()
         await bob_client.initialize()
 
-        alice_t1 = (await alice_client.request("tools/call", {"name": "slow_echo", "arguments": {"text": "a1"}}))[
-            "taskId"
-        ]
-        alice_t2 = (await alice_client.request("tools/call", {"name": "slow_echo", "arguments": {"text": "a2"}}))[
-            "taskId"
-        ]
-        bob_t1 = (await bob_client.request("tools/call", {"name": "slow_echo", "arguments": {"text": "b1"}}))["taskId"]
+        alice_t1 = await _start_2025_task(alice_client, "a1")
+        alice_t2 = await _start_2025_task(alice_client, "a2")
+        bob_t1 = await _start_2025_task(bob_client, "b1")
 
         alice_listed = await alice_client.request("tasks/list", {})
         assert [entry["taskId"] for entry in alice_listed["tasks"]] == [alice_t2, alice_t1]

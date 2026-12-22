@@ -132,8 +132,10 @@ class ToolDescriptor(msgspec.Struct, frozen=True, kw_only=True):
     """Name of the originating provider."""
     original_name: str | None = None
     """Original upstream tool name prior to renaming transforms."""
+    task_support: str | None = None
+    """Optional MCP task support mode (`"optional"`, `"required"`, or `"forbidden"`)."""
 
-    def to_mcp_dict(self) -> "dict[str, Any]":
+    def to_mcp_dict(self, *, include_execution: "bool" = False) -> "dict[str, Any]":
         """Render this descriptor as a deep-copied MCP `tools/list` wire dict."""
         entry: dict[str, Any] = {
             "name": self.name,
@@ -144,6 +146,8 @@ class ToolDescriptor(msgspec.Struct, frozen=True, kw_only=True):
             entry["outputSchema"] = copy.deepcopy(self.output_schema)
         if self.annotations is not None:
             entry["annotations"] = copy.deepcopy(self.annotations)
+        if include_execution and self.task_support in {"optional", "required"}:
+            entry["execution"] = {"taskSupport": self.task_support}
         if self.title is not None:
             entry["title"] = self.title
         if self.icons is not None:
@@ -795,7 +799,11 @@ class MountedServerProvider:
         version: "str | None" = None,
         exact_version: "bool" = False,
     ) -> "dict[str, Any]":
-        """Invoke a tool on the mounted child server, propagating context identity and version metadata."""
+        """Invoke a tool on the mounted child server, propagating context identity and version metadata.
+
+        The tool always runs inline. A task would live in the child's store,
+        where clients of the parent server cannot reach it.
+        """
         service = self._resolve_service()
         child_context, outgoing_meta = _build_child_context_and_meta(
             context,
@@ -805,7 +813,7 @@ class MountedServerProvider:
         params: dict[str, Any] = {"name": name, "arguments": dict(arguments)}
         if outgoing_meta is not None:
             params["_meta"] = outgoing_meta
-        return await service.tools_call(params, child_context)
+        return await service.tools_call(params, replace(child_context, _run_inline=True))
 
     async def list_resources(self, context: "MCPRequestContext | None" = None) -> "Sequence[ResourceDescriptor]":
         """Collect all unpaginated static resource descriptors from the mounted child server."""

@@ -23,12 +23,25 @@ from litestar_mcp import (
     MCPTaskConfig,
     get_mcp_request_context,
 )
-from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
+from litestar_mcp.core.jsonrpc import (
+    INTERNAL_ERROR,
+    INVALID_PARAMS,
+    METHOD_NOT_FOUND,
+    JSONRPCError,
+    JSONRPCErrorException,
+)
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
+from litestar_mcp.mcp.codemode import CodeMode
 from litestar_mcp.mcp.completions import CompletionContext, mcp_completion
+from litestar_mcp.mcp.providers import (
+    PromptDescriptor,
+    ResourceDescriptor,
+    ResourceTemplateDescriptor,
+    ToolDescriptor,
+)
 from litestar_mcp.mcp.routes import MCP_OWNER_ID_SCOPE_KEY
-from litestar_mcp.mcp.service import TASKS_EXTENSION
+from litestar_mcp.mcp.service import TASKS_EXTENSION, MCPHandlerService, MCPRequestContext
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 from litestar_mcp.mcp.tasks import (
     MCPTaskStore,
@@ -36,6 +49,7 @@ from litestar_mcp.mcp.tasks import (
     ToolTaskCall,
     extract_principal_snapshot,
 )
+from litestar_mcp.mcp.transforms import VersionFilter
 from litestar_mcp.utils import mcp_tool
 from tests.unit.conftest import mcp_envelope, mcp_post
 
@@ -120,6 +134,222 @@ def test_task_support_is_server_policy_not_tool_wire_metadata() -> None:
         tools = _rpc(client, "tools/list")["result"]["tools"]
 
     assert all("execution" not in tool for tool in tools)
+
+
+@pytest.mark.parametrize(
+    ("protocol_version", "tasks_enabled", "expected_execution"),
+    [
+        (
+            "2025-11-25",
+            True,
+            {"optional_task": {"taskSupport": "optional"}, "required_task": {"taskSupport": "required"}},
+        ),
+        ("2025-11-25", False, {}),
+        ("2025-06-18", True, {}),
+        ("2025-03-26", True, {}),
+    ],
+)
+def test_tools_list_emits_execution_task_support_only_for_2025_11_25_when_enabled(
+    protocol_version: str,
+    tasks_enabled: bool,
+    expected_execution: dict[str, dict[str, str]],
+) -> None:
+    """Verify execution.taskSupport appears only for 2025-11-25 when tasks are enabled."""
+
+    @get("/optional", sync_to_thread=False)
+    @mcp_tool(name="optional_task", task_support="optional")
+    def optional_task() -> dict[str, str]:
+        return {"ok": "1"}
+
+    @get("/required", sync_to_thread=False)
+    @mcp_tool(name="required_task", task_support="required")
+    def required_task() -> dict[str, str]:
+        return {"ok": "1"}
+
+    @get("/forbidden", sync_to_thread=False)
+    @mcp_tool(name="forbidden_task", task_support="forbidden")
+    def forbidden_task() -> dict[str, str]:
+        return {"ok": "1"}
+
+    @get("/default", sync_to_thread=False)
+    @mcp_tool(name="default_task")
+    def default_task() -> dict[str, str]:
+        return {"ok": "1"}
+
+    plugin = LitestarMCP(MCPConfig(tasks=tasks_enabled))
+    app = Litestar(route_handlers=[optional_task, required_task, forbidden_task, default_task], plugins=[plugin])
+    with TestClient(app=app) as client:
+        response = client.post(
+            "/mcp",
+            headers={"MCP-Protocol-Version": protocol_version},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/list",
+                "params": {"_meta": {"io.modelcontextprotocol/clientInfo": {"name": "legacy"}}},
+            },
+        )
+        assert response.status_code == 200
+        tools = response.json()["result"]["tools"]
+        actual = {entry["name"]: entry["execution"] for entry in tools if "execution" in entry}
+        assert actual == expected_execution
+
+        modern_tools = _rpc(client, "tools/list")["result"]["tools"]
+        assert all("execution" not in entry for entry in modern_tools)
+
+    service = MCPHandlerService(
+        config=plugin.config,
+        discovered_tools=plugin.discovered_tools,
+        discovered_resources=plugin.discovered_resources,
+        discovered_prompts=plugin.discovered_prompts,
+        app_ref=app,
+        registry=plugin.registry,
+        task_store=plugin.task_store,
+    )
+    assert all("execution" not in entry for entry in service.build_tool_entries())
+
+
+def test_tools_list_emits_execution_task_support_via_session_and_transform_pipeline() -> None:
+    """Verify 2025-11-25 session negotiation and transform pipelines preserve execution.taskSupport."""
+
+    @get("/job-v1", sync_to_thread=False)
+    @mcp_tool(name="job", version="1.0.0", task_support="optional")
+    def job_v1() -> dict[str, str]:
+        return {"v": "1"}
+
+    @get("/job-v2", sync_to_thread=False)
+    @mcp_tool(name="job", version="2.0.0", task_support="required")
+    def job_v2() -> dict[str, str]:
+        return {"v": "2"}
+
+    app = Litestar(
+        route_handlers=[job_v1, job_v2],
+        plugins=[LitestarMCP(MCPConfig(tasks=True, transforms=[VersionFilter(max_version="1.0.0")]))],
+    )
+    with TestClient(app=app) as client:
+        init_resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {"protocolVersion": "2025-11-25", "capabilities": {}},
+            },
+        )
+        session_id = init_resp.headers["mcp-session-id"]
+        legacy_tools = client.post(
+            "/mcp",
+            headers={"Mcp-Session-Id": session_id},
+            json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
+        ).json()["result"]["tools"]
+        assert legacy_tools[0]["name"] == "job"
+        assert legacy_tools[0]["execution"] == {"taskSupport": "optional"}
+
+        modern_tools = _rpc(client, "tools/list")["result"]["tools"]
+        assert "execution" not in modern_tools[0]
+
+
+@pytest.mark.anyio
+async def test_tools_list_omits_execution_task_support_without_task_store_or_for_remote_providers() -> None:
+    """Verify execution.taskSupport is omitted when task_store is None and for non-local providers."""
+
+    class _RemoteProvider:
+        @property
+        def name(self) -> str:
+            return "remote"
+
+        async def list_tools(self, context: MCPRequestContext | None = None) -> list[ToolDescriptor]:
+            del context
+            return [
+                ToolDescriptor(
+                    name="remote_job",
+                    description="Remote job",
+                    input_schema={"type": "object", "properties": {}},
+                    source_provider="remote",
+                    task_support="optional",
+                )
+            ]
+
+        async def call_tool(
+            self,
+            name: str,
+            arguments: dict[str, Any],
+            context: MCPRequestContext | None = None,
+            *,
+            version: str | None = None,
+        ) -> dict[str, Any]:
+            del name, arguments, context, version
+            return {"content": []}
+
+        async def list_resources(self, context: MCPRequestContext | None = None) -> list[ResourceDescriptor]:
+            del context
+            return []
+
+        async def list_resource_templates(
+            self, context: MCPRequestContext | None = None
+        ) -> list[ResourceTemplateDescriptor]:
+            del context
+            return []
+
+        async def read_resource(
+            self,
+            uri: str,
+            context: MCPRequestContext | None = None,
+            *,
+            version: str | None = None,
+        ) -> dict[str, Any]:
+            del uri, context, version
+            return {"contents": []}
+
+        async def list_prompts(self, context: MCPRequestContext | None = None) -> list[PromptDescriptor]:
+            del context
+            return []
+
+        async def get_prompt(
+            self,
+            name: str,
+            arguments: dict[str, str],
+            context: MCPRequestContext | None = None,
+            *,
+            version: str | None = None,
+        ) -> dict[str, Any]:
+            del name, arguments, context, version
+            return {"messages": []}
+
+    @get("/local-job", sync_to_thread=False)
+    @mcp_tool(name="local_job", task_support="optional")
+    def local_job() -> dict[str, str]:
+        return {"ok": "1"}
+
+    plugin = LitestarMCP(MCPConfig(tasks=True, providers=[_RemoteProvider()]))
+    app = Litestar(route_handlers=[local_job], plugins=[plugin])
+
+    with TestClient(app=app) as client:
+        resp = client.post(
+            "/mcp",
+            headers={"MCP-Protocol-Version": "2025-11-25"},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
+        )
+        assert resp.status_code == 200
+        by_name = {entry["name"]: entry for entry in resp.json()["result"]["tools"]}
+        assert by_name["local_job"]["execution"] == {"taskSupport": "optional"}
+        assert "execution" not in by_name["remote_job"]
+
+    service_no_store = MCPHandlerService(
+        config=plugin.config,
+        discovered_tools=plugin.discovered_tools,
+        discovered_resources=plugin.discovered_resources,
+        discovered_prompts=plugin.discovered_prompts,
+        app_ref=app,
+        registry=plugin.registry,
+        task_store=None,
+    )
+    assert all("execution" not in entry for entry in service_no_store.build_tool_entries(protocol_version="2025-11-25"))
+    listed = await service_no_store.tools_list(
+        {},
+        MCPRequestContext(client_id="c1", owner_id="u1", protocol_version="2025-11-25"),
+    )
+    assert all("execution" not in entry for entry in listed["tools"])
 
 
 def test_optional_tool_uses_task_for_capable_client_and_sync_fallback_otherwise() -> None:
@@ -505,8 +735,7 @@ async def test_inprocess_multi_round_resume_refreshes_log_level() -> None:
             else:
                 raise asyncio.TimeoutError
 
-            task_res = await session_client.request("tools/call", {"name": "resume_log_task", "arguments": {}})
-            task_id = task_res["taskId"]
+            task_id = await _start_client_task(session_client, "resume_log_task")
 
             for _ in range(100):
                 current = await session_client.request("tasks/get", {"taskId": task_id})
@@ -591,8 +820,7 @@ async def test_inprocess_task_reflects_mid_execution_set_logging_level() -> None
             else:
                 raise asyncio.TimeoutError
 
-            task_res = await session_client.request("tools/call", {"name": "mid_task_log", "arguments": {}})
-            task_id = task_res["taskId"]
+            task_id = await _start_client_task(session_client, "mid_task_log")
             await asyncio.wait_for(started.wait(), timeout=2.0)
 
             await session_client.set_logging_level("debug")
@@ -744,6 +972,15 @@ class _HeaderOwnerMiddleware(ASGIMiddleware):
         await next_app(scope, receive, send)
 
 
+async def _start_client_task(
+    client: MCPStreamableHTTPClient,
+    name: str,
+    arguments: dict[str, Any] | None = None,
+) -> str:
+    created = await client.request("tools/call", {"name": name, "arguments": arguments or {}, "task": {}})
+    return cast("str", created["task"]["taskId"])
+
+
 async def _wait_client_task_status(client: MCPStreamableHTTPClient, task_id: str, status: str) -> dict[str, Any]:
     for _ in range(100):
         rec = await client.request("tasks/get", {"taskId": task_id})
@@ -806,17 +1043,11 @@ async def test_legacy_2025_tasks_list_pagination_and_owner_isolation() -> None:
         await bob_client.initialize()
         await anon_client.initialize()
 
-        t1 = (await alice_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "one"}}))["taskId"]
-        t2 = (await alice_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "two"}}))["taskId"]
-        t3 = (await alice_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "three"}}))[
-            "taskId"
-        ]
-        bob_task = (await bob_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "bob"}}))[
-            "taskId"
-        ]
-        anon_task = (await anon_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "anon"}}))[
-            "taskId"
-        ]
+        t1 = await _start_client_task(alice_client, "quick_job", {"label": "one"})
+        t2 = await _start_client_task(alice_client, "quick_job", {"label": "two"})
+        t3 = await _start_client_task(alice_client, "quick_job", {"label": "three"})
+        bob_task = await _start_client_task(bob_client, "quick_job", {"label": "bob"})
+        anon_task = await _start_client_task(anon_client, "quick_job", {"label": "anon"})
 
         page1 = await alice_client.request("tasks/list", {})
         assert len(page1["tasks"]) == 2
@@ -880,18 +1111,15 @@ async def test_legacy_2025_tasks_result_states_and_isolation() -> None:
         ) as alice_client,
     ):
         await alice_client.initialize()
-        done_id = (await alice_client.request("tools/call", {"name": "quick_job", "arguments": {"label": "one"}}))[
-            "taskId"
-        ]
-        working_id = (await alice_client.request("tools/call", {"name": "slow_job", "arguments": {}}))["taskId"]
+        done_id = await _start_client_task(alice_client, "quick_job", {"label": "one"})
+        working_id = await _start_client_task(alice_client, "slow_job")
 
-        with pytest.raises(MCPClientError) as working_err:
-            await alice_client.request("tasks/result", {"taskId": working_id})
-        assert working_err.value.code == INVALID_PARAMS
-        assert working_err.value.data == {"taskId": working_id}
-
+        waiting = asyncio.create_task(alice_client.request("tasks/result", {"taskId": working_id}))
+        await asyncio.sleep(0.05)
+        assert not waiting.done()
         gate.set()
-        await _wait_client_task_status(alice_client, done_id, "completed")
+        working_result = await asyncio.wait_for(waiting, timeout=5.0)
+        assert working_result["structuredContent"] == {"done": "yes"}
         completed_result = await alice_client.request("tasks/result", {"taskId": done_id})
         assert completed_result["isError"] is False
         assert completed_result["structuredContent"] == {"label": "one"}
@@ -901,7 +1129,7 @@ async def test_legacy_2025_tasks_result_states_and_isolation() -> None:
         assert stored.result is not None
         assert "_meta" not in stored.result
 
-        fail_id = (await alice_client.request("tools/call", {"name": "fail_job", "arguments": {}}))["taskId"]
+        fail_id = await _start_client_task(alice_client, "fail_job")
         await _wait_client_task_status(alice_client, fail_id, "failed")
         with pytest.raises(MCPClientError) as failed_err:
             await alice_client.request("tasks/result", {"taskId": fail_id})
@@ -909,9 +1137,9 @@ async def test_legacy_2025_tasks_result_states_and_isolation() -> None:
         assert "boom-failure" in str(failed_err.value)
 
         gate.clear()
-        cancel_id = (await alice_client.request("tools/call", {"name": "slow_job", "arguments": {}}))["taskId"]
-        await alice_client.request("tasks/cancel", {"taskId": cancel_id})
-        await _wait_client_task_status(alice_client, cancel_id, "cancelled")
+        cancel_id = await _start_client_task(alice_client, "slow_job")
+        cancelled = await alice_client.request("tasks/cancel", {"taskId": cancel_id})
+        assert (cancelled["taskId"], cancelled["status"]) == (cancel_id, "cancelled")
         with pytest.raises(MCPClientError) as cancelled_err:
             await alice_client.request("tasks/result", {"taskId": cancel_id})
         assert cancelled_err.value.code == INVALID_PARAMS
@@ -943,14 +1171,319 @@ async def test_legacy_2025_task_param_promotes_tool_without_extension_capability
             "tools/call",
             {"name": "param_task", "arguments": {"item": "alpha"}, "task": {"ttl": 5000}},
         )
-        task_id = task_res["taskId"]
-        for _ in range(100):
-            rec = await client.request("tasks/get", {"taskId": task_id})
-            if rec["status"] == "completed":
-                break
-            await asyncio.sleep(0.01)
-        final = await client.request("tasks/result", {"taskId": task_id})
+        final = await client.request("tasks/result", {"taskId": task_res["task"]["taskId"]})
         assert final["structuredContent"] == {"item": "alpha"}
+
+
+def _rpc_2025(
+    client: TestClient[Any],
+    method: str,
+    params: dict[str, Any],
+    *,
+    version: str = "2025-11-25",
+) -> dict[str, Any]:
+    response = client.post(
+        "/mcp",
+        headers={"MCP-Protocol-Version": version},
+        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
+    )
+    return cast("dict[str, Any]", response.json())
+
+
+def test_2025_task_payloads_match_the_protocol_schema() -> None:
+    """`2025-11-25` nests the created task and returns `Task` fields from every task method."""
+    with TestClient(app=_make_task_app()) as client:
+        created = _rpc_2025(
+            client,
+            "tools/call",
+            {"name": "optional_task", "arguments": {"delay": 30}, "task": {}},
+        )["result"]
+        task = created["task"]
+        assert set(created) == {"resultType", "task", "_meta"}
+        assert task == {
+            "taskId": task["taskId"],
+            "status": "working",
+            "createdAt": task["createdAt"],
+            "lastUpdatedAt": task["lastUpdatedAt"],
+            "ttl": 300_000,
+            "pollInterval": 1_000,
+            "statusMessage": "The operation is now in progress.",
+        }
+
+        fetched = _rpc_2025(client, "tasks/get", {"taskId": task["taskId"]})["result"]
+        assert {key: fetched[key] for key in task} == task
+        assert _rpc_2025(client, "tasks/list", {})["result"]["tasks"] == [task]
+
+        cancelled = _rpc_2025(client, "tasks/cancel", {"taskId": task["taskId"]})["result"]
+        assert (cancelled["taskId"], cancelled["status"], cancelled["ttl"]) == (task["taskId"], "cancelled", 300_000)
+        again = _rpc_2025(client, "tasks/cancel", {"taskId": task["taskId"]})["error"]
+        assert again["code"] == INVALID_PARAMS
+        assert again["data"] == {"taskId": task["taskId"], "status": "cancelled"}
+
+
+def test_2026_task_payloads_keep_the_extension_format() -> None:
+    """`2026-07-28` keeps flat task fields and acknowledges a repeated cancellation."""
+    with TestClient(app=_make_task_app()) as client:
+        created = _rpc(
+            client,
+            "tools/call",
+            {"name": "optional_task", "arguments": {"delay": 30}},
+            tasks_capable=True,
+        )["result"]
+        assert set(created) == {
+            "resultType",
+            "taskId",
+            "status",
+            "createdAt",
+            "lastUpdatedAt",
+            "ttlMs",
+            "pollIntervalMs",
+            "statusMessage",
+            "_meta",
+        }
+        params = {"taskId": created["taskId"]}
+        for_client = {key: value for key, value in created.items() if key not in {"resultType", "_meta"}}
+        fetched = _rpc(client, "tasks/get", params, tasks_capable=True)["result"]
+        assert {key: fetched[key] for key in for_client} == for_client
+
+        first = _rpc(client, "tasks/cancel", params, tasks_capable=True)["result"]
+        second = _rpc(client, "tasks/cancel", params, tasks_capable=True)["result"]
+        assert set(first) == set(second) == {"resultType", "_meta"}
+
+
+@pytest.mark.parametrize("capabilities", [{}, {"tasks": {"requests": {"tools": {"call": {}}}}}])
+def test_2025_optional_tool_runs_normally_without_task_param(capabilities: dict[str, Any]) -> None:
+    """Declaring the `tasks` capability does not turn an ordinary call into a task."""
+    with TestClient(app=_make_task_app()) as client:
+        result = _rpc_2025(
+            client,
+            "tools/call",
+            {
+                "name": "optional_task",
+                "arguments": {},
+                "_meta": {"io.modelcontextprotocol/clientCapabilities": capabilities},
+            },
+        )["result"]
+    assert "task" not in result
+    assert result["structuredContent"] == {"status": "completed"}
+
+
+def test_2025_extension_capability_creates_nested_task_without_task_param() -> None:
+    """A `2025-11-25` client that declares the tasks extension still gets a task."""
+    with TestClient(app=_make_task_app()) as client:
+        result = _rpc_2025(
+            client,
+            "tools/call",
+            {
+                "name": "required_task",
+                "arguments": {},
+                "_meta": {
+                    "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}},
+                },
+            },
+        )["result"]
+    assert result["task"]["status"] == "working"
+
+
+@pytest.mark.parametrize(
+    ("version", "tool_name", "params", "message"),
+    [
+        ("2025-11-25", "required_task", {}, "Tool 'required_task' must be called as a task"),
+        ("2025-06-18", "required_task", {}, "Tool 'required_task' must be called as a task"),
+        ("2025-11-25", "forbidden_task", {"task": {}}, "Tool 'forbidden_task' cannot be called as a task"),
+        ("2025-11-25", "plain_tool", {"task": {}}, "Tool 'plain_tool' cannot be called as a task"),
+        ("2025-11-25", "sub_child_job", {"task": {}}, "Tool 'sub_child_job' cannot be called as a task"),
+    ],
+)
+def test_2025_task_mode_mismatch_is_method_not_found(
+    version: str,
+    tool_name: str,
+    params: dict[str, Any],
+    message: str,
+) -> None:
+    """Calls that do not match a tool's advertised task support return -32601."""
+    with TestClient(app=_make_mounted_task_app()) as client:
+        error = _rpc_2025(client, "tools/call", {"name": tool_name, "arguments": {}, **params}, version=version)[
+            "error"
+        ]
+    assert error["code"] == METHOD_NOT_FOUND
+    assert error["message"] == message
+
+
+@pytest.mark.parametrize("version", ["2025-06-18", "2025-03-26"])
+def test_older_2025_versions_ignore_task_param_on_forbidden_tool(version: str) -> None:
+    """Versions without per-tool task support ignore `task` on a tool that cannot use it."""
+    with TestClient(app=_make_task_app()) as client:
+        result = _rpc_2025(
+            client,
+            "tools/call",
+            {"name": "forbidden_task", "arguments": {}, "task": {}},
+            version=version,
+        )["result"]
+    assert result["structuredContent"] == {"status": "sync"}
+
+
+def test_2025_task_param_is_ignored_when_tasks_are_disabled() -> None:
+    """A server without the `tasks` capability runs a call that carries `task` normally."""
+
+    @get("/plain", sync_to_thread=False)
+    @mcp_tool(name="plain_tool")
+    def plain_tool() -> dict[str, str]:
+        return {"ok": "1"}
+
+    app = Litestar(route_handlers=[plain_tool], plugins=[LitestarMCP(MCPConfig(tasks=False))])
+    with TestClient(app=app) as client:
+        result = _rpc_2025(client, "tools/call", {"name": "plain_tool", "arguments": {}, "task": {}})["result"]
+    assert result["structuredContent"] == {"ok": "1"}
+
+
+def _make_mounted_task_app() -> Litestar:
+    @get("/child-job", sync_to_thread=False)
+    @mcp_tool(name="child_job", task_support="optional")
+    def child_job() -> dict[str, str]:
+        return {"ok": "child"}
+
+    @get("/plain", sync_to_thread=False)
+    @mcp_tool(name="plain_tool")
+    def plain_tool() -> dict[str, str]:
+        return {"ok": "plain"}
+
+    @get("/required", sync_to_thread=False)
+    @mcp_tool(name="required_task", task_support="required")
+    def required_task() -> dict[str, str]:
+        return {"ok": "required"}
+
+    @get("/forbidden", sync_to_thread=False)
+    @mcp_tool(name="forbidden_task", task_support="forbidden")
+    def forbidden_task() -> dict[str, str]:
+        return {"ok": "forbidden"}
+
+    @get("/child-required", sync_to_thread=False)
+    @mcp_tool(name="child_required", task_support="required")
+    def child_required() -> dict[str, str]:
+        return {"ok": "child"}
+
+    child = LitestarMCP(MCPConfig(name="local", tasks=True))
+    Litestar(route_handlers=[child_job, child_required], plugins=[child])
+    parent = LitestarMCP(MCPConfig(tasks=True))
+    parent.mount(child, namespace="sub")
+    return Litestar(route_handlers=[plain_tool, required_task, forbidden_task], plugins=[parent])
+
+
+def test_mounted_server_named_local_does_not_advertise_task_support() -> None:
+    """Task support comes only from the server's own tools, whatever a mounted server is called."""
+    with TestClient(app=_make_mounted_task_app()) as client:
+        tools = _rpc_2025(client, "tools/list", {})["result"]["tools"]
+    assert {entry["name"]: entry.get("execution") for entry in tools} == {
+        "forbidden_task": None,
+        "plain_tool": None,
+        "required_task": {"taskSupport": "required"},
+        "sub_child_job": None,
+        "sub_child_required": None,
+    }
+
+
+@pytest.mark.parametrize("tool_name", ["sub_child_job", "sub_child_required"])
+@pytest.mark.parametrize("extensions", [{}, {TASKS_EXTENSION: {}}])
+def test_mounted_tools_run_inline_for_every_client(tool_name: str, extensions: dict[str, Any]) -> None:
+    """A task in a mounted server's store would be out of reach, so its tools always return their output."""
+    params: dict[str, Any] = {
+        "name": tool_name,
+        "arguments": {},
+        "_meta": {"io.modelcontextprotocol/clientCapabilities": {"extensions": extensions}},
+    }
+    with TestClient(app=_make_mounted_task_app()) as client:
+        legacy = _rpc_2025(client, "tools/call", params)["result"]
+        modern = _rpc(client, "tools/call", params)["result"]
+    assert legacy["structuredContent"] == modern["structuredContent"] == {"ok": "child"}
+
+
+@pytest.mark.parametrize("tool_name", ["search_tools", "get_tool_schema", "execute_code"])
+def test_2025_task_param_is_rejected_on_code_mode_tools(tool_name: str) -> None:
+    """`task` on a CodeMode tool is an error instead of applying to the tools it calls."""
+    with TestClient(app=_make_code_mode_app()) as client:
+        error = _rpc_2025(client, "tools/call", {"name": tool_name, "arguments": {}, "task": {}})["error"]
+    assert error["code"] == METHOD_NOT_FOUND
+    assert error["message"] == f"Tool '{tool_name}' cannot be called as a task"
+
+
+def test_code_mode_scripts_receive_tool_output_from_task_capable_clients() -> None:
+    """Tools called from a script run inline, even when the client supports tasks."""
+    params = {"name": "execute_code", "arguments": {"code": "await call_tool('slow_tool', {})"}}
+    with TestClient(app=_make_code_mode_app()) as client:
+        result = _rpc(client, "tools/call", params, tasks_capable=True)["result"]
+    assert result["structuredContent"]["result"]["structuredContent"] == {"ok": "1"}
+
+
+def _make_code_mode_app() -> Litestar:
+    @get("/slow", sync_to_thread=False)
+    @mcp_tool(name="slow_tool", task_support="required")
+    def slow_tool() -> dict[str, str]:
+        return {"ok": "1"}
+
+    return Litestar(route_handlers=[slow_tool], plugins=[LitestarMCP(MCPConfig(tasks=True, transforms=[CodeMode()]))])
+
+
+def test_2025_task_with_a_tool_error_is_reported_as_failed() -> None:
+    """`2025-11-25` counts an `isError` result as a failed task, while `2026-07-28` reports it as completed."""
+
+    @get("/broken", sync_to_thread=False)
+    @mcp_tool(name="broken_tool", task_support="optional")
+    def broken_tool() -> dict[str, str]:
+        msg = "broken"
+        raise ValueError(msg)
+
+    app = Litestar(route_handlers=[broken_tool], plugins=[LitestarMCP(MCPConfig(tasks=True))])
+    with TestClient(app=app) as client:
+        created = _rpc_2025(client, "tools/call", {"name": "broken_tool", "arguments": {}, "task": {}})["result"]
+        params = {"taskId": created["task"]["taskId"]}
+        output = _rpc_2025(client, "tasks/result", params)["result"]
+        legacy = _rpc_2025(client, "tasks/get", params)["result"]
+        cancel_error = _rpc_2025(client, "tasks/cancel", params)["error"]
+        modern = _rpc(client, "tasks/get", params, tasks_capable=True)["result"]
+    assert output["isError"] is True
+    assert (legacy["status"], legacy["statusMessage"]) == ("failed", "The tool returned an error.")
+    assert cancel_error["data"]["status"] == "failed"
+    assert modern["status"] == "completed"
+
+
+@pytest.mark.parametrize(("requested", "expected"), [(5_000, 5_000), (1_500.7, 1_500), (99_999_999, 3_600_000)])
+def test_2025_task_uses_the_requested_ttl_up_to_the_limit(requested: float, expected: int) -> None:
+    """`task.ttl` sets the task lifetime, capped by `max_ttl_ms`."""
+    with TestClient(app=_make_task_app()) as client:
+        params = {"name": "optional_task", "arguments": {}, "task": {"ttl": requested}}
+        created = _rpc_2025(client, "tools/call", params)["result"]
+    assert created["task"]["ttl"] == expected
+
+
+@pytest.mark.parametrize("ttl", [-1, "5000", True])
+def test_2025_task_rejects_an_invalid_ttl(ttl: Any) -> None:
+    """A `task.ttl` that is not a non-negative number is an invalid parameter."""
+    with TestClient(app=_make_task_app()) as client:
+        params = {"name": "optional_task", "arguments": {}, "task": {"ttl": ttl}}
+        error = _rpc_2025(client, "tools/call", params)["error"]
+    assert error["code"] == INVALID_PARAMS
+
+
+@pytest.mark.anyio
+async def test_attach_runner_stops_a_task_that_was_already_cancelled() -> None:
+    """A task cancelled before its runner is attached does not keep running."""
+    store = MCPTaskStore()
+    record = await store.create("alice")
+    await store.mark_cancelled(record.task_id)
+    runner = asyncio.create_task(asyncio.Event().wait())
+    await store.attach_runner(record.task_id, runner)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(runner, timeout=5.0)
+
+
+@pytest.mark.anyio
+async def test_wait_for_result_ends_when_the_task_expires() -> None:
+    """Waiting for a task that expires reports it as missing instead of waiting forever."""
+    store = MCPTaskStore(MemoryStore(), default_ttl_ms=100, max_ttl_ms=100, poll_interval_ms=10)
+    record = await store.create("alice")
+    with pytest.raises(TaskLookupError):
+        await asyncio.wait_for(store.wait_for_result(record.task_id, "alice"), timeout=5.0)
 
 
 @pytest.mark.anyio

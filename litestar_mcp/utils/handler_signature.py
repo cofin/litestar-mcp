@@ -15,6 +15,7 @@ from litestar.constants import RESERVED_KWARGS
 from litestar.di import Dependency as DiDependency
 from litestar.di import NamedDependency, Provide
 from litestar.enums import ParamType
+from litestar.exceptions import ImproperlyConfiguredException
 from litestar.params import (
     DependencyKwarg,
     FromPath,
@@ -596,7 +597,8 @@ def iter_dependency_input_parameters(
     visited: set[int] = set()
     seen_inputs: set[tuple[str, str]] = set()
     collected: list[tuple[str, inspect.Parameter]] = []
-    queue: deque[Any] = deque(top_deps.values())
+    referenced_names = _handler_referenced_parameter_names(handler)
+    queue: deque[Any] = deque(top_deps[name] for name in referenced_names if name in top_deps)
 
     while queue:
         provide = queue.popleft()
@@ -790,6 +792,30 @@ def _wire_name_for(python_name: "str", param: "inspect.Parameter") -> "str":
         if meta.name:
             return meta.name
     return python_name
+
+
+def _handler_referenced_parameter_names(handler: "BaseRouteHandler") -> "tuple[str, ...]":
+    """Return non-variadic parameter names declared directly on `handler` in signature order."""
+    try:
+        original_parameters: Mapping[str, inspect.Parameter] | None = (
+            handler.parsed_fn_signature.original_signature.parameters
+        )
+    except (AttributeError, ImproperlyConfiguredException, NameError, TypeError, ValueError) as exc:
+        _logger.debug("Falling back to raw handler signature for dependency discovery: %s", exc)
+        original_parameters = None
+    if original_parameters is None:
+        try:
+            raw_fn = handler.fn
+            fn = getattr(raw_fn, "value", raw_fn)
+            original_parameters = inspect.signature(fn).parameters
+        except (AttributeError, ImproperlyConfiguredException, TypeError, ValueError):
+            return ()
+    return tuple(
+        name
+        for name, param in original_parameters.items()
+        if name not in {"self", "cls"}
+        and param.kind not in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}
+    )
 
 
 def _should_collect_dependency_parameter(

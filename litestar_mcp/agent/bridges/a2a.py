@@ -13,7 +13,7 @@ import httpx2
 from litestar_mcp.core.exceptions import MissingDependencyError
 
 try:
-    from a2a.client import A2ACardResolver, Client, ClientCallContext, ClientConfig, ClientFactory
+    from a2a.client import A2ACardResolver, Client, ClientConfig, ClientFactory
     from a2a.server.agent_execution import AgentExecutor, RequestContext
     from a2a.server.events import EventQueue
     from a2a.server.request_handlers import DefaultRequestHandler
@@ -34,11 +34,10 @@ try:
         TaskStatus,
         TaskStatusUpdateEvent,
     )
-    from a2a.utils import constants
 except ImportError as exc:  # pragma: no cover
     raise MissingDependencyError(package="a2a-sdk", extra="a2a") from exc
 
-from litestar_mcp.a2a import A2AConfig, BoundedInMemoryTaskStore, FileUriPolicy, LitestarA2A
+from litestar_mcp.a2a import A2AConfig, BoundedInMemoryTaskStore, FileUriPolicy, LitestarA2A, build_a2a_plugins
 from litestar_mcp.agent.runtime import AgentRuntime, TurnCancelledError, TurnRequest
 from litestar_mcp.agent.spec import Agent, AgentGroup
 from litestar_mcp.core.context import ToolContext
@@ -50,6 +49,7 @@ if TYPE_CHECKING:
 
     from a2a.server.context import ServerCallContext
 
+    from litestar_mcp.core.observability import TelemetryConfig
     from litestar_mcp.mcp._network import OutboundURLPolicy
 
 __all__ = ("a2a_to_tools", "agent_to_a2a")
@@ -346,6 +346,7 @@ def agent_to_a2a(
     file_uri_policy: FileUriPolicy | None = None,
     max_tasks: int = 1024,
     task_ttl_seconds: float = 3600.0,
+    telemetry: "TelemetryConfig | None" = None,
 ) -> LitestarA2A:
     """Mount an Agent or AgentGroup as an A2A 1.0 Litestar plugin.
 
@@ -372,6 +373,7 @@ def agent_to_a2a(
         file_uri_policy: Optional ``FileUriPolicy`` enforced on inbound A2A file parts.
         max_tasks: Maximum number of tasks retained per owner in the default store.
         task_ttl_seconds: Time-to-live in seconds for tasks retained in the default store.
+        telemetry: Optional OpenTelemetry tracing for incoming A2A requests.
 
     Returns:
         Configured LitestarA2A plugin instance.
@@ -403,6 +405,7 @@ def agent_to_a2a(
         agent_executor=_BridgeAgentExecutor(effective_runtime, streaming=streaming),
         task_store=effective_task_store,
         agent_card=card,
+        plugins=build_a2a_plugins(telemetry),
     )
     config = A2AConfig(
         path=route_path,
@@ -568,7 +571,6 @@ async def _collect_a2a_response(
     active_client: Client,
     request: SendMessageRequest,
     *,
-    call_context: ClientCallContext | None,
     on_event: "Callable[[Any], Any] | None",
 ) -> tuple[str | None, str | None, str | None, str]:
     """Send an A2A ``SendMessageRequest`` and aggregate streamed text and metadata."""
@@ -577,12 +579,7 @@ async def _collect_a2a_response(
     state_name: str | None = None
     stream_chunks: list[str] = []
     task_chunks: list[str] = []
-    stream = (
-        active_client.send_message(request, context=call_context)
-        if call_context is not None
-        else active_client.send_message(request)
-    )
-    async for event in stream:
+    async for event in active_client.send_message(request):
         if on_event is not None:
             res = on_event(event)
             if inspect.isawaitable(res):
@@ -693,24 +690,16 @@ async def a2a_to_tools(
             task_id, resolved_context_id, state_name, text = await _collect_a2a_response(
                 caller_client,
                 request,
-                call_context=None,
                 on_event=on_event,
             )
         else:
             if card is None:
                 msg = "AgentCard is required to construct an A2A Client"
                 raise RuntimeError(msg)
-            call_context: ClientCallContext | None = None
-            shared_http = effective_client_config.httpx_client
-            if shared_http is not None and constants.VERSION_HEADER not in shared_http.headers:
-                call_context = ClientCallContext(
-                    service_parameters={constants.VERSION_HEADER: constants.PROTOCOL_VERSION_CURRENT}
-                )
             async with ClientFactory(effective_client_config).create(card) as managed_client:
                 task_id, resolved_context_id, state_name, text = await _collect_a2a_response(
                     managed_client,
                     request,
-                    call_context=call_context,
                     on_event=on_event,
                 )
 

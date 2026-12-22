@@ -52,6 +52,44 @@ Configure `resource_attributes`, `tracer_name`, or a custom `provider_factory` o
 
 If your application initializes or swaps OpenTelemetry providers after import time, call `configure_tracer(...)` on `SpanManager` or `TelemetryMiddleware.span_manager`. It supports injecting a tracer, replacing a provider or factory, toggling span emission, or refreshing from the global trace provider without touching private attributes.
 
+### Tracing A2A Requests
+
+Pass the same configuration to `A2AConfig` to report a span for each A2A request:
+
+```python title="a2a_tracing.py"
+from litestar_mcp.a2a import A2AConfig
+from litestar_mcp.core.observability import TelemetryConfig
+
+config = A2AConfig(telemetry=TelemetryConfig(enable_spans=True, tracer_name="support-agent"))
+```
+
+The spans come from the OpenTelemetry plugin in `a2a-sdk`, and `tracer_name`, `resource_attributes`, and `provider_factory` apply to them. `agent_to_a2a` and `acp_to_a2a` take a `telemetry` argument.
+
+Those settings do not apply in two cases:
+
+- **An HTTP server span is already active**, for example from Litestar's OpenTelemetry plugin. The SDK adds the A2A name and attributes to that span instead of starting another one.
+- **The SDK's global plugins already include `OpenTelemetryPlugin`**. That plugin keeps its own configuration, so requests are not traced twice.
+
+If you create your own SDK request handler, pass the plugins to it instead:
+
+```python title="a2a_handler_tracing.py"
+from a2a.server.request_handlers import DefaultRequestHandler
+from a2a.server.tasks import InMemoryTaskStore
+
+from litestar_mcp.a2a import build_a2a_plugins
+from litestar_mcp.core.observability import TelemetryConfig
+
+
+def build_handler(executor, card):
+    """Create a request handler that traces each A2A request."""
+    return DefaultRequestHandler(
+        agent_executor=executor,
+        task_store=InMemoryTaskStore(),
+        agent_card=card,
+        plugins=build_a2a_plugins(TelemetryConfig(enable_spans=True)),
+    )
+```
+
 For the full list of span names and semantic attribute constants, see [Core and Observability Reference](../reference/core-and-observability.md).
 
 ---

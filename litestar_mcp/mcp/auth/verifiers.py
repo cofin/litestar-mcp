@@ -6,8 +6,9 @@ import hmac
 import importlib
 import math
 import time
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import httpx2
 from litestar.exceptions import SerializationException
@@ -17,12 +18,20 @@ from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth.models import VerifiedToken
 from litestar_mcp.mcp.auth.security import resolve_and_validate_url, validate_outbound_url
 
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
 __all__ = (
+    "GOOGLE_TOKENINFO_URL",
     "IntrospectionTokenVerifier",
     "JWTVerifier",
     "StaticTokenVerifier",
+    "TokenInfoVerifier",
     "TokenVerifier",
 )
+
+GOOGLE_TOKENINFO_URL: str = "https://oauth2.googleapis.com/tokeninfo"
+"""Google endpoint that describes opaque Google access tokens."""
 
 _HTTP_STATUS_OK = 200
 _DEFAULT_JWT_ALGORITHMS = ("RS256", "ES256", "PS256", "EdDSA")
@@ -375,33 +384,15 @@ class IntrospectionTokenVerifier:
         if not isinstance(token, str) or not token.strip():
             return None
 
-        target_url = self._introspection_url
-        if not self._allow_private_networks:
-            target_url = await resolve_and_validate_url(
-                target_url,
-                allow_insecure_http=self._allow_insecure_http,
-                allow_private_networks=False,
-            )
-
-        try:
-            if self._http_client is not None:
-                response = await self._post_introspection(self._http_client, target_url, token)
-            else:
-                async with httpx2.AsyncClient(timeout=self._timeout, follow_redirects=False) as raw_client:
-                    client: httpx2.AsyncClient = raw_client
-                    response = await self._post_introspection(client, target_url, token)
-        except httpx2.HTTPError:
-            return None
-
-        if response.status_code != _HTTP_STATUS_OK:
-            return None
-
-        try:
-            payload = decode_json(response.content)
-        except (SerializationException, ValueError, TypeError):
-            return None
-
-        if not isinstance(payload, dict):
+        payload = await _fetch_token_payload(
+            self._introspection_url,
+            lambda client, url: self._post_introspection(client, url, token),
+            http_client=self._http_client,
+            timeout=self._timeout,
+            allow_insecure_http=self._allow_insecure_http,
+            allow_private_networks=self._allow_private_networks,
+        )
+        if payload is None:
             return None
 
         return self._parse_introspection_payload(payload)
@@ -436,6 +427,230 @@ class IntrospectionTokenVerifier:
             expires_at=expires_at,
             claims=payload,
         )
+
+
+class TokenInfoVerifier:
+    """Verifier for opaque access tokens that a provider describes without RFC 7662 introspection.
+
+    The defaults check Google access tokens against Google's `tokeninfo`
+    endpoint, so pass your OAuth client ID as `audience`. For another OpenID
+    Connect provider, set `url` to its `userinfo` endpoint and turn on
+    `use_bearer_header`.
+
+    Most `userinfo` responses do not say which client a token was issued to.
+    Set `audience` to `None` only if you accept tokens that the provider issued
+    to any of its clients.
+    """
+
+    __slots__ = (
+        "_allow_insecure_http",
+        "_allow_private_networks",
+        "_audience",
+        "_cache",
+        "_cache_max_entries",
+        "_cache_ttl_seconds",
+        "_http_client",
+        "_issuer",
+        "_require_verified_email",
+        "_timeout",
+        "_url",
+        "_use_bearer_header",
+    )
+
+    def __init__(
+        self,
+        *,
+        audience: "str | Sequence[str] | None",
+        url: "str" = GOOGLE_TOKENINFO_URL,
+        use_bearer_header: "bool" = False,
+        issuer: "str | None" = None,
+        require_verified_email: "bool" = False,
+        cache_ttl_seconds: "float | None" = None,
+        cache_max_entries: "int" = 1024,
+        timeout: "float" = 10.0,
+        allow_insecure_http: "bool" = False,
+        allow_private_networks: "bool" = False,
+        http_client: "httpx2.AsyncClient | None" = None,
+    ) -> "None":
+        """Initialize the verifier.
+
+        Args:
+            audience: OAuth client IDs that a token may be issued to, or `None` to skip the check.
+                Both `aud` and `azp` must match when the response includes them.
+            url: Endpoint that describes a token.
+            use_bearer_header: Send the token in the `Authorization` header instead of the
+                `access_token` form field. It never goes in the URL, where it could be logged.
+            issuer: Issuer recorded on verified tokens. A response with a different `iss` is rejected.
+            require_verified_email: Reject tokens unless the response has a verified email address.
+            cache_ttl_seconds: How long to reuse a successful result. A revoked token stays valid
+                for up to this long. `None` turns caching off.
+            cache_max_entries: Maximum number of cached results.
+            timeout: Request timeout in seconds.
+            allow_insecure_http: Permit an `http://` endpoint.
+            allow_private_networks: Permit private, loopback, and link-local endpoint addresses.
+            http_client: Optional caller-managed HTTP client.
+
+        Raises:
+            ValueError: If an argument is empty or out of range.
+        """
+        self._url = validate_outbound_url(
+            url,
+            allow_insecure_http=allow_insecure_http,
+            allow_private_networks=allow_private_networks,
+        )
+        if issuer is not None and not issuer.strip():
+            msg = "issuer must be a non-empty string when provided"
+            raise ValueError(msg)
+        if isinstance(cache_max_entries, bool) or cache_max_entries <= 0:
+            msg = "cache_max_entries must be a positive integer"
+            raise ValueError(msg)
+        self._audience = _normalize_audience_config(audience, field_name="audience") if audience is not None else None
+        self._use_bearer_header = use_bearer_header
+        self._issuer = issuer.strip() if issuer is not None else None
+        self._require_verified_email = require_verified_email
+        self._cache_ttl_seconds = (
+            _validate_positive_seconds(cache_ttl_seconds, field_name="cache_ttl_seconds")
+            if cache_ttl_seconds is not None
+            else None
+        )
+        self._cache_max_entries = cache_max_entries
+        self._cache: OrderedDict[bytes, tuple[float, VerifiedToken]] = OrderedDict()
+        self._timeout = _validate_positive_seconds(timeout, field_name="timeout")
+        self._allow_insecure_http = allow_insecure_http
+        self._allow_private_networks = allow_private_networks
+        self._http_client = http_client
+
+    async def verify_token(self, token: "str") -> "VerifiedToken | None":
+        """Look up an opaque bearer token at the configured endpoint.
+
+        Args:
+            token: Raw bearer token string extracted from the `Authorization` header.
+
+        Returns:
+            A `VerifiedToken` when the endpoint accepts the token and the audience, expiration,
+            issuer, subject, and email checks pass. Otherwise `None`.
+        """
+        if not isinstance(token, str) or not token.strip() or not token.isascii() or not token.isprintable():
+            return None
+        digest = hashlib.sha256(token.encode("utf-8")).digest()
+        cached = self._read_cache(digest)
+        if cached is not None:
+            return cached
+        payload = await _fetch_token_payload(
+            self._url,
+            lambda client, url: self._send_token(client, url, token),
+            http_client=self._http_client,
+            timeout=self._timeout,
+            allow_insecure_http=self._allow_insecure_http,
+            allow_private_networks=self._allow_private_networks,
+        )
+        verified = self._parse_payload(payload) if payload is not None else None
+        if verified is not None:
+            self._write_cache(digest, verified)
+        return verified
+
+    async def _send_token(self, client: "httpx2.AsyncClient", url: "str", token: "str") -> "httpx2.Response":
+        headers = {"Accept": "application/json"}
+        if self._use_bearer_header:
+            headers["Authorization"] = f"Bearer {token}"
+            return await client.get(url, headers=headers, follow_redirects=False, timeout=self._timeout)
+        return await client.post(
+            url, data={"access_token": token}, headers=headers, follow_redirects=False, timeout=self._timeout
+        )
+
+    def _parse_payload(self, payload: "dict[str, Any]") -> "VerifiedToken | None":
+        claims = dict(payload)
+        for name in ("exp", "expires_in"):
+            if isinstance(claims.get(name), str) and claims[name].isdecimal():
+                claims[name] = int(claims[name])
+        if isinstance(claims.get("email_verified"), str):
+            claims["email_verified"] = claims["email_verified"].lower() == "true"
+        lifetime = claims.get("expires_in")
+        if claims.get("exp") is None and lifetime is not None:
+            is_number = isinstance(lifetime, (int, float)) and not isinstance(lifetime, bool)
+            claims["exp"] = time.time() + lifetime if is_number else lifetime
+
+        subject = claims.get("sub")
+        issuer = claims.get("iss", self._issuer)
+        exp_valid, expires_at = _parse_expires_at(claims.get("exp"))
+        party = claims.get("azp")
+        audience = _parse_audience_claim(claims.get("aud") if claims.get("aud") is not None else party)
+        email_valid = claims.get("email_verified") is True and bool(claims.get("email"))
+        if (
+            not exp_valid
+            or not isinstance(subject, str)
+            or not subject.strip()
+            or audience is None
+            or (self._audience is not None and not any(item in self._audience for item in audience))
+            or (self._audience is not None and party is not None and party not in self._audience)
+            or (self._issuer is not None and issuer != self._issuer)
+            or (self._require_verified_email and not email_valid)
+        ):
+            return None
+        return VerifiedToken(
+            subject=subject,
+            client_id=_extract_client_id(claims),
+            scopes=_extract_scopes(claims),
+            issuer=issuer if isinstance(issuer, str) else None,
+            audience=audience,
+            expires_at=expires_at,
+            claims=claims,
+        )
+
+    def _read_cache(self, digest: "bytes") -> "VerifiedToken | None":
+        entry = self._cache.get(digest)
+        if entry is None:
+            return None
+        expires_at, verified = entry
+        if expires_at <= time.time():
+            del self._cache[digest]
+            return None
+        self._cache.move_to_end(digest)
+        return verified
+
+    def _write_cache(self, digest: "bytes", verified: "VerifiedToken") -> "None":
+        if self._cache_ttl_seconds is None:
+            return
+        expires_at = time.time() + self._cache_ttl_seconds
+        if verified.expires_at is not None:
+            expires_at = min(expires_at, verified.expires_at)
+        self._cache[digest] = (expires_at, verified)
+        self._cache.move_to_end(digest)
+        while len(self._cache) > self._cache_max_entries:
+            self._cache.popitem(last=False)
+
+
+async def _fetch_token_payload(
+    url: "str",
+    send: "Callable[[httpx2.AsyncClient, str], Awaitable[httpx2.Response]]",
+    *,
+    http_client: "httpx2.AsyncClient | None",
+    timeout: "float",
+    allow_insecure_http: "bool",
+    allow_private_networks: "bool",
+) -> "dict[str, Any] | None":
+    """Ask a provider endpoint about a token, returning its JSON object or `None` for any failure."""
+    if not allow_private_networks:
+        url = await resolve_and_validate_url(
+            url,
+            allow_insecure_http=allow_insecure_http,
+            allow_private_networks=False,
+        )
+    try:
+        if http_client is not None:
+            response = await send(http_client, url)
+        else:
+            async with httpx2.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+                response = await send(client, url)
+    except httpx2.HTTPError:
+        return None
+    if response.status_code != _HTTP_STATUS_OK:
+        return None
+    try:
+        payload = decode_json(response.content)
+    except (SerializationException, ValueError, TypeError):
+        return None
+    return payload if isinstance(payload, dict) else None
 
 
 def _validate_expected_issuer(raw_iss: "object", expected_issuer: "str | None") -> "str | None":

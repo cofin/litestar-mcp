@@ -38,6 +38,9 @@ if TYPE_CHECKING:
         StaticTokenVerifier as StaticTokenVerifier,
     )
     from litestar_mcp.mcp.auth import (
+        TokenInfoVerifier as TokenInfoVerifier,
+    )
+    from litestar_mcp.mcp.auth import (
         TokenVerificationError as TokenVerificationError,
     )
     from litestar_mcp.mcp.auth import (
@@ -298,6 +301,7 @@ __all__ = (
     "StreamableHTTPTransport",
     "TelemetryMiddleware",
     "TimingMiddleware",
+    "TokenInfoVerifier",
     "TokenVerificationError",
     "TokenVerifier",
     "ToolDescriptor",
@@ -383,6 +387,7 @@ _EXPORT_MODULE_MAP: dict[str, str] = {
     "TelemetryMiddleware": "litestar_mcp.mcp.middleware",
     "TimingMiddleware": "litestar_mcp.mcp.middleware",
     "TokenVerificationError": "litestar_mcp.mcp.auth",
+    "TokenInfoVerifier": "litestar_mcp.mcp.auth",
     "TokenVerifier": "litestar_mcp.mcp.auth",
     "ToolDescriptor": "litestar_mcp.mcp.providers",
     "ToolTransform": "litestar_mcp.mcp.transforms",

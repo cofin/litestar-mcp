@@ -81,5 +81,11 @@ def test_clean_wheel_base_and_a2a_extra(tmp_path: Path) -> None:
     _run(uv, "pip", "install", "--python", str(a2a_python), f"{wheel}[a2a]", cwd=repository)
     snippet = repository / "docs" / "examples" / "snippets" / "a2a_plugin.py"
     a2a_probe = tmp_path / "probe_a2a.py"
-    a2a_probe.write_text(snippet.read_text() + "\napp = build()\nassert isinstance(app, Litestar)\n" + _COMMON_PROBE)
+    a2a_probe.write_text(
+        snippet.read_text()
+        + "\napp = build()\nassert isinstance(app, Litestar)\n"
+        + _COMMON_PROBE
+        + 'assert "a2a.compat.v0_3.jsonrpc_adapter" not in sys.modules\n'
+        + 'assert "a2a.compat.v0_3.rest_adapter" not in sys.modules\n'
+    )
     _run(str(a2a_python), "-I", str(a2a_probe), cwd=tmp_path)

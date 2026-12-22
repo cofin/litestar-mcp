@@ -24,6 +24,7 @@ from litestar_mcp.a2a.a2ui import (
 from litestar_mcp.a2a.config import A2AConfig
 from litestar_mcp.a2a.file_uri_policy import FileUriPolicy, FileUriPolicyError
 from litestar_mcp.a2a.plugin import BoundedInMemoryTaskStore, LitestarA2A
+from litestar_mcp.a2a.telemetry import build_a2a_plugins
 
 __all__ = (
     "A2UI_A2A_EXTENSION",
@@ -36,6 +37,7 @@ __all__ = (
     "FileUriPolicyError",
     "LitestarA2A",
     "attach_a2ui_extension",
+    "build_a2a_plugins",
     "build_a2ui_agent_extension",
     "decode_a2ui_data_part",
     "encode_a2ui_data_part",

@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 from litestar_mcp.a2a.a2ui import A2AA2UIConfig, normalize_a2a_a2ui_config
 from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT, validate_stream_cleanup_timeout
+from litestar_mcp.core.observability import TelemetryConfig
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -51,7 +52,7 @@ class A2AConfig:
     tenant_header: str | None = "X-A2A-Tenant"
     """Optional HTTP header name used as a fallback tenant source when neither the request payload nor the URL path specifies a tenant."""
     enable_http_json: bool = True
-    """Mount A2A 1.0 HTTP+JSON REST transport routes alongside the JSON-RPC route."""
+    """Mount HTTP+JSON REST routes for A2A 1.0 and 0.3 alongside the JSON-RPC route."""
     context_builder: "Callable[[Request[Any, Any, Any], ServerCallContext], ServerCallContext | Awaitable[ServerCallContext]] | None" = None
     """Optional `(request, context)` callback that authorizes the prepared SDK call context and returns it, directly or as an awaitable."""
     include_in_schema: bool = False
@@ -68,10 +69,16 @@ class A2AConfig:
     """Maximum number of tasks retained per owner in the default `BoundedInMemoryTaskStore`."""
     task_ttl_seconds: float = 3600.0
     """Time-to-live in seconds for tasks retained in the default `BoundedInMemoryTaskStore`."""
+    telemetry: "TelemetryConfig | None" = None
+    """Optional OpenTelemetry tracing for A2A requests when `LitestarA2A` receives an `AgentExecutor`."""
 
     def __post_init__(self) -> None:
         validate_stream_cleanup_timeout(self.stream_cleanup_timeout)
         normalize_a2a_a2ui_config(self.a2ui)
+        raw_telemetry: object = self.telemetry
+        if raw_telemetry is not None and not isinstance(raw_telemetry, TelemetryConfig):
+            msg = f"telemetry must be a TelemetryConfig instance or None, got {type(raw_telemetry).__name__}"
+            raise TypeError(msg)
         if isinstance(self.max_tasks, bool) or self.max_tasks <= 0:
             msg = "max_tasks must be a positive integer"
             raise ValueError(msg)

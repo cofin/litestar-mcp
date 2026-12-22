@@ -149,4 +149,4 @@ Optional integrations are split into focused subpackages so extra dependencies l
 
 ## Release History
 
-See the [Changelog](../changelog.md) for release notes and changes from `v0.1.0` through `v0.25.1`.
+See the [Changelog](../changelog.md) for release notes and changes from `v0.1.0` through `v0.26.0`.

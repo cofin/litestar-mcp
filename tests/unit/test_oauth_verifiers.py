@@ -22,6 +22,7 @@ from litestar_mcp.mcp.auth.verifiers import (
     IntrospectionTokenVerifier,
     JWTVerifier,
     StaticTokenVerifier,
+    TokenInfoVerifier,
     TokenVerifier,
 )
 
@@ -764,3 +765,250 @@ async def test_jwt_verifier_throttles_jwks_outage_refresh_attempts(monkeypatch: 
         assert verified_k2 is not None
         assert verified_k2.subject == "carol"
         assert fetch_count == 3
+
+
+_GOOGLE_CLIENT_ID = "client-1.apps.googleusercontent.com"
+
+
+def _google_token_info(**changes: Any) -> dict[str, Any]:
+    """Build a Google `tokeninfo` response, which sends numbers and booleans as strings."""
+    payload = {
+        "azp": _GOOGLE_CLIENT_ID,
+        "aud": _GOOGLE_CLIENT_ID,
+        "sub": "1234567890",
+        "scope": "openid https://www.googleapis.com/auth/userinfo.email",
+        "exp": str(int(time.time()) + 3600),
+        "expires_in": "3599",
+        "email": "alex@example.com",
+        "email_verified": "true",
+        **changes,
+    }
+    return {key: value for key, value in payload.items() if value is not None}
+
+
+@pytest.mark.anyio
+async def test_token_info_verifier_accepts_google_access_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Google's string-typed response becomes a verified token, and the token stays out of the URL."""
+    _patch_public_dns(monkeypatch)
+    requests: list[httpx2.Request] = []
+    payload = _google_token_info()
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json=payload)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        verifier = TokenInfoVerifier(audience=_GOOGLE_CLIENT_ID, require_verified_email=True, http_client=client)
+        verified = await verifier.verify_token("opaque-token")
+        await verifier.verify_token("opaque-token")
+
+    assert isinstance(verifier, TokenVerifier)
+    assert verified is not None
+    assert (verified.subject, verified.client_id, verified.audience) == (
+        "1234567890",
+        _GOOGLE_CLIENT_ID,
+        (_GOOGLE_CLIENT_ID,),
+    )
+    assert verified.scopes == ("openid", "https://www.googleapis.com/auth/userinfo.email")
+    assert verified.expires_at == int(payload["exp"])
+    assert verified.claims["email_verified"] is True
+    assert [(item.method, str(item.url), item.content) for item in requests] == [
+        ("POST", "https://oauth2.googleapis.com/tokeninfo", b"access_token=opaque-token")
+    ] * 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"aud": "other-client", "azp": "other-client"},
+        {"aud": "other-client"},
+        {"azp": "other-client"},
+        {"aud": None, "azp": None},
+        {"exp": "1"},
+        {"exp": "soon"},
+        {"exp": None, "expires_in": "0"},
+        {"exp": None, "expires_in": "-5"},
+        {"exp": None, "expires_in": 0.0},
+        {"exp": None, "expires_in": "soon"},
+        {"sub": None},
+        {"sub": " "},
+        {"iss": "https://other.example.com"},
+        {"email_verified": "false"},
+        {"email_verified": None},
+        {"email": None},
+    ],
+)
+async def test_token_info_verifier_rejects_unusable_token(
+    changes: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A token for another client, an expired token, or an unverified email is refused."""
+    _patch_public_dns(monkeypatch)
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, json=_google_token_info(**changes)))
+    async with httpx2.AsyncClient(transport=transport) as client:
+        verifier = TokenInfoVerifier(
+            audience=_GOOGLE_CLIENT_ID,
+            issuer="https://accounts.google.com",
+            require_verified_email=True,
+            http_client=client,
+        )
+        assert await verifier.verify_token("opaque-token") is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx2.Response(400, json={"error": "invalid_token"}),
+        httpx2.Response(200, content=b"not json"),
+        httpx2.Response(200, json=["not", "an", "object"]),
+    ],
+)
+async def test_token_info_verifier_rejects_failed_lookup(
+    response: httpx2.Response, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An error status or an unreadable response is an invalid token."""
+    _patch_public_dns(monkeypatch)
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(lambda _request: response)) as client:
+        verifier = TokenInfoVerifier(audience=None, http_client=client)
+        assert await verifier.verify_token("opaque-token") is None
+
+
+@pytest.mark.anyio
+async def test_token_info_verifier_reads_oidc_userinfo(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `userinfo` response has no audience or expiration, so it needs an explicit `audience=None`."""
+    _patch_public_dns(monkeypatch)
+    requests: list[httpx2.Request] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        requests.append(request)
+        return httpx2.Response(200, json={"sub": "user-1", "email": "dana@example.com", "email_verified": True})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        options: dict[str, Any] = {
+            "url": "https://idp.example.com/userinfo",
+            "use_bearer_header": True,
+            "issuer": "https://idp.example.com",
+            "http_client": client,
+        }
+        verified = await TokenInfoVerifier(audience=None, **options).verify_token("opaque-token")
+        strict = await TokenInfoVerifier(audience="client-1", **options).verify_token("opaque-token")
+
+    assert verified is not None
+    assert (verified.subject, verified.issuer, verified.audience, verified.expires_at) == (
+        "user-1",
+        "https://idp.example.com",
+        (),
+        None,
+    )
+    assert strict is None
+    assert requests[0].method == "GET"
+    assert requests[0].headers["authorization"] == "Bearer opaque-token"
+    assert str(requests[0].url) == "https://idp.example.com/userinfo"
+
+
+@pytest.mark.anyio
+async def test_token_info_verifier_cache_is_bounded_and_expires(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Cached results end at the TTL or the token expiration, and failures are never cached."""
+    _patch_public_dns(monkeypatch)
+    now = 1_000_000.0
+    monkeypatch.setattr(time, "time", lambda: now)
+    lookups: list[str] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        token = request.content.decode().removeprefix("access_token=")
+        lookups.append(token)
+        if token == "bad":
+            return httpx2.Response(400)
+        lifetime = 10 if token == "short" else 3600
+        return httpx2.Response(200, json=_google_token_info(exp=str(int(now) + lifetime)))
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        verifier = TokenInfoVerifier(
+            audience=_GOOGLE_CLIENT_ID, cache_ttl_seconds=60, cache_max_entries=2, http_client=client
+        )
+        await verifier.verify_token("short")
+        await verifier.verify_token("short")
+        await verifier.verify_token("bad")
+        await verifier.verify_token("bad")
+        assert lookups == ["short", "bad", "bad"]
+
+        now += 11
+        await verifier.verify_token("short")
+        assert lookups[3:] == ["short"]
+
+        await verifier.verify_token("second")
+        await verifier.verify_token("third")
+        await verifier.verify_token("second")
+        await verifier.verify_token("short")
+        assert lookups[4:] == ["second", "third", "short"]
+
+        now += 61
+        await verifier.verify_token("second")
+        assert lookups[7:] == ["second"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("use_bearer_header", [True, False])
+async def test_token_info_verifier_does_not_follow_redirects(
+    use_bearer_header: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A redirect cannot carry the token to another host, even with a client that follows redirects."""
+    _patch_public_dns(monkeypatch)
+    hosts: list[str] = []
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        hosts.append(request.url.host)
+        return httpx2.Response(307, headers={"Location": "https://other.example.com/tokeninfo"})
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True) as client:
+        verifier = TokenInfoVerifier(audience=None, use_bearer_header=use_bearer_header, http_client=client)
+        assert await verifier.verify_token("opaque-token") is None
+    assert hosts == ["oauth2.googleapis.com"]
+
+
+@pytest.mark.anyio
+async def test_token_info_verifier_treats_a_timeout_as_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A provider that cannot be reached does not authenticate anyone."""
+    _patch_public_dns(monkeypatch)
+
+    async def handler(request: httpx2.Request) -> httpx2.Response:
+        msg = "timed out"
+        raise httpx2.ConnectTimeout(msg, request=request)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        assert await TokenInfoVerifier(audience=None, http_client=client).verify_token("opaque-token") is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("expires_in", ["60", 60, 60.0])
+async def test_token_info_verifier_uses_expires_in_without_exp(
+    expires_in: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A response with only `expires_in` still gets an expiration."""
+    _patch_public_dns(monkeypatch)
+    payload = _google_token_info(exp=None, expires_in=expires_in)
+    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, json=payload))
+    async with httpx2.AsyncClient(transport=transport) as client:
+        verified = await TokenInfoVerifier(audience=_GOOGLE_CLIENT_ID, http_client=client).verify_token("token")
+    assert verified is not None
+    assert verified.expires_at is not None
+    assert 0 < verified.expires_at - time.time() <= 60
+
+
+@pytest.mark.parametrize(
+    ("options", "message"),
+    [
+        ({"audience": ""}, "audience must not be empty"),
+        ({"audience": []}, "audience must contain at least one"),
+        ({"audience": "client", "url": "http://idp.example.com/tokeninfo"}, "https"),
+        ({"audience": "client", "issuer": " "}, "issuer must be a non-empty string"),
+        ({"audience": "client", "cache_ttl_seconds": 0}, "cache_ttl_seconds must be a positive"),
+        ({"audience": "client", "cache_max_entries": 0}, "cache_max_entries must be a positive"),
+        ({"audience": "client", "timeout": 0}, "timeout must be a positive"),
+    ],
+)
+def test_token_info_verifier_validates_options(options: dict[str, Any], message: str) -> None:
+    """Empty and out-of-range options fail at startup."""
+    with pytest.raises(ValueError, match=message):
+        TokenInfoVerifier(**options)

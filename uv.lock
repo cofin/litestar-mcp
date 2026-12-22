@@ -1984,7 +1984,7 @@ wheels = [
 
 [[package]]
 name = "litestar-mcp"
-version = "0.25.1"
+version = "0.26.0"
 source = { editable = "." }
 dependencies = [
     { name = "anyio" },
@@ -2123,8 +2123,8 @@ test = [
 
 [package.metadata]
 requires-dist = [
-    { name = "a2a-sdk", marker = "extra == 'a2a'", specifier = ">=1.1.4" },
-    { name = "a2a-sdk", marker = "extra == 'all'", specifier = ">=1.1.4" },
+    { name = "a2a-sdk", marker = "extra == 'a2a'", specifier = ">=1.4.1" },
+    { name = "a2a-sdk", marker = "extra == 'all'", specifier = ">=1.4.1" },
     { name = "anyio", specifier = ">=4.1" },
     { name = "google-genai", marker = "extra == 'all'", specifier = ">=2.29.0" },
     { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=2.29.0" },
