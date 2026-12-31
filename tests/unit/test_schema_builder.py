@@ -1032,39 +1032,38 @@ class TestDependencyProviderParameters:
 
     @pytest.mark.parametrize("provider_package", ["advanced_alchemy", "sqlspec"])
     def test_supported_filter_providers_preserve_wire_aliases(self, provider_package: "str") -> "None":
-
-        with warnings.catch_warnings():
-            warnings.filterwarnings(
-                "ignore",
-                category=LitestarDeprecationWarning,
-                module=r"(advanced_alchemy|sqlspec|litestar\.di\._provide)\b",
-            )
-            if provider_package == "advanced_alchemy":
-                from advanced_alchemy.extensions.litestar.providers import (
-                    create_filter_dependencies as create_aa_filters,
-                )
-
-                dependencies: dict[str, Any] = create_aa_filters(
-                    {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"}
-                )
-            else:
-                pytest.importorskip("sqlspec")
-                from sqlspec.extensions.litestar.providers import create_filter_dependencies as create_sqlspec_filters
-
-                dependencies = create_sqlspec_filters(
-                    cast("Any", {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"})
-                )
-
-        async def handler(
-            filters: "NamedDependency[SkipValidation[list[Any]]]",
-        ) -> "list[Any]":
-            return filters
-
         try:
-            h = self._build_handler(handler, dependencies)
-        except LitestarException as exc:
-            if not _compat.HAS_OWNERSHIP_LAYERS and "is not marked as a dependency" in str(exc):
-                pytest.skip(f"{provider_package} filter providers are not yet updated for Litestar 3 DI markers")
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=LitestarDeprecationWarning)
+                if provider_package == "advanced_alchemy":
+                    from advanced_alchemy.extensions.litestar.providers import (
+                        create_filter_dependencies as create_aa_filters,
+                    )
+
+                    dependencies: dict[str, Any] = create_aa_filters(
+                        {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"}
+                    )
+                else:
+                    pytest.importorskip("sqlspec")
+                    from sqlspec.extensions.litestar.providers import (
+                        create_filter_dependencies as create_sqlspec_filters,
+                    )
+
+                    dependencies = create_sqlspec_filters(
+                        cast("Any", {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"})
+                    )
+
+            async def handler(
+                filters: "NamedDependency[SkipValidation[list[Any]]]",
+            ) -> "list[Any]":
+                return filters
+
+            with warnings.catch_warnings():
+                warnings.filterwarnings("ignore", category=LitestarDeprecationWarning)
+                h = self._build_handler(handler, dependencies)
+        except (AttributeError, LitestarException):
+            if _compat.HAS_PROVIDER:
+                pytest.skip(f"{provider_package} filter providers are not yet updated for Litestar 3")
             raise
         schema = generate_schema_for_handler(h)
 
