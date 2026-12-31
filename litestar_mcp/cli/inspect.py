@@ -10,9 +10,8 @@ from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import msgspec
-from rich.console import Console
-from rich.table import Table
 
+from litestar_mcp._cli_compat import Table, create_console, echo, load_click_module
 from litestar_mcp.core.serialization import encode_json, format_json
 from litestar_mcp.mcp.elicitation import extract_elicitation_specs
 from litestar_mcp.mcp.registry import render_prompt_entry, should_include_prompt
@@ -41,10 +40,7 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.plugin import LitestarMCP
     from litestar_mcp.mcp.skills import Skill
 else:
-    try:
-        import rich_click as click
-    except ImportError:
-        import click
+    click = load_click_module()
 
 __all__ = (
     "InspectCompletionSummary",
@@ -410,7 +406,7 @@ def _first_line(text: "str") -> "str":
     return stripped.splitlines()[0].strip() if stripped else ""
 
 
-def _render_server_info_table(report: "InspectReport", console: "Console") -> "None":
+def _render_server_info_table(report: "InspectReport", console: "Any") -> "None":
     table = Table(title="Server Info")
     table.add_column("Property", style="bold", no_wrap=True)
     table.add_column("Value")
@@ -421,7 +417,7 @@ def _render_server_info_table(report: "InspectReport", console: "Console") -> "N
     console.print(table)
 
 
-def _render_capabilities_table(report: "InspectReport", console: "Console") -> "None":
+def _render_capabilities_table(report: "InspectReport", console: "Any") -> "None":
     table = Table(title="Capabilities")
     table.add_column("Capability", style="bold", no_wrap=True)
     table.add_column("2026-07-28")
@@ -438,7 +434,7 @@ def _render_capabilities_table(report: "InspectReport", console: "Console") -> "
     console.print(table)
 
 
-def _render_tools_table(report: "InspectReport", console: "Console") -> "None":
+def _render_tools_table(report: "InspectReport", console: "Any") -> "None":
     table = Table(title=f"Tools ({len(report.tools)})")
     table.add_column("Name", style="bold", no_wrap=True)
     table.add_column("Required Args")
@@ -458,7 +454,7 @@ def _render_tools_table(report: "InspectReport", console: "Console") -> "None":
     console.print(table)
 
 
-def _render_resources_table(report: "InspectReport", console: "Console") -> "None":
+def _render_resources_table(report: "InspectReport", console: "Any") -> "None":
     table = Table(title=f"Resources ({len(report.resources)})")
     table.add_column("Name", style="bold", no_wrap=True)
     table.add_column("URI", no_wrap=True)
@@ -474,7 +470,7 @@ def _render_resources_table(report: "InspectReport", console: "Console") -> "Non
     console.print(table)
 
 
-def _render_prompts_table(report: "InspectReport", console: "Console") -> "None":
+def _render_prompts_table(report: "InspectReport", console: "Any") -> "None":
     table = Table(title=f"Prompts ({len(report.prompts)})")
     table.add_column("Name", style="bold", no_wrap=True)
     table.add_column("Source", no_wrap=True)
@@ -490,7 +486,7 @@ def _render_prompts_table(report: "InspectReport", console: "Console") -> "None"
     console.print(table)
 
 
-def _render_skills_table(report: "InspectReport", console: "Console") -> "None":
+def _render_skills_table(report: "InspectReport", console: "Any") -> "None":
     table = Table(title=f"Skills ({len(report.skills)})")
     table.add_column("Name", style="bold", no_wrap=True)
     table.add_column("Tags")
@@ -506,7 +502,7 @@ def _render_skills_table(report: "InspectReport", console: "Console") -> "None":
     console.print(table)
 
 
-def _render_completions_table(report: "InspectReport", console: "Console") -> "None":
+def _render_completions_table(report: "InspectReport", console: "Any") -> "None":
     table = Table(title=f"Completions ({len(report.completions)})")
     table.add_column("Ref Type", style="bold", no_wrap=True)
     table.add_column("Target", no_wrap=True)
@@ -516,12 +512,12 @@ def _render_completions_table(report: "InspectReport", console: "Console") -> "N
     console.print(table)
 
 
-def render_inspect_text(report: "InspectReport", console: "Console") -> "None":
-    """Print Rich summary tables for an `InspectReport` to `console`.
+def render_inspect_text(report: "InspectReport", console: "Any") -> "None":
+    """Print summary tables for an `InspectReport` to `console`.
 
     Args:
         report: Introspection report to display.
-        console: Target Rich console.
+        console: Target console supporting `.print(...)`.
     """
     _render_server_info_table(report, console)
     _render_capabilities_table(report, console)
@@ -658,7 +654,7 @@ def inspect_command(
         raise click.ClickException(str(exc)) from exc
 
     if as_json:
-        click.echo(render_inspect_json(report, indent=indent))
+        echo(render_inspect_json(report, indent=indent))
         return
 
-    render_inspect_text(report, Console())
+    render_inspect_text(report, create_console())

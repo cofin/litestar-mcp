@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from litestar import Litestar, get
+from litestar.di import NamedDependency
 
 from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, SkillCatalog
 
@@ -12,7 +13,7 @@ SKILLS_ROOT = Path(__file__).resolve().parents[1] / "skills"
 
 
 @get("/skills-catalog")
-async def list_skills_catalog(skill_catalog: SkillCatalog) -> dict[str, Any]:
+async def list_skills_catalog(skill_catalog: NamedDependency[SkillCatalog]) -> dict[str, Any]:
     skills = await skill_catalog.list_skills()
     return {
         "skills": [

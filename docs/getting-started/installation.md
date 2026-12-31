@@ -4,13 +4,13 @@ title: Installation & Extras
 
 # Installation and Extras
 
-`litestar-mcp` requires Python 3.10 or newer and Litestar 2.23 or newer. The base install stays small so you only add the protocol, auth, or queue integrations your service uses.
+`litestar-mcp` requires Python 3.10 or newer and Litestar 2.25 or newer. The base install stays small so you only add the protocol, CLI, auth, or queue integrations your service uses.
 
 ---
 
 ## Base Package
 
-The base install includes the Litestar plugin, the standalone server wrapper, Streamable HTTP and stdio transports, skills, CLI commands, in-process tasks, and the agent runtime.
+The base install includes the Litestar plugin, the standalone server wrapper, Streamable HTTP and stdio transports, skills, in-process tasks, and the agent runtime. Install the `cli` extra to enable the Litestar MCP and ACP CLI commands.
 
 === "uv"
 
@@ -46,11 +46,12 @@ Install optional extras when you need distributed queues, OAuth JWT helpers, tra
 | :--- | :--- | :--- |
 | `a2a` | `a2a-sdk>=1.4.1`, `protobuf>=5.29.5` | Agent2Agent server plugin (`LitestarA2A`), REST bindings, and agent bridges |
 | `acp` | `websockets>=15.0` | Agent Client Protocol plugin (`LitestarACP`), client, stdio runner, and WebSocket bridge |
+| `cli` | `click` | Litestar MCP and ACP CLI commands (uses Rich and Rich Click automatically when installed) |
 | `google-genai` | `google-genai>=2.29.0` | Google GenAI model adapter (`GoogleGenAIClient`) for the agent runtime |
 | `oauth` | `pyjwt[crypto]>=2.10.1` | OAuth 2.1 JWT verification and authorization proxy helpers |
 | `opentelemetry` | `opentelemetry-api>=1.20.0` | OpenTelemetry span emission via `TelemetryConfig` |
 | `queues` | `litestar-queues>=0.13.0` | Distributed MCP tasks, durable workflows, and queued agent turns |
-| `all` | All six extras above | Every optional integration in one install |
+| `all` | All seven extras above | Every optional integration in one install |
 
 ---
 

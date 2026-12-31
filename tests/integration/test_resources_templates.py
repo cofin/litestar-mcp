@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 from litestar import Litestar, get
+from litestar.params import FromPath
 from litestar.testing import AsyncTestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, mcp_resource
@@ -40,7 +41,7 @@ async def test_resources_templates_list_surfaces_registered_template() -> "None"
         mcp_resource_template="app://w/{wid}/f/{fid}",
         sync_to_thread=False,
     )
-    def handler(wid: "str", fid: "str") -> "dict[str, str]":
+    def handler(wid: FromPath[str], fid: FromPath[str]) -> "dict[str, str]":
         return {"wid": wid, "fid": fid}
 
     async with AsyncTestClient(app=_app(handler)) as client:
@@ -57,7 +58,7 @@ async def test_resources_read_dispatches_template_uri_with_extracted_vars() -> "
         mcp_resource_template="app://w/{wid}/f/{fid}",
         sync_to_thread=False,
     )
-    def handler(wid: "str", fid: "str") -> "dict[str, str]":
+    def handler(wid: FromPath[str], fid: FromPath[str]) -> "dict[str, str]":
         return {"wid": wid, "fid": fid}
 
     async with AsyncTestClient(app=_app(handler)) as client:
@@ -75,7 +76,7 @@ async def test_resources_read_unknown_uri_returns_error() -> "None":
         mcp_resource_template="app://w/{wid}",
         sync_to_thread=False,
     )
-    def handler(wid: "str") -> "dict[str, str]":
+    def handler(wid: FromPath[str]) -> "dict[str, str]":
         return {"wid": wid}
 
     async with AsyncTestClient(app=_app(handler)) as client:
@@ -91,7 +92,7 @@ async def test_completion_complete_returns_empty_default_for_registered_template
         mcp_resource_template="app://w/{wid}",
         sync_to_thread=False,
     )
-    def handler(wid: "str") -> "dict[str, str]":
+    def handler(wid: FromPath[str]) -> "dict[str, str]":
         return {"wid": wid}
 
     async with AsyncTestClient(app=_app(handler)) as client:
@@ -132,11 +133,11 @@ async def test_ambiguous_templates_resolve_first_registered() -> "None":
     """When two templates could match the same URI, registration order wins."""
 
     @get("/a/{x:str}", mcp_resource="first", mcp_resource_template="app://x/{x}", sync_to_thread=False)
-    def first(x: "str") -> "dict[str, str]":
+    def first(x: FromPath[str]) -> "dict[str, str]":
         return {"which": "first", "x": x}
 
     @get("/b/{x:str}", mcp_resource="second", mcp_resource_template="app://x/{x}", sync_to_thread=False)
-    def second(x: "str") -> "dict[str, str]":
+    def second(x: FromPath[str]) -> "dict[str, str]":
         return {"which": "second", "x": x}
 
     async with AsyncTestClient(app=_app(first, second)) as client:
@@ -169,7 +170,7 @@ async def test_templated_routes_excluded_from_resources_list_across_registration
             mcp_resource_template=expected_template,
             sync_to_thread=False,
         )
-        def opt_tpl_handler(wid: "str") -> "dict[str, str]":
+        def opt_tpl_handler(wid: FromPath[str]) -> "dict[str, str]":
             return {"wid": wid}
 
         target_handler: Any = opt_tpl_handler
@@ -181,7 +182,7 @@ async def test_templated_routes_excluded_from_resources_list_across_registration
             mcp_resource_uri=expected_template,
             sync_to_thread=False,
         )
-        def opt_uri_handler(wid: "str") -> "dict[str, str]":
+        def opt_uri_handler(wid: FromPath[str]) -> "dict[str, str]":
             return {"wid": wid}
 
         target_handler = opt_uri_handler
@@ -189,7 +190,7 @@ async def test_templated_routes_excluded_from_resources_list_across_registration
 
         @mcp_resource(res_name, uri=expected_template)
         @get("/r/{wid:str}", sync_to_thread=False)
-        def dec_outer_handler(wid: "str") -> "dict[str, str]":
+        def dec_outer_handler(wid: FromPath[str]) -> "dict[str, str]":
             return {"wid": wid}
 
         target_handler = dec_outer_handler
@@ -197,7 +198,7 @@ async def test_templated_routes_excluded_from_resources_list_across_registration
 
         @get("/r/{wid:str}", sync_to_thread=False)
         @mcp_resource(res_name, uri_template=expected_template)
-        def dec_inner_handler(wid: "str") -> "dict[str, str]":
+        def dec_inner_handler(wid: FromPath[str]) -> "dict[str, str]":
             return {"wid": wid}
 
         target_handler = dec_inner_handler

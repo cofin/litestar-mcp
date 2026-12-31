@@ -126,15 +126,19 @@ Call `await ctx.log(level, data, logger=...)` inside any handler or background t
 
 ```python title="server_logging.py"
 from litestar import post
+from litestar.di import NamedDependency
+from litestar.params import FromQuery
 
-from litestar_mcp import LitestarMCP, MCPConfig, get_mcp_request_context
+from litestar_mcp import LitestarMCP, MCPConfig, MCPRequestContext
 
 
 @post("/deployments", mcp_tool="rollout_service")
-async def rollout_service(service: str) -> dict[str, str]:
+async def rollout_service(
+    service: FromQuery[str],
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> dict[str, str]:
     """Emit a structured log message to the calling MCP client."""
-    ctx = get_mcp_request_context()
-    await ctx.log(
+    await mcp_context.log(
         "info",
         {"event": "rollout_started", "service": service},
         logger="deployments",

@@ -3,6 +3,7 @@
 # --8<-- [start:example]
 import msgspec
 from litestar import Litestar, get
+from litestar.params import FromQuery
 
 from litestar_mcp import LitestarMCP, mcp_tool
 
@@ -22,7 +23,7 @@ class ReportSummary(msgspec.Struct):
     meta={"ui": {"resourceUri": "ui://reports/view.html"}},
 )
 @get("/apps/summary", sync_to_thread=False)
-def report_summary(report_id: str) -> ReportSummary:
+def report_summary(report_id: FromQuery[str]) -> ReportSummary:
     return ReportSummary(
         report_id=report_id,
         title=f"Report {report_id}",

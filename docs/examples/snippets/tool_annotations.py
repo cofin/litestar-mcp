@@ -1,7 +1,10 @@
 """Snippet: MCP ToolAnnotations, HTTP verb inference, and route opt overrides."""
 
 # --8<-- [start:example]
+from typing import Annotated
+
 from litestar import Litestar, delete, get, post, put
+from litestar.params import FromPath, QueryParameter
 
 from litestar_mcp import LitestarMCP, MCPConfig, mcp_tool
 
@@ -13,13 +16,13 @@ async def list_items() -> list[str]:
 
 
 @post("/items/search", mcp_tool="search_items", mcp_read_only=True)
-async def search_items(query: str) -> list[str]:
+async def search_items(search_term: Annotated[str, QueryParameter(name="query")]) -> list[str]:
     """Search items via POST while overriding readOnlyHint=True."""
-    return [query]
+    return [search_term]
 
 
 @put("/items/{item_id:str}", mcp_tool="replace_item")
-async def replace_item(item_id: str) -> dict[str, str]:
+async def replace_item(item_id: FromPath[str]) -> dict[str, str]:
     """Replace an item with inferred readOnlyHint=False and idempotentHint=True."""
     return {"id": item_id, "status": "replaced"}
 
@@ -36,7 +39,7 @@ async def replace_item(item_id: str) -> dict[str, str]:
     },
 )
 @get("/items/{item_id:str}/inspect")
-async def inspect_item(item_id: str) -> dict[str, str]:
+async def inspect_item(item_id: FromPath[str]) -> dict[str, str]:
     """Inspect a catalog item with explicit decorator annotations."""
     return {"id": item_id}
 
@@ -53,7 +56,7 @@ async def inspect_item(item_id: str) -> dict[str, str]:
     },
     status_code=200,
 )
-async def delete_item(item_id: str) -> dict[str, str]:
+async def delete_item(item_id: FromPath[str]) -> dict[str, str]:
     """Delete an item with inferred destructiveHint=True merged with mcp_annotations."""
     return {"deleted": item_id}
 

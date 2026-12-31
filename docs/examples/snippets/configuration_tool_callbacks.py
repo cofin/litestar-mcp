@@ -1,11 +1,14 @@
 """Snippet: MCP tool-call callback configuration."""
 
 # --8<-- [start:example]
+import logging
 from typing import Any
 
 from litestar import Litestar, Request
 
 from litestar_mcp import LitestarMCP, MCPConfig
+
+logger = logging.getLogger(__name__)
 
 
 async def after_tool_call(
@@ -17,7 +20,8 @@ async def after_tool_call(
     exception: Exception | None,
     duration: float,
 ) -> None:
-    request.app.logger.info(
+    _ = arguments, request, result
+    logger.info(
         "mcp tool=%s duration=%0.4f failed=%s",
         tool_name,
         duration,

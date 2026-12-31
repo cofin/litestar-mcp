@@ -10,12 +10,14 @@ import httpx2
 import pytest
 from litestar import Litestar, Request, get
 from litestar.connection import ASGIConnection
+from litestar.di import NamedDependency
 from litestar.exceptions import PermissionDeniedException
 from litestar.handlers import BaseRouteHandler
 from litestar.openapi.config import OpenAPIConfig
+from litestar.params import FromQuery
 from litestar.testing import TestClient
 
-from litestar_mcp import LitestarMCP, MCPConfig, get_mcp_request_context
+from litestar_mcp import LitestarMCP, MCPConfig, MCPRequestContext
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth import (
     OAUTH_PROXY_STORE_NAME,
@@ -269,14 +271,16 @@ async def test_oauth_scope_enforcement_and_tool_identity_propagation() -> None:
     """Verify 403 insufficient_scope, tools/call VerifiedToken propagation, and 2025-11-25 session isolation."""
 
     @get("/whoami", opt={"mcp_tool": "whoami"})
-    async def whoami(request: Request[Any, Any, Any]) -> dict[str, Any]:
+    async def whoami(
+        request: Request[Any, Any, Any],
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> dict[str, Any]:
         auth_obj = request.auth
         assert isinstance(auth_obj, VerifiedToken)
-        ctx = get_mcp_request_context()
         return {
             "subject": auth_obj.subject,
             "scopes": list(auth_obj.scopes),
-            "owner_id": ctx.owner_id,
+            "owner_id": mcp_context.owner_id,
         }
 
     plugin = LitestarMCP(
@@ -399,13 +403,16 @@ async def test_oauth_jwt_verifier_end_to_end(monkeypatch: pytest.MonkeyPatch) ->
         )
 
         @get("/profile", opt={"mcp_tool": "profile"})
-        async def profile(request: Request[Any, Any, Any]) -> dict[str, Any]:
+        async def profile(
+            request: Request[Any, Any, Any],
+            mcp_context: NamedDependency[MCPRequestContext],
+        ) -> dict[str, Any]:
             auth_obj = request.auth
             assert isinstance(auth_obj, VerifiedToken)
             return {
                 "subject": auth_obj.subject,
                 "issuer": auth_obj.issuer,
-                "owner_id": get_mcp_request_context().owner_id,
+                "owner_id": mcp_context.owner_id,
             }
 
         plugin = LitestarMCP(MCPConfig(oauth=oauth_config))
@@ -501,10 +508,14 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
     )
 
     @get("/echo", opt={"mcp_tool": "echo"})
-    async def echo(request: Request[Any, Any, Any], message: str = "hello") -> dict[str, Any]:
+    async def echo(
+        request: Request[Any, Any, Any],
+        mcp_context: NamedDependency[MCPRequestContext],
+        message: FromQuery[str] = "hello",
+    ) -> dict[str, Any]:
         return {
             "message": message,
-            "owner_id": get_mcp_request_context().owner_id,
+            "owner_id": mcp_context.owner_id,
             "subject": request.auth.subject,
         }
 

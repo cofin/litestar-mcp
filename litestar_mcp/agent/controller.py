@@ -13,6 +13,7 @@ from litestar.params import FromPath, JSONBody  # noqa: TC002
 from litestar.response import ServerSentEvent
 from litestar.status_codes import HTTP_200_OK
 
+from litestar_mcp._compat import resolve_handler_type_encoders
 from litestar_mcp.agent.guards import BudgetExceededError
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.spec import AgentMessage  # noqa: TC001
@@ -107,7 +108,7 @@ class AgentChatController(Controller):
     ) -> "ServerSentEvent":
         """Stream an agent turn over Server-Sent Events from a typed chat payload."""
         turn_req = self._turn(request, data)
-        encoders = request.route_handler.resolve_type_encoders()
+        encoders = resolve_handler_type_encoders(request.route_handler)
 
         async def _producer(send: "MemoryObjectSendStream[AgentStreamFrame]") -> None:
             await runtime.produce(turn_req, send)

@@ -20,11 +20,14 @@ from litestar.channels import ChannelsPlugin
 from litestar.channels.backends.memory import MemoryChannelsBackend
 from litestar.config.app import AppConfig
 from litestar.connection import ASGIConnection
-from litestar.di import Provide
+from litestar.di import NamedDependency
 from litestar.exceptions import ImproperlyConfiguredException
+from litestar.params import FromQuery
 from litestar.status_codes import HTTP_200_OK
 from litestar.stores.memory import MemoryStore
 from litestar.testing import AsyncTestClient
+
+from litestar_mcp._compat import make_provider
 
 pytest.importorskip("litestar_queues")
 
@@ -38,9 +41,9 @@ from litestar_mcp import (
     LitestarMCP,
     MCPConfig,
     MCPInputRequiredResult,
+    MCPRequestContext,
     MCPTaskConfig,
     SkillController,
-    get_mcp_request_context,
     tool,
 )
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, JSONRPCError, JSONRPCErrorException
@@ -87,7 +90,7 @@ def _make_queued_app(
 ) -> tuple[Litestar, QueueTaskExecutor | None]:
     @get("/slow-echo")
     @mcp_tool(name="slow_echo", task_support="optional")
-    async def slow_echo(text: str = "hello") -> dict[str, str]:
+    async def slow_echo(text: FromQuery[str] = "hello") -> dict[str, str]:
         await asyncio.sleep(0.01)
         return {"echo": text}
 
@@ -257,8 +260,7 @@ async def test_worker_typed_tool_json_with_progress_but_without_request_meta() -
         opt = {"mcp_task_support": "optional"}
 
         @tool
-        async def collect(self, data: list[dict[str, int]]) -> dict[str, Any]:
-            context = get_mcp_request_context()
+        async def collect(self, data: list[dict[str, int]], context: MCPRequestContext) -> dict[str, Any]:
             return {
                 "total": sum(item["count"] for item in data),
                 "meta": context.meta,
@@ -570,15 +572,16 @@ async def test_input_required_resumes_on_update() -> None:
 
     @get("/interactive-calc")
     @mcp_tool(name="interactive_calc", task_support="optional")
-    async def interactive_calc() -> MCPInputRequiredResult | dict[str, Any]:
-        context = get_mcp_request_context()
-        if context.input_responses is None:
+    async def interactive_calc(
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> MCPInputRequiredResult | dict[str, Any]:
+        if mcp_context.input_responses is None:
             return MCPInputRequiredResult(
                 input_requests={"q": {"type": "string", "description": "What is the question?"}},
                 request_state="s1",
             )
-        assert context.request_state == "s1"
-        return {"answer": context.input_responses["q"]}
+        assert mcp_context.request_state == "s1"
+        return {"answer": mcp_context.input_responses["q"]}
 
     executor = QueueTaskExecutor()
     app, _ = _make_queued_app(executor=executor, execution_backend="immediate", extra_handlers=[interactive_calc])
@@ -612,9 +615,10 @@ async def test_partial_update_waits_for_all_responses() -> None:
 
     @get("/multi-input")
     @mcp_tool(name="multi_input", task_support="optional")
-    async def multi_input() -> MCPInputRequiredResult | dict[str, Any]:
-        context = get_mcp_request_context()
-        if context.input_responses is None:
+    async def multi_input(
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> MCPInputRequiredResult | dict[str, Any]:
+        if mcp_context.input_responses is None:
             return MCPInputRequiredResult(
                 input_requests={
                     "first": {"type": "string", "description": "First input"},
@@ -622,8 +626,8 @@ async def test_partial_update_waits_for_all_responses() -> None:
                 },
             )
         return {
-            "first": context.input_responses["first"],
-            "second": context.input_responses["second"],
+            "first": mcp_context.input_responses["first"],
+            "second": mcp_context.input_responses["second"],
         }
 
     executor = QueueTaskExecutor()
@@ -667,13 +671,14 @@ async def test_resume_on_other_replica() -> None:
 
     @get("/local-interactive")
     @mcp_tool(name="local_interactive", task_support="optional")
-    async def local_interactive() -> MCPInputRequiredResult | dict[str, Any]:
-        context = get_mcp_request_context()
-        if context.input_responses is None:
+    async def local_interactive(
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> MCPInputRequiredResult | dict[str, Any]:
+        if mcp_context.input_responses is None:
             return MCPInputRequiredResult(
                 input_requests={"confirm": {"type": "boolean", "description": "Proceed?"}},
             )
-        return {"proceeded": context.input_responses["confirm"]}
+        return {"proceeded": mcp_context.input_responses["confirm"]}
 
     executor = QueueTaskExecutor()
     app, _ = _make_queued_app(executor=executor, execution_backend="local", extra_handlers=[local_interactive])
@@ -721,17 +726,18 @@ async def test_resume_attempt_numbers_increase() -> None:
 
     @get("/two-round-input")
     @mcp_tool(name="two_round_input", task_support="optional")
-    async def two_round_input() -> MCPInputRequiredResult | dict[str, Any]:
-        context = get_mcp_request_context()
-        if context.input_responses is None:
+    async def two_round_input(
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> MCPInputRequiredResult | dict[str, Any]:
+        if mcp_context.input_responses is None:
             return MCPInputRequiredResult(
                 input_requests={"step1": {"type": "string", "description": "Step 1"}},
             )
-        if "step1" in context.input_responses and "step2" not in context.input_responses:
+        if "step1" in mcp_context.input_responses and "step2" not in mcp_context.input_responses:
             return MCPInputRequiredResult(
                 input_requests={"step2": {"type": "string", "description": "Step 2"}},
             )
-        return {"step1": context.input_responses["step1"], "step2": context.input_responses["step2"]}
+        return {"step1": mcp_context.input_responses["step1"], "step2": mcp_context.input_responses["step2"]}
 
     executor = QueueTaskExecutor()
     app, _ = _make_queued_app(executor=executor, execution_backend="immediate", extra_handlers=[two_round_input])
@@ -850,7 +856,7 @@ async def test_zero_config_auto_wires_queue_task_executor(with_resolver: bool) -
 
     @get("/auto-echo")
     @mcp_tool(name="auto_echo", task=True)
-    async def auto_echo(text: str = "zero-config") -> dict[str, str]:
+    async def auto_echo(text: FromQuery[str] = "zero-config") -> dict[str, str]:
         return {"echo": text}
 
     queue_plugin = QueuePlugin(
@@ -1115,11 +1121,11 @@ async def test_worker_rehydrates_from_existing_litestar_provide_dependency() -> 
     @get(
         "/admin-report",
         guards=[require_admin_role],
-        dependencies={"current_user": Provide(provide_current_user)},
+        dependencies={"current_user": make_provider(provide_current_user, key="current_user", scope="handler")},
     )
     @mcp_tool(name="admin_report", task=True)
     async def admin_report(
-        current_user: _DomainUser,
+        current_user: NamedDependency[_DomainUser],
         request: Request[Any, Any, Any],
     ) -> dict[str, str]:
         assert isinstance(current_user, _DomainUser)
@@ -1422,7 +1428,7 @@ async def test_task_and_queue_override_hierarchy() -> None:
 async def test_external_mcp_tool_meta_attribute_discovery() -> None:
     """Handlers decorated by external libraries setting _mcp_tool_meta are discovered and normalized."""
 
-    async def external_tool(message: str = "ping") -> dict[str, str]:
+    async def external_tool(message: FromQuery[str] = "ping") -> dict[str, str]:
         return {"reply": message}
 
     setattr(
@@ -1492,10 +1498,9 @@ async def test_queued_worker_progress_and_status_message() -> None:
 
     @get("/worker-progress")
     @mcp_tool(name="worker_progress", task_support="optional")
-    async def worker_progress() -> dict[str, bool]:
-        context = get_mcp_request_context()
+    async def worker_progress(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
         await step_gate.wait()
-        await context.report_progress(1, total=2, message="Worker step 1")
+        await mcp_context.report_progress(1, total=2, message="Worker step 1")
         step_done.set()
         await finish_gate.wait()
         return {"ok": True}
@@ -1611,11 +1616,10 @@ def _build_cross_replica_apps() -> tuple[
 
     @get("/replica-work")
     @mcp_tool(name="replica_work", task_support="optional")
-    async def worker_replica_work() -> dict[str, bool]:
-        context = get_mcp_request_context()
-        await context.report_progress(1, total=2, message="Phase A")
-        await context.log("debug", "drop")
-        await context.log("error", "keep", logger="worker")
+    async def worker_replica_work(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
+        await mcp_context.report_progress(1, total=2, message="Phase A")
+        await mcp_context.log("debug", "drop")
+        await mcp_context.log("error", "keep", logger="worker")
         return {"done": True}
 
     worker_cfg = WorkerConfig(placement="external")
@@ -1798,16 +1802,17 @@ async def test_queued_resume_preserves_progress_and_store_log_level() -> None:
 
     @get("/queued-resume")
     @mcp_tool(name="queued_resume", task_support="optional")
-    async def queued_resume() -> MCPInputRequiredResult | dict[str, bool]:
-        context = get_mcp_request_context()
-        if not context.input_responses:
+    async def queued_resume(
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> MCPInputRequiredResult | dict[str, bool]:
+        if not mcp_context.input_responses:
             return MCPInputRequiredResult(
                 input_requests={"confirm": {"type": "boolean"}},
                 request_state="round-1",
             )
-        await context.report_progress(2, total=2, message="Resumed step 2")
-        await context.log("warning", "skip-warn")
-        await context.log("critical", "done-crit")
+        await mcp_context.report_progress(2, total=2, message="Resumed step 2")
+        await mcp_context.log("warning", "skip-warn")
+        await mcp_context.log("critical", "done-crit")
         return {"resumed": True}
 
     channels = ChannelsPlugin(MemoryChannelsBackend(), channels=["litestar-mcp-subscriptions"])
@@ -1886,8 +1891,8 @@ async def test_queued_missing_progress_token_fails_tool_cleanly() -> None:
 
     @get("/queued-missing-tok")
     @mcp_tool(name="queued_missing_tok", task_support="optional")
-    async def queued_missing_tok() -> dict[str, bool]:
-        await get_mcp_request_context().report_progress(1)
+    async def queued_missing_tok(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
+        await mcp_context.report_progress(1)
         return {"ok": True}
 
     executor = QueueTaskExecutor()

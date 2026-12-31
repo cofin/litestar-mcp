@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any, Literal
 import anyio
 import msgspec
 from litestar.exceptions import SerializationException
-from litestar.stores.memory import MemoryStore
 
+from litestar_mcp._compat import create_default_memory_store
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.middleware import MCPMiddleware
@@ -128,7 +128,7 @@ class ResponseCachingMiddleware(MCPMiddleware):
 
     def _get_store(self) -> "Store":
         if self._store is None:
-            self._store = MemoryStore()
+            self._store = create_default_memory_store()
         return self._store
 
     def _build_cache_key(self, request: "JSONRPCRequest", context: "MCPRequestContext") -> "str | None":

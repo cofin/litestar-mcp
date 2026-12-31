@@ -54,6 +54,10 @@ def build_a2a_plugins(telemetry: "TelemetryConfig | None") -> "PluginManager | N
         return None
     try:
         from a2a.plugins.otel import OpenTelemetryPlugin
+    except ImportError:
+        _logger.warning("A2A telemetry is enabled, but a2a OpenTelemetry is not installed. No spans will be reported.")
+        return None
+    try:
         from opentelemetry import trace
     except ImportError:
         _logger.warning("A2A telemetry is enabled, but OpenTelemetry is not installed. No spans will be reported.")

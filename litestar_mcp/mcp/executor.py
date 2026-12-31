@@ -28,14 +28,32 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote, urlencode
 
 from litestar import Litestar, Request
-from litestar._asgi.routing_trie.traversal import parse_path_params
 from litestar.connection import ASGIConnection
-from litestar.exceptions import ImproperlyConfiguredException, PermissionDeniedException, SerializationException
+from litestar.datastructures import State
+from litestar.exceptions import (
+    HTTPException,
+    ImproperlyConfiguredException,
+    PermissionDeniedException,
+    SerializationException,
+)
 from litestar.response import Response
 from litestar.serialization import get_serializer
 from litestar.types.empty import Empty
-from litestar.utils.sync import ensure_async_callable
 
+from litestar_mcp._compat import (
+    HAS_OWNERSHIP_LAYERS,
+    get_handler_body_field,
+    handler_to_response,
+    invoke_route_handler,
+    prepare_dynamic_handlers,
+    resolve_handler_after_response,
+    resolve_handler_before_request,
+    resolve_handler_exception_handlers,
+    resolve_handler_guards,
+    resolve_handler_request_class,
+    resolve_handler_type_encoders,
+)
+from litestar_mcp.core.context import MCP_REQUEST_CONTEXT_STATE_KEY
 from litestar_mcp.core.jsonrpc import JSONRPCErrorException
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.content import (
@@ -71,6 +89,7 @@ __all__ = (
     "execute_handler",
     "execute_handler_response",
     "execute_tool",
+    "register_route_path_parameters",
     "require_internal_dispatch",
 )
 
@@ -79,6 +98,10 @@ _logger = logging.getLogger(__name__)
 _NON_JSON_STATUS = 500
 _ERROR_STATUS_FLOOR = 400
 _INTERNAL_DISPATCH_SCOPE_KEY = "litestar_mcp.internal_dispatch"
+_TRANSIENT_INHERITED_STATE_KEYS = (
+    "litestar_mcp.stream_state",
+    _INTERNAL_DISPATCH_SCOPE_KEY,
+)
 _PATH_PLACEHOLDER_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)(?::[^}]*)?\}")
 _EXCLUDED_DISPATCH_HEADERS = frozenset(
     {b"content-encoding", b"content-length", b"content-type", b"host", b"transfer-encoding"}
@@ -95,7 +118,8 @@ class InternalDispatchOnlyError(PermissionDeniedException):
 
 def require_internal_dispatch(connection: "ASGIConnection[Any, Any, Any, Any]", _: "BaseRouteHandler") -> "None":
     """Reject direct HTTP access to routes that only serve MCP dispatch."""
-    if not connection.scope.get(_INTERNAL_DISPATCH_SCOPE_KEY):
+    scope_state = connection.scope.get("state")
+    if not (isinstance(scope_state, Mapping) and scope_state.get(_INTERNAL_DISPATCH_SCOPE_KEY)):
         raise InternalDispatchOnlyError
 
 
@@ -203,6 +227,7 @@ async def execute_tool(
     request: "Request[Any, Any, Any] | None" = None,
     config: "MCPConfig | None" = None,
     tool_name: "str | None" = None,
+    mcp_context: "Any | None" = None,
 ) -> "Any":
     """Execute an MCP tool handler through Litestar's full HTTP pipeline.
 
@@ -242,6 +267,8 @@ async def execute_tool(
             tool-call observability callbacks are invoked around dispatch.
         tool_name: MCP tool name for callback payloads. Omit for resources,
             prompts, CLI calls, and other non-``tools/call`` dispatch.
+        mcp_context: Optional active ``MCPRequestContext`` bound into the
+            synthesized request's ``scope["state"]`` for DI and confirmation helpers.
 
     Returns:
         The decoded response body for success paths.
@@ -278,8 +305,10 @@ async def execute_tool(
                 base_scope=base_scope,
                 app=app,
                 path_parameters=path_parameters,
+                mcp_context=mcp_context,
             )
-            dispatch_request = Request(
+            request_cls = resolve_handler_request_class(handler)
+            dispatch_request = request_cls(
                 cast("Any", dispatch_scope),
                 receive=cast("Any", receive),
             )
@@ -312,6 +341,7 @@ async def execute_handler_response(
     tool_args: "dict[str, Any]",
     *,
     request: "Request[Any, Any, Any] | None" = None,
+    mcp_context: "Any | None" = None,
 ) -> "MCPHandlerResponse":
     """Execute a handler and return raw response bytes plus decoded content."""
     path_parameters = _find_route_path_parameters(app, handler)
@@ -323,8 +353,10 @@ async def execute_handler_response(
             base_scope=base_scope,
             app=app,
             path_parameters=path_parameters,
+            mcp_context=mcp_context,
         )
-        dispatch_request: Request[Any, Any, Any] = Request(
+        request_cls = resolve_handler_request_class(handler)
+        dispatch_request: Request[Any, Any, Any] = request_cls(
             cast("Any", dispatch_scope),
             receive=cast("Any", receive),
         )
@@ -419,11 +451,8 @@ def _encode_content_value(
 
 def _serialize_tool_result(tool_result: "MCPToolResult", handler: "HTTPRouteHandler") -> "MCPToolResult":
     """Apply route `type_encoders` and `msgspec` rules to an explicit `MCPToolResult`."""
-    resolve_fn = getattr(handler, "resolve_type_encoders", None)
-    resolved = resolve_fn() if callable(resolve_fn) else None
-    type_encoders: TypeEncodersMap | None = (
-        cast("TypeEncodersMap", resolved) if isinstance(resolved, Mapping) and resolved else None
-    )
+    resolved = resolve_handler_type_encoders(handler)
+    type_encoders: TypeEncodersMap | None = resolved or None
     serializer = get_serializer(type_encoders) if type_encoders else None
     normalized_content = _encode_content_value(
         tool_result.content,
@@ -452,6 +481,11 @@ async def _run_handler_pipeline(
     """Run guards, hooks, dependency resolution, handler dispatch, and response rendering."""
     try:
         try:
+            if not HAS_OWNERSHIP_LAYERS and getattr(handler, "_injection_setup", None) is None:
+                prepared = prepare_dynamic_handlers(handler, app)
+                if prepared:
+                    handler = prepared[0][0]
+
             state_scope = dispatch_request.scope.setdefault("state", {})
             app_dishka = getattr(app.state, "dishka_container", None)
             if "dishka_container" not in state_scope and callable(app_dishka):
@@ -460,29 +494,15 @@ async def _run_handler_pipeline(
                 )
                 state_scope["dishka_container"] = req_container
 
-            await _enforce_guards(handler, dispatch_request)
-
-            short_circuit = await _run_before_request(handler, dispatch_request)
-            if short_circuit is not Empty and short_circuit:
-                raw_result = short_circuit
-            else:
-                kwargs_model = handler.create_kwargs_model(path_parameters=path_parameters)
-                kwargs = await kwargs_model.to_kwargs(connection=dispatch_request)
-                if kwargs.get("data") is Empty:
-                    del kwargs["data"]
-                cleanup_group = await kwargs_model.resolve_dependencies(dispatch_request, kwargs)
-                await stack.enter_async_context(cleanup_group)
-                for user_dep_key in ("current_user", "user", "principal"):
-                    if user_dep_key in kwargs and kwargs[user_dep_key] is not None:
-                        if type(dispatch_request.scope.get("user")).__name__ == "PrincipalProxy":
-                            dispatch_request.scope["user"] = kwargs[user_dep_key]
-                        break
-                parsed_kwargs = handler.signature_model.parse_values_from_connection_kwargs(
-                    connection=dispatch_request,
-                    kwargs=kwargs,
-                )
-                handler_fn = ensure_async_callable(handler.fn)
-                raw_result = await handler_fn(**parsed_kwargs)
+            raw_result = await invoke_route_handler(
+                handler,
+                app,
+                path_parameters,
+                dispatch_request,
+                stack,
+                enforce_guards=_enforce_guards,
+                run_before_request=_run_before_request,
+            )
 
             if isinstance(raw_result, MCPToolResult):
                 raw_result = _serialize_tool_result(raw_result, cast("HTTPRouteHandler", handler))
@@ -507,7 +527,7 @@ async def _run_handler_pipeline(
                 )
 
             http_handler = cast("HTTPRouteHandler", handler)
-            asgi_app = await http_handler.to_response(app=app, data=raw_result, request=dispatch_request)
+            asgi_app = await handler_to_response(http_handler, app, raw_result, dispatch_request)
             response = await _capture_asgi_response(
                 asgi_app,
                 dispatch_request,
@@ -532,7 +552,7 @@ async def _enforce_guards(handler: "BaseRouteHandler", request: "Request[Any, An
     Walks app → router → controller → handler guards, same as Litestar's own
     HTTP dispatch. First failure aborts the invocation.
     """
-    for guard in handler.resolve_guards():
+    for guard in resolve_handler_guards(handler):
         result = guard(request, handler)
         if inspect.isawaitable(result):
             await result
@@ -566,7 +586,7 @@ async def _run_before_request(
         handler, falsy falls through to normal dispatch).
     """
     http_handler = cast("HTTPRouteHandler", handler)
-    hook = http_handler.resolve_before_request()
+    hook = resolve_handler_before_request(http_handler)
     if hook is None:
         return Empty
     if _hook_is_app_level(hook, request.app, "before_request"):
@@ -587,7 +607,7 @@ async def _run_after_response(
     ``/mcp`` HTTP request already fires it.
     """
     http_handler = cast("HTTPRouteHandler", handler)
-    hook = http_handler.resolve_after_response()
+    hook = resolve_handler_after_response(http_handler)
     if hook is None:
         return
     if _hook_is_app_level(hook, request.app, "after_response"):
@@ -700,7 +720,17 @@ async def _capture_asgi_response(
 
     scope = cast("Scope", request.scope)
     receive: Receive = request.receive
-    send: Send = request.app._wrap_send(_sink_send, scope)  # noqa: SLF001
+    before_send_hooks = request.app.before_send
+    if before_send_hooks:
+
+        async def _wrapped_send(message: "Message") -> "None":
+            for hook in before_send_hooks:
+                await hook(message, scope)
+            await _sink_send(message)
+
+        send: Send = _wrapped_send
+    else:
+        send = _sink_send
     await asgi_app(scope, receive, send)
 
     if status_code == 0:
@@ -798,19 +828,27 @@ async def _dispatch_via_exception_handlers(
     request: "Request[Any, Any, Any]",
     exc: "Exception",
 ) -> "MCPHandlerResponse | None":
-    """Walk ``handler.resolve_exception_handlers()`` MRO-style for ``exc``.
+    """Look up an exception handler matching Litestar's status-code then MRO precedence.
 
     Returns:
         Captured response when a handler matches and renders a response;
         ``None`` when no handler matches (caller must re-raise).
     """
-    exception_handlers = handler.resolve_exception_handlers() or {}
+    exception_handlers = resolve_handler_exception_handlers(handler) or {}
     matched = None
-    for exc_type in type(exc).__mro__:
-        candidate = exception_handlers.get(exc_type)
-        if candidate is not None:
-            matched = candidate
-            break
+    default_handler = None
+    if isinstance(exc, HTTPException):
+        matched = exception_handlers.get(exc.status_code)
+    else:
+        default_handler = exception_handlers.get(500)
+    if matched is None:
+        for exc_type in type(exc).__mro__:
+            candidate = exception_handlers.get(exc_type)
+            if candidate is not None:
+                matched = candidate
+                break
+    if matched is None:
+        matched = default_handler
     if matched is None:
         return None
 
@@ -835,6 +873,19 @@ async def _dispatch_via_exception_handlers(
 
 
 _PATH_PARAMETERS_CACHE_STATE_KEY = "_litestar_mcp_path_parameters_cache"
+
+
+def register_route_path_parameters(
+    app: "Litestar",
+    handler: "BaseRouteHandler",
+    path_parameters: "Mapping[str, Any]",
+) -> "None":
+    """Cache path parameter definitions for a detached dynamic handler on ``app.state``."""
+    cache: dict[Any, dict[str, Any]] | None = getattr(app.state, _PATH_PARAMETERS_CACHE_STATE_KEY, None)
+    if cache is None:
+        cache = {}
+        setattr(app.state, _PATH_PARAMETERS_CACHE_STATE_KEY, cache)
+    cache[handler] = dict(path_parameters)
 
 
 def _find_route_path_parameters(app: "Litestar", handler: "BaseRouteHandler") -> "dict[str, Any]":
@@ -897,26 +948,17 @@ def _coerce_path_params(
     present = tuple(defn for name, defn in path_parameters.items() if name in raw_values)
     if not present:
         return {}
-    try:
-        values_tuple = tuple(str(raw_values[defn.name]) for defn in present)
-        return parse_path_params(present, values_tuple)
-    except (ValueError, TypeError) as exc:
-        offending = next(
-            (defn.name for defn in present if _parser_would_reject(defn, raw_values[defn.name])),
-            present[0].name,
-        )
-        raise MCPPathParamCoercionError(offending, raw_values[offending], exc) from exc
-
-
-def _parser_would_reject(defn: "PathParameterDefinition", raw: "Any") -> "bool":
-    """Return True when ``defn.parser`` raises on ``raw``. ``str``-typed params never reject."""
-    if defn.parser is None:
-        return False
-    try:
-        defn.parser(str(raw))
-    except (ValueError, TypeError):
-        return True
-    return False
+    parsed: dict[str, Any] = {}
+    for defn in present:
+        raw_val = raw_values[defn.name]
+        if defn.parser is None:
+            parsed[defn.name] = str(raw_val)
+            continue
+        try:
+            parsed[defn.name] = defn.parser(str(raw_val))
+        except (ValueError, TypeError) as exc:
+            raise MCPPathParamCoercionError(defn.name, raw_val, exc) from exc
+    return parsed
 
 
 def _substitute_path(template: "str", path_params: "dict[str, Any]") -> "str":
@@ -1001,9 +1043,11 @@ def _split_tool_args(
     body_payload: Any = None
     body_supplied = False
     raw_tool_args = bool((getattr(handler, "opt", None) or {}).get("_mcp_raw_tool_args"))
-    if "data" in handler.parsed_fn_signature.parameters:
-        if "data" in remaining:
-            body_payload = remaining["data"]
+    body_field = get_handler_body_field(handler)
+    body_param_name = getattr(body_field, "name", None) if body_field is not None else None
+    if body_param_name is not None:
+        if body_param_name in remaining:
+            body_payload = remaining[body_param_name]
             body_supplied = True
         else:
             body_payload = remaining
@@ -1023,6 +1067,7 @@ def _build_dispatch_scope(
     base_scope: "dict[str, Any] | None",
     app: "Litestar",
     path_parameters: "dict[str, Any]",
+    mcp_context: "Any | None" = None,
 ) -> "tuple[dict[str, Any], Callable[[], Awaitable[dict[str, Any]]]]":
     """Shape ``tool_args`` into an ASGI scope + receive for ``handler``.
 
@@ -1040,12 +1085,19 @@ def _build_dispatch_scope(
 
     scope = blank_http_scope(app)
     if base_scope is not None:
-        inherited_state = dict(base_scope.get("state", {}))
-        inherited_state.pop("_ls_connection_state", None)
+        raw_state = base_scope.get("state")
+        inherited_state = State(raw_state).dict() if isinstance(raw_state, Mapping) else {}
+        for transient_key in _TRANSIENT_INHERITED_STATE_KEYS:
+            inherited_state.pop(transient_key, None)
         scope["state"] = inherited_state
         for passthrough in ("user", "auth", "session", "litestar_security"):
             if passthrough in base_scope:
                 scope[passthrough] = base_scope[passthrough]
+
+    scope_state = scope.setdefault("state", {})
+    scope_state[_INTERNAL_DISPATCH_SCOPE_KEY] = True
+    if mcp_context is not None:
+        scope_state[MCP_REQUEST_CONTEXT_STATE_KEY] = mcp_context
 
     http_methods = getattr(handler, "http_methods", None) or ("POST",)
     method = next(iter(http_methods))
@@ -1069,7 +1121,6 @@ def _build_dispatch_scope(
             "path_params": coerced_path_values,
             "route_handler": handler,
             "path_template": path_template,
-            _INTERNAL_DISPATCH_SCOPE_KEY: True,
         },
     )
 

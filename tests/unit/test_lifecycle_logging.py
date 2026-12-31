@@ -7,6 +7,7 @@ from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP
 from litestar_mcp.mcp.registry import Registry
+from tests.conftest import NO_LOGGING_KWARGS
 
 pytestmark = pytest.mark.unit
 
@@ -24,7 +25,7 @@ def test_plugin_startup_and_shutdown_lifecycle_logs_are_not_warnings(
     def ping() -> "dict[str, bool]":
         return {"ok": True}
 
-    app = Litestar(route_handlers=[ping], plugins=[LitestarMCP()], logging_config=None)
+    app = Litestar(route_handlers=[ping], plugins=[LitestarMCP()], **NO_LOGGING_KWARGS)
     caplog.set_level(logging.WARNING, logger="litestar_mcp.mcp.plugin")
 
     with TestClient(app=app):
@@ -41,7 +42,7 @@ def test_registry_change_callback_invalidation_logs_are_not_warnings(
         return {"ok": True}
 
     plugin = LitestarMCP()
-    app = Litestar(route_handlers=[ping], plugins=[plugin], logging_config=None)
+    app = Litestar(route_handlers=[ping], plugins=[plugin], **NO_LOGGING_KWARGS)
     caplog.set_level(logging.WARNING, logger="litestar_mcp.mcp.plugin")
     caplog.set_level(logging.WARNING, logger="litestar_mcp.mcp.registry")
 

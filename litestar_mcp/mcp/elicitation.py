@@ -7,14 +7,17 @@ import inspect
 import secrets
 import weakref
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, is_dataclass, replace
+from dataclasses import FrozenInstanceError, dataclass, is_dataclass, replace
 from types import UnionType
-from typing import Annotated, Any, ClassVar, Literal, Union, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, Union, get_args, get_origin
 from urllib.parse import urlsplit
 
 import msgspec
+from litestar import Request
 from typing_extensions import get_type_hints, is_typeddict
 
+from litestar_mcp._compat import DI_DEPENDENCY_BASE, HAS_PROVIDER
+from litestar_mcp.core.context import MCP_REQUEST_CONTEXT_STATE_KEY
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.core.serialization import decode_json, encode_json
@@ -98,28 +101,66 @@ def _validate_elicitation_url(url: "str") -> "str":
     return url
 
 
-@dataclass(frozen=True, slots=True)
-class Elicit:
+if TYPE_CHECKING:
+
+    class _ElicitationMarkerBase:
+        __slots__ = ()
+else:
+    _ElicitationMarkerBase = DI_DEPENDENCY_BASE
+
+
+class Elicit(_ElicitationMarkerBase):
     """Declarative `Annotated` marker requesting MCP form or URL elicitation before tool execution."""
+
+    __slots__ = (
+        "elicitation_id",
+        "message",
+        "mode",
+        "request_key",
+        "requested_schema",
+        "required_on_decline",
+        "url",
+    )
 
     __mcp_elicitation_marker__: ClassVar[bool] = True
 
     message: "str"
     """Human-readable prompt shown to the user by the MCP client."""
-    mode: "Literal['form', 'url']" = "form"
+    mode: "Literal['form', 'url']"
     """MCP elicitation mode (`"form"` or `"url"`)."""
-    url: "str | Callable[..., Any] | None" = None
+    url: "str | Callable[..., Any] | None"
     """Target HTTP(S) URL or sync/async builder callable when `mode == "url"`."""
-    elicitation_id: "str | None" = None
+    elicitation_id: "str | None"
     """Optional caller-supplied `elicitationId` for URL-mode challenges."""
-    request_key: "str | None" = None
+    request_key: "str | None"
     """Optional override key inside `inputRequests` and `inputResponses`."""
-    requested_schema: "dict[str, Any] | None" = None
+    requested_schema: "dict[str, Any] | None"
     """Optional explicit JSON Schema object overriding schema synthesis in `"form"` mode."""
-    required_on_decline: "bool" = False
+    required_on_decline: "bool"
     """When `True`, raise `ElicitationDeclinedError` on decline or cancel even for nullable types."""
 
-    def __post_init__(self) -> "None":
+    def __init__(
+        self,
+        message: "str",
+        mode: "Literal['form', 'url']" = "form",
+        url: "str | Callable[..., Any] | None" = None,
+        elicitation_id: "str | None" = None,
+        request_key: "str | None" = None,
+        requested_schema: "dict[str, Any] | None" = None,
+        required_on_decline: "bool" = False,
+    ) -> "None":
+        if HAS_PROVIDER:
+            super().__init__(key=None, kind="named")  # type: ignore[call-arg]
+        object.__setattr__(self, "message", message)
+        object.__setattr__(self, "mode", mode)
+        object.__setattr__(self, "url", url)
+        object.__setattr__(self, "elicitation_id", elicitation_id)
+        object.__setattr__(self, "request_key", request_key)
+        object.__setattr__(self, "requested_schema", requested_schema)
+        object.__setattr__(self, "required_on_decline", required_on_decline)
+        self._validate()
+
+    def _validate(self) -> "None":
         if not isinstance(self.message, str) or not self.message.strip():
             msg = "Elicit message must be a non-empty string"
             raise ValueError(msg)
@@ -154,21 +195,72 @@ class Elicit:
             msg = "Elicit requested_schema must be a mapping with type 'object'"
             raise ValueError(msg)
 
+    def _fields_tuple(self) -> "tuple[Any, ...]":
+        return (
+            self.message,
+            self.mode,
+            self.url,
+            self.elicitation_id,
+            self.request_key,
+            self.requested_schema,
+            self.required_on_decline,
+        )
 
-@dataclass(frozen=True, slots=True)
-class Resolve:
+    def __setattr__(self, name: "str", value: "Any") -> "None":
+        msg = f"cannot assign to field {name!r}"
+        raise FrozenInstanceError(msg)
+
+    def __delattr__(self, name: "str") -> "None":
+        msg = f"cannot delete field {name!r}"
+        raise FrozenInstanceError(msg)
+
+    def __eq__(self, other: "object") -> "bool":
+        if type(other) is not type(self):
+            return NotImplemented
+        return self._fields_tuple() == other._fields_tuple()
+
+    def __hash__(self) -> "int":
+        return hash(self._fields_tuple())
+
+    def __repr__(self) -> "str":
+        return (
+            f"{type(self).__name__}(message={self.message!r}, mode={self.mode!r}, url={self.url!r}, "
+            f"elicitation_id={self.elicitation_id!r}, request_key={self.request_key!r}, "
+            f"requested_schema={self.requested_schema!r}, required_on_decline={self.required_on_decline!r})"
+        )
+
+    def __reduce__(self) -> "tuple[Any, ...]":
+        return (type(self), self._fields_tuple())
+
+
+class Resolve(_ElicitationMarkerBase):
     """Declarative `Annotated` marker delegating parameter resolution to a custom sync/async callable."""
+
+    __slots__ = ("mode", "request_key", "resolver")
 
     __mcp_elicitation_marker__: ClassVar[bool] = True
 
     resolver: "Callable[..., Any]"
     """Sync or async callable returning either `MCPInputRequiredResult` or the resolved value."""
-    request_key: "str | None" = None
+    request_key: "str | None"
     """Optional override key used when tracking multi-round resolver state."""
-    mode: "Literal['form', 'url'] | None" = None
+    mode: "Literal['form', 'url'] | None"
     """Optional client elicitation capability mode checked before invoking `resolver`."""
 
-    def __post_init__(self) -> "None":
+    def __init__(
+        self,
+        resolver: "Callable[..., Any]",
+        request_key: "str | None" = None,
+        mode: "Literal['form', 'url'] | None" = None,
+    ) -> "None":
+        if HAS_PROVIDER:
+            super().__init__(key=None, kind="named")  # type: ignore[call-arg]
+        object.__setattr__(self, "resolver", resolver)
+        object.__setattr__(self, "request_key", request_key)
+        object.__setattr__(self, "mode", mode)
+        self._validate()
+
+    def _validate(self) -> "None":
         resolver: Any = self.resolver
         if not callable(resolver):
             msg = "Resolve resolver must be callable"
@@ -179,6 +271,33 @@ class Resolve:
         if self.request_key is not None and (not isinstance(self.request_key, str) or not self.request_key.strip()):
             msg = "Resolve request_key must be a non-empty string"
             raise ValueError(msg)
+
+    def _fields_tuple(self) -> "tuple[Any, ...]":
+        return (self.resolver, self.request_key, self.mode)
+
+    def __setattr__(self, name: "str", value: "Any") -> "None":
+        msg = f"cannot assign to field {name!r}"
+        raise FrozenInstanceError(msg)
+
+    def __delattr__(self, name: "str") -> "None":
+        msg = f"cannot delete field {name!r}"
+        raise FrozenInstanceError(msg)
+
+    def __eq__(self, other: "object") -> "bool":
+        if type(other) is not type(self):
+            return NotImplemented
+        return self._fields_tuple() == other._fields_tuple()
+
+    def __hash__(self) -> "int":
+        return hash(self._fields_tuple())
+
+    def __repr__(self) -> "str":
+        return (
+            f"{type(self).__name__}(resolver={self.resolver!r}, request_key={self.request_key!r}, mode={self.mode!r})"
+        )
+
+    def __reduce__(self) -> "tuple[Any, ...]":
+        return (type(self), self._fields_tuple())
 
 
 @dataclass(frozen=True, slots=True)
@@ -554,21 +673,20 @@ def make_elicitation_dependency(
     param_name: "str",
     *,
     default: "Any" = inspect.Parameter.empty,
-) -> "Callable[[], Any]":
-    """Return a zero-argument Litestar dependency reading resolved elicitation values from `MCPRequestContext`.
+) -> "Callable[[Request[Any, Any, Any]], Any]":
+    """Return a Litestar dependency reading resolved elicitation values from request scope state.
 
     Args:
         param_name: Python parameter name to read from `context._elicitation_values`.
         default: Optional fallback value returned when invoked outside MCP or without a resolved value.
 
     Returns:
-        Zero-argument dependency callable suitable for `Provide(..., sync_to_thread=False)`.
+        Dependency callable accepting `request: Request` suitable for `Provide` or `Provider`.
     """
 
-    def _elicitation_dependency() -> "Any":
-        from litestar_mcp.mcp.service import get_mcp_request_context
-
-        context = get_mcp_request_context(default=None)
+    def _elicitation_dependency(request: Request[Any, Any, Any]) -> Any:
+        scope_state = request.scope.get("state")
+        context = scope_state.get(MCP_REQUEST_CONTEXT_STATE_KEY) if isinstance(scope_state, Mapping) else None
         if context is not None:
             values = getattr(context, "_elicitation_values", None)
             if isinstance(values, Mapping) and param_name in values:

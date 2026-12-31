@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from litestar import Litestar, get
+from litestar.params import FromQuery
 from litestar.testing import AsyncTestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
@@ -14,7 +15,6 @@ from litestar_mcp.mcp.executor import MCPToolErrorResult
 from litestar_mcp.mcp.service import (
     MISSING_REQUIRED_CLIENT_CAPABILITY,
     MCPRequestContext,
-    get_mcp_request_context,
 )
 from litestar_mcp.mcp.ui.a2ui import (
     A2UI_BASIC_CATALOG_ID,
@@ -334,11 +334,11 @@ async def test_reserved_a2ui_tools_capability_enforcement_and_dispatch(
     observed: list[tuple[dict[str, Any], dict[str, Any] | None, MCPRequestContext | None]] = []
 
     def sync_handler(args: dict[str, Any], ctx: MCPRequestContext) -> dict[str, Any]:
-        observed.append((args, ctx.a2ui_data_model, get_mcp_request_context()))
+        observed.append((args, ctx.a2ui_data_model, ctx))
         return {"tool": tool_name, "dataModel": ctx.a2ui_data_model, "args": args}
 
     async def async_handler(args: dict[str, Any], ctx: MCPRequestContext) -> dict[str, Any]:
-        observed.append((args, ctx.a2ui_data_model, get_mcp_request_context()))
+        observed.append((args, ctx.a2ui_data_model, ctx))
         return {"tool": tool_name, "dataModel": ctx.a2ui_data_model, "args": args}
 
     callback = sync_handler if handler_mode == "sync" else async_handler
@@ -458,7 +458,7 @@ async def test_route_registered_reserved_tool_enforces_app_visibility_and_capabi
         },
         sync_to_thread=False,
     )
-    def route_action(name: str, surface_id: str) -> dict[str, str]:
+    def route_action(name: FromQuery[str], surface_id: FromQuery[str]) -> dict[str, str]:
         return {"source": "route", "name": name, "surfaceId": surface_id}
 
     def config_action(args: dict[str, Any], ctx: MCPRequestContext) -> dict[str, str]:

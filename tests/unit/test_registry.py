@@ -16,7 +16,7 @@ def registry() -> "Registry":
 
 
 def test_registry_tool_registration(registry: "Registry") -> "None":
-    @get("/")
+    @get("/", sync_to_thread=False)
     def my_handler() -> "str":
         return "hello"
 
@@ -26,7 +26,7 @@ def test_registry_tool_registration(registry: "Registry") -> "None":
 
 
 def test_registry_resource_registration(registry: "Registry") -> "None":
-    @get("/")
+    @get("/", sync_to_thread=False)
     def my_handler() -> "str":
         return "hello"
 

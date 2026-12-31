@@ -7,11 +7,11 @@ from dishka import Provider, Scope, from_context, make_async_container, provide
 from dishka.integrations.litestar import DishkaRouter, FromDishka, LitestarProvider, setup_dishka
 from litestar import Litestar
 from litestar.connection import ASGIConnection
-from litestar.di import Provide
 from litestar.exceptions import PermissionDeniedException
 from litestar.handlers import BaseRouteHandler
 from litestar.testing import TestClient
 
+from litestar_mcp._compat import make_provider
 from litestar_mcp.mcp.config import MCPConfig
 from litestar_mcp.mcp.content import PromptMessage
 from litestar_mcp.mcp.plugin import LitestarMCP
@@ -48,7 +48,9 @@ class InjectedPromptController(PromptController):
 
     prefix = "ops"
     instructions = "RULES"
-    dependencies = {"greeting": Provide(lambda: "Hello from DI", sync_to_thread=False)}
+    dependencies = {
+        "greeting": make_provider(lambda: "Hello from DI", key="greeting", scope="handler", sync_to_thread=False)
+    }
 
     @prompt(title="Triage Alert", description="Triage an alert.")
     def triage(self, service: str, greeting: str) -> str:

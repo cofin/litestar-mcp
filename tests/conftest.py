@@ -1,10 +1,22 @@
 """Global pytest configuration shared across unit and integration suites."""
 
+from typing import Any
+
 import anyio
 import pytest
 from anyio.abc import ByteReceiveStream, ByteSendStream
 
+from litestar_mcp import _compat
+
 pytest_plugins = ["pytest_databases.docker.postgres"]
+
+NO_LOGGING_KWARGS: dict[str, Any] = {"logging_config": None} if _compat.HAS_LOGGING_CONFIG else {}
+
+
+@pytest.fixture
+def anyio_backend() -> "str":
+    """Pin anyio tests to asyncio across Litestar 2 and 3."""
+    return "asyncio"
 
 
 class BridgeBytesSink(ByteSendStream):

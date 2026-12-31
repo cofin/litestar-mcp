@@ -18,7 +18,7 @@ Build declarative UI surfaces once with `UISurface` and serve them to both A2UI 
 
 Compose declarative layouts from typed components such as cards, columns, rows, text, buttons, inputs, forms, tables, and charts. Bind fields with `DataBinding` and trigger follow-up calls with `CallMcpToolAction` or `EventAction`.
 
-When a tool returns structured output tied to a surface ID, hosts hydrate the UI data model directly from `structuredContent` without a second round trip. Inside a tool handler, inspect `get_mcp_request_context()` for client UI capabilities and synced renderer data models so responses adapt to what the host supports.
+When a tool returns structured output tied to a surface ID, hosts hydrate the UI data model directly from `structuredContent` without a second round trip. Inside a tool handler, inject `mcp_context: NamedDependency[MCPRequestContext]` (or `ctx: MCPRequestContext` on `@tool` functions) to inspect client UI capabilities and synced renderer data models so responses adapt to what the host supports.
 
 ## A2UI Callbacks
 

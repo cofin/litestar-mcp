@@ -9,15 +9,16 @@ from uuid import uuid4
 
 import pytest
 from litestar import Litestar, post
+from litestar.di import NamedDependency
 from litestar.testing import AsyncTestClient
 
 from litestar_mcp import (
     LitestarMCP,
     MCPConfig,
     MCPInputRequiredResult,
+    MCPRequestContext,
     MCPRequestStateConfig,
     RedisRequestStateStore,
-    get_mcp_request_context,
 )
 from tests.unit.conftest import mcp_post_async
 
@@ -35,9 +36,9 @@ async def test_shared_redis_continuation_has_one_consumer() -> None:
     completions = 0
 
     @post("/exchange", mcp_tool="exchange")
-    async def exchange() -> "MCPInputRequiredResult | dict[str, str]":
+    async def exchange(mcp_context: NamedDependency[MCPRequestContext]) -> "MCPInputRequiredResult | dict[str, str]":
         nonlocal completions
-        state = get_mcp_request_context().request_state
+        state = mcp_context.request_state
         if state is None:
             return MCPInputRequiredResult(request_state="issued")
         completions += 1

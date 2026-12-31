@@ -3,7 +3,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "litestar[standard,jwt]>=2.0",
+#   "litestar[standard,jwt]>=2.25.0",
 #   "litestar-mcp",
 #   "sqlspec[aiosqlite]>=0.43",
 #   "dishka",
@@ -19,8 +19,9 @@ import msgspec
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, LitestarProvider, inject, setup_dishka
 from litestar import Litestar, Request, delete, get, post
-from litestar.di import Provide
+from litestar.di import NamedDependency, Provide
 from litestar.exceptions import NotAuthorizedException
+from litestar.params import FromPath, JSONBody
 from litestar.status_codes import HTTP_200_OK
 from sqlspec import SQLSpec
 from sqlspec.adapters.aiosqlite import AiosqliteConfig
@@ -102,7 +103,7 @@ def create_app(
     @get("/notes", mcp_tool=True, dependencies=resolved_user_dep)
     @inject
     async def list_notes(
-        note_service: "FromDishka[SQLSpecNoteService]", resolved_user: "AuthenticatedIdentity"
+        note_service: "FromDishka[SQLSpecNoteService]", resolved_user: NamedDependency[AuthenticatedIdentity]
     ) -> "list[Note]":
         rows = await note_service.list_for_owner(resolved_user.sub)
         return [msgspec.convert(note_row_to_public(row), Note) for row in rows]
@@ -110,9 +111,9 @@ def create_app(
     @post("/notes", mcp_tool=True, dependencies=resolved_user_dep)
     @inject
     async def create_note(
-        data: "CreateNoteInput",
+        data: JSONBody[CreateNoteInput],
         note_service: "FromDishka[SQLSpecNoteService]",
-        resolved_user: "AuthenticatedIdentity",
+        resolved_user: NamedDependency[AuthenticatedIdentity],
     ) -> "Note":
         row = await note_service.create(title=data.title, body=data.body, owner_sub=resolved_user.sub)
         return msgspec.convert(note_row_to_public(row), Note)
@@ -125,9 +126,9 @@ def create_app(
     )
     @inject
     async def delete_note(
-        note_id: "str",
+        note_id: FromPath[str],
         note_service: "FromDishka[SQLSpecNoteService]",
-        resolved_user: "AuthenticatedIdentity",
+        resolved_user: NamedDependency[AuthenticatedIdentity],
     ) -> "DeleteNoteResult":
         deleted = await note_service.delete_for_owner(note_id, resolved_user.sub)
         return DeleteNoteResult(deleted=deleted, note_id=note_id)

@@ -9,7 +9,7 @@ is identical to the plain variant.
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "litestar[standard]>=2.0",
+#   "litestar[standard]>=2.25.0",
 #   "litestar-mcp",
 #   "advanced-alchemy[litestar]>=1.0",
 #   "aiosqlite",
@@ -32,6 +32,7 @@ from advanced_alchemy.service import OffsetPagination
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, LitestarProvider, inject, setup_dishka
 from litestar import Litestar, delete, get, post
+from litestar.params import FromPath, JSONBody
 from litestar.status_codes import HTTP_200_OK
 
 from docs.examples.notes.advanced_alchemy.common import NoteService
@@ -95,7 +96,7 @@ def create_app(database_path: "str | None" = None) -> "Litestar":
 
     @post("/notes", mcp_tool=True)
     @inject
-    async def create_note(data: "CreateNoteInput", note_service: "FromDishka[NoteService]") -> "Note":
+    async def create_note(data: JSONBody[CreateNoteInput], note_service: "FromDishka[NoteService]") -> "Note":
         note = await note_service.create({"title": data.title, "body": data.body}, auto_commit=True)
         return note_service.to_schema(note, schema_type=Note)
 
@@ -105,7 +106,7 @@ def create_app(database_path: "str | None" = None) -> "Litestar":
         mcp_tool=True,
     )
     @inject
-    async def delete_note(note_id: "str", note_service: "FromDishka[NoteService]") -> "DeleteNoteResult":
+    async def delete_note(note_id: FromPath[str], note_service: "FromDishka[NoteService]") -> "DeleteNoteResult":
         await note_service.delete(UUID(note_id), auto_commit=True)
         return DeleteNoteResult(deleted=True, note_id=note_id)
 

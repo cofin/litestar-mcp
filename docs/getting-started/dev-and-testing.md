@@ -77,13 +77,14 @@ Use Litestar's `create_test_client` with the request helpers to call `/mcp` in m
 
 ```python title="test_mcp_tools.py"
 from litestar import post
+from litestar.params import FromQuery
 from litestar.testing import create_test_client
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.mcp.client import mcp_request_headers, prepare_mcp_request
 
 
 @post("/notes", mcp_tool="create_note")
-async def create_note(title: str, content: str) -> dict[str, str]:
+async def create_note(title: FromQuery[str], content: FromQuery[str]) -> dict[str, str]:
     """Create a note and return its fields."""
     return {"title": title, "content": content}
 

@@ -12,7 +12,10 @@ from typing import Any
 import msgspec
 import pytest
 from litestar import Litestar, post
+from litestar.params import JSONBody
 from litestar.testing import RequestFactory
+
+from litestar_mcp import _compat
 
 pytestmark = pytest.mark.unit
 
@@ -22,10 +25,11 @@ class _Payload(msgspec.Struct):
 
 
 @post("/x", sync_to_thread=False)
-def _handler(data: "_Payload") -> "dict[str, str]":
+def _handler(data: JSONBody[_Payload]) -> "dict[str, str]":
     return {"title": data.title}
 
 
+@pytest.mark.skipif(_compat.HAS_PROVIDER, reason="Litestar 2 KwargsModel/SignatureModel dispatch contract")
 def test_litestar_dispatch_api_shape() -> "None":
     """Smoke-check the full handler dispatch pipeline we plan to call.
 

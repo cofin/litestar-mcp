@@ -8,13 +8,14 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 import msgspec
 from litestar.exceptions import ImproperlyConfiguredException, SerializationException
 
+from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.schema_builder import (
     type_to_json_schema,
     type_to_output_schema,
     unwrap_root_object_schema,
 )
 from litestar_mcp.core.serialization import decode_json, encode_json
-from litestar_mcp.core.tools import Tool, ToolArgumentError, ToolCall, ToolResult, current_tool_context, tool
+from litestar_mcp.core.tools import Tool, ToolArgumentError, ToolCall, ToolResult, tool
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -329,7 +330,7 @@ def _coerce_workflow_tool(
             wrapped_scalar = False
         tool_output_schema = _resolve_tool_output_schema(wf_output_schema)
 
-        async def _run_workflow(**kwargs: Any) -> Any:
+        async def _run_workflow(*, _tool_context: ToolContext | None = None, **kwargs: Any) -> Any:
             if wf_input_schema is not None:
                 validated = _validate_schema_input(
                     wf_name,
@@ -352,7 +353,7 @@ def _coerce_workflow_tool(
             ctx = await engine.execute_run(
                 workflow_obj,
                 initial_state=initial_state,
-                tool_context=current_tool_context(),
+                tool_context=_tool_context,
             )
             return dict(ctx.state)
 
@@ -375,7 +376,7 @@ def _coerce_workflow_tool(
         node_parameters = {"type": "object", "properties": {}, "additionalProperties": True}
     node_output_schema = _resolve_tool_output_schema(node_obj.output_schema)
 
-    async def _run_node(**kwargs: Any) -> Any:
+    async def _run_node(*, _tool_context: ToolContext | None = None, **kwargs: Any) -> Any:
         workflow_mod = importlib.import_module("litestar_mcp.agent.workflow")
         engine = _build_workflow_engine(workflow_mod, owner_agent)
         wf = workflow_mod.DynamicWorkflow(name=node_name)
@@ -385,13 +386,13 @@ def _coerce_workflow_tool(
             ctx = workflow_mod.WorkflowContext(
                 state=state,
                 node_outputs=dict(state),
-                tool_context=current_tool_context(),
+                tool_context=_tool_context,
             )
             return await engine.execute_node(wf, node_name, ctx)
         ctx = await engine.execute_run(
             wf,
             initial_state=state,
-            tool_context=current_tool_context(),
+            tool_context=_tool_context,
         )
         return ctx.node_outputs.get(node_name)
 
@@ -589,7 +590,7 @@ class Agent:
             )
         )
 
-        async def _call_agent(**kwargs: Any) -> Any:
+        async def _call_agent(*, _tool_context: ToolContext | None = None, **kwargs: Any) -> Any:
             if effective_input is None:
                 prompt = kwargs.get("prompt")
                 if not isinstance(prompt, str):
@@ -615,7 +616,7 @@ class Agent:
             runtime = runtime_mod.AgentRuntime(target=target_agent)
             request = runtime_mod.TurnRequest(
                 user_message=user_message,
-                context=current_tool_context(),
+                context=_tool_context,
             )
             response = await runtime.run_turn(request)
             if effective_output is None:

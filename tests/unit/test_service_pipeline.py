@@ -9,11 +9,13 @@ from typing import TYPE_CHECKING, Any, cast
 import httpx2
 import pytest
 from litestar import Litestar, get
-from litestar.di import Provide
+from litestar.di import NamedDependency  # noqa: TC002
 from litestar.exceptions import NotAuthorizedException
+from litestar.params import FromQuery
 from litestar.testing import TestClient
 
 from litestar_mcp import MCP, LitestarMCP, MCPConfig, MCPRequestStateConfig, MCPTaskConfig, confirm_tool_call
+from litestar_mcp._compat import make_provider
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.mcp._network import URLPolicyError
 from litestar_mcp.mcp.codemode import CodeMode
@@ -28,6 +30,7 @@ from litestar_mcp.mcp.service import TASKS_EXTENSION, MCPHandlerService, MCPRequ
 from litestar_mcp.mcp.tasks import MCPTaskRuntime, TaskRecord, ToolTaskCall
 from litestar_mcp.mcp.transforms import Namespace, ToolTransform, VersionFilter, Visibility
 from litestar_mcp.utils import get_handler_function, mcp_prompt, mcp_tool
+from tests.conftest import NO_LOGGING_KWARGS
 from tests.unit.conftest import mcp_post
 
 if TYPE_CHECKING:
@@ -628,15 +631,15 @@ async def test_local_provider_preserves_di_guards_hooks_mrtr_and_tasks() -> "Non
         "/compute",
         mcp_tool="compute",
         guards=[require_header_guard],
-        dependencies={"factor": Provide(provide_factor, sync_to_thread=False)},
+        dependencies={"factor": make_provider(provide_factor, key="factor", scope="handler", sync_to_thread=False)},
         sync_to_thread=False,
     )
-    def compute(value: "int", factor: "int") -> "dict[str, int]":
+    def compute(value: FromQuery[int], factor: "NamedDependency[int]") -> "dict[str, int]":
         return {"answer": value * factor}
 
     @get("/confirm-op", mcp_tool="confirm_op", sync_to_thread=False)
-    def confirm_op(target: "str") -> "Any":
-        pending = confirm_tool_call(f"Confirm {target}?", confirmation_id="do-op")
+    def confirm_op(target: FromQuery[str], mcp_context: "NamedDependency[MCPRequestContext]") -> "Any":
+        pending = confirm_tool_call(f"Confirm {target}?", confirmation_id="do-op", context=mcp_context)
         if pending is not None:
             return pending
         return {"confirmed": target}
@@ -882,16 +885,16 @@ def test_plugin_on_startup_validates_all_versioned_tool_header_schemas() -> "Non
         input_schema={"type": "object", "properties": {"val": {"type": "string", "x-mcp-header": "bad header"}}},
     )
     @get("/h-v1", sync_to_thread=False)
-    def hdr_v1(val: "str") -> "str":
+    def hdr_v1(val: FromQuery[str]) -> "str":
         return val
 
     @mcp_tool("hdr_tool", version="2.0.0")
     @get("/h-v2", sync_to_thread=False)
-    def hdr_v2(ok: "str") -> "str":
+    def hdr_v2(ok: FromQuery[str]) -> "str":
         return ok
 
     plugin = LitestarMCP()
-    app = Litestar(route_handlers=[hdr_v1, hdr_v2], plugins=[plugin], logging_config=None)
+    app = Litestar(route_handlers=[hdr_v1, hdr_v2], plugins=[plugin], **NO_LOGGING_KWARGS)
     assert get_handler_function(plugin.registry.tools["hdr_tool"]) is get_handler_function(hdr_v2)
     with pytest.raises(ValueError, match="x-mcp-header"):
         plugin.on_startup(app)
@@ -995,7 +998,7 @@ def test_plugin_on_shutdown_closes_providers_and_suppresses_errors(
     plugin = LitestarMCP(config=config)
     assert len(plugin.registry.providers) == 3
 
-    app = Litestar(plugins=[plugin], logging_config=None)
+    app = Litestar(plugins=[plugin], **NO_LOGGING_KWARGS)
     with caplog.at_level(logging.WARNING, logger="litestar_mcp.mcp.plugin"), TestClient(app=app):
         pass
 
@@ -1133,12 +1136,12 @@ async def test_service_pipeline_queued_task_preserves_version_and_exact_version(
 
     @mcp_tool("calc", version="1.0.0", task_support="optional")
     @get("/calc-v1", sync_to_thread=False)
-    def calc_v1(x: "int") -> "dict[str, int]":
+    def calc_v1(x: FromQuery[int]) -> "dict[str, int]":
         return {"v1": x}
 
     @mcp_tool("calc", version="2.0.0", task_support="optional")
     @get("/calc-v2", sync_to_thread=False)
-    def calc_v2(x: "int") -> "dict[str, int]":
+    def calc_v2(x: FromQuery[int]) -> "dict[str, int]":
         return {"v2": x}
 
     @mcp_tool("unver_op", task_support="optional")
@@ -1157,7 +1160,7 @@ async def test_service_pipeline_queued_task_preserves_version_and_exact_version(
         transforms=[VersionFilter(max_version="1.0.0", include_unversioned=True)],
     )
     plugin = LitestarMCP(config=config)
-    app = Litestar(route_handlers=[calc_v1, calc_v2, unver_op, unver_op_v2], plugins=[plugin], logging_config=None)
+    app = Litestar(route_handlers=[calc_v1, calc_v2, unver_op, unver_op_v2], plugins=[plugin], **NO_LOGGING_KWARGS)
     assert app is not None
     assert plugin.task_store is not None
 

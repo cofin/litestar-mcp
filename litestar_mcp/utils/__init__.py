@@ -276,10 +276,9 @@ def get_handler_function(handler: "BaseRouteHandler") -> "Callable[..., Any]":
 
 def handler_tags(handler: "Any") -> "set[str]":
     """Resolve effective tag strings for a Litestar route handler across ownership layers."""
-    resolve_tags = getattr(handler, "resolve_tags", None)
-    if callable(resolve_tags) and getattr(handler, "ownership_layers", None):
-        return {str(tag) for tag in cast("Sequence[Any]", resolve_tags())}
-    return {str(tag) for tag in (getattr(handler, "tags", None) or ())}
+    from litestar_mcp._compat import resolve_handler_tags
+
+    return resolve_handler_tags(handler)
 
 
 def should_include_handler(name: "str", tags: "set[str]", config: "MCPConfig") -> "bool":

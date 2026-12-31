@@ -6,13 +6,16 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import quote
 
+from litestar import Litestar
+
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from litestar.types import TypeEncodersMap
 
-__all__ = ("ToolContext",)
+__all__ = ("MCP_REQUEST_CONTEXT_STATE_KEY", "ToolContext")
 
+MCP_REQUEST_CONTEXT_STATE_KEY = "litestar_mcp.request_context"
 _USER_ID_FIELDS = ("id", "sub", "username", "pk", "user_id")
 _CONTAINER_STATE_ATTRS = (
     "dishka_container",
@@ -43,6 +46,8 @@ class ToolContext:
     """Agent turn identifier."""
     request: "Any | None" = None
     """Originating Litestar connection, or `None` outside HTTP."""
+    mcp_context: "Any | None" = None
+    """Active `MCPRequestContext` extracted from request scope state, or `None`."""
     state: "dict[str, Any]" = field(default_factory=dict)
     """Mutable per-invocation values shared between tools."""
     type_encoders: "TypeEncodersMap | None" = None
@@ -81,6 +86,8 @@ class ToolContext:
         resolved_session_id = cls._extract_session_id(connection, scope_map, session_id)
         type_encoders = cls._extract_type_encoders(connection, scope_map)
         container, dishka_container = cls._extract_containers(connection, scope_map)
+        scope_state = scope_map.get("state")
+        mcp_context = scope_state.get(MCP_REQUEST_CONTEXT_STATE_KEY) if isinstance(scope_state, Mapping) else None
 
         return cls(
             user=user,
@@ -91,6 +98,7 @@ class ToolContext:
             session_id=resolved_session_id,
             turn_id=turn_id,
             request=connection,
+            mcp_context=mcp_context,
             type_encoders=type_encoders,
             container=container,
             dishka_container=dishka_container,
@@ -225,12 +233,15 @@ class ToolContext:
     @staticmethod
     def _extract_type_encoders(connection: Any, scope_map: dict[str, Any]) -> "TypeEncodersMap | None":
         """Resolve route handler type encoders if configured on the route."""
+        from litestar_mcp._compat import resolve_handler_type_encoders
+
         route_handler = scope_map.get("route_handler")
         if route_handler is None:
             route_handler = getattr(connection, "route_handler", None)
-        if route_handler is not None and hasattr(route_handler, "resolve_type_encoders"):
+        if route_handler is not None:
             with suppress(Exception):
-                return cast("TypeEncodersMap", route_handler.resolve_type_encoders())
+                resolved = resolve_handler_type_encoders(route_handler)
+                return resolved or None
         return None
 
     @staticmethod
@@ -243,7 +254,12 @@ class ToolContext:
         scope_state = scope_map.get("state")
         if isinstance(scope_state, dict):
             state_sources.append(scope_state)
-        app = getattr(connection, "app", None) or scope_map.get("app")
+        app = getattr(connection, "app", None)
+        if app is None:
+            with suppress(Exception):
+                app = Litestar.from_scope(cast("Any", scope_map))
+        if app is None:
+            app = scope_map.get("litestar_app") or scope_map.get("app")
         app_state = getattr(app, "state", None)
         if app_state is not None:
             state_sources.append(app_state)

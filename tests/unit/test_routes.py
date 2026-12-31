@@ -10,8 +10,9 @@ from typing import Annotated, Any
 import msgspec
 import pytest
 from litestar import Controller, Litestar, Response, Router, get, post
+from litestar.di import NamedDependency
 from litestar.exceptions import HTTPException
-from litestar.params import Parameter
+from litestar.params import FromPath, FromQuery, QueryParameter
 from litestar.testing import AsyncTestClient, TestClient
 from pydantic import BaseModel, ConfigDict
 from typing_extensions import NotRequired, TypedDict
@@ -34,7 +35,7 @@ from litestar_mcp.mcp.config import UI_EXTENSION, UI_MIME_TYPE
 from litestar_mcp.mcp.content import normalize_content_block
 from litestar_mcp.mcp.executor import _build_dispatch_scope, _substitute_path
 from litestar_mcp.mcp.routes import _request_subject, decode_mcp_header_value, encode_mcp_header_value
-from litestar_mcp.mcp.service import MCPHandlerService, MCPRequestContext, get_mcp_request_context
+from litestar_mcp.mcp.service import MCPHandlerService, MCPRequestContext
 from tests.unit.conftest import mcp_envelope, mcp_post, mcp_post_async
 
 APP_HTML = "<!doctype html><html><body><h1>Explorer</h1></body></html>"
@@ -73,7 +74,7 @@ def _make_auto_output_schema_app() -> Litestar:
         return _RouteCamelOut(item_name="alpha", leaf=_RouteLeaf(leaf_code="L1"), total_count=4)
 
     @post("/annotated", mcp_tool="annotated_struct", sync_to_thread=False)
-    def annotated_struct() -> Annotated[_RouteCamelOut, Parameter(description="d"), msgspec.Meta(title="T")]:
+    def annotated_struct() -> Annotated[_RouteCamelOut, QueryParameter(description="d"), msgspec.Meta(title="T")]:
         return _RouteCamelOut(item_name="beta", leaf=_RouteLeaf(leaf_code="L2"), total_count=2)
 
     @get("/dc", mcp_tool="dc_out", sync_to_thread=False)
@@ -235,7 +236,7 @@ def test_resource_template_read_preserves_declared_mime_parameters_on_bare_respo
         mcp_resource_mime_type="text/html;profile=mcp-app",
         sync_to_thread=False,
     )
-    def view_ui(view: str) -> Response[str]:
+    def view_ui(view: FromPath[str]) -> Response[str]:
         return Response(content=f"<main>{view}</main>", media_type="text/html")
 
     app = Litestar(route_handlers=[view_ui], plugins=[LitestarMCP()])
@@ -303,7 +304,7 @@ def test_raw_str_handlers_preserve_explicit_mcp_mime_over_litestar_text_plain_de
             mcp_resource_mime_type=mime,
             sync_to_thread=False,
         )
-        def tpl(item_id: str) -> str:
+        def tpl(item_id: FromPath[str]) -> str:
             return f"<p>{item_id}</p>"
 
         target = tpl
@@ -312,7 +313,7 @@ def test_raw_str_handlers_preserve_explicit_mcp_mime_over_litestar_text_plain_de
 
         @mcp_resource("dec_tpl", uri="ui://dectpl/{item_id}", mime_type=mime)
         @get("/dt/{item_id:str}", sync_to_thread=False)
-        def dec_tpl(item_id: str) -> str:
+        def dec_tpl(item_id: FromPath[str]) -> str:
             return f"<div>{item_id}</div>"
 
         target = dec_tpl
@@ -644,7 +645,7 @@ def test_routes_errors_and_renamed_output_schema_opt_key() -> None:
         mcp_output_schema={"type": "object", "properties": {"id": {"type": "string"}}},
         sync_to_thread=False,
     )
-    def err_tool(count: int) -> dict[str, str]:
+    def err_tool(count: FromQuery[int]) -> dict[str, str]:
         if count < 0:
             msg = "boom"
             raise ValueError(msg)
@@ -797,7 +798,7 @@ def test_routes_non_object_without_output_schema_omits_structured_content(
 )
 def test_routes_errors_without_output_schema_omit_structured_content(mode: str) -> None:
     @get("/err-plain", mcp_tool="err_plain", sync_to_thread=False)
-    def err_plain(count: int = 0) -> Any:
+    def err_plain(count: FromQuery[int] = 0) -> Any:
         if mode == "exception":
             msg = "boom"
             raise RuntimeError(msg)
@@ -931,7 +932,7 @@ def _ui_app_meta_non_ui_scheme() -> Litestar:
 
 def _ui_app_templated() -> Litestar:
     @get("/t/{item_id:str}", mcp_resource="t", mcp_resource_template="ui://tpl/{item_id}.html", sync_to_thread=False)
-    def tpl_ui(item_id: str) -> str:
+    def tpl_ui(item_id: FromPath[str]) -> str:
         return f"<main>{item_id}</main>"
 
     return Litestar(route_handlers=[tpl_ui], plugins=[LitestarMCP()])
@@ -1059,9 +1060,8 @@ def test_mcp_request_context_extracts_ui_capabilities(
 
 def test_routes_tool_handler_reads_live_ui_capabilities() -> None:
     @get("/ui-check", mcp_tool="ui_check", mcp_output_schema=True, sync_to_thread=False)
-    def ui_check() -> dict[str, Any]:
-        ctx = get_mcp_request_context()
-        return {"ui": ctx.ui_capabilities if ctx is not None else None}
+    def ui_check(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, Any]:
+        return {"ui": mcp_context.ui_capabilities if mcp_context is not None else None}
 
     app = Litestar(route_handlers=[ui_check], plugins=[LitestarMCP()])
     ui_meta = {
@@ -1119,7 +1119,7 @@ def test_routes_emit_and_omit_descriptor_fields_across_lists(populated: bool) ->
         mcp_resource_meta=raw_meta,
         sync_to_thread=False,
     )
-    def desc_tpl(slug: str) -> str:
+    def desc_tpl(slug: FromPath[str]) -> str:
         return f"<p>{slug}</p>"
 
     app = Litestar(route_handlers=[desc_tool, desc_res, desc_tpl], plugins=[LitestarMCP()])
@@ -1187,7 +1187,7 @@ def test_resources_read_forwards_resource_meta_onto_content_entry(
             meta=meta_arg,
         )
         @get("/ui-meta/{view:str}", sync_to_thread=False)
-        def tpl_handler(view: str) -> str:
+        def tpl_handler(view: FromPath[str]) -> str:
             return f"<main>{view}</main>"
 
         target: Any = tpl_handler
@@ -1307,8 +1307,10 @@ async def test_mcp_request_context_log_validation_and_threshold_gating(bad_level
 )
 def test_routes_ctx_log_when_logging_disabled(level: str, use_progress: bool, expect_error: bool) -> None:
     @get("/log-disabled", mcp_tool="log_disabled")
-    async def log_disabled(log_level: str) -> dict[str, bool]:
-        await get_mcp_request_context().log(log_level, {"ok": True}, "api")
+    async def log_disabled(
+        log_level: FromQuery[str], mcp_context: NamedDependency[MCPRequestContext]
+    ) -> dict[str, bool]:
+        await mcp_context.log(log_level, {"ok": True}, "api")
         return {"logged": True}
 
     app = Litestar(route_handlers=[log_disabled], plugins=[LitestarMCP(MCPConfig(logging=False))])
@@ -1342,11 +1344,10 @@ def test_routes_ctx_log_when_logging_disabled(level: str, use_progress: bool, ex
 
 def test_routes_ctx_log_positional_and_keyword_logger() -> None:
     @get("/log-styles", mcp_tool="log_styles")
-    async def log_styles() -> dict[str, str]:
-        ctx = get_mcp_request_context()
-        await ctx.log("info", "plain")
-        await ctx.log("warning", "pos-msg", "api")
-        await ctx.log("error", {"code": 42}, logger="db")
+    async def log_styles(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, str]:
+        await mcp_context.log("info", "plain")
+        await mcp_context.log("warning", "pos-msg", "api")
+        await mcp_context.log("error", {"code": 42}, logger="db")
         return {"status": "ok"}
 
     app = Litestar(route_handlers=[log_styles], plugins=[LitestarMCP()])
@@ -1454,7 +1455,7 @@ def test_auto_detected_ui_server_capability_sources(tmp_path: Any, mode: str, ex
 
         @mcp_resource("panel_tpl", uri_template="ui://panels/{slug}", mime_type=UI_MIME_TYPE)
         @get("/panels/{slug:str}", sync_to_thread=False)
-        def panel_tpl(slug: str) -> Response[str]:
+        def panel_tpl(slug: FromPath[str]) -> Response[str]:
             return Response(content=f"<p>{slug}</p>", media_type=UI_MIME_TYPE)
 
         handlers.append(panel_tpl)
@@ -1630,7 +1631,9 @@ def test_executor_path_substitution_and_scope_query_encoding() -> None:
     assert substituted == r"/items/x\1{b}/end"
 
     @get("/items/{slug:str}", sync_to_thread=False)
-    def fetch_item(slug: str, opt: str | None = None, tag: str | None = None) -> dict[str, Any]:
+    def fetch_item(
+        slug: FromPath[str], opt: FromQuery[str | None] = None, tag: FromQuery[str | None] = None
+    ) -> dict[str, Any]:
         return {"slug": slug, "opt": opt, "tag": tag}
 
     app = Litestar(route_handlers=[fetch_item])

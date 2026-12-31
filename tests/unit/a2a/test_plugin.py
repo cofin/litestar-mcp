@@ -10,6 +10,8 @@ import anyio
 import anyio.lowlevel
 import pytest
 
+from tests.conftest import NO_LOGGING_KWARGS
+
 pytest.importorskip("a2a")
 
 from a2a.client.card_resolver import parse_agent_card
@@ -60,7 +62,7 @@ from litestar.enums import ScopeType
 from litestar.exceptions import ImproperlyConfiguredException, NotAuthorizedException, PermissionDeniedException
 from litestar.handlers import BaseRouteHandler
 from litestar.middleware import ASGIMiddleware
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 from litestar.response import ServerSentEvent
 from litestar.testing import AsyncTestClient
 
@@ -120,7 +122,7 @@ def test_rejects_application_owned_route_collision() -> None:
         Litestar(route_handlers=[owned], plugins=[LitestarA2A(make_card(), AsyncMock())])
 
 
-class _RouteOwner(InitPluginProtocol):
+class _RouteOwner(InitPlugin):
     """Companion plugin that registers an application-owned ``/a2a`` handler."""
 
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
@@ -642,7 +644,7 @@ async def test_stream_errors_preserve_domain_codes_and_hide_unexpected_details(
                 yield Task(id="task-1", context_id="ctx-1", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
             raise failure
 
-    app = Litestar(plugins=[LitestarA2A(make_card(), FailingHandler())], logging_config=None)
+    app = Litestar(plugins=[LitestarA2A(make_card(), FailingHandler())], **NO_LOGGING_KWARGS)
 
     async with AsyncTestClient(app=app) as client:
         response = await client.post("/a2a", headers={"A2A-Version": "1.0"}, json=send_payload("SendStreamingMessage"))
@@ -1006,7 +1008,7 @@ async def test_prefetch_receive_failure_aborts_and_awaits_producer_cleanup(caplo
                 await checkpoint()
                 finalized.set()
 
-    app = Litestar(plugins=[LitestarA2A(make_card(), Handler())], logging_config=None)
+    app = Litestar(plugins=[LitestarA2A(make_card(), Handler())], **NO_LOGGING_KWARGS)
     requested = False
     sent: list[dict[str, Any]] = []
     scope: Any = {

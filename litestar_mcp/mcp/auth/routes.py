@@ -18,6 +18,7 @@ from litestar.status_codes import (
     HTTP_403_FORBIDDEN,
 )
 
+from litestar_mcp._compat import response_to_asgi_response
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth.models import TokenVerificationError, build_www_authenticate_header
 from litestar_mcp.mcp.auth.proxy import OAuthProxyError
@@ -504,7 +505,7 @@ async def authenticate_mcp_http_request(
     scope_dict["auth"] = verified
     if scope_dict.get("user") is None:
         scope_dict["user"] = {**verified.claims, "sub": verified.subject}
-    scope_dict[_MCP_OWNER_ID_SCOPE_KEY] = f"user:{verified.subject}"
+    scope_dict.setdefault("state", {})[_MCP_OWNER_ID_SCOPE_KEY] = f"user:{verified.subject}"
     return None
 
 
@@ -540,7 +541,7 @@ class MCPOAuthMiddleware(ASGIMiddleware):
         if self._header_validator is not None:
             header_error = self._header_validator(request)
             if header_error is not None:
-                await header_error.to_asgi_response(app=None, request=request)(scope, receive, send)
+                await response_to_asgi_response(header_error, request)(scope, receive, send)
                 return
 
         auth_error = await authenticate_mcp_http_request(
@@ -549,7 +550,7 @@ class MCPOAuthMiddleware(ASGIMiddleware):
             base_path=self._base_path,
         )
         if auth_error is not None:
-            await auth_error.to_asgi_response(app=None, request=request)(scope, receive, send)
+            await response_to_asgi_response(auth_error, request)(scope, receive, send)
             return
 
         await next_app(scope, receive, send)

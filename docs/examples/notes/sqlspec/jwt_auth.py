@@ -3,7 +3,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "litestar[standard,jwt]>=2.0",
+#   "litestar[standard,jwt]>=2.25.0",
 #   "litestar-mcp",
 #   "sqlspec[aiosqlite]>=0.43",
 #   "uvicorn",
@@ -16,8 +16,9 @@ from typing import Any
 
 import msgspec
 from litestar import Controller, Litestar, Request, delete, get, post
-from litestar.di import Provide
+from litestar.di import NamedDependency, Provide
 from litestar.exceptions import NotAuthorizedException
+from litestar.params import FromPath, JSONBody
 from litestar.status_codes import HTTP_200_OK
 from sqlspec.extensions.litestar import SQLSpecPlugin
 
@@ -87,21 +88,29 @@ def create_app(
 
         @get("/", mcp_tool=True)
         async def list_notes(
-            self, note_service: "SQLSpecNoteService", resolved_user: "AuthenticatedIdentity"
+            self,
+            note_service: NamedDependency[SQLSpecNoteService],
+            resolved_user: NamedDependency[AuthenticatedIdentity],
         ) -> "list[Note]":
             rows = await note_service.list_for_owner(resolved_user.sub)
             return [msgspec.convert(note_row_to_public(row), Note) for row in rows]
 
         @post("/", mcp_tool=True)
         async def create_note(
-            self, data: "CreateNoteInput", note_service: "SQLSpecNoteService", resolved_user: "AuthenticatedIdentity"
+            self,
+            data: JSONBody[CreateNoteInput],
+            note_service: NamedDependency[SQLSpecNoteService],
+            resolved_user: NamedDependency[AuthenticatedIdentity],
         ) -> "Note":
             row = await note_service.create(title=data.title, body=data.body, owner_sub=resolved_user.sub)
             return msgspec.convert(note_row_to_public(row), Note)
 
         @delete("/{note_id:str}", status_code=HTTP_200_OK, mcp_tool=True)
         async def delete_note(
-            self, note_id: "str", note_service: "SQLSpecNoteService", resolved_user: "AuthenticatedIdentity"
+            self,
+            note_id: FromPath[str],
+            note_service: NamedDependency[SQLSpecNoteService],
+            resolved_user: NamedDependency[AuthenticatedIdentity],
         ) -> "DeleteNoteResult":
             deleted = await note_service.delete_for_owner(note_id, resolved_user.sub)
             return DeleteNoteResult(deleted=deleted, note_id=note_id)

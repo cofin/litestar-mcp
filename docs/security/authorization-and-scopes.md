@@ -26,7 +26,7 @@ Declaring `scopes` on `@mcp_tool` only publishes hints in `tools/list` so client
 | `guards=[require_scope]` | Checks caller identity and permissions before execution | Yes, on both HTTP and MCP |
 | `MCPConfig(auth=required(...))` | Requires matching auth mechanisms via `litestar-security` | Yes, at the `/mcp` edge |
 
-Also treat client-supplied request metadata from `get_mcp_request_context().meta` as untrusted input. Always read caller identity, tenant, and permissions from authenticated Litestar request state.
+Also treat client-supplied request metadata from `MCPRequestContext.meta` as untrusted input. Always read caller identity, tenant, and permissions from authenticated Litestar request state.
 
 ---
 
@@ -48,18 +48,30 @@ Enable `MCPRequestStateConfig` on `MCPConfig` when an authenticated tool pauses 
 
 ```python title="confirm_action.py"
 from litestar import delete
+from litestar.di import NamedDependency
+from litestar.params import FromPath
 
-from litestar_mcp import MCPConfig, MCPInputRequiredResult, MCPRequestStateConfig, confirm_tool_call
+from litestar_mcp import (
+    MCPConfig,
+    MCPInputRequiredResult,
+    MCPRequestContext,
+    MCPRequestStateConfig,
+    confirm_tool_call,
+)
 
 mcp_config = MCPConfig(tool_request_state=MCPRequestStateConfig())
 
 
 @delete("/projects/{project_id:str}", mcp_tool="delete_project")
-async def delete_project(project_id: str) -> MCPInputRequiredResult | dict[str, str]:
+async def delete_project(
+    project_id: FromPath[str],
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, str]:
     """Ask the user to confirm before deleting a project."""
     challenge = confirm_tool_call(
         f"Delete project {project_id}?",
         confirmation_id="delete-project",
+        context=mcp_context,
     )
     if challenge is not None:
         return challenge

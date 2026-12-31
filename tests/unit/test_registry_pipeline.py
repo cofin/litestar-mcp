@@ -7,11 +7,12 @@ from typing import Any, cast, get_type_hints
 
 import pytest
 from litestar import Litestar
-from litestar.di import Provide
+from litestar.di import NamedDependency  # noqa: TC002
 from litestar.handlers import get
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, MCPOptKeys
+from litestar_mcp._compat import make_provider
 from litestar_mcp.mcp.providers import LocalProvider
 from litestar_mcp.mcp.registry import PromptRegistration, Registry, ResourceTemplate
 from litestar_mcp.mcp.transforms import BaseTransform, Namespace
@@ -511,7 +512,7 @@ def test_mcp_config_with_providers_and_transforms_works_in_litestar_di() -> "Non
         return config
 
     @get("/inspect-config", sync_to_thread=False)
-    def inspect_config(mcp_config: "MCPConfig") -> "dict[str, int]":
+    def inspect_config(mcp_config: "NamedDependency[MCPConfig]") -> "dict[str, int]":
         return {
             "providers": len(mcp_config.providers),
             "transforms": len(mcp_config.transforms),
@@ -519,7 +520,9 @@ def test_mcp_config_with_providers_and_transforms_works_in_litestar_di() -> "Non
 
     app = Litestar(
         route_handlers=[inspect_config],
-        dependencies={"mcp_config": Provide(provide_mcp_config, sync_to_thread=False)},
+        dependencies={
+            "mcp_config": make_provider(provide_mcp_config, key="mcp_config", scope="handler", sync_to_thread=False)
+        },
         plugins=[LitestarMCP(config)],
     )
     with TestClient(app=app) as client:

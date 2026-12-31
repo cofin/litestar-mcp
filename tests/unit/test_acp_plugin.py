@@ -7,6 +7,7 @@ import anyio
 import click
 import pytest
 from litestar import Litestar, get
+from litestar.di import NamedDependency
 from litestar.stores.memory import MemoryStore
 from litestar.testing import create_test_client
 
@@ -55,7 +56,7 @@ def test_plugin_mounts_websocket_completes_session_and_provides_service(target_k
     assert isinstance(plugin.service, ACPService)
 
     @get("/acp-service-check")
-    async def check_service(acp_service: ACPService) -> dict[str, Any]:
+    async def check_service(acp_service: NamedDependency[ACPService]) -> dict[str, Any]:
         return {
             "same_instance": acp_service is plugin.service,
             "path": acp_service.config.path,

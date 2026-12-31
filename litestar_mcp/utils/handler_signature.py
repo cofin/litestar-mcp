@@ -11,13 +11,11 @@ from types import UnionType
 from typing import TYPE_CHECKING, Annotated, Any, Union, cast, get_args, get_origin, get_type_hints
 
 from litestar.connection import ASGIConnection
-from litestar.constants import RESERVED_KWARGS
 from litestar.di import Dependency as DiDependency
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.enums import ParamType
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.params import (
-    DependencyKwarg,
     FromPath,
     FromQuery,
     JSONBody,
@@ -27,6 +25,15 @@ from litestar.params import (
 )
 from litestar.types import Empty
 
+from litestar_mcp._compat import (
+    DEPENDENCY_KWARG_TYPES,
+    PROVIDER_CLASSES,
+    RESERVED_KWARGS,
+    find_owning_app,
+    get_handler_body_field,
+    resolve_handler_dependencies,
+    unwrap_provider_callable,
+)
 from litestar_mcp.core.typing import DISHKA_INSTALLED, DishkaDependencyKey
 from litestar_mcp.utils import get_handler_function, strip_docstring_sections
 
@@ -39,6 +46,7 @@ __all__ = (
     "AdvertisedHandlerParameter",
     "DIParameterSpec",
     "advertise_parameter",
+    "ensure_named_dependency",
     "extract_advertised_handler_arguments",
     "extract_di_parameter",
     "get_advertised_handler_parameters",
@@ -119,7 +127,9 @@ def extract_di_parameter(
         candidates.append(default)
 
     for marker in candidates:
-        if isinstance(marker, (DependencyKwarg, DiDependency)):
+        if getattr(marker, "__mcp_elicitation_marker__", False) is True:
+            continue
+        if isinstance(marker, (*DEPENDENCY_KWARG_TYPES, DiDependency)):
             marker_default = getattr(marker, "default", Empty)
             effective_default = marker_default if marker_default is not Empty else default
             if effective_default is marker:
@@ -130,7 +140,11 @@ def extract_di_parameter(
                 source_kind="litestar",
                 default=effective_default,
             )
-        if isinstance(marker, Provide) or callable(getattr(marker, "dependency", None)):
+        if (
+            (PROVIDER_CLASSES and isinstance(marker, PROVIDER_CLASSES))
+            or callable(getattr(marker, "fn", None))
+            or callable(getattr(marker, "dependency", None))
+        ):
             effective_default = inspect.Parameter.empty if default is marker else default
             return DIParameterSpec(
                 name=name,
@@ -456,7 +470,10 @@ def advertise_parameter(
     default = param.default
     if default is inspect.Parameter.empty:
         _, metas = _unwrap_annotated(param.annotation)
-        default = next((meta.default for meta in metas if meta.default is not Empty), default)
+        default = next(
+            (meta_default for meta in metas if (meta_default := getattr(meta, "default", Empty)) is not Empty),
+            default,
+        )
     return AdvertisedHandlerParameter(
         python_name=param.name,
         wire_name=_wire_name_for(param.name, param),
@@ -477,6 +494,7 @@ def get_advertised_handler_parameters(
     handler: "BaseRouteHandler",
     *,
     path_parameters: "Mapping[str, Any] | Iterable[str] | None" = None,
+    dishka_container: "Any | None" = None,
 ) -> "list[AdvertisedHandlerParameter]":
     """Return handler parameters that MCP callers can supply."""
     path_param_names = _path_parameter_names(path_parameters)
@@ -484,7 +502,11 @@ def get_advertised_handler_parameters(
     if typed_parameters is not None:
         provider_parameters = [
             advertise_parameter(param)
-            for _, param in iter_dependency_input_parameters(handler, path_param_names=path_param_names)
+            for _, param in iter_dependency_input_parameters(
+                handler,
+                path_param_names=path_param_names,
+                dishka_container=dishka_container,
+            )
         ]
         aliases: dict[str, str] = {}
         handler_name = getattr(get_handler_function(handler), "__name__", "<handler>")
@@ -494,15 +516,22 @@ def get_advertised_handler_parameters(
 
     try:
         parsed_parameters = handler.parsed_fn_signature.parameters
-    except Exception:  # noqa: BLE001
+    except Exception:
+        _logger.debug("Failed to read parsed_fn_signature for handler %r", handler, exc_info=True)
         return []
 
     di_params: set[str] = set()
     with contextlib.suppress(AttributeError, TypeError):
-        di_params = set(handler.resolve_dependencies().keys())
+        di_params = {str(key) for key in resolve_handler_dependencies(handler)}
 
-    skipped_names = _ADVERTISED_RESERVED_KWARGS | di_params | set(path_param_names)
-    dep_input_params = iter_dependency_input_parameters(handler, path_param_names=path_param_names)
+    body_field = get_handler_body_field(handler)
+    body_name = getattr(body_field, "name", None) if body_field is not None else "data"
+    skipped_names = di_params | set(path_param_names)
+    dep_input_params = iter_dependency_input_parameters(
+        handler,
+        path_param_names=path_param_names,
+        dishka_container=dishka_container,
+    )
     handler_aliases = {
         python_name: wire_name
         for wire_name, python_name in _parameter_aliases_with_deps(handler, dep_input_params).items()
@@ -517,6 +546,10 @@ def get_advertised_handler_parameters(
             continue
         raw_annotation = getattr(definition, "raw", getattr(definition, "annotation", Any))
         default_value = getattr(definition, "default", inspect.Parameter.empty)
+        if name != body_name and name in _ADVERTISED_RESERVED_KWARGS and not _has_litestar_kwarg_marker(raw_annotation):
+            continue
+        if _is_context_or_connection_type(raw_annotation):
+            continue
         if extract_di_parameter(name, raw_annotation, default=default_value) is not None:
             continue
         if has_elicitation_marker(raw_annotation):
@@ -574,10 +607,11 @@ def iter_dependency_input_parameters(
     handler: "BaseRouteHandler",
     *,
     path_param_names: "Iterable[str] | None" = None,
+    dishka_container: "Any | None" = None,
 ) -> "list[tuple[str, inspect.Parameter]]":
     """Walk dependency providers and yield their user-input params."""
     try:
-        top_deps = dict(handler.resolve_dependencies())
+        top_deps = resolve_handler_dependencies(handler)
     except Exception as exc:  # noqa: BLE001
         handler_name = getattr(get_handler_function(handler), "__name__", "<handler>")
         _logger.warning(
@@ -589,10 +623,10 @@ def iter_dependency_input_parameters(
     if not top_deps:
         return []
 
-    dep_names: set[str] = set(top_deps)
+    dep_names: set[str] = {str(key) for key in top_deps}
     path_skip: set[str] = set(path_param_names) if path_param_names else set()
-    framework_skip = RESERVED_KWARGS | _EXECUTION_CONTEXT_PARAMS | path_skip
-    dishka_container = _handler_dishka_container(handler)
+    framework_skip = set(RESERVED_KWARGS) | _EXECUTION_CONTEXT_PARAMS | path_skip
+    resolved_dishka = dishka_container if dishka_container is not None else _handler_dishka_container(handler)
 
     visited: set[int] = set()
     seen_inputs: set[tuple[str, str]] = set()
@@ -602,7 +636,7 @@ def iter_dependency_input_parameters(
 
     while queue:
         provide = queue.popleft()
-        provider_fn = getattr(provide, "dependency", None)
+        provider_fn = unwrap_provider_callable(provide)
         if provider_fn is None:
             continue
         provider_id = id(provider_fn)
@@ -621,10 +655,12 @@ def iter_dependency_input_parameters(
 
         try:
             resolved_hints = get_type_hints(provider_fn, include_extras=True)
-        except Exception:  # noqa: BLE001
+        except Exception:
+            _logger.debug("Failed to resolve type hints for provider %r", provider_fn, exc_info=True)
             resolved_hints = {}
 
         for pname, param in provider_sig.parameters.items():
+            param = _resolve_provider_parameter_annotation(pname, param, resolved_hints)
             if not _should_collect_dependency_parameter(
                 pname,
                 param,
@@ -634,8 +670,7 @@ def iter_dependency_input_parameters(
                 queue=queue,
             ):
                 continue
-            param = _resolve_provider_parameter_annotation(pname, param, resolved_hints)
-            if _dishka_can_resolve(dishka_container, param.annotation):
+            if _dishka_can_resolve(resolved_dishka, param.annotation):
                 continue
             input_identity = (pname, _wire_name_for(pname, param))
             if input_identity in seen_inputs:
@@ -666,13 +701,15 @@ def _parameter_aliases_with_deps(
 
     try:
         parsed_parameters = handler.parsed_fn_signature.parameters
-    except Exception:  # noqa: BLE001
+    except Exception:
+        _logger.debug("Failed to read parsed_fn_signature while computing aliases for %r", handler, exc_info=True)
         parsed_parameters = {}
 
     handler_name = getattr(fn, "__name__", "<handler>")
     try:
         resolved_hints = get_type_hints(fn, include_extras=True)
-    except Exception:  # noqa: BLE001
+    except Exception:
+        _logger.debug("Failed to resolve type hints while computing aliases for %r", handler_name, exc_info=True)
         resolved_hints = {}
     aliases: dict[str, str] = {}
     for python_name, param in sig.parameters.items():
@@ -690,12 +727,7 @@ def _parameter_aliases_with_deps(
 
 
 def _handler_dishka_container(handler: "BaseRouteHandler") -> "Any":
-    app = getattr(handler, "app", None)
-    if app is None:
-        for layer in getattr(handler, "ownership_layers", ()) or ():
-            if getattr(layer, "state", None) is not None:
-                app = layer
-                break
+    app = find_owning_app(handler)
     state = getattr(app, "state", None)
     if state is None:
         return None
@@ -720,7 +752,8 @@ def _dishka_dependency_key(annotation: "Any") -> "Any":
 
     try:
         return DishkaDependencyKey(inner, component=_dishka_component(metas))
-    except Exception:  # noqa: BLE001
+    except Exception:
+        _logger.debug("Failed to construct DishkaDependencyKey for %r", inner, exc_info=True)
         return None
 
 
@@ -737,7 +770,8 @@ def _dishka_registry_has_factory(registry: "Any", key: "Any") -> "bool":
             try:
                 if get_factory(key) is not None:
                     return True
-            except Exception:  # noqa: BLE001
+            except Exception:
+                _logger.debug("Dishka registry lookup failed for key %r", key, exc_info=True)
                 return False
         registry = getattr(registry, "child_registry", None)
     return False
@@ -824,19 +858,27 @@ def _should_collect_dependency_parameter(
     *,
     framework_skip: "set[str]",
     dep_names: "set[str]",
-    top_deps: "dict[str, Any]",
+    top_deps: "dict[Any, Any]",
     queue: "deque[Any]",
 ) -> "bool":
-    if param.kind in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}:
-        return False
-    if pname in framework_skip:
+    if (
+        param.kind in {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}
+        or (pname in framework_skip and not _has_litestar_kwarg_marker(param.annotation))
+        or _is_context_or_connection_type(param.annotation)
+    ):
         return False
     if pname in dep_names:
         nested = top_deps.get(pname)
         if nested is not None:
             queue.append(nested)
         return False
-    return True
+    di_spec = extract_di_parameter(pname, param.annotation, default=param.default)
+    if di_spec is not None:
+        nested_by_type = top_deps.get(di_spec.type_hint)
+        if nested_by_type is not None:
+            queue.append(nested_by_type)
+        return False
+    return not has_elicitation_marker(param.annotation)
 
 
 def _resolve_provider_parameter_annotation(
@@ -978,9 +1020,17 @@ def _has_litestar_kwarg_marker(annotation: "Any") -> "bool":
 
 def _is_context_or_connection_type(annotation: "Any") -> "bool":
     inner, _ = _unwrap_all_annotated_metadata(annotation)
+    origin = get_origin(inner)
+    if origin in (Union, UnionType):
+        non_none = [arg for arg in get_args(inner) if arg is not type(None)]
+        if len(non_none) == 1:
+            return _is_context_or_connection_type(non_none[0])
+        return False
+    if isinstance(inner, str):
+        return inner in {"ToolContext", "MCPRequestContext"}
     if not isinstance(inner, type):
         return False
-    return issubclass(inner, ASGIConnection) or inner.__name__ == "ToolContext"
+    return issubclass(inner, ASGIConnection) or inner.__name__ in {"ToolContext", "MCPRequestContext"}
 
 
 def _read_raw_annotations(obj: "Any") -> "dict[str, Any]":
@@ -1017,6 +1067,17 @@ def _capture_class_dependencies() -> "dict[str, Any]":
     return {}
 
 
+def ensure_named_dependency(annotation: "Any") -> "Any":
+    """Wrap ``annotation`` in ``NamedDependency[...]`` unless it already carries a Litestar DI marker."""
+    _, metas = _unwrap_all_annotated_metadata(annotation)
+    for marker in metas:
+        if getattr(marker, "__mcp_elicitation_marker__", False) is True:
+            continue
+        if isinstance(marker, (*DEPENDENCY_KWARG_TYPES, DiDependency)):
+            return annotation
+    return cast("Any", NamedDependency)[annotation]
+
+
 def _resolve_synthesized_parameter_annotation(
     pname: "str",
     param: "inspect.Parameter",
@@ -1042,9 +1103,17 @@ def _resolve_synthesized_parameter_annotation(
         explicit_dependencies=explicit_deps,
     )
     if di_spec is not None:
-        return cast("Any", NamedDependency)[ann] if di_spec.source_kind == "litestar" else None
+        return ensure_named_dependency(ann) if di_spec.source_kind == "litestar" else None
 
     if _is_context_or_connection_type(ann):
+        inner, _ = _unwrap_all_annotated_metadata(ann)
+        origin = get_origin(inner)
+        if origin in (Union, UnionType):
+            non_none = [arg for arg in get_args(inner) if arg is not type(None)]
+            if len(non_none) == 1:
+                inner = non_none[0]
+        if inner == "MCPRequestContext" or (isinstance(inner, type) and inner.__name__ == "MCPRequestContext"):
+            return ensure_named_dependency(ann)
         return None
     if pname in path_param_names:
         return cast("Any", FromPath)[ann]

@@ -40,10 +40,8 @@ For usage guides, see [Prompts & PromptController](../learn/prompts.md) and [Age
 
 ::: litestar_mcp.mcp.content.MCPInputRequiredResult
 
-## Registry and Context
+## Registry Records
 
 ::: litestar_mcp.mcp.registry.ResourceTemplate
 
 ::: litestar_mcp.mcp.registry.PromptRegistration
-
-::: litestar_mcp.mcp.service.get_mcp_request_context

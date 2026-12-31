@@ -9,7 +9,9 @@ from typing import Annotated, Any, Literal, TypedDict
 
 import msgspec
 import pytest
+from litestar.testing import RequestFactory
 
+from litestar_mcp.core.context import MCP_REQUEST_CONTEXT_STATE_KEY
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCErrorException
 from litestar_mcp.mcp.content import MCPInputRequiredResult
 from litestar_mcp.mcp.elicitation import (
@@ -24,7 +26,7 @@ from litestar_mcp.mcp.elicitation import (
     resolve_declarative_elicitations,
 )
 from litestar_mcp.mcp.request_state import MCPRequestStateConfig, RequestStateManager, RequestStateRecord
-from litestar_mcp.mcp.service import MCPRequestContext, _request_context
+from litestar_mcp.mcp.service import MCPRequestContext
 
 
 class _DeployEnv(str, enum.Enum):
@@ -519,19 +521,17 @@ async def test_resolve_multiple_resolvers_isolate_request_states() -> None:
 def test_make_elicitation_dependency_reads_context_and_default() -> None:
     dep_required = make_elicitation_dependency("approval")
     dep_default = make_elicitation_dependency("approval", default="fallback")
+    request = RequestFactory().get("/")
 
-    assert dep_default() == "fallback"
+    assert dep_default(request) == "fallback"
     with pytest.raises(RuntimeError, match="approval"):
-        dep_required()
+        dep_required(request)
 
     ctx: Any = MCPRequestContext(client_id="c1", owner_id="alice")
     ctx._elicitation_values = {"approval": "granted"}
-    token = _request_context.set(ctx)
-    try:
-        assert dep_required() == "granted"
-        assert dep_default() == "granted"
-    finally:
-        _request_context.reset(token)
+    request.scope.setdefault("state", {})[MCP_REQUEST_CONTEXT_STATE_KEY] = ctx
+    assert dep_required(request) == "granted"
+    assert dep_default(request) == "granted"
 
 
 @pytest.mark.asyncio

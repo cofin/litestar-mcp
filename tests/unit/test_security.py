@@ -6,6 +6,7 @@ import pytest
 from litestar import Litestar, get
 from litestar.exceptions import PermissionDeniedException
 from litestar.openapi.config import OpenAPIConfig
+from litestar.params import FromPath
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
@@ -46,17 +47,14 @@ class TestSecurity:
 
         plugin = LitestarMCP()
         app = Litestar(plugins=[plugin], route_handlers=[get_users])
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            resp = _rpc(client, "tools/list")
+            assert resp.status_code == 200
+            assert "result" in resp.json()
 
-        # tools/list without auth
-        resp = _rpc(client, "tools/list")
-        assert resp.status_code == 200
-        assert "result" in resp.json()
-
-        # tools/call without auth
-        resp = _rpc(client, "tools/call", {"name": "list_users", "arguments": {}})
-        assert resp.status_code == 200
-        assert "result" in resp.json()
+            resp = _rpc(client, "tools/call", {"name": "list_users", "arguments": {}})
+            assert resp.status_code == 200
+            assert "result" in resp.json()
 
     @pytest.mark.skipif(not JWT_AVAILABLE, reason="JWT auth not available")
     def test_mcp_endpoints_with_jwt_and_guards(self) -> "None":
@@ -87,34 +85,28 @@ class TestSecurity:
             openapi_config=OpenAPIConfig(title="Test API", version="1.0.0"),
         )
 
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            resp = _rpc(client, "tools/list")
+            assert resp.status_code == 401
 
-        # Without token — 401
-        resp = _rpc(client, "tools/list")
-        assert resp.status_code == 401
+            resp = _rpc(client, "tools/list", headers={"Authorization": "Bearer invalid-token"})
+            assert resp.status_code == 401
 
-        # Invalid token — 401
-        resp = _rpc(client, "tools/list", headers={"Authorization": "Bearer invalid-token"})
-        assert resp.status_code == 401
+            user_token = jwt_auth.create_token(identifier="user", token_extras={"roles": ["user"]})
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {user_token}"})
+            assert resp.status_code == 403
 
-        # Valid token, wrong role — 403
-        user_token = jwt_auth.create_token(identifier="user", token_extras={"roles": ["user"]})
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {user_token}"})
-        assert resp.status_code == 403
+            admin_token = jwt_auth.create_token(identifier="admin", token_extras={"roles": ["admin"]})
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {admin_token}"})
+            assert resp.status_code == 200
 
-        # Valid token, correct role — 200
-        admin_token = jwt_auth.create_token(identifier="admin", token_extras={"roles": ["admin"]})
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {admin_token}"})
-        assert resp.status_code == 200
-
-        # Tool execution with auth
-        resp = _rpc(
-            client,
-            "tools/call",
-            {"name": "list_users", "arguments": {}},
-            headers={"Authorization": f"Bearer {admin_token}"},
-        )
-        assert resp.status_code == 200
+            resp = _rpc(
+                client,
+                "tools/call",
+                {"name": "list_users", "arguments": {}},
+                headers={"Authorization": f"Bearer {admin_token}"},
+            )
+            assert resp.status_code == 200
 
     @pytest.mark.skipif(not JWT_AVAILABLE, reason="JWT auth not available")
     def test_multiple_guards(self) -> "None":
@@ -151,23 +143,22 @@ class TestSecurity:
             route_handlers=[get_data],
             on_app_init=[jwt_auth.on_app_init],
         )
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            wrong_token = jwt_auth.create_token(identifier="user", token_extras={"roles": ["user"], "scopes": ["read"]})
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {wrong_token}"})
+            assert resp.status_code == 403
 
-        wrong_token = jwt_auth.create_token(identifier="user", token_extras={"roles": ["user"], "scopes": ["read"]})
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {wrong_token}"})
-        assert resp.status_code == 403
+            partial_token = jwt_auth.create_token(
+                identifier="user", token_extras={"roles": ["mcp_user"], "scopes": ["read"]}
+            )
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {partial_token}"})
+            assert resp.status_code == 403
 
-        partial_token = jwt_auth.create_token(
-            identifier="user", token_extras={"roles": ["mcp_user"], "scopes": ["read"]}
-        )
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {partial_token}"})
-        assert resp.status_code == 403
-
-        correct_token = jwt_auth.create_token(
-            identifier="user", token_extras={"roles": ["mcp_user"], "scopes": ["mcp:read"]}
-        )
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {correct_token}"})
-        assert resp.status_code == 200
+            correct_token = jwt_auth.create_token(
+                identifier="user", token_extras={"roles": ["mcp_user"], "scopes": ["mcp:read"]}
+            )
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {correct_token}"})
+            assert resp.status_code == 200
 
     @pytest.mark.skipif(not JWT_AVAILABLE, reason="JWT auth not available")
     def test_guard_only_affects_mcp_endpoints(self) -> "None":
@@ -199,20 +190,16 @@ class TestSecurity:
             route_handlers=[public_route, protected_route],
             on_app_init=[jwt_auth.on_app_init],
         )
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            response = client.get("/public")
+            assert response.status_code == 200
 
-        # Public route still works
-        response = client.get("/public")
-        assert response.status_code == 200
+            response = client.get("/protected")
+            assert response.status_code == 200
 
-        # Direct access to protected route works
-        response = client.get("/protected")
-        assert response.status_code == 200
-
-        # MCP POST blocked by guard
-        admin_token = jwt_auth.create_token(identifier="admin", token_extras={"roles": ["admin"]})
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {admin_token}"})
-        assert resp.status_code == 403
+            admin_token = jwt_auth.create_token(identifier="admin", token_extras={"roles": ["admin"]})
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {admin_token}"})
+            assert resp.status_code == 403
 
     @pytest.mark.skipif(not JWT_AVAILABLE, reason="JWT auth not available")
     def test_custom_error_handling_in_guards(self) -> "None":
@@ -241,17 +228,18 @@ class TestSecurity:
             route_handlers=[ai_tool],
             on_app_init=[jwt_auth.on_app_init],
         )
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            wrong_dept_token = jwt_auth.create_token(
+                identifier="user", token_extras={"department": "HR", "roles": ["user"]}
+            )
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {wrong_dept_token}"})
+            assert resp.status_code == 403
 
-        wrong_dept_token = jwt_auth.create_token(
-            identifier="user", token_extras={"department": "HR", "roles": ["user"]}
-        )
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {wrong_dept_token}"})
-        assert resp.status_code == 403
-
-        ai_dept_token = jwt_auth.create_token(identifier="user", token_extras={"department": "AI", "roles": ["user"]})
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {ai_dept_token}"})
-        assert resp.status_code == 200
+            ai_dept_token = jwt_auth.create_token(
+                identifier="user", token_extras={"department": "AI", "roles": ["user"]}
+            )
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {ai_dept_token}"})
+            assert resp.status_code == 200
 
     def test_guard_configuration_backward_compatibility(self) -> "None":
         @get("/tool", opt={"mcp_tool": "simple_tool"})
@@ -262,15 +250,12 @@ class TestSecurity:
         plugin = LitestarMCP(config=config_without_guards)
 
         app = Litestar(plugins=[plugin], route_handlers=[simple_tool])
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            resp = _rpc(client, "tools/list", base="/api/mcp")
+            assert resp.status_code == 200
 
-        # tools/list via JSON-RPC at custom base path
-        resp = _rpc(client, "tools/list", base="/api/mcp")
-        assert resp.status_code == 200
-
-        # tools/call via JSON-RPC
-        resp = _rpc(client, "tools/call", {"name": "simple_tool", "arguments": {}}, base="/api/mcp")
-        assert resp.status_code == 200
+            resp = _rpc(client, "tools/call", {"name": "simple_tool", "arguments": {}}, base="/api/mcp")
+            assert resp.status_code == 200
 
     @pytest.mark.skipif(not JWT_AVAILABLE, reason="JWT auth not available")
     def test_oauth2_password_bearer_auth_with_guards(self) -> "None":
@@ -306,7 +291,7 @@ class TestSecurity:
         plugin = LitestarMCP(config=mcp_config)
 
         @get("/workspaces/{workspace_id:str}/databases", opt={"mcp_tool": "list_databases"})
-        async def list_databases(workspace_id: "str") -> "list[dict[str, Any]]":
+        async def list_databases(workspace_id: FromPath[str]) -> "list[dict[str, Any]]":
             """List databases in a workspace."""
             return [{"id": "db1", "name": "Production", "workspace_id": workspace_id}]
 
@@ -316,49 +301,43 @@ class TestSecurity:
             on_app_init=[oauth2_auth.on_app_init],
             openapi_config=OpenAPIConfig(title="Example App", version="1.0.0"),
         )
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            resp = _rpc(client, "tools/list")
+            assert resp.status_code == 401
 
-        # ── No token → 401 ──
-        resp = _rpc(client, "tools/list")
-        assert resp.status_code == 401
+            basic_token = oauth2_auth.create_token(
+                identifier="user@example.com",
+                token_extras={"roles": ["viewer"]},
+            )
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {basic_token}"})
+            assert resp.status_code == 403
 
-        # ── Valid token, no workspace role → 403 ──
-        basic_token = oauth2_auth.create_token(
-            identifier="user@example.com",
-            token_extras={"roles": ["viewer"]},
-        )
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {basic_token}"})
-        assert resp.status_code == 403
+            member_token = oauth2_auth.create_token(
+                identifier="user@example.com",
+                token_extras={"roles": ["workspace_member"]},
+            )
+            resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {member_token}"})
+            assert resp.status_code == 200
+            body = resp.json()
+            tools = body["result"]["tools"]
+            assert any(t["name"] == "list_databases" for t in tools)
 
-        # ── Valid token, workspace member → 200, can list tools ──
-        member_token = oauth2_auth.create_token(
-            identifier="user@example.com",
-            token_extras={"roles": ["workspace_member"]},
-        )
-        resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {member_token}"})
-        assert resp.status_code == 200
-        body = resp.json()
-        tools = body["result"]["tools"]
-        assert any(t["name"] == "list_databases" for t in tools)
+            resp = _rpc(
+                client,
+                "tools/call",
+                {"name": "list_databases", "arguments": {"workspace_id": "ws-123"}},
+                headers={"Authorization": f"Bearer {member_token}"},
+            )
+            assert resp.status_code == 200
+            body = resp.json()
+            assert "result" in body
+            import json
 
-        # ── Workspace member can execute the tool ──
-        resp = _rpc(
-            client,
-            "tools/call",
-            {"name": "list_databases", "arguments": {"workspace_id": "ws-123"}},
-            headers={"Authorization": f"Bearer {member_token}"},
-        )
-        assert resp.status_code == 200
-        body = resp.json()
-        assert "result" in body
-        import json
+            content = json.loads(body["result"]["content"][0]["text"])
+            assert content[0]["workspace_id"] == "ws-123"
 
-        content = json.loads(body["result"]["content"][0]["text"])
-        assert content[0]["workspace_id"] == "ws-123"
-
-        # ── Direct route still works independently of MCP guard ──
-        resp = client.get(
-            "/workspaces/ws-123/databases",
-            headers={"Authorization": f"Bearer {member_token}"},
-        )
-        assert resp.status_code == 200
+            resp = client.get(
+                "/workspaces/ws-123/databases",
+                headers={"Authorization": f"Bearer {member_token}"},
+            )
+            assert resp.status_code == 200

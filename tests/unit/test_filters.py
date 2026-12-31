@@ -3,6 +3,7 @@
 from typing import Any
 
 from litestar import Litestar, get
+from litestar.params import FromPath
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
@@ -90,9 +91,8 @@ class TestFilteringIntegration:
 
         config = MCPConfig(include_operations=["tool_a"])
         app = Litestar(route_handlers=[tool_a, tool_b], plugins=[LitestarMCP(config)])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "tools/list")
+        with TestClient(app=app) as client:
+            result = _rpc(client, "tools/list")
         tool_names = [t["name"] for t in result["result"]["tools"]]
         assert "tool_a" in tool_names
         assert "tool_b" not in tool_names
@@ -110,9 +110,8 @@ class TestFilteringIntegration:
 
         config = MCPConfig(exclude_operations=["tool_b"])
         app = Litestar(route_handlers=[tool_a, tool_b], plugins=[LitestarMCP(config)])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "tools/list")
+        with TestClient(app=app) as client:
+            result = _rpc(client, "tools/list")
         tool_names = [t["name"] for t in result["result"]["tools"]]
         assert "tool_a" in tool_names
         assert "tool_b" not in tool_names
@@ -130,14 +129,13 @@ class TestFilteringIntegration:
 
         config = MCPConfig(include_operations=["public_tool"])
         app = Litestar(route_handlers=[public_tool, secret_tool], plugins=[LitestarMCP(config)])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "tools/list")
+        with TestClient(app=app) as client:
+            result = _rpc(client, "tools/list")
+            call_result = _rpc(client, "tools/call", {"name": "secret_tool", "arguments": {}})
         tool_names = [t["name"] for t in result["result"]["tools"]]
         assert "public_tool" in tool_names
         assert "secret_tool" not in tool_names
 
-        call_result = _rpc(client, "tools/call", {"name": "secret_tool", "arguments": {}})
         assert call_result["error"]["code"] == -32602
         assert call_result["error"]["message"] == "Tool not found: secret_tool"
 
@@ -152,14 +150,13 @@ class TestFilteringIntegration:
 
         config = MCPConfig(exclude_tags=["internal"])
         app = Litestar(route_handlers=[public_resource, secret_resource], plugins=[LitestarMCP(config)])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "resources/list")
+        with TestClient(app=app) as client:
+            result = _rpc(client, "resources/list")
+            read_result = _rpc(client, "resources/read", {"uri": "litestar://secret_resource"})
         resource_names = [r["name"] for r in result["result"]["resources"]]
         assert "public_resource" in resource_names
         assert "secret_resource" not in resource_names
 
-        read_result = _rpc(client, "resources/read", {"uri": "litestar://secret_resource"})
         assert read_result["error"]["code"] == -32602
         assert read_result["error"]["message"] == "Resource not found"
         assert read_result["error"]["data"] == {"uri": "litestar://secret_resource"}
@@ -172,7 +169,7 @@ class TestFilteringIntegration:
             tags=["public"],
             sync_to_thread=False,
         )
-        def public_template(item_id: "int") -> "dict[str, int]":
+        def public_template(item_id: FromPath[int]) -> "dict[str, int]":
             return {"item_id": item_id}
 
         @get(
@@ -182,19 +179,18 @@ class TestFilteringIntegration:
             tags=["internal"],
             sync_to_thread=False,
         )
-        def secret_template(item_id: "int") -> "dict[str, int]":
+        def secret_template(item_id: FromPath[int]) -> "dict[str, int]":
             return {"item_id": item_id}
 
         config = MCPConfig(exclude_tags=["internal"])
         app = Litestar(route_handlers=[public_template, secret_template], plugins=[LitestarMCP(config)])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "resources/templates/list")
+        with TestClient(app=app) as client:
+            result = _rpc(client, "resources/templates/list")
+            read_result = _rpc(client, "resources/read", {"uri": "app://secret/1"})
         template_names = [r["name"] for r in result["result"]["resourceTemplates"]]
         assert "public_template" in template_names
         assert "secret_template" not in template_names
 
-        read_result = _rpc(client, "resources/read", {"uri": "app://secret/1"})
         assert read_result["error"]["code"] == -32602
         assert read_result["error"]["message"] == "Resource not found"
         assert read_result["error"]["data"] == {"uri": "app://secret/1"}

@@ -60,7 +60,7 @@ Litestar MCP registers `SkillCatalog` as an app-wide Litestar dependency named `
 --8<-- "docs/examples/snippets/skills_prompts_and_catalog.py:example"
 ```
 
-When shared code needs active MCP metadata, call `get_mcp_request_context(None)` to get the current context during an MCP call or None outside one.
+When shared code needs active MCP metadata, call `MCPRequestContext.from_request(request)` (or inject `mcp_context: NamedDependency[MCPRequestContext]` on route handlers) to read the current context during an MCP call or `None` outside one.
 
 ## Dynamic Skill Sources
 

@@ -16,6 +16,7 @@ from litestar.response import Response
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP
+from tests.conftest import NO_LOGGING_KWARGS
 from tests.unit.conftest import mcp_post
 
 pytestmark = pytest.mark.unit
@@ -97,7 +98,7 @@ def test_after_exception_failure_is_logged_and_swallowed(caplog: "pytest.LogCapt
         route_handlers=[tool],
         plugins=[LitestarMCP()],
         after_exception=[broken],
-        logging_config=None,
+        **NO_LOGGING_KWARGS,
     )
     caplog.set_level(logging.ERROR)
     with TestClient(app=app) as client:

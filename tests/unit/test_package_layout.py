@@ -103,7 +103,7 @@ def test_top_level_package_holds_only_subpackages() -> None:
     package_dir = Path(litestar_mcp.__file__).parent
     modules = sorted(path.name for path in package_dir.glob("*.py"))
 
-    assert modules == ["__init__.py", "__metadata__.py"]
+    assert modules == ["__init__.py", "__metadata__.py", "_cli_compat.py", "_compat.py", "_v2.py"]
 
 
 def test_root_exposes_cli_subpackage_and_unknown_attributes_raise(monkeypatch: pytest.MonkeyPatch) -> None:

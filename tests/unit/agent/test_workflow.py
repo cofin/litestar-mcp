@@ -1,12 +1,12 @@
 """Unit tests for DynamicWorkflow and WorkflowEngine."""
 
 from collections.abc import AsyncGenerator, AsyncIterator, Mapping, Sequence
-from typing import Annotated, Any, cast
+from typing import Any, cast
 
 import anyio
 import msgspec
 import pytest
-from litestar.params import Dependency
+from litestar.di import NamedDependency
 
 from litestar_mcp.agent.classifiers._types import (
     Binary,
@@ -588,7 +588,7 @@ async def test_tool_node_executes_with_mapped_args_and_context(mode: str) -> Non
         name: str,
         times: int,
         ctx: ToolContext,
-        prefix: Annotated[str, Dependency()],
+        prefix: NamedDependency[str],
     ) -> str:
         return f"{prefix}:{ctx.user}:{name}" * times
 

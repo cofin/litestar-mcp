@@ -15,8 +15,8 @@ from uuid import uuid4
 
 import msgspec
 from litestar.stores.base import Store
-from litestar.stores.memory import MemoryStore
 
+from litestar_mcp._compat import create_default_memory_store
 from litestar_mcp.core._cursor import decode_cursor, encode_cursor
 from litestar_mcp.core.jsonrpc import JSONRPCError
 from litestar_mcp.core.serialization import decode_json, encode_json
@@ -317,7 +317,7 @@ class MCPTaskStore:
         if isinstance(max_tasks_per_owner, bool) or max_tasks_per_owner <= 0:
             msg = f"max_tasks_per_owner must be a positive integer, got {max_tasks_per_owner!r}"
             raise ValueError(msg)
-        self.store = store or MemoryStore()
+        self.store = store or create_default_memory_store()
         self.default_ttl_ms = default_ttl_ms
         self.max_ttl_ms = max_ttl_ms
         self.poll_interval_ms = poll_interval_ms

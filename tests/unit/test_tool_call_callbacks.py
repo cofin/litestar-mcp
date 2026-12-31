@@ -6,11 +6,13 @@ from typing import Any
 
 from litestar import Litestar, Request, get, post
 from litestar.exceptions import NotAuthorizedException
+from litestar.params import FromQuery
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, mcp_tool
 from litestar_mcp.mcp.executor import MCPToolErrorResult
 from litestar_mcp.mcp.service import TASKS_EXTENSION
+from tests.conftest import NO_LOGGING_KWARGS
 from tests.unit.conftest import mcp_post
 
 
@@ -51,7 +53,7 @@ def test_tool_call_callbacks_fire_once_with_result_and_synthetic_request() -> "N
         assert request.scope.get("route_handler") is not None
 
     @post("/x", mcp_tool="x", sync_to_thread=False)
-    def tool(count: "int") -> "dict[str, int]":
+    def tool(count: FromQuery[int]) -> "dict[str, int]":
         events.append(("handler", "x", {"count": count}, None, None, None))
         return {"count": count}
 
@@ -200,7 +202,7 @@ def test_tool_call_callback_failures_are_logged_and_swallowed(caplog: "Any") -> 
     app = Litestar(
         route_handlers=[tool],
         plugins=[LitestarMCP(MCPConfig(before_tool_call=before_tool_call, after_tool_call=after_tool_call))],
-        logging_config=None,
+        **NO_LOGGING_KWARGS,
     )
     caplog.set_level(logging.ERROR)
     with TestClient(app=app) as client:
@@ -233,9 +235,9 @@ def test_task_tool_calls_run_callbacks() -> "None":
     ) -> "None":
         seen.append(f"after:{tool_name}:{exception is None}:{duration >= 0}:{result is not None}")
 
-    @get("/tasked", sync_to_thread=False)
+    @get("/tasked")
     @mcp_tool(name="tasked", task_support="optional")
-    async def tasked(delay: "float" = 0.01) -> "dict[str, bool]":
+    async def tasked(delay: FromQuery[float] = 0.01) -> "dict[str, bool]":
         import asyncio
 
         await asyncio.sleep(delay)

@@ -13,8 +13,9 @@ from litestar_mcp.acp.config import ACPConfig
 from litestar_mcp.acp.plugin import LitestarACP
 from litestar_mcp.agent.runtime import AgentRuntime
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
+from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.exceptions import MissingDependencyError
-from litestar_mcp.core.tools import Tool, current_tool_context
+from litestar_mcp.core.tools import Tool
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -159,11 +160,15 @@ def acp_to_tools(
         "required": ["prompt"],
     }
 
-    async def _invoke_acp_prompt(prompt: str, session_id: str | None = None) -> dict[str, Any]:
+    async def _invoke_acp_prompt(
+        prompt: str,
+        session_id: str | None = None,
+        *,
+        _tool_context: ToolContext | None = None,
+    ) -> dict[str, Any]:
         active_session_id = session_id or pinned_session_id
         if not active_session_id:
-            tool_ctx = current_tool_context()
-            owner = (tool_ctx.owner_key() if tool_ctx is not None else None) or ANONYMOUS_OWNER
+            owner = (_tool_context.owner_key() if _tool_context is not None else None) or ANONYMOUS_OWNER
             active_session_id = await pool.get_or_create(owner, "")
 
         chunks: list[str] = []

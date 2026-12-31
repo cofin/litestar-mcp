@@ -5,6 +5,8 @@ import asyncio
 import base64
 import binascii
 import contextlib
+import inspect
+from collections.abc import Mapping
 from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, cast
@@ -13,6 +15,7 @@ import anyio
 from litestar import Controller, Litestar, MediaType, Request, Response, delete, get, post
 from litestar.di import NamedDependency  # noqa: TC002
 from litestar.exceptions import SerializationException
+from litestar.handlers import HTTPRouteHandler
 from litestar.response import ServerSentEvent, ServerSentEventMessage
 from litestar.status_codes import (
     HTTP_200_OK,
@@ -26,6 +29,7 @@ from litestar.status_codes import (
     HTTP_503_SERVICE_UNAVAILABLE,
 )
 
+from litestar_mcp._compat import get_handler_body_field
 from litestar_mcp.core._streaming import StreamCleanupMiddleware, add_stream_cleanup, start_stream
 from litestar_mcp.core.jsonrpc import (
     INVALID_PARAMS,
@@ -170,6 +174,35 @@ def decode_mcp_header_value(value: "str") -> "str":
         raise ValueError(msg) from exc
 
 
+_POST_SUPPORTS_HANDLER_CLASS: bool = "handler_class" in inspect.signature(post).parameters
+
+
+class _MCPPostHandler(HTTPRouteHandler):
+    """POST route handler capturing the owning Litestar app during registration."""
+
+    def on_registration(self, *args: "Any", **kwargs: "Any") -> "None":
+        """Bind the owning Litestar app onto mounted LitestarMCP plugins."""
+        super().on_registration(*args, **kwargs)
+        app = kwargs.get("app")
+        if app is None:
+            for arg in args:
+                if isinstance(arg, Litestar):
+                    app = arg
+                    break
+        if isinstance(app, Litestar):
+            for plugin in getattr(app.plugins, "init", ()):
+                bind_app = getattr(plugin, "_bind_app", None)
+                if callable(bind_app):
+                    bind_app(app)
+
+
+def _mcp_post(*args: "Any", **kwargs: "Any") -> "Callable[[Callable[..., Any]], HTTPRouteHandler]":
+    """Wrap Litestar ``post`` with ``handler_class=_MCPPostHandler`` on Litestar 3."""
+    if _POST_SUPPORTS_HANDLER_CLASS:
+        kwargs["handler_class"] = _MCPPostHandler
+    return cast("Callable[[Callable[..., Any]], HTTPRouteHandler]", post(*args, **kwargs))
+
+
 class MCPController(Controller):
     """MCP JSON-RPC Streamable HTTP controller."""
 
@@ -224,7 +257,7 @@ class MCPController(Controller):
         response.headers[MCP_PROTOCOL_VERSION_HEADER] = header_version or session.protocol_version
         return response
 
-    @post("/", name="mcp_jsonrpc", status_code=HTTP_200_OK, middleware=[StreamCleanupMiddleware()])
+    @_mcp_post("/", name="mcp_jsonrpc", status_code=HTTP_200_OK, middleware=[StreamCleanupMiddleware()])
     async def handle_jsonrpc(
         self,
         request: "Request[Any, Any, Any]",
@@ -776,13 +809,13 @@ def _param_header_error(
         )
         normalized_arguments = {key: value for key, value in arguments.items() if key not in consumed}
         normalized_arguments.update(resolved_args)
-        if not is_typed_tool and "data" not in normalized_arguments:
-            parsed_params = getattr(getattr(handler, "parsed_fn_signature", None), "parameters", None)
-            if isinstance(parsed_params, dict) and "data" in parsed_params:
-                scalar_names = {param.wire_name for param in advertised_params if param.python_name != "data"}
-                flattened_data = {key: value for key, value in normalized_arguments.items() if key not in scalar_names}
-                if flattened_data:
-                    normalized_arguments["data"] = flattened_data
+        body_field = get_handler_body_field(handler)
+        body_name = getattr(body_field, "name", None) if body_field is not None else None
+        if not is_typed_tool and body_name is not None and body_name not in normalized_arguments:
+            scalar_names = {param.wire_name for param in advertised_params if param.python_name != body_name}
+            flattened_data = {key: value for key, value in normalized_arguments.items() if key not in scalar_names}
+            if flattened_data:
+                normalized_arguments[body_name] = flattened_data
     for path, custom_name, _property_schema in header_fields:
         value: Any = normalized_arguments
         present = True
@@ -862,9 +895,11 @@ def _request_subject(request: "Request[Any, Any, Any]") -> "str | None":
 
 
 def _request_owner_id(request: "Request[Any, Any, Any]") -> "str | None":
-    explicit_owner = request.scope.get(MCP_OWNER_ID_SCOPE_KEY)
-    if explicit_owner is not None:
-        return str(explicit_owner)
+    scope_state = request.scope.get("state")
+    if isinstance(scope_state, Mapping):
+        explicit_owner = scope_state.get(MCP_OWNER_ID_SCOPE_KEY)
+        if explicit_owner is not None:
+            return str(explicit_owner)
     sub = _request_subject(request)
     return f"user:{sub}" if sub is not None else None
 

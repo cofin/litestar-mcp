@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 import pytest
 from litestar import Litestar, get
-from litestar.params import Parameter
+from litestar.params import QueryParameter
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP
@@ -14,8 +14,8 @@ from tests.integration.conftest import parse_tool_payload, rpc
 
 @get("/annotated", mcp_tool="annotated_list")
 async def annotated_list(
-    is_paid: "Annotated[bool | None, Parameter(query='isPaid', description='Whether the order is paid')]" = None,
-    prepared_after: "Annotated[datetime | None, Parameter(query='preparedAfter', description='Filter: prepared_at >= this')]" = None,
+    is_paid: "Annotated[bool | None, QueryParameter(name='isPaid', description='Whether the order is paid')]" = None,
+    prepared_after: "Annotated[datetime | None, QueryParameter(name='preparedAfter', description='Filter: prepared_at >= this')]" = None,
 ) -> "dict[str, Any]":
     return {
         "is_paid": is_paid,

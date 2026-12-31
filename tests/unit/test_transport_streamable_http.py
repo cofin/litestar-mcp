@@ -13,7 +13,7 @@ from litestar_mcp.mcp.app import MCP
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.content import MCPToolResult
 from litestar_mcp.mcp.providers import RemoteMCPClient
-from litestar_mcp.mcp.service import get_mcp_request_context
+from litestar_mcp.mcp.service import MCPRequestContext
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 from litestar_mcp.mcp.transports import BaseMCPClientTransport, MCPClientTransport, StreamableHTTPTransport
 from litestar_mcp.mcp.transports.base import extract_tool_call_result
@@ -59,9 +59,9 @@ def _build_test_mcp_server() -> MCP:
         )
 
     @server.tool("echo_header", output_schema=True)
-    async def echo_header() -> dict[str, Any]:
+    async def echo_header(mcp_context: MCPRequestContext) -> dict[str, Any]:
         """Return incoming `x-custom` and `authorization` headers seen by the server."""
-        req = get_mcp_request_context().request
+        req = mcp_context.request
         headers = req.headers if req is not None else {}
         return {
             "x_custom": headers.get("x-custom"),
@@ -212,6 +212,9 @@ async def test_streamable_http_transport_full_surface_over_asgi(protocol_version
         async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
             observed_methods.append(request.method)
             return await inner_transport.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await inner_transport.aclose()
 
     policy = OutboundURLPolicy(allowed_hosts=("mcp.test",))
     transport = StreamableHTTPTransport(

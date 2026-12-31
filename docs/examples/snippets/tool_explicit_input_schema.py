@@ -2,6 +2,7 @@
 
 # --8<-- [start:example]
 from litestar import get
+from litestar.params import FromQuery
 
 from litestar_mcp import mcp_tool
 
@@ -16,7 +17,7 @@ from litestar_mcp import mcp_tool
     },
 )
 @get("/regions")
-async def search_regions(region: str) -> list[str]:
+async def search_regions(region: FromQuery[str]) -> list[str]:
     return [region]
 
 

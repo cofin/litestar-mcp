@@ -9,10 +9,11 @@ import msgspec
 import pytest
 from litestar import Litestar, get, post
 from litestar.config.csrf import CSRFConfig
+from litestar.di import NamedDependency
 from litestar.enums import ScopeType
 from litestar.exceptions import PermissionDeniedException
 from litestar.middleware import ASGIMiddleware
-from litestar.params import Parameter, QueryParameter
+from litestar.params import JSONBody, QueryParameter
 from litestar.stores.memory import MemoryStore
 from litestar.stores.registry import StoreRegistry
 from litestar.testing import AsyncTestClient, TestClient
@@ -34,7 +35,6 @@ from litestar_mcp.mcp.service import (
     MCPRequestContext,
     MCPSession,
     MCPSessionStore,
-    get_mcp_request_context,
     get_session_store,
     resolve_session_store,
 )
@@ -136,21 +136,20 @@ def test_server_discover_is_stateless_and_self_describing() -> None:
 
 def test_request_meta_is_frozen_and_separate_from_mutable_protocol_fields() -> None:
     @get("/inspect", mcp_tool="inspect", sync_to_thread=False)
-    def inspect_meta() -> dict[str, Any]:
-        context = get_mcp_request_context()
-        if context.meta is None:
+    def inspect_meta(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, Any]:
+        if mcp_context.meta is None:
             return {"meta": None}
-        if not context.meta:
+        if not mcp_context.meta:
             return {"meta": {}}
         with pytest.raises(TypeError):
-            context.meta["new"] = True  # type: ignore[index]
-        nested = context.meta["example.org/options"]
+            mcp_context.meta["new"] = True  # type: ignore[index]
+        nested = mcp_context.meta["example.org/options"]
         with pytest.raises(TypeError):
             nested["entries"][0]["value"] = "changed"
         assert isinstance(nested["entries"], tuple)
-        assert context.client_info is not None
-        context.client_info["extra"]["roles"].append("added")
-        assert context.meta["io.modelcontextprotocol/clientInfo"]["extra"]["roles"] == ("reader",)
+        assert mcp_context.client_info is not None
+        mcp_context.client_info["extra"]["roles"].append("added")
+        assert mcp_context.meta["io.modelcontextprotocol/clientInfo"]["extra"]["roles"] == ("reader",)
         return {"meta": nested["entries"][0]["value"]}
 
     app = Litestar(route_handlers=[inspect_meta], plugins=[LitestarMCP()])
@@ -181,9 +180,8 @@ def test_request_meta_is_frozen_and_separate_from_mutable_protocol_fields() -> N
 @pytest.mark.parametrize(("fields", "expected"), [({}, None), ({"_meta": {}}, {})])
 def test_request_meta_handles_absent_and_empty_objects(fields: dict[str, Any], expected: dict[str, Any] | None) -> None:
     @get("/inspect", mcp_tool="inspect", sync_to_thread=False)
-    def inspect_meta() -> dict[str, Any]:
-        context = get_mcp_request_context()
-        return {"meta": None if context.meta is None else dict(context.meta)}
+    def inspect_meta(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, Any]:
+        return {"meta": None if mcp_context.meta is None else dict(mcp_context.meta)}
 
     app = Litestar(route_handlers=[inspect_meta], plugins=[LitestarMCP()])
     with TestClient(app=app) as client:
@@ -201,15 +199,15 @@ async def test_request_meta_is_isolated_between_concurrent_calls() -> None:
     all_entered = asyncio.Event()
 
     @get("/read-meta", mcp_tool="read_meta")
-    async def read_meta() -> str:
+    async def read_meta(mcp_context: NamedDependency[MCPRequestContext]) -> str:
         nonlocal entered
-        metadata = get_mcp_request_context().meta
+        metadata = mcp_context.meta
         assert metadata is not None
         entered += 1
         if entered == 2:
             all_entered.set()
         await asyncio.wait_for(all_entered.wait(), timeout=2)
-        assert metadata is get_mcp_request_context().meta
+        assert metadata is mcp_context.meta
         return str(metadata["example.org/entries"][0]["value"])
 
     app = Litestar(route_handlers=[read_meta], plugins=[LitestarMCP()])
@@ -432,7 +430,7 @@ def test_explicit_null_structured_content_is_not_omitted() -> None:
 def test_parameter_header_annotation_is_discovered_and_validated() -> None:
     @get("/region", mcp_tool="region", sync_to_thread=False)
     def region(
-        region_name: Annotated[str, Parameter(schema_extra={"x-mcp-header": "Region"})],
+        region_name: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "Region"})],
     ) -> str:
         return region_name
 
@@ -656,15 +654,14 @@ def test_client_notification_header_version_and_session_validation(
 
 def test_progress_response_threads_2025_11_25_session_context_and_request_meta() -> None:
     @get("/ctx", mcp_tool="ctx_tool")
-    async def ctx_tool() -> dict[str, Any]:
-        ctx = get_mcp_request_context()
-        await ctx.report_progress(1, 2, "half")
+    async def ctx_tool(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, Any]:
+        await mcp_context.report_progress(1, 2, "half")
         return {
-            "session_id": ctx.session_id,
-            "version": ctx.protocol_version,
-            "client_id": ctx.client_id,
-            "caps": ctx.client_capabilities,
-            "progress_token": ctx.meta.get("progressToken") if ctx.meta is not None else None,
+            "session_id": mcp_context.session_id,
+            "version": mcp_context.protocol_version,
+            "client_id": mcp_context.client_id,
+            "caps": mcp_context.client_capabilities,
+            "progress_token": mcp_context.meta.get("progressToken") if mcp_context.meta is not None else None,
         }
 
     app = Litestar(route_handlers=[ctx_tool], plugins=[LitestarMCP()])
@@ -1258,11 +1255,10 @@ async def test_meta_log_level_2026_and_post_sse_gating(
     expected_listen_levels: list[str],
 ) -> None:
     @get("/emit-logs", mcp_tool="emit_logs")
-    async def emit_logs() -> dict[str, bool]:
-        ctx = get_mcp_request_context()
-        await ctx.log("debug", "dbg-msg")
-        await ctx.log("info", "info-msg")
-        await ctx.log("error", {"code": 500}, logger="worker")
+    async def emit_logs(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
+        await mcp_context.log("debug", "dbg-msg")
+        await mcp_context.log("info", "info-msg")
+        await mcp_context.log("error", {"code": 500}, logger="worker")
         return {"done": True}
 
     app = Litestar(route_handlers=[emit_logs], plugins=[LitestarMCP(MCPConfig(default_log_level="info"))])
@@ -1323,12 +1319,11 @@ async def test_meta_log_level_2026_and_post_sse_gating(
 @pytest.mark.asyncio
 async def test_session_set_level_store_sync_and_get_sse() -> None:
     @get("/log-progress", mcp_tool="log_progress")
-    async def log_progress() -> dict[str, str]:
-        ctx = get_mcp_request_context()
-        await ctx.report_progress(1, 2, "step")
-        await ctx.log("debug", "drop-debug")
-        await ctx.log("info", "drop-info")
-        await ctx.log("critical", {"alert": True}, logger="audit")
+    async def log_progress(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, str]:
+        await mcp_context.report_progress(1, 2, "step")
+        await mcp_context.log("debug", "drop-debug")
+        await mcp_context.log("info", "drop-info")
+        await mcp_context.log("critical", {"alert": True}, logger="audit")
         return {"status": "logged"}
 
     app = Litestar(route_handlers=[log_progress], plugins=[LitestarMCP(MCPConfig(default_log_level="info"))])
@@ -1489,10 +1484,9 @@ async def test_legacy_post_streams_logs_inline_without_get_sse_and_isolates_mode
     """Verify 2025-11-25 POST /mcp emits SSE logs inline when no GET stream is open and isolates 2026 logs."""
 
     @get("/emit-isolated", mcp_tool="emit_isolated")
-    async def emit_isolated() -> dict[str, str]:
-        ctx = get_mcp_request_context()
-        await ctx.report_progress(1, 1, "done")
-        await ctx.log("warning", "warn-msg", logger="iso")
+    async def emit_isolated(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, str]:
+        await mcp_context.report_progress(1, 1, "done")
+        await mcp_context.log("warning", "warn-msg", logger="iso")
         return {"ok": "true"}
 
     app = Litestar(route_handlers=[emit_isolated], plugins=[LitestarMCP(MCPConfig(default_log_level="info"))])
@@ -1745,7 +1739,7 @@ def test_param_header_enforced_across_typed_tool_aliases(
 ) -> None:
     @tool("aliased_header_tool", description="Tool requiring Mcp-Param headers")
     async def aliased_header_tool(
-        state: Annotated[str, Parameter(schema_extra={"x-mcp-header": "State"})],
+        state: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "State"})],
         tenant: Annotated[str, QueryParameter(name="tenantId", schema_extra={"x-mcp-header": "Tenant-Id"})],
     ) -> dict[str, str]:
         return {"state": state, "tenant": tenant}
@@ -1771,7 +1765,7 @@ def test_param_header_enforced_for_flattened_data_body() -> None:
         account: Annotated[str, msgspec.Meta(extra_json_schema={"x-mcp-header": "Account"})]
 
     @post("/scoped", mcp_tool="scoped_op")
-    async def scoped_op(data: _ScopedPayload) -> dict[str, str]:
+    async def scoped_op(data: JSONBody[_ScopedPayload]) -> dict[str, str]:
         return {"account": data.account}
 
     app = Litestar(route_handlers=[scoped_op], plugins=[LitestarMCP()])
@@ -1789,7 +1783,7 @@ def test_param_header_enforced_for_flattened_data_body() -> None:
 @pytest.mark.parametrize(("default_val", "submitted"), [(1, True), (0, False)])
 def test_typed_tool_const_constraint_distinguishes_bool_from_int(default_val: int, submitted: bool) -> None:
     @tool("const_check", description="Check const constraint")
-    async def const_check(version: Annotated[Any, Parameter(const=True)] = default_val) -> dict[str, Any]:
+    async def const_check(version: Annotated[Any, QueryParameter(const=True)] = default_val) -> dict[str, Any]:
         return {"version": version}
 
     plugin = LitestarMCP()

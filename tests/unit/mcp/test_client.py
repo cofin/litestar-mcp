@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Annotated, Any, cast
 import httpx2
 import pytest
 from litestar import Litestar, get
-from litestar.params import Parameter
+from litestar.params import QueryParameter
 
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.core.tools import tool
@@ -74,19 +74,20 @@ async def test_mcp_client_against_litestar_server() -> None:
     plugin.register_tool(multiply)
     app = Litestar(plugins=[plugin])
 
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    client = MCPStreamableHTTPClient(
-        endpoint="http://testserver/mcp",
-        transport=transport,
-    )
+    async with app.lifespan():
+        transport = httpx2.ASGITransport(app=cast("Any", app))
+        client = MCPStreamableHTTPClient(
+            endpoint="http://testserver/mcp",
+            transport=transport,
+        )
 
-    tools = await client.list_tools()
-    assert len(tools) >= 1
-    tool_names = [t["name"] for t in tools]
-    assert "multiply" in tool_names
+        tools = await client.list_tools()
+        assert len(tools) >= 1
+        tool_names = [t["name"] for t in tools]
+        assert "multiply" in tool_names
 
-    result = await client.call_tool("multiply", {"a": 6, "b": 7})
-    assert result in (42, "42")
+        result = await client.call_tool("multiply", {"a": 6, "b": 7})
+        assert result in (42, "42")
 
 
 @pytest.mark.anyio
@@ -95,14 +96,15 @@ async def test_mcp_client_error_handling() -> None:
     plugin = LitestarMCP(config=MCPConfig(base_path="/mcp"))
     app = Litestar(plugins=[plugin])
 
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    client = MCPStreamableHTTPClient(
-        endpoint="http://testserver/mcp",
-        transport=transport,
-    )
+    async with app.lifespan():
+        transport = httpx2.ASGITransport(app=cast("Any", app))
+        client = MCPStreamableHTTPClient(
+            endpoint="http://testserver/mcp",
+            transport=transport,
+        )
 
-    with pytest.raises(MCPClientError):
-        await client.call_tool("nonexistent_tool", {})
+        with pytest.raises(MCPClientError):
+            await client.call_tool("nonexistent_tool", {})
 
 
 @pytest.mark.parametrize(
@@ -138,9 +140,10 @@ async def test_streamable_http_client_encodes_non_ascii_mcp_name_header_with_bas
     assert headers["Mcp-Name"] == "=?base64?ZG9ubsOpZXNfY3LDqWVy?="
     assert decode_mcp_header_value(headers["Mcp-Name"]) == "données_créer"
 
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    async with MCPStreamableHTTPClient("http://testserver/mcp", transport=transport) as client:
-        result = await client.call_tool("données_créer", {})
+    async with app.lifespan():
+        transport = httpx2.ASGITransport(app=cast("Any", app))
+        async with MCPStreamableHTTPClient("http://testserver/mcp", transport=transport) as client:
+            result = await client.call_tool("données_créer", {})
     assert result == {"status": "créé"}
 
 
@@ -159,6 +162,9 @@ class _RecordingStreamingTransport(httpx2.AsyncBaseTransport):
         if request.method == "GET":
             self.get_opened.set()
         return response
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
 
 
 @pytest.mark.parametrize(
@@ -625,7 +631,7 @@ async def test_mcp_client_sep2575_header_binding_lazy_cache_and_header_precedenc
 
     @get("/tenant-echo", mcp_tool="tenant_echo", sync_to_thread=False)
     def tenant_echo(
-        tenant: Annotated[str, Parameter(schema_extra={"x-mcp-header": "Tenant"})],
+        tenant: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "Tenant"})],
     ) -> dict[str, str]:
         return {"tenant": tenant}
 

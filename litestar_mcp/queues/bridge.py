@@ -17,6 +17,7 @@ from litestar.response import ServerSentEvent
 from litestar.response.sse import ServerSentEventMessage
 from litestar.status_codes import HTTP_202_ACCEPTED
 
+from litestar_mcp._compat import resolve_handler_type_encoders
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.agent.streaming import TERMINAL_EVENTS, AgentStreamFrame
 from litestar_mcp.core._streaming import DEFAULT_STREAM_CLEANUP_TIMEOUT, StreamCleanupMiddleware, start_stream
@@ -161,7 +162,7 @@ class QueuedAgentChatController(Controller):
             msg = "ChannelsPlugin is required to stream queued agent turns"
             raise ImproperlyConfiguredException(msg)
 
-        encoders = request.route_handler.resolve_type_encoders()
+        encoders = resolve_handler_type_encoders(request.route_handler)
         owner_key = ToolContext.from_connection(request).owner_key() or ANONYMOUS_OWNER
         channel_name = agent_turn_channel(turn_id, owner=owner_key)
         raw_last_event_id = request.headers.get("last-event-id", "").strip()

@@ -19,6 +19,7 @@ from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP
 from litestar_mcp.mcp.executor import execute_tool
+from tests.conftest import NO_LOGGING_KWARGS
 from tests.unit.conftest import get_handler_from_app, mcp_post
 
 if TYPE_CHECKING:
@@ -184,10 +185,7 @@ def test_after_response_failure_is_logged_and_swallowed(caplog: "pytest.LogCaptu
     def tool() -> "dict[str, str]":
         return {"ok": "yes"}
 
-    # ``logging_config=None`` keeps Litestar from replacing the root logger's
-    # handlers — caplog's handler must survive to capture the executor's
-    # exception log.
-    app = Litestar(route_handlers=[tool], plugins=[LitestarMCP()], logging_config=None)
+    app = Litestar(route_handlers=[tool], plugins=[LitestarMCP()], **NO_LOGGING_KWARGS)
     caplog.set_level(logging.ERROR)
     with TestClient(app=app) as client:
         resp = _call_tool(client, "x")
@@ -230,7 +228,7 @@ def test_before_send_fires_for_synthesized_tool_dispatch() -> "None":
     seen: list[tuple[str, str]] = []
 
     async def before_send(message: "Message", scope: "Scope") -> "None":
-        if scope.get("litestar_mcp.internal_dispatch"):
+        if scope.get("state", {}).get("litestar_mcp.internal_dispatch"):
             seen.append((str(scope["path"]), str(message["type"])))
 
     @post("/x", mcp_tool="x", sync_to_thread=False)

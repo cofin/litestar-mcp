@@ -4,7 +4,6 @@
 import asyncio
 import base64
 import contextlib
-import contextvars
 import copy
 import inspect
 import logging
@@ -13,20 +12,29 @@ import re
 import secrets
 import time
 import weakref
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, replace
 from decimal import Decimal, InvalidOperation
-from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar, cast, get_type_hints, overload
+from types import MappingProxyType, UnionType
+from typing import TYPE_CHECKING, Any, TypeGuard, TypeVar, Union, cast, get_args, get_origin, get_type_hints
 
 import anyio
 import msgspec
 from litestar import Request
+from litestar.connection import ASGIConnection
 from litestar.exceptions import SerializationException
 from litestar.stores.base import Store  # noqa: TC002
-from litestar.stores.memory import MemoryStore
 
+from litestar_mcp._compat import (
+    create_default_memory_store,
+    get_handler_body_field,
+    is_di_shutdown_error,
+    resolve_handler_data_dto,
+    resolve_handler_dependencies,
+    unwrap_provider_callable,
+)
 from litestar_mcp.core._cursor import decode_cursor, encode_cursor
+from litestar_mcp.core.context import MCP_REQUEST_CONTEXT_STATE_KEY
 from litestar_mcp.core.jsonrpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -116,6 +124,8 @@ from litestar_mcp.utils import (
     should_include_handler,
 )
 from litestar_mcp.utils.handler_signature import (
+    _read_raw_annotations,
+    _unwrap_all_annotated_metadata,
     _unwrap_annotated,
     get_advertised_handler_parameters,
     get_typed_tool_parameters,
@@ -123,7 +133,7 @@ from litestar_mcp.utils.handler_signature import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Sequence
+    from collections.abc import Iterator, Sequence
 
     from litestar import Litestar
     from litestar.handlers import BaseRouteHandler
@@ -152,7 +162,6 @@ __all__ = (
     "MCPSession",
     "MCPSessionStore",
     "confirm_tool_call",
-    "get_mcp_request_context",
     "get_session_store",
     "resolve_session_store",
 )
@@ -365,7 +374,7 @@ def resolve_session_store(app: "Litestar") -> "Store":
     except (KeyError, TypeError):
         existing: Any = app.state.get("_mcp_session_store")
         if existing is None:
-            existing = MemoryStore()
+            existing = create_default_memory_store()
             app.state["_mcp_session_store"] = existing
         return cast("Store", existing)
 
@@ -426,7 +435,7 @@ class MCPRequestContext:
     """Optional minimum RFC 5424 log severity threshold enforced by `log()` for this execution."""
     log_reporter: "Callable[[str, Any, str | None], Awaitable[None]] | None" = None
     """Optional async callback used to emit `notifications/message` entries for this execution."""
-    log_level_resolver: "Callable[[], Awaitable[str | None]] | Callable[[], str | None] | None" = None
+    log_level_resolver: "Callable[[], Awaitable[str | None] | str | None] | None" = None
     """Optional resolver returning the latest live RFC 5424 severity threshold for long-running executions."""
     meta: "Mapping[str, Any] | None" = None
     """Read-only snapshot of client-supplied `params._meta` metadata for the current MCP request."""
@@ -480,74 +489,149 @@ class MCPRequestContext:
             return
         await self.log_reporter(level, data, logger)
 
+    @classmethod
+    def from_request(cls, request: "Request[Any, Any, Any] | None") -> "MCPRequestContext | None":
+        """Return the active `MCPRequestContext` stored on `request.scope['state']`, if any."""
+        if request is None:
+            return None
+        scope = getattr(request, "scope", None)
+        if not isinstance(scope, Mapping):
+            return None
+        scope_state = scope.get("state")
+        if not isinstance(scope_state, Mapping):
+            return None
+        ctx = scope_state.get(MCP_REQUEST_CONTEXT_STATE_KEY)
+        return ctx if isinstance(ctx, cls) else None
 
-_request_context: contextvars.ContextVar[MCPRequestContext | None] = contextvars.ContextVar(
-    "litestar_mcp_request_context", default=None
-)
-
-
-_MISSING = object()
-_T = TypeVar("_T")
-
-
-@overload
-def get_mcp_request_context() -> "MCPRequestContext": ...
-
-
-@overload
-def get_mcp_request_context(default: "_T") -> "MCPRequestContext | _T": ...
-
-
-def get_mcp_request_context(default: "Any" = _MISSING) -> "Any":
-    """Return the context for the currently executing MCP handler, or ``default`` if supplied."""
-    context = _request_context.get()
-    if context is not None:
-        return context
-    if default is not _MISSING:
-        return default
-    msg = "No MCP request is currently executing"
-    raise RuntimeError(msg)
-
-
-def confirm_tool_call(message: str, *, confirmation_id: str) -> MCPInputRequiredResult | None:
-    """Request explicit approval for one action before performing its side effects."""
-    if not confirmation_id.strip():
-        msg = "confirmation_id must identify an action"
-        raise ValueError(msg)
-    context = get_mcp_request_context()
-    if context._confirmed_action == confirmation_id:  # noqa: SLF001
-        return None
-    if context._confirmed_action is not None:  # noqa: SLF001
-        raise _invalid_continuation()
-    if not context._confirmation_available:  # noqa: SLF001
-        msg = "Tool confirmation requires protected inline tool state or an approved pre-start round"
-        raise RuntimeError(msg)
-    elicitation = (context.client_capabilities or {}).get("elicitation")
-    if not isinstance(elicitation, Mapping) or (elicitation and not isinstance(elicitation.get("form"), Mapping)):
-        raise JSONRPCErrorException(
-            JSONRPCError(
-                code=MISSING_REQUIRED_CLIENT_CAPABILITY,
-                message="Tool confirmation requires elicitation",
-                data={"requiredCapabilities": {"elicitation": {"form": {}}}},
+    def confirm(self, message: str, *, confirmation_id: str) -> MCPInputRequiredResult | None:
+        """Request explicit approval for one action before performing its side effects."""
+        if not confirmation_id.strip():
+            msg = "confirmation_id must identify an action"
+            raise ValueError(msg)
+        if self._confirmed_action == confirmation_id:
+            return None
+        if self._confirmed_action is not None:
+            raise _invalid_continuation()
+        if not self._confirmation_available:
+            msg = "Tool confirmation requires protected inline tool state or an approved pre-start round"
+            raise RuntimeError(msg)
+        elicitation = (self.client_capabilities or {}).get("elicitation")
+        if not isinstance(elicitation, Mapping) or (elicitation and not isinstance(elicitation.get("form"), Mapping)):
+            raise JSONRPCErrorException(
+                JSONRPCError(
+                    code=MISSING_REQUIRED_CLIENT_CAPABILITY,
+                    message="Tool confirmation requires elicitation",
+                    data={"requiredCapabilities": {"elicitation": {"form": {}}}},
+                )
             )
-        )
-    return _ConfirmationRequired(
-        confirmation_id=confirmation_id,
-        input_requests={
-            "confirmation": {
-                "method": "elicitation/create",
-                "params": {
-                    "mode": "form",
-                    "message": message,
-                    "requestedSchema": {
-                        "type": "object",
-                        "properties": {"confirm": {"type": "boolean"}},
-                        "required": ["confirm"],
+        return _ConfirmationRequired(
+            confirmation_id=confirmation_id,
+            input_requests={
+                "confirmation": {
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "form",
+                        "message": message,
+                        "requestedSchema": {
+                            "type": "object",
+                            "properties": {"confirm": {"type": "boolean"}},
+                            "required": ["confirm"],
+                        },
                     },
                 },
             },
-        },
-    )
+        )
+
+
+_UNSET = object()
+_T = TypeVar("_T")
+
+
+@contextlib.contextmanager
+def _bind_request_context(context: "MCPRequestContext | None") -> "Iterator[None]":
+    """Bind `context` onto `context.request.scope['state']` for the duration of a call."""
+    req = context.request if context is not None else None
+    scope = getattr(req, "scope", None) if req is not None else None
+    if not isinstance(scope, dict):
+        yield
+        return
+    scope_state = scope.setdefault("state", {})
+    if not isinstance(scope_state, dict):
+        yield
+        return
+    previous = scope_state.get(MCP_REQUEST_CONTEXT_STATE_KEY, _UNSET)
+    scope_state[MCP_REQUEST_CONTEXT_STATE_KEY] = context
+    try:
+        yield
+    finally:
+        if previous is _UNSET:
+            scope_state.pop(MCP_REQUEST_CONTEXT_STATE_KEY, None)
+        else:
+            scope_state[MCP_REQUEST_CONTEXT_STATE_KEY] = previous
+
+
+def _bind_prompt_fn_kwargs(
+    fn: "Callable[..., Any]",
+    prompt_args: "Mapping[str, str]",
+    context: "MCPRequestContext",
+) -> "dict[str, Any]":
+    """Validate prompt arguments and inject `MCPRequestContext` or `Request` parameters on `fn`."""
+    sig = inspect.signature(fn)
+    try:
+        hints = get_type_hints(fn, include_extras=True)
+    except (NameError, TypeError, ValueError):
+        hints = _read_raw_annotations(fn)
+
+    call_kwargs: dict[str, Any] = dict(prompt_args)
+    injected_names: set[str] = set()
+    for pname, param in sig.parameters.items():
+        if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) or pname == "self":
+            continue
+        ann = hints.get(pname, param.annotation)
+        if ann is inspect.Parameter.empty:
+            continue
+        inner, _ = _unwrap_all_annotated_metadata(ann)
+        origin = get_origin(inner)
+        if origin in (Union, UnionType):
+            non_none = [arg for arg in get_args(inner) if arg is not type(None)]
+            if len(non_none) == 1:
+                inner = non_none[0]
+        if inner is MCPRequestContext or inner == "MCPRequestContext":
+            injected_names.add(pname)
+            call_kwargs[pname] = context
+        elif isinstance(inner, type) and issubclass(inner, ASGIConnection):
+            injected_names.add(pname)
+            call_kwargs[pname] = context.request
+
+    overlapping = set(prompt_args) & injected_names
+    if overlapping:
+        msg = f"Unexpected prompt argument(s): {', '.join(sorted(overlapping))}"
+        raise TypeError(msg)
+    sig.bind(**call_kwargs)
+    return call_kwargs
+
+
+def confirm_tool_call(
+    message: str,
+    *,
+    confirmation_id: str,
+    context: "MCPRequestContext | Request[Any, Any, Any]",
+) -> MCPInputRequiredResult | None:
+    """Request explicit approval for one action before performing its side effects.
+
+    Args:
+        message: Human-readable prompt displayed to the user by the MCP client.
+        confirmation_id: Stable identifier for the action being confirmed.
+        context: Active `MCPRequestContext` or Litestar `Request` carrying it.
+
+    Returns:
+        `MCPInputRequiredResult` when confirmation is needed, or `None` once confirmed.
+    """
+    mcp_context = context if isinstance(context, MCPRequestContext) else MCPRequestContext.from_request(context)
+    if mcp_context is None:
+        msg = "No MCP request is currently executing"
+        raise RuntimeError(msg)
+    return mcp_context.confirm(message, confirmation_id=confirmation_id)
 
 
 def _paginate_list(items: "list[_T]", params: "dict[str, Any]", page_size: "int") -> "tuple[list[_T], str | None]":
@@ -831,7 +915,8 @@ def _resolve_annotated_types(handler: "BaseRouteHandler") -> "dict[str, Any]":
     fn = get_handler_function(handler)
     try:
         return get_type_hints(fn, include_extras=True)
-    except Exception:  # noqa: BLE001
+    except Exception:
+        _logger.debug("Failed to resolve annotated types for handler %r", fn, exc_info=True)
         return {}
 
 
@@ -1219,21 +1304,29 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
 
     try:
         declared_by_name = dict(handler.parsed_fn_signature.parameters)
-    except Exception:  # noqa: BLE001
+    except Exception:
+        _logger.debug("Failed to inspect parsed_fn_signature for handler %r", handler, exc_info=True)
         return []
 
     advertised_by_name = {param.python_name: param for param in advertised_params}
     annotated_types = _resolve_annotated_types(handler)
     errors: list[dict[str, str]] = []
 
-    data_field = declared_by_name.get("data")
-    data_type = annotated_types.get("data") if data_field is not None else None
+    body_field = get_handler_body_field(handler)
+    body_name = getattr(body_field, "name", None) if body_field is not None else None
+    data_field = declared_by_name.get(body_name) if body_name is not None else None
+    has_data_dto = resolve_handler_data_dto(handler) is not None
+    data_type = (
+        annotated_types.get(body_name)
+        if (body_name is not None and data_field is not None and not has_data_dto)
+        else None
+    )
     recognized_scalar_names = set(advertised_by_name)
 
-    if data_type is not None:
-        has_explicit_data = "data" in tool_args
+    if body_name is not None and data_type is not None:
+        has_explicit_data = body_name in tool_args
         data_payload = (
-            tool_args["data"]
+            tool_args[body_name]
             if has_explicit_data
             else {k: v for k, v in tool_args.items() if k not in recognized_scalar_names}
         )
@@ -1242,14 +1335,14 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
                 msgspec.convert(data_payload, data_type, strict=False)
             except msgspec.ValidationError as exc:
                 reason, path = _split_msgspec_error(exc)
-                errors.append({"path": _to_pointer("data", path), "message": reason})
+                errors.append({"path": _to_pointer(body_name, path), "message": reason})
             except TypeError:
                 pass
 
     for name, parameter in advertised_by_name.items():
         if name in tool_args:
             continue
-        if name == "data" and data_type is not None:
+        if body_name is not None and name == body_name and (data_type is not None or has_data_dto):
             data_member_names = set(tool_args) - recognized_scalar_names
             if data_member_names:
                 continue
@@ -1257,10 +1350,10 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
             errors.append({"path": _to_pointer(parameter.wire_name, ""), "message": "Missing required argument"})
 
     for name, value in tool_args.items():
-        if name == "data" and data_type is not None:
+        if body_name is not None and name == body_name and (data_type is not None or has_data_dto):
             continue
         if name not in recognized_scalar_names:
-            if data_type is not None:
+            if data_type is not None or has_data_dto:
                 continue
             errors.append({"path": "/arguments", "message": f"Unexpected argument: {name}"})
             continue
@@ -1438,7 +1531,6 @@ class MCPHandlerService:
         else:
             elicitation_fn = fn
 
-        elicit_token = _request_context.set(context)
         try:
             challenge, resolved_values = await resolve_declarative_elicitations(elicitation_fn, tool_args, context)
         except ElicitationDeclinedError as exc:
@@ -1451,8 +1543,6 @@ class MCPHandlerService:
                 ),
                 {},
             )
-        finally:
-            _request_context.reset(elicit_token)
 
         if challenge is not None:
             return (
@@ -1508,18 +1598,15 @@ class MCPHandlerService:
             replace(context, _elicitation_values=MappingProxyType(resolved_values)) if resolved_values else context
         )
         try:
-            token = _request_context.set(active_context)
-            try:
-                result = await execute_tool(
-                    handler,
-                    self.app_ref,
-                    tool_args,
-                    request=active_context.request,
-                    config=self.config,
-                    tool_name=tool_name,
-                )
-            finally:
-                _request_context.reset(token)
+            result = await execute_tool(
+                handler,
+                self.app_ref,
+                tool_args,
+                request=active_context.request,
+                config=self.config,
+                tool_name=tool_name,
+                mcp_context=active_context,
+            )
         except MCPToolErrorResult as err:
             return _build_tool_result(
                 err.content,
@@ -1529,7 +1616,9 @@ class MCPHandlerService:
             )
         except JSONRPCErrorException:
             raise
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
+            if is_di_shutdown_error(exc):
+                raise asyncio.CancelledError from exc
             return _build_tool_result(
                 {"error": str(exc)},
                 is_error=True,
@@ -1619,6 +1708,10 @@ class MCPHandlerService:
                 await self.task_store.mark_cancelled(record.task_id)
             raise
         except Exception as exc:
+            if is_di_shutdown_error(exc):
+                with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
+                    await self.task_store.mark_cancelled(record.task_id)
+                raise asyncio.CancelledError from exc
             _logger.exception("Background task failed: %s", record.task_id)
             with contextlib.suppress(TaskLookupError):
                 await self.task_store.fail(
@@ -1638,14 +1731,13 @@ class MCPHandlerService:
         call: "ToolTaskCall",
     ) -> "tuple[str, Callable[..., Any], dict[str, Any]] | None":
         """Locate a ``current_user``/``user``/``principal`` dependency and build its invocation kwargs."""
-        resolve_deps = getattr(handler, "resolve_dependencies", None)
-        dependencies = resolve_deps() if callable(resolve_deps) else None
-        if not isinstance(dependencies, Mapping):
+        dependencies = resolve_handler_dependencies(handler)
+        if not dependencies:
             return None
 
         target_key = next((k for k in ("current_user", "user", "principal") if k in dependencies), None)
         provider = dependencies.get(target_key) if target_key is not None else None
-        dep_fn = getattr(provider, "dependency", provider) if provider is not None else None
+        dep_fn = unwrap_provider_callable(provider) if provider is not None else None
         if target_key is None or not callable(dep_fn):
             return None
 
@@ -1721,7 +1813,7 @@ class MCPHandlerService:
             return
         scope = blank_http_scope(self.app_ref)
         if call.owner_id is not None:
-            scope["litestar_mcp.owner_id"] = call.owner_id
+            scope.setdefault("state", {})["litestar_mcp.owner_id"] = call.owner_id
         rehydrate_security_scope(scope, call.principal, call.owner_id)
         if user is not None:
             scope["user"] = user
@@ -1789,6 +1881,10 @@ class MCPHandlerService:
                 await self.task_store.mark_cancelled(call.task_id)
             raise
         except Exception as exc:
+            if is_di_shutdown_error(exc):
+                with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
+                    await self.task_store.mark_cancelled(call.task_id)
+                raise asyncio.CancelledError from exc
             _logger.exception("Background task attempt failed: %s", call.task_id)
             with contextlib.suppress(TaskLookupError):
                 await self.task_store.fail(
@@ -1966,12 +2062,8 @@ class MCPHandlerService:
     ) -> "dict[str, Any]":
         """Invoke a configured `A2UIConfig` reserved tool callback and normalize its MCP tool result."""
         try:
-            token = _request_context.set(context)
-            try:
-                raw_result = handler(tool_args, context)
-                result = await raw_result if inspect.isawaitable(raw_result) else raw_result
-            finally:
-                _request_context.reset(token)
+            raw_result = handler(tool_args, context)
+            result = await raw_result if inspect.isawaitable(raw_result) else raw_result
         except MCPToolErrorResult as err:
             return _build_tool_result(
                 err.content,
@@ -2237,12 +2329,8 @@ class MCPHandlerService:
 
         if self.skill_catalog is not None:
             req = context.request if context is not None else None
-            token = _request_context.set(context) if context is not None else None
-            try:
+            with _bind_request_context(context):
                 skills = await self.skill_catalog.list_skills(req)
-            finally:
-                if token is not None:
-                    _request_context.reset(token)
             for skill in skills:
                 if not self._should_include_skill(skill):
                     continue
@@ -2367,12 +2455,8 @@ class MCPHandlerService:
 
         if self.skill_catalog is not None and self.skill_catalog.expose_as_prompts:
             req = context.request if context is not None else None
-            token = _request_context.set(context) if context is not None else None
-            try:
+            with _bind_request_context(context):
                 skills = await self.skill_catalog.list_skills(req)
-            finally:
-                if token is not None:
-                    _request_context.reset(token)
             for skill in skills:
                 if skill.name in registered_names or not self._should_include_skill(skill):
                     continue
@@ -2526,11 +2610,8 @@ class MCPHandlerService:
             return ("openapi", None)
 
         if self.skill_catalog is not None and uri.startswith(SKILL_URI_PREFIX) and target_version is None:
-            token = _request_context.set(context)
-            try:
+            with _bind_request_context(context):
                 skill_match = await self.skill_catalog.get_file(context.request, uri)
-            finally:
-                _request_context.reset(token)
             if skill_match is not None and self._should_include_skill(skill_match.skill):
                 return ("skill", skill_match)
 
@@ -2610,14 +2691,11 @@ class MCPHandlerService:
             and name not in self.discovered_prompts
         ):
             skill_uri = f"{SKILL_URI_PREFIX}{name}/SKILL.md"
-            token = _request_context.set(context)
-            try:
+            with _bind_request_context(context):
                 try:
                     match = await self.skill_catalog.get_file(context.request, skill_uri)
                 except LookupError:
                     match = None
-            finally:
-                _request_context.reset(token)
             if match is not None and self._should_include_skill(match.skill):
                 return ("skill", None)
         return None
@@ -3381,13 +3459,10 @@ class MCPHandlerService:
             _apply_descriptor_fields(entry, title=title, icons=icons, meta=meta)
             resources.append(entry)
         if self.skill_catalog is not None:
-            token = _request_context.set(context)
-            try:
+            with _bind_request_context(context):
                 for skill in await self.skill_catalog.list_skills(context.request):
                     if self._should_include_skill(skill):
                         resources.extend(skill.to_resources())
-            finally:
-                _request_context.reset(token)
         page, next_cursor = _paginate_list(resources, params, self.config.list_page_size)
         result = {"resources": page}
         if next_cursor is not None:
@@ -3452,8 +3527,7 @@ class MCPHandlerService:
         if catalog is None:
             raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
         skill_file = match.file
-        token = _request_context.set(context)
-        try:
+        with _bind_request_context(context):
             if not _is_text_media_type(skill_file.mime_type):
                 try:
                     enforce_blob_size(skill_file.size, max_blob_bytes=self.config.max_blob_bytes)
@@ -3469,8 +3543,6 @@ class MCPHandlerService:
             except OSError as exc:
                 _logger.exception("Skill file read failed: %s", uri)
                 raise JSONRPCErrorException(mcp_error_for_skill_file_unreadable(uri)) from exc
-        finally:
-            _request_context.reset(token)
         try:
             content = _resource_content_from_bytes(
                 uri, body, mime_type=skill_file.mime_type, max_blob_bytes=self.config.max_blob_bytes
@@ -3613,11 +3685,8 @@ class MCPHandlerService:
             }
 
         if self.skill_catalog is not None and uri.startswith(SKILL_URI_PREFIX):
-            token = _request_context.set(context)
-            try:
+            with _bind_request_context(context):
                 match = await self.skill_catalog.get_file(context.request, uri)
-            finally:
-                _request_context.reset(token)
             if match is None or not self._should_include_skill(match.skill):
                 raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
             return await self._read_matched_skill_file(uri, match, context)
@@ -3664,16 +3733,13 @@ class MCPHandlerService:
     ) -> "dict[str, Any]":
         """Execute one matched resource handler and normalize its MCP resource response."""
         try:
-            token = _request_context.set(context)
-            try:
-                response = await execute_handler_response(
-                    handler,
-                    self.app_ref,
-                    path_params,
-                    request=context.request,
-                )
-            finally:
-                _request_context.reset(token)
+            response = await execute_handler_response(
+                handler,
+                self.app_ref,
+                path_params,
+                request=context.request,
+                mcp_context=context,
+            )
         except MCPToolErrorResult as err:
             raise JSONRPCErrorException(mcp_error_for_resource_read(err)) from err
         except Exception as exc:
@@ -3808,11 +3874,8 @@ class MCPHandlerService:
         raw_query = params.get("query")
         if raw_query is not None and not isinstance(raw_query, str):
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Param 'query' must be a string"))
-        token = _request_context.set(context)
-        try:
+        with _bind_request_context(context):
             skills = await self.skill_catalog.list_skills(context.request)
-        finally:
-            _request_context.reset(token)
         visible_skills = [skill for skill in skills if self._should_include_skill(skill)]
         filtered_skills = filter_skills(visible_skills, tags=raw_tags, query=raw_query)
         entries = [skill.to_entry() for skill in filtered_skills]
@@ -3829,11 +3892,8 @@ class MCPHandlerService:
         uri = params.get("uri")
         if not isinstance(uri, str) or not uri:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'uri'"))
-        token = _request_context.set(context)
-        try:
+        with _bind_request_context(context):
             skill = await self.skill_catalog.get(context.request, uri)
-        finally:
-            _request_context.reset(token)
         if skill is None or not self._should_include_skill(skill):
             raise JSONRPCErrorException(mcp_error_for_skill_not_found(uri))
         return {"skill": skill.to_entry()}
@@ -3851,14 +3911,11 @@ class MCPHandlerService:
         if parsed is None:
             raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
         skill_name, relative_path = parsed
-        token = _request_context.set(context)
-        try:
+        with _bind_request_context(context):
             skill = await self.skill_catalog.get_skill(context.request, skill_name)
             if skill is None or not self._should_include_skill(skill):
                 raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
             children = skill.list_directory(relative_path)
-        finally:
-            _request_context.reset(token)
         if children is None:
             raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
         page, next_cursor = _paginate_list(children, params, self.config.list_page_size)
@@ -3953,16 +4010,16 @@ class MCPHandlerService:
         if registration is None:
             return empty_result
 
-        token = _request_context.set(context)
         try:
-            completion_result = await self.registry.completions.invoke(
-                registration,
-                ref=ref_obj,
-                argument=arg_obj,
-                context=comp_ctx,
-                mcp_context=context,
-                app=self.app_ref,
-            )
+            with _bind_request_context(context):
+                completion_result = await self.registry.completions.invoke(
+                    registration,
+                    ref=ref_obj,
+                    argument=arg_obj,
+                    context=comp_ctx,
+                    mcp_context=context,
+                    app=self.app_ref,
+                )
         except JSONRPCErrorException:
             raise
         except Exception as exc:
@@ -3974,8 +4031,6 @@ class MCPHandlerService:
                     data={"error": type(exc).__name__},
                 )
             ) from exc
-        finally:
-            _request_context.reset(token)
 
         return {"completion": completion_result.to_mcp_dict()}
 
@@ -3997,11 +4052,8 @@ class MCPHandlerService:
             if should_include_prompt(registration, self.config)
         ]
         if self.skill_catalog is not None and self.skill_catalog.expose_as_prompts:
-            token = _request_context.set(context)
-            try:
+            with _bind_request_context(context):
                 skills = await self.skill_catalog.list_skills(context.request)
-            finally:
-                _request_context.reset(token)
             for skill in skills:
                 if skill.name in self.discovered_prompts:
                     continue
@@ -4166,16 +4218,13 @@ class MCPHandlerService:
                 )
 
             try:
-                token = _request_context.set(context)
-                try:
-                    result = await execute_handler(
-                        registration.handler,
-                        self.app_ref,
-                        prompt_args,
-                        request=context.request,
-                    )
-                finally:
-                    _request_context.reset(token)
+                result = await execute_handler(
+                    registration.handler,
+                    self.app_ref,
+                    prompt_args,
+                    request=context.request,
+                    mcp_context=context,
+                )
             except MCPToolErrorResult as err:
                 _logger.warning(
                     "Prompt handler returned error result: %s (status=%d)",
@@ -4211,20 +4260,16 @@ class MCPHandlerService:
 
         if registration.fn is not None:
             try:
-                inspect.signature(registration.fn).bind(**prompt_args)
+                bound_kwargs = _bind_prompt_fn_kwargs(registration.fn, prompt_args, context)
             except TypeError as exc:
                 raise JSONRPCErrorException(
                     JSONRPCError(code=INVALID_PARAMS, message=f"Invalid prompt arguments: {exc!s}")
                 ) from exc
 
             try:
-                token = _request_context.set(context)
-                try:
-                    result = registration.fn(**prompt_args)
-                    if inspect.isawaitable(result):
-                        result = await result
-                finally:
-                    _request_context.reset(token)
+                result = registration.fn(**bound_kwargs)
+                if inspect.isawaitable(result):
+                    result = await result
             except Exception as exc:
                 _logger.exception("Prompt function execution failed: %s", prompt_name)
                 raise JSONRPCErrorException(
@@ -4660,8 +4705,7 @@ class MCPHandlerService:
         if not isinstance(prompt_name, str) or not prompt_name:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
         skill_uri = f"{SKILL_URI_PREFIX}{prompt_name}/SKILL.md"
-        token = _request_context.set(context)
-        try:
+        with _bind_request_context(context):
             try:
                 match = await catalog.get_file(context.request, skill_uri)
             except LookupError as exc:
@@ -4711,8 +4755,6 @@ class MCPHandlerService:
                 raise JSONRPCErrorException(
                     JSONRPCError(code=INTERNAL_ERROR, message=f"Failed to read skill prompt '{prompt_name}'")
                 ) from exc
-        finally:
-            _request_context.reset(token)
 
         result: dict[str, Any] = {
             "description": match.skill.description,

@@ -7,7 +7,7 @@ import re
 import time
 from collections import OrderedDict
 from collections.abc import Mapping
-from contextlib import aclosing
+from contextlib import aclosing, asynccontextmanager
 from inspect import isawaitable
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast, get_args
@@ -64,13 +64,14 @@ from a2a.utils.errors import (
 from a2a.utils.errors import InternalError as RestInternalError
 from a2a.utils.errors import InvalidParamsError as A2AInvalidParamsError
 from google.protobuf.json_format import MessageToDict, ParseDict, ParseError  # type: ignore[import-untyped]
-from litestar import Litestar, MediaType, Request, Response, Router, delete, get, post, route
+from litestar import Litestar, MediaType, Request, Response, delete, get, post, route
 from litestar.exceptions import HTTPException, SerializationException
 from litestar.params import FromPath  # noqa: TC002
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 from litestar.response import ServerSentEvent, ServerSentEventMessage
 from litestar.status_codes import HTTP_204_NO_CONTENT, HTTP_304_NOT_MODIFIED, HTTP_404_NOT_FOUND
 
+from litestar_mcp._compat import iter_route_paths
 from litestar_mcp.a2a.a2ui import (
     A2UI_A2A_EXTENSION,
     X_A2A_EXTENSION_HEADER,
@@ -88,7 +89,7 @@ from litestar_mcp.core._streaming import StreamCleanupMiddleware, prefetch_strea
 from litestar_mcp.core.serialization import to_json
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncGenerator, Callable
+    from collections.abc import AsyncGenerator, AsyncIterator, Callable
 
     from a2a.server.owner_resolver import OwnerResolver
     from a2a.server.request_handlers import RequestHandler
@@ -1209,7 +1210,7 @@ class BoundedInMemoryTaskStore(TaskStore):
                     self._expiry_by_owner.pop(owner, None)
 
 
-class LitestarA2A(InitPluginProtocol):
+class LitestarA2A(InitPlugin):
     """Serve A2A 1.0 and 0.3 clients from one request handler on Litestar-native routes.
 
     This request-only adapter declines JSON-RPC notifications without executing
@@ -1409,11 +1410,7 @@ class LitestarA2A(InitPluginProtocol):
             The updated application configuration.
         """
         base_prefix = "" if self.config.path == "/" else self.config.path
-        occupied = {
-            route_obj.path
-            for entry in app_config.route_handlers
-            for route_obj in Router(path="", route_handlers=[entry]).routes
-        }
+        occupied = set(iter_route_paths(app_config.route_handlers))
         collisions = occupied.intersection((self.config.path, self.config.agent_card_path))
         if collisions:
             msg = f"A2A route collision: {', '.join(sorted(collisions))}"
@@ -1459,8 +1456,16 @@ class LitestarA2A(InitPluginProtocol):
         if self.config.enable_http_json:
             rest_transport = _HttpJsonTransport(transport)
             app_config.route_handlers.extend(self._build_http_json_handlers(rest_transport, base_prefix, rpc_opt))
-        app_config.on_shutdown.append(self.on_shutdown)
+        app_config.lifespan.append(self._lifespan)
         return app_config
+
+    @asynccontextmanager
+    async def _lifespan(self, app: "Litestar") -> "AsyncIterator[None]":
+        """Close the A2A request handler cleanly when the application shuts down."""
+        try:
+            yield
+        finally:
+            await self.on_shutdown(app)
 
     async def on_shutdown(self, app: "Litestar") -> "None":
         """Close the A2A request handler if it defines an `aclose` coroutine or method.

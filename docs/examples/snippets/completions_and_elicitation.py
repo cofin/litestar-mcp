@@ -5,6 +5,7 @@ from typing import Annotated
 
 import msgspec
 from litestar import Litestar, get, post
+from litestar.params import FromQuery
 
 from litestar_mcp import (
     Elicit,
@@ -25,7 +26,7 @@ class ApprovalForm(msgspec.Struct):
 
 
 @get("/prompts/release", mcp_prompt="release_notes")
-async def release_notes(environment: str) -> str:
+async def release_notes(environment: FromQuery[str]) -> str:
     """Build a release checklist prompt for the requested environment."""
     return f"Prepare release checklist for {environment}."
 
@@ -39,7 +40,7 @@ async def complete_environment(value: str) -> list[str]:
 
 @post("/releases/deploy", mcp_tool="deploy_release")
 async def deploy_release(
-    version: str,
+    version: FromQuery[str],
     approval: Annotated[ApprovalForm, Elicit("Approve release?")],
 ) -> dict[str, object]:
     """Deploy a release after declarative operator approval."""

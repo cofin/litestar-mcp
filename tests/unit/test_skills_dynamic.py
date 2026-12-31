@@ -21,7 +21,7 @@ from litestar_mcp import (
 )
 from litestar_mcp.mcp.skills import compute_digest
 from litestar_mcp.mcp.stdio import run_stdio_async
-from tests.conftest import BridgeBytesSink, BridgeQueuedBytesSource
+from tests.conftest import NO_LOGGING_KWARGS, BridgeBytesSink, BridgeQueuedBytesSource
 from tests.unit.conftest import mcp_post
 
 if TYPE_CHECKING:
@@ -112,7 +112,7 @@ def test_skills_list_is_filtered_per_caller_and_sorted_across_sources(tmp_path: 
         visibility={"bob-guide": {"bob"}},
     )
     config = MCPConfig(skills=MCPSkillsConfig(paths=[tmp_path], sources=[source_one, source_two]))
-    app = Litestar(plugins=[LitestarMCP(config)], logging_config=None)
+    app = Litestar(plugins=[LitestarMCP(config)], **NO_LOGGING_KWARGS)
 
     with TestClient(app=app) as client:
         alice_skills = mcp_post(client, "skills/list", headers={"X-User": "alice"}).json()["result"]["skills"]
@@ -141,7 +141,7 @@ def test_skills_list_paginates_across_sources(tmp_path: "Path") -> "None":
         list_page_size=2,
         skills=MCPSkillsConfig(paths=[tmp_path], sources=[dyn_a, dyn_b]),
     )
-    app = Litestar(plugins=[LitestarMCP(config)], logging_config=None)
+    app = Litestar(plugins=[LitestarMCP(config)], **NO_LOGGING_KWARGS)
 
     with TestClient(app=app) as client:
         first_page = mcp_post(client, "skills/list").json()["result"]
@@ -306,7 +306,7 @@ def test_first_source_wins_a_name_collision_and_logs_it(
     _write_disk_skill(tmp_path, "overlap", "From filesystem")
     dyn_source = _TenantSkillSource([Skill.build("overlap", "From dynamic")])
     config = MCPConfig(skills=MCPSkillsConfig(paths=[tmp_path], sources=[dyn_source]))
-    app = Litestar(plugins=[LitestarMCP(config)], logging_config=None)
+    app = Litestar(plugins=[LitestarMCP(config)], **NO_LOGGING_KWARGS)
 
     with TestClient(app=app) as client, caplog.at_level(logging.WARNING, logger="litestar_mcp.mcp.skills"):
         listed = mcp_post(client, "skills/list").json()["result"]["skills"]
@@ -370,7 +370,7 @@ def test_dynamic_only_configuration_with_directory_read_disabled() -> "None":
     """MCPSkillsConfig(sources=[...], directory_read=False) disables resources/directory/read."""
     source = _TenantSkillSource([Skill.build("alpha", "Alpha")])
     config = MCPConfig(skills=MCPSkillsConfig(sources=[source], directory_read=False))
-    app = Litestar(plugins=[LitestarMCP(config)], logging_config=None)
+    app = Litestar(plugins=[LitestarMCP(config)], **NO_LOGGING_KWARGS)
 
     with TestClient(app=app) as client:
         discover = mcp_post(client, "server/discover").json()["result"]

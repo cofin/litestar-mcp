@@ -11,6 +11,7 @@ from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill, 
 from a2a.utils.errors import UnsupportedOperationError
 from litestar import Litestar, Request, get
 from litestar.exceptions import PermissionDeniedException
+from litestar.params import FromPath
 
 from litestar_mcp.a2a import A2AConfig, LitestarA2A
 
@@ -28,7 +29,7 @@ ALLOWED_TENANTS = frozenset({"acme", "globex"})
         }
     },
 )
-async def get_ticket(ticket_id: str) -> dict[str, str]:
+async def get_ticket(ticket_id: FromPath[str]) -> dict[str, str]:
     """Retrieve a tenant support ticket by identifier."""
     return {"ticket_id": ticket_id, "status": "open"}
 

@@ -2,6 +2,7 @@
 
 # --8<-- [start:example]
 from litestar import Litestar, post
+from litestar.di import NamedDependency
 from litestar_queues import QueuePlugin
 
 from litestar_mcp.agent.workflow import DynamicWorkflow, WorkflowContext
@@ -25,7 +26,7 @@ metrics_pipeline.add_node("transform", handler=step_transform, depends_on=["extr
 
 
 @post("/pipelines/metrics")
-async def start_metrics_pipeline(workflow_engine: DurableWorkflowEngine) -> dict[str, str]:
+async def start_metrics_pipeline(workflow_engine: NamedDependency[DurableWorkflowEngine]) -> dict[str, str]:
     """Start a durable run; any worker sharing the queue backend executes it."""
     return {"run_id": await workflow_engine.start("metrics_pipeline")}
 

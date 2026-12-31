@@ -2,10 +2,11 @@
 
 import asyncio
 import sys
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from litestar import Litestar, get
+from litestar.params import FromQuery
 from litestar.testing import TestClient
 
 import litestar_mcp.core.jsonrpc as jsonrpc_mod
@@ -26,6 +27,9 @@ from litestar_mcp.core.jsonrpc import (
     parse_request,
 )
 from tests.unit.conftest import mcp_post
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 # ---------------------------------------------------------------------------
 # Fixtures
@@ -59,8 +63,9 @@ def jsonrpc_app() -> "Litestar":
 
 
 @pytest.fixture
-def client(jsonrpc_app: "Litestar") -> "TestClient[Any]":
-    return TestClient(app=jsonrpc_app)
+def client(jsonrpc_app: "Litestar") -> "Iterator[TestClient[Any]]":
+    with TestClient(app=jsonrpc_app) as test_client:
+        yield test_client
 
 
 # ---------------------------------------------------------------------------
@@ -240,7 +245,7 @@ class TestToolsCall:
 
     def test_tools_call_invalid_arguments_return_call_tool_error(self) -> "None":
         @get("/typed", opt={"mcp_tool": "typed_tool"}, sync_to_thread=False)
-        def typed_tool(count: "int") -> "dict[str, int]":
+        def typed_tool(count: FromQuery[int]) -> "dict[str, int]":
             return {"count": count}
 
         app = Litestar(route_handlers=[typed_tool], plugins=[LitestarMCP(MCPConfig())])
@@ -254,7 +259,7 @@ class TestToolsCall:
         import json as _json
 
         @get("/typed", opt={"mcp_tool": "strict_tool"}, sync_to_thread=False)
-        def strict_tool(name: "str") -> "dict[str, str]":
+        def strict_tool(name: FromQuery[str]) -> "dict[str, str]":
             return {"name": name}
 
         app = Litestar(route_handlers=[strict_tool], plugins=[LitestarMCP(MCPConfig())])

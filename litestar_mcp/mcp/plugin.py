@@ -3,28 +3,40 @@
 import copy
 import inspect
 import logging
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-from litestar import Controller, Litestar, Router
-from litestar.di import Provide
+from litestar import Controller, Litestar, Request, Router
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.handlers import BaseRouteHandler
-from litestar.plugins import CLIPlugin, InitPluginProtocol, ReceiveRoutePlugin
-from litestar.routes import HTTPRoute
-from litestar.types import Empty
+from litestar.plugins import CLIPlugin, InitPlugin, ReceiveRoutePlugin
 
+from litestar_mcp._compat import (
+    HAS_PROVIDER,
+    find_owning_app,
+    get_app_dependency_scope,
+    iter_child_handlers,
+    make_provider,
+    prepare_dynamic_handlers,
+    register_provider,
+    register_typed_provider,
+)
 from litestar_mcp.core import _typing
 from litestar_mcp.core._asyncapi import build_mcp_sse_metadata
-from litestar_mcp.core.schema_builder import generate_schema_for_handler, validate_mcp_header_schema
+from litestar_mcp.core.schema_builder import (
+    clear_handler_schema_caches,
+    generate_schema_for_handler,
+    validate_mcp_header_schema,
+)
 from litestar_mcp.core.sse import SubscriptionManager
-from litestar_mcp.mcp.cli import mcp_group
 from litestar_mcp.mcp.config import MCPConfig, MCPSkillsConfig, MCPTaskConfig
 from litestar_mcp.mcp.elicitation import extract_elicitation_specs, make_elicitation_dependency
+from litestar_mcp.mcp.executor import register_route_path_parameters
 from litestar_mcp.mcp.prompt_controller import PromptController
 from litestar_mcp.mcp.registry import PromptRegistration, Registry, _same_handler, resolve_descriptor_fields
 from litestar_mcp.mcp.routes import MCPController, validate_mcp_request_headers
-from litestar_mcp.mcp.service import MCPHandlerService
+from litestar_mcp.mcp.service import MCPHandlerService, MCPRequestContext
 from litestar_mcp.mcp.skill_controller import SkillController
 from litestar_mcp.mcp.skills import SkillCatalog
 from litestar_mcp.mcp.tasks import MCPTaskRuntime, MCPTaskStore, TaskRecord
@@ -67,7 +79,7 @@ __all__ = (
 )
 
 
-class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
+class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
     """Litestar plugin for Model Context Protocol integration."""
 
     def __init__(
@@ -295,21 +307,31 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         if handler not in self._dynamic_handlers:
             self._dynamic_handlers.append(handler)
         if self._app is not None:
-            self._discover_mcp_routes([handler], register_primitives=False)
-            if not _is_handler_registered(handler, self._app.routes):
-                self._app.register(handler)
-            self._discover_mcp_routes([handler])
-            if isinstance(handler, BaseRouteHandler) and any(
-                _same_handler(registered, handler) for registered in self._registry.versioned_tools.values()
-            ):
-                validate_mcp_header_schema(_tool_header_validation_schema(handler))
+            prepared_source: Any = (
+                self._clone_controller_for_init(handler)
+                if isinstance(handler, type) and issubclass(handler, Controller)
+                else handler
+            )
+            self._discover_mcp_routes([prepared_source], register_primitives=False, mutate_handlers=True)
+            prepared_entries = prepare_dynamic_handlers(prepared_source, self._app)
+            prepared_handlers: list[BaseRouteHandler] = []
+            for prepared_handler, path_params in prepared_entries:
+                register_route_path_parameters(self._app, prepared_handler, path_params)
+                prepared_handlers.append(prepared_handler)
+            self._discover_mcp_routes(prepared_handlers, register_primitives=True, mutate_handlers=False)
+            for prepared_handler in prepared_handlers:
+                if any(
+                    _same_handler(registered, prepared_handler)
+                    for registered in self._registry.versioned_tools.values()
+                ):
+                    validate_mcp_header_schema(_tool_header_validation_schema(prepared_handler))
 
     def register_tool(
         self,
         tool: "Tool",
         *,
         guards: "Sequence[Guard] | None" = None,
-        dependencies: "dict[str, Provide] | None" = None,
+        dependencies: "dict[str, Any] | None" = None,
     ) -> "None":
         """Register a Tool instance with the MCP plugin."""
         route_handler = build_tool_route_handler(
@@ -349,6 +371,12 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
 
         self.register_dynamic_handler(route_handler)
 
+    def _bind_app(self, app: "Litestar") -> "None":
+        """Bind the owning Litestar app instance once routes are registered."""
+        self._app = app
+        if self._skill_catalog is not None:
+            self._skill_catalog.bind_app(app, registry=self._registry)
+
     def receive_route(self, route: "BaseRoute") -> "None":
         """Capture the owning Litestar app and discover route-bound MCP primitives as routes mount."""
         raw_handlers = getattr(route, "route_handlers", None)
@@ -359,36 +387,124 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             handlers = [single] if isinstance(single, BaseRouteHandler) else []
 
         if self._app is None:
-            for layer in getattr(route, "ownership_layers", ()):
-                if isinstance(layer, Litestar):
-                    self._app = layer
-                    break
-        if self._app is None:
             for handler in handlers:
-                for layer in handler.ownership_layers:
-                    if isinstance(layer, Litestar):
-                        self._app = layer
-                        break
-                if self._app is not None:
+                found_app = find_owning_app(handler)
+                if found_app is not None:
+                    self._bind_app(found_app)
                     break
-        if self._skill_catalog is not None and self._app is not None:
+        elif self._skill_catalog is not None:
             self._skill_catalog.bind_app(self._app, registry=self._registry)
 
         eligible = [h for h in handlers if not _is_options_only_handler(h)]
         if eligible:
-            self._discover_mcp_routes(eligible)
+            self._discover_mcp_routes(eligible, mutate_handlers=False)
 
     def on_cli_init(self, cli: "Group") -> "None":
         """Configure CLI commands for MCP operations."""
+        from litestar_mcp.mcp.cli import mcp_group
+
         cli.add_command(mcp_group)
+
+    def _register_dependencies(self, app_config: "AppConfig") -> "dict[str, Any]":
+        """Register MCP plugin providers on app_config and return MCP router dependencies."""
+
+        def provide_mcp_config() -> MCPConfig:
+            return self._config
+
+        def provide_registry() -> Registry:
+            return self._registry
+
+        def provide_task_store() -> MCPTaskStore | None:
+            return self._task_store
+
+        async def provide_task_store_managed() -> AsyncIterator[MCPTaskStore | None]:
+            try:
+                yield self._task_store
+            finally:
+                if self._app is not None:
+                    await self.on_shutdown(self._app)
+
+        def provide_skill_catalog() -> SkillCatalog | None:
+            return self._skill_catalog
+
+        def provide_discovered_tools() -> dict[str, BaseRouteHandler]:
+            return self._registry.tools
+
+        def provide_discovered_resources() -> dict[str, BaseRouteHandler]:
+            return self._registry.resources
+
+        def provide_discovered_prompts() -> dict[str, PromptRegistration]:
+            return self._registry.prompts
+
+        def provide_mcp_context(request: Request[Any, Any, Any]) -> MCPRequestContext | None:
+            return MCPRequestContext.from_request(request)
+
+        app_scope = get_app_dependency_scope(app_config)
+        register_provider(
+            app_config,
+            name="mcp_context",
+            factory=provide_mcp_context,
+            dep_type=MCPRequestContext,
+            scope="handler",
+            sync_to_thread=False,
+        )
+        app_config.signature_namespace.setdefault("MCPRequestContext", MCPRequestContext)
+        register_provider(
+            app_config,
+            name="skill_catalog",
+            factory=provide_skill_catalog,
+            dep_type=SkillCatalog,
+            scope=app_scope,
+            sync_to_thread=False,
+        )
+        register_typed_provider(
+            app_config,
+            dep_type=MCPConfig,
+            factory=provide_mcp_config,
+            scope=app_scope,
+            sync_to_thread=False,
+        )
+        register_typed_provider(
+            app_config,
+            dep_type=Registry,
+            factory=provide_registry,
+            scope=app_scope,
+            sync_to_thread=False,
+        )
+        register_typed_provider(
+            app_config,
+            dep_type=MCPTaskStore,
+            factory=provide_task_store,
+            scope=app_scope,
+            sync_to_thread=False,
+        )
+        task_store_provider = (
+            make_provider(provide_task_store_managed, key="task_store", scope=app_scope)
+            if HAS_PROVIDER
+            else make_provider(provide_task_store, key="task_store", scope=app_scope, sync_to_thread=False)
+        )
+        return {
+            "config": make_provider(provide_mcp_config, key="config", scope=app_scope, sync_to_thread=False),
+            "registry": make_provider(provide_registry, key="registry", scope=app_scope, sync_to_thread=False),
+            "task_store": task_store_provider,
+            "discovered_tools": make_provider(
+                provide_discovered_tools, key="discovered_tools", scope="handler", sync_to_thread=False
+            ),
+            "discovered_resources": make_provider(
+                provide_discovered_resources, key="discovered_resources", scope="handler", sync_to_thread=False
+            ),
+            "discovered_prompts": make_provider(
+                provide_discovered_prompts, key="discovered_prompts", scope="handler", sync_to_thread=False
+            ),
+        }
 
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
         """Initialize the MCP integration when the Litestar app starts."""
-        self._discover_mcp_routes(app_config.route_handlers)
         for dyn_handler in list(self._dynamic_handlers):
             if not _is_handler_registered(dyn_handler, app_config.route_handlers):
                 app_config.route_handlers.append(dyn_handler)
-        self._discover_mcp_routes(self._dynamic_handlers)
+        self._prepare_controllers_for_init(app_config.route_handlers)
+        self._discover_mcp_routes(app_config.route_handlers, mutate_handlers=True)
         self._registry.set_subscription_manager(self._subscription_manager)
         self._configure_task_runtime(app_config)
         store_binders: list[Any] = [mw for mw in self._config.middleware if callable(getattr(mw, "bind_store", None))]
@@ -399,34 +515,14 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             for mw in store_binders:
                 mw.bind_store(cache_store)
 
-        def provide_mcp_config() -> "MCPConfig":
-            return self._config
-
-        def provide_registry() -> "Registry":
-            return self._registry
-
-        def provide_task_store() -> "MCPTaskStore | None":
-            return self._task_store
-
-        def provide_skill_catalog() -> "SkillCatalog | None":
-            return self._skill_catalog
-
-        skill_catalog_provider = Provide(provide_skill_catalog, sync_to_thread=False)
-        app_config.dependencies.setdefault("skill_catalog", skill_catalog_provider)
+        router_deps = self._register_dependencies(app_config)
 
         router_kwargs: dict[str, Any] = {
             "path": self._config.base_path,
             "route_handlers": [MCPController],
             "tags": ["mcp"],
             "include_in_schema": self._config.include_in_schema,
-            "dependencies": {
-                "config": Provide(provide_mcp_config, sync_to_thread=False),
-                "registry": Provide(provide_registry, sync_to_thread=False),
-                "task_store": Provide(provide_task_store, sync_to_thread=False),
-                "discovered_tools": Provide(lambda: self._registry.tools, sync_to_thread=False),
-                "discovered_resources": Provide(lambda: self._registry.resources, sync_to_thread=False),
-                "discovered_prompts": Provide(lambda: self._registry.prompts, sync_to_thread=False),
-            },
+            "dependencies": router_deps,
         }
         if self._config.guards is not None:
             if self._config.oauth is not None:
@@ -477,19 +573,25 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             router_opt["auth"] = self._config.auth
         if router_opt:
             router_kwargs["opt"] = router_opt
+        router_kwargs["route_handlers"] = [self._build_mcp_controller(router_opt)]
 
         mcp_router = Router(**router_kwargs)
-        self._attach_asyncapi_metadata(mcp_router, router_opt)
         app_config.route_handlers.append(mcp_router)
-        app_config.on_startup.append(self.on_startup)
-        app_config.on_shutdown.append(self.on_shutdown)
+        app_config.lifespan.append(self.lifespan)
         return app_config
+
+    @asynccontextmanager
+    async def lifespan(self, app: "Litestar") -> "AsyncIterator[None]":
+        """Manage MCP startup discovery and graceful shutdown teardown across app lifespan."""
+        self.on_startup(app)
+        try:
+            yield
+        finally:
+            await self.on_shutdown(app)
 
     def on_startup(self, app: "Litestar") -> "None":
         """Perform discovery after app is fully initialized and routes are built."""
-        self._app = app
-        if self._skill_catalog is not None:
-            self._skill_catalog.bind_app(app, registry=self._registry)
+        self._bind_app(app)
         all_handlers: list[BaseRouteHandler] = []
         for route in app.routes:
             raw_handlers = getattr(route, "route_handlers", None)
@@ -499,7 +601,7 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
                 )
         _logger.debug("Plugin on_startup executing...")
         self._subscription_manager.start()
-        self._discover_mcp_routes(all_handlers)
+        self._discover_mcp_routes(all_handlers, mutate_handlers=False)
         for handler in self._registry.versioned_tools.values():
             validate_mcp_header_schema(_tool_header_validation_schema(handler))
 
@@ -570,23 +672,38 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         await self._subscription_manager.close_all()
         if self._task_store is not None:
             await self._task_store.close()
+        tracked_handlers = [
+            *self._registry.versioned_tools.values(),
+            *self._registry.versioned_resources.values(),
+            *(entry.handler for entry in self._registry.versioned_templates.values()),
+            *(reg.handler for reg in self._registry.versioned_prompts.values() if reg.handler is not None),
+        ]
+        clear_handler_schema_caches(tracked_handlers)
 
-    def _attach_asyncapi_metadata(self, mcp_router: "Router", router_opt: "dict[str, Any]") -> "None":
-        """Attach opt-in AsyncAPI SSE metadata to cloned MCP router handlers when available."""
+    def _build_mcp_controller(self, router_opt: "dict[str, Any]") -> "type[MCPController]":
+        """Build a per-app ``MCPController`` subclass carrying opt-in AsyncAPI SSE metadata."""
         if not self._config.include_in_schema or _typing.ASYNCAPI_OPT_KEY in router_opt:
-            return
+            return MCPController
         asyncapi_by_handler: dict[str, Any] = {
             "mcp_jsonrpc": build_mcp_sse_metadata("subscription"),
         }
         if self._config.enable_get_sse:
             asyncapi_by_handler["mcp_get"] = build_mcp_sse_metadata("session")
-        for route in mcp_router.routes:
-            if not isinstance(route, HTTPRoute):
+        overrides: dict[str, Any] = {}
+        for attr_name, member in vars(MCPController).items():
+            if not isinstance(member, BaseRouteHandler):
                 continue
-            for route_handler in route.route_handlers:
-                metadata = asyncapi_by_handler.get(route_handler.name or "")
-                if metadata is not None:
-                    route_handler.opt.setdefault(_typing.ASYNCAPI_OPT_KEY, metadata)
+            metadata = asyncapi_by_handler.get(member.name or "")
+            if metadata is None:
+                continue
+            cloned = copy.copy(member)
+            cloned_opt = dict(member.opt or {})
+            cloned_opt.setdefault(_typing.ASYNCAPI_OPT_KEY, metadata)
+            cloned.opt = cloned_opt
+            overrides[attr_name] = cloned
+        if not overrides:
+            return MCPController
+        return cast("type[MCPController]", type(MCPController.__name__, (MCPController,), overrides))
 
     def _ensure_task_store(self, task_config: "MCPTaskConfig") -> "MCPTaskStore":
         """Initialize the task store if it has not been created yet."""
@@ -721,46 +838,117 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
             raise ValueError(msg)
         return callable_fn, metadata
 
+    def _prepare_controllers_for_init(self, route_handlers: "list[Any]") -> "None":
+        """Replace controller classes needing elicitation or skill opt defaults with isolated subclasses."""
+        for idx, entry in enumerate(route_handlers):
+            if isinstance(entry, type) and issubclass(entry, Controller):
+                cloned = self._clone_controller_for_init(entry)
+                if cloned is not entry:
+                    route_handlers[idx] = cloned
+
+    def _clone_controller_for_init(self, controller_cls: "type[Controller]") -> "type[Controller]":
+        """Return a per-app controller subclass with copied tool handlers carrying elicitation/skill defaults."""
+        overrides: dict[str, Any] = {}
+        seen_names: set[str] = set()
+        is_skill_controller = issubclass(controller_cls, SkillController)
+        opt_keys = self._config.opt_keys
+        for cls in controller_cls.__mro__:
+            if cls in (Controller, object):
+                continue
+            for attr_name, member in vars(cls).items():
+                if attr_name in seen_names or not isinstance(member, BaseRouteHandler):
+                    continue
+                seen_names.add(attr_name)
+                if _is_options_only_handler(member):
+                    continue
+                fn = get_handler_function(member)
+                metadata_entries = get_all_mcp_metadata(member) or get_all_mcp_metadata(fn)
+                if not self._is_tool_handler(member, metadata_entries):
+                    continue
+
+                needs_elicitation = bool(extract_elicitation_specs(fn))
+                tool_obj = (member.opt or {}).get("_mcp_tool_instance") if is_skill_controller else None
+                skill_opt_updates: dict[str, Any] = {}
+                if tool_obj is not None:
+                    existing_opt = member.opt or {}
+                    output_policy = tool_obj.output_schema_policy
+                    if output_policy is not None and opt_keys.output_schema not in existing_opt:
+                        skill_opt_updates[opt_keys.output_schema] = (
+                            copy.deepcopy(dict(output_policy)) if isinstance(output_policy, dict) else output_policy
+                        )
+                    if tool_obj.title and opt_keys.tool_title not in existing_opt:
+                        skill_opt_updates[opt_keys.tool_title] = tool_obj.title
+                    if tool_obj.icons and opt_keys.tool_icons not in existing_opt:
+                        skill_opt_updates[opt_keys.tool_icons] = [copy.deepcopy(dict(item)) for item in tool_obj.icons]
+                    if tool_obj.meta and opt_keys.tool_meta not in existing_opt:
+                        skill_opt_updates[opt_keys.tool_meta] = copy.deepcopy(dict(tool_obj.meta))
+
+                if not needs_elicitation and not skill_opt_updates:
+                    continue
+
+                cloned = copy.copy(member)
+                if skill_opt_updates:
+                    cloned_opt = dict(member.opt or {})
+                    cloned_opt.update(skill_opt_updates)
+                    cloned.opt = cloned_opt
+                if needs_elicitation:
+                    _attach_elicitation_dependencies(cloned)
+                overrides[attr_name] = cloned
+        if not overrides:
+            return controller_cls
+        return cast("type[Controller]", type(controller_cls.__name__, (controller_cls,), overrides))
+
     def _discover_mcp_routes(
         self,
         route_handlers: "Sequence[Any]",
         *,
         register_primitives: "bool" = True,
+        mutate_handlers: "bool" = False,
     ) -> "None":
         """Discover routes marked for MCP exposure via opt attribute or decorators."""
         for handler in route_handlers:
             if isinstance(handler, type) and issubclass(handler, PromptController):
-                self._discover_mcp_routes(handler().get_route_handlers(), register_primitives=register_primitives)
+                self._discover_mcp_routes(
+                    handler().get_route_handlers(),
+                    register_primitives=register_primitives,
+                    mutate_handlers=mutate_handlers,
+                )
                 continue
             if isinstance(handler, PromptController):
-                self._discover_mcp_routes(handler.get_route_handlers(), register_primitives=register_primitives)
+                self._discover_mcp_routes(
+                    handler.get_route_handlers(),
+                    register_primitives=register_primitives,
+                    mutate_handlers=mutate_handlers,
+                )
                 continue
             if isinstance(handler, BaseRouteHandler):
                 if _is_options_only_handler(handler):
                     continue
                 fn = get_handler_function(handler)
                 metadata_entries = get_all_mcp_metadata(handler) or get_all_mcp_metadata(fn)
-                if register_primitives:
+                if register_primitives and mutate_handlers:
                     self._propagate_skill_tool_descriptors(handler, metadata_entries)
-                if self._is_tool_handler(handler, metadata_entries):
+                if mutate_handlers and self._is_tool_handler(handler, metadata_entries):
                     _attach_elicitation_dependencies(handler)
                 if register_primitives:
                     for metadata in metadata_entries:
                         self._register_from_metadata(handler, metadata)
                     if handler.opt:
                         self._register_from_opt(handler)
-            elif isinstance(handler, type) and issubclass(handler, Controller):
-                self._attach_controller_elicitation_dependencies(handler)
-            elif isinstance(handler, Controller):
-                self._attach_controller_elicitation_dependencies(type(handler))
+                continue
 
-            child_handlers = getattr(handler, "route_handlers", None)
-            if isinstance(child_handlers, (list, tuple)):
-                self._discover_mcp_routes(cast("Any", child_handlers), register_primitives=register_primitives)
+            if isinstance(handler, Controller):
+                continue
+            if isinstance(handler, type) and issubclass(handler, Controller):
+                continue
 
-            nested_routes = getattr(handler, "routes", None)
-            if isinstance(nested_routes, (list, tuple)):
-                self._discover_mcp_routes(cast("Any", nested_routes), register_primitives=register_primitives)
+            children = [child for child in iter_child_handlers(handler) if child is not handler]
+            if children:
+                self._discover_mcp_routes(
+                    children,
+                    register_primitives=register_primitives,
+                    mutate_handlers=mutate_handlers,
+                )
 
     def _is_tool_handler(
         self,
@@ -771,19 +959,6 @@ class LitestarMCP(InitPluginProtocol, CLIPlugin, ReceiveRoutePlugin):
         if any(entry.get("type") == "tool" for entry in metadata_entries):
             return True
         return bool(handler.opt) and self._opt_name(handler, self._config.opt_keys.tool) is not None
-
-    def _attach_controller_elicitation_dependencies(self, controller_cls: "type[Controller]") -> "None":
-        """Attach elicitation dependencies to tool methods declared on a `Controller` class."""
-        for cls in controller_cls.__mro__:
-            if cls in (Controller, object):
-                continue
-            for member in vars(cls).values():
-                if not isinstance(member, BaseRouteHandler) or _is_options_only_handler(member):
-                    continue
-                fn = get_handler_function(member)
-                metadata_entries = get_all_mcp_metadata(member) or get_all_mcp_metadata(fn)
-                if self._is_tool_handler(member, metadata_entries):
-                    _attach_elicitation_dependencies(member)
 
     def _propagate_skill_tool_descriptors(
         self,
@@ -1001,14 +1176,14 @@ def _attach_elicitation_dependencies(handler: "BaseRouteHandler") -> "None":
     for spec in specs:
         deps.setdefault(
             spec.python_name,
-            Provide(
+            make_provider(
                 make_elicitation_dependency(spec.python_name, default=spec.default),
+                key=spec.python_name,
+                scope="handler",
                 sync_to_thread=False,
             ),
         )
     handler.dependencies = deps
-    if getattr(handler, "_resolved_dependencies", Empty) is not Empty:
-        setattr(handler, "_resolved_dependencies", Empty)
 
 
 def _resolve_handler_version(
@@ -1073,11 +1248,8 @@ def _is_handler_registered(dyn_handler: "Any", route_handlers: "Sequence[Any]") 
                 if isinstance(bound_self, dyn_handler) or isinstance(getattr(item, "owner", None), dyn_handler):
                     return True
 
-        child_handlers = getattr(item, "route_handlers", None)
-        if isinstance(child_handlers, (list, tuple)) and _is_handler_registered(dyn_handler, child_handlers):
-            return True
-        nested_routes = getattr(item, "routes", None)
-        if isinstance(nested_routes, (list, tuple)) and _is_handler_registered(dyn_handler, nested_routes):
+        children = [child for child in iter_child_handlers(item) if child is not item]
+        if children and _is_handler_registered(dyn_handler, children):
             return True
 
     return False

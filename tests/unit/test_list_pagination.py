@@ -4,6 +4,7 @@ from typing import Any
 
 import pytest
 from litestar import Litestar, get
+from litestar.params import FromPath
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, mcp_prompt
@@ -125,7 +126,7 @@ def test_resources_templates_list_paginates() -> "None":
             opt={"mcp_resource": f"tpl_{i:03d}", "mcp_resource_template": f"app://tpl/{i}/{{item_id}}"},
             sync_to_thread=False,
         )
-        def _h(item_id: "str") -> "dict[str, str]":
+        def _h(item_id: FromPath[str]) -> "dict[str, str]":
             return {"item_id": item_id}
 
         handlers.append(_h)

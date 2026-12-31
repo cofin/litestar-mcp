@@ -10,6 +10,7 @@ from litestar import Controller, Litestar, Router
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.testing import TestClient
 
+from litestar_mcp import _compat
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.tools import tool
 from litestar_mcp.mcp.config import MCPConfig
@@ -85,12 +86,18 @@ class OwnerInstantiationError(AttributeError):
 
 
 class ExplodingController(Controller):
-    """Controller whose __init__ explodes if instantiated directly by the plugin."""
+    """Controller whose __init__ records instantiation count and explodes if instantiated with owner=None on v2."""
+
+    init_count: int = 0
 
     def __init__(self, owner: Any = None) -> None:
-        if owner is None:
-            raise OwnerInstantiationError
-        super().__init__(owner)
+        type(self).init_count += 1
+        if _compat.HAS_OWNERSHIP_LAYERS:
+            if owner is None:
+                raise OwnerInstantiationError
+            super().__init__(owner)
+        else:
+            cast("Any", super()).__init__()
 
 
 def test_config_registration_dispatches_end_to_end() -> None:
@@ -155,9 +162,11 @@ def test_non_controller_registration_rejected() -> None:
 
 def test_plugin_never_instantiates_user_controllers() -> None:
     """Verify normal Litestar Controller subclasses are not instantiated by the plugin during discovery."""
+    ExplodingController.init_count = 0
     config = MCPConfig()
     plugin = LitestarMCP(config=config)
     app = Litestar(route_handlers=[ExplodingController], plugins=[plugin])
+    assert ExplodingController.init_count == 1
     with TestClient(app=app) as client:
         res = mcp_post(client, "tools/list", {}).json()
         assert "result" in res

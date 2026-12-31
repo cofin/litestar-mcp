@@ -3,7 +3,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "litestar[standard,jwt]>=2.0",
+#   "litestar[standard,jwt]>=2.25.0",
 #   "litestar-mcp",
 #   "advanced-alchemy[litestar]>=1.0",
 #   "aiosqlite",
@@ -23,8 +23,9 @@ from advanced_alchemy.extensions.litestar import (
 )
 from advanced_alchemy.service import OffsetPagination
 from litestar import Controller, Litestar, Request, delete, get, post
-from litestar.di import Provide
+from litestar.di import NamedDependency, Provide
 from litestar.exceptions import NotAuthorizedException
+from litestar.params import FromPath, JSONBody
 from litestar.status_codes import HTTP_200_OK
 
 from docs.examples.notes.advanced_alchemy.common import NoteRecord, NoteService
@@ -94,7 +95,9 @@ def create_app(
 
         @get("/", mcp_tool=True)
         async def list_notes(
-            self, note_service: "NoteService", resolved_user: "AuthenticatedIdentity"
+            self,
+            note_service: NamedDependency[NoteService],
+            resolved_user: NamedDependency[AuthenticatedIdentity],
         ) -> "OffsetPagination[Note]":
             notes = await note_service.list(NoteRecord.owner_sub == resolved_user.sub)
             return note_service.to_schema(notes, schema_type=Note)
@@ -102,9 +105,9 @@ def create_app(
         @post("/", mcp_tool=True)
         async def create_note(
             self,
-            data: "CreateNoteInput",
-            note_service: "NoteService",
-            resolved_user: "AuthenticatedIdentity",
+            data: JSONBody[CreateNoteInput],
+            note_service: NamedDependency[NoteService],
+            resolved_user: NamedDependency[AuthenticatedIdentity],
         ) -> "Note":
             note = await note_service.create(
                 {"title": data.title, "body": data.body, "owner_sub": resolved_user.sub},
@@ -115,9 +118,9 @@ def create_app(
         @delete("/{note_id:str}", status_code=HTTP_200_OK, mcp_tool=True)
         async def delete_note(
             self,
-            note_id: "str",
-            note_service: "NoteService",
-            resolved_user: "AuthenticatedIdentity",
+            note_id: FromPath[str],
+            note_service: NamedDependency[NoteService],
+            resolved_user: NamedDependency[AuthenticatedIdentity],
         ) -> "DeleteNoteResult":
             existing = await note_service.get_one_or_none(
                 NoteRecord.id == UUID(note_id), NoteRecord.owner_sub == resolved_user.sub

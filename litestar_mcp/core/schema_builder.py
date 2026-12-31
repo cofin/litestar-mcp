@@ -8,7 +8,7 @@ import logging
 import re
 import typing
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, fields
 from types import UnionType
@@ -16,11 +16,17 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, cast, get_args
 from urllib.parse import unquote
 
 import msgspec
+from litestar.dto import AbstractDTO, Mark
 from litestar.params import ParameterKwarg
 from litestar.response import Response
 from litestar.types import Empty
 from typing_extensions import NotRequired, ReadOnly, Required, get_type_hints, is_typeddict
 
+from litestar_mcp._compat import (
+    get_handler_body_field,
+    resolve_handler_data_dto,
+    resolve_handler_signature_namespace,
+)
 from litestar_mcp.core._typing import attrs_nothing
 from litestar_mcp.core.typing import (
     attrs_fields,
@@ -46,6 +52,7 @@ __all__ = (
     "cached_mcp_header_fields_for_handler",
     "cached_output_schema_for_handler",
     "cached_schema_for_handler",
+    "clear_handler_schema_caches",
     "collection_type_to_json_schema",
     "dataclass_to_json_schema",
     "generate_output_schema_for_handler",
@@ -143,6 +150,12 @@ class _HandlerWeakCache:
             return value
         else:
             return value
+
+    def evict(self, handler: "BaseRouteHandler") -> "None":
+        """Remove one handler entry from both weak and fallback caches."""
+        self._fallback.pop(handler, None)
+        with contextlib.suppress(TypeError):
+            self._weak.pop(handler, None)
 
     def cache_clear(self) -> "None":
         self._weak.clear()
@@ -496,6 +509,133 @@ def literal_type_to_json_schema(annotation: "Any") -> "dict[str, Any] | None":
     return schema
 
 
+def _rename_dto_field_name(name: "str", strategy: "Any") -> "str":
+    """Apply a Litestar DTO ``rename_strategy`` (built-in string or callable) to ``name``."""
+    if strategy is None:
+        return name
+    if callable(strategy):
+        return str(strategy(name))
+    strategies: dict[str, Callable[[str], str]] = {
+        "upper": str.upper,
+        "lower": str.lower,
+        "camel": lambda s: s.split("_")[0] + "".join(part.capitalize() for part in s.split("_")[1:]),
+        "pascal": lambda s: "".join(part.capitalize() for part in s.split("_")),
+    }
+    transform = strategies.get(strategy)
+    return transform(name) if transform is not None else name
+
+
+def _is_dto_field_excluded(
+    full_path: "str",
+    field_name: "str",
+    dto_field: "Any",
+    config: "Any",
+) -> "bool":
+    """Return whether a DTO input field should be omitted from the write schema."""
+    mark = getattr(dto_field, "mark", None)
+    if mark in (Mark.READ_ONLY, Mark.PRIVATE, "read-only", "private"):
+        return True
+    if getattr(config, "underscore_fields_private", True) and field_name.startswith("_"):
+        return True
+    exclude = getattr(config, "exclude", None) or ()
+    if full_path in exclude or (field_name == full_path and field_name in exclude):
+        return True
+    include = getattr(config, "include", None) or ()
+    if include:
+        prefix_dot = f"{full_path}."
+        if full_path not in include and not any(item.startswith(prefix_dot) for item in include):
+            return True
+    return False
+
+
+def _build_dto_object_schema(
+    dto_cls: "type[AbstractDTO[Any]]",
+    model_type: "Any",
+    config: "Any",
+    *,
+    prefix: "str" = "",
+    depth: "int" = 0,
+) -> "dict[str, Any]":
+    """Build a JSON Schema object for ``model_type`` honoring ``dto_cls.config`` and ``DTOField`` marks."""
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+    rename_fields = getattr(config, "rename_fields", None) or {}
+    rename_strategy = getattr(config, "rename_strategy", None)
+    max_nested_depth = getattr(config, "max_nested_depth", 1)
+    is_partial = bool(getattr(config, "partial", False))
+
+    for field_def in dto_cls.generate_field_definitions(model_type):
+        full_path = f"{prefix}.{field_def.name}" if prefix else field_def.name
+        if _is_dto_field_excluded(full_path, field_def.name, field_def.dto_field, config):
+            continue
+
+        wire_name = rename_fields.get(field_def.name)
+        if wire_name is None:
+            wire_name = _rename_dto_field_name(field_def.name, rename_strategy)
+
+        if dto_cls.detect_nested_field(field_def):
+            if depth >= max_nested_depth:
+                continue
+            nested_model = dto_cls.resolve_model_type(field_def)
+            prop_schema = _build_dto_object_schema(
+                dto_cls,
+                nested_model.annotation,
+                config,
+                prefix=full_path,
+                depth=depth + 1,
+            )
+        else:
+            raw_type = field_def.raw if field_def.raw is not Empty else field_def.annotation
+            prop_schema = type_to_json_schema(raw_type)
+
+        properties[wire_name] = prop_schema
+        has_default = field_def.default is not Empty or field_def.default_factory is not None
+        if not is_partial and not has_default:
+            required.append(wire_name)
+
+    schema: dict[str, Any] = {"type": "object", "properties": properties}
+    if required:
+        schema["required"] = required
+    if getattr(config, "forbid_unknown_fields", False):
+        schema["additionalProperties"] = False
+    return schema
+
+
+def _dto_input_schema_for_field(
+    dto_cls: "type[AbstractDTO[Any]]",
+    body_field: "Any",
+) -> "dict[str, Any] | None":
+    """Generate a write-purpose JSON Schema from ``dto_cls`` using public ``AbstractDTO`` APIs."""
+    try:
+        model_field = dto_cls.resolve_model_type(body_field)
+        config = dto_cls.config
+    except Exception:
+        _logger.debug("Falling back to raw schema for DTO %r", dto_cls, exc_info=True)
+        return None
+
+    origin = getattr(model_field, "origin", None)
+    inner_types = getattr(model_field, "inner_types", ())
+    if (
+        isinstance(origin, type)
+        and issubclass(origin, (list, tuple, set, frozenset, Sequence))
+        and not issubclass(origin, (str, bytes, bytearray))
+        and inner_types
+    ):
+        try:
+            item_model = dto_cls.resolve_model_type(inner_types[0])
+            item_schema = _build_dto_object_schema(dto_cls, item_model.annotation, config)
+        except Exception:
+            _logger.debug("Falling back to raw array schema for DTO %r", dto_cls, exc_info=True)
+            return None
+        return {"type": "array", "items": item_schema}
+
+    try:
+        return _build_dto_object_schema(dto_cls, model_field.annotation, config)
+    except Exception:
+        _logger.debug("Falling back to raw object schema for DTO %r", dto_cls, exc_info=True)
+        return None
+
+
 def generate_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str, Any]":
     """Generate a JSON Schema for an MCP tool handler.
 
@@ -512,12 +652,21 @@ def generate_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str, Any]"
 
     advertised_params = get_advertised_handler_parameters(handler)
     typed_tool = get_typed_tool_parameters(handler) is not None
+    body_field = get_handler_body_field(handler) if not typed_tool else None
+    body_name = getattr(body_field, "name", None) if body_field is not None else None
+    raw_data_dto = resolve_handler_data_dto(handler) if body_field is not None else None
+    data_dto = raw_data_dto if (isinstance(raw_data_dto, type) and issubclass(raw_data_dto, AbstractDTO)) else None
 
     properties: dict[str, Any] = {}
     required: list[str] = []
 
     for param in advertised_params:
-        prop_schema = type_to_json_schema(param.annotation)
+        dto_schema = (
+            _dto_input_schema_for_field(data_dto, body_field)
+            if (data_dto is not None and body_field is not None and param.python_name == body_name)
+            else None
+        )
+        prop_schema = dto_schema if dto_schema is not None else type_to_json_schema(param.annotation)
         _, metas = _unwrap_annotated(param.annotation)
         if param.default is not inspect.Parameter.empty and any(getattr(m, "const", False) for m in metas):
             prop_schema["const"] = param.default
@@ -690,6 +839,18 @@ def cached_output_schema_for_handler(handler: "BaseRouteHandler") -> "dict[str, 
     `properties` or `$defs`.
     """
     return cast("dict[str, Any] | None", _OUTPUT_SCHEMA_CACHE(handler))
+
+
+def clear_handler_schema_caches(handlers: "Sequence[BaseRouteHandler] | None" = None) -> "None":
+    """Evict cached handler schemas on shutdown so slotted Litestar 3 handlers are not retained."""
+    if handlers is None:
+        _INPUT_SCHEMA_CACHE.cache_clear()
+        _HEADER_FIELDS_CACHE.cache_clear()
+        _OUTPUT_SCHEMA_CACHE.cache_clear()
+        return
+    for cache in (_INPUT_SCHEMA_CACHE, _HEADER_FIELDS_CACHE, _OUTPUT_SCHEMA_CACHE):
+        for handler in handlers:
+            cache.evict(handler)
 
 
 _DEFS_REF_PREFIX = "#/$defs/"
@@ -1069,12 +1230,8 @@ def _extract_handler_return_annotation(handler: "BaseRouteHandler") -> "Any":
         fn = handler
 
     localns: dict[str, Any] = {}
-    resolve_ns = getattr(handler, "resolve_signature_namespace", None)
-    if callable(resolve_ns):
-        with contextlib.suppress(Exception):
-            resolved_ns = resolve_ns()
-            if isinstance(resolved_ns, Mapping):
-                localns.update(resolved_ns)
+    with contextlib.suppress(Exception):
+        localns.update(resolve_handler_signature_namespace(handler))
     raw_ns = getattr(handler, "signature_namespace", None)
     if isinstance(raw_ns, Mapping):
         for key, value in raw_ns.items():

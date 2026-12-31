@@ -1,12 +1,13 @@
 """Litestar plugin for Agent Client Protocol (ACP) integration."""
 
 import functools
+import logging
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 
-from litestar.di import Provide
-from litestar.plugins import CLIPlugin, InitPluginProtocol
+from litestar.plugins import CLIPlugin, InitPlugin
 
-from litestar_mcp.acp.cli import acp_group
+from litestar_mcp._compat import register_provider
 from litestar_mcp.acp.config import ACPConfig
 from litestar_mcp.acp.http_transport import ACPHTTPConnectionManager
 from litestar_mcp.acp.routes import create_acp_http_controller, create_acp_websocket_handler
@@ -17,9 +18,10 @@ from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.utils import resolve_app_store
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import AsyncIterator, Mapping, Sequence
 
     from click import Group
+    from litestar import Litestar
     from litestar.config.app import AppConfig
 
     from litestar_mcp.acp.models import AuthMethod, SessionConfigOption
@@ -32,9 +34,17 @@ if TYPE_CHECKING:
 
 __all__ = ("LitestarACP",)
 
+_logger = logging.getLogger(__name__)
 
-class LitestarACP(InitPluginProtocol, CLIPlugin):
-    """Litestar plugin exposing an `Agent` or `AgentGroup` over Agent Client Protocol (ACP)."""
+
+class LitestarACP(InitPlugin, CLIPlugin):
+    """Litestar plugin exposing an `Agent` or `AgentGroup` over Agent Client Protocol (ACP).
+
+    When combining `LitestarACP` with `LitestarMCP` without passing explicit
+    `prompts` or `skill_catalog`, register `LitestarMCP` before `LitestarACP`
+    in `Litestar(plugins=[...])` so MCP prompt discovery and skill catalog
+    setup complete before `LitestarACP.on_app_init` reads them.
+    """
 
     def __init__(
         self,
@@ -116,6 +126,9 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
     def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
         """Mount ACP route handlers, resolve app stores and MCP commands, and register DI providers.
 
+        Register `LitestarMCP` before `LitestarACP` in `Litestar(plugins=[...])`
+        when relying on automatic prompt or skill-catalog discovery from `LitestarMCP`.
+
         Args:
             app_config: Litestar application configuration being initialized.
 
@@ -136,6 +149,17 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
         prompts = self._explicit_prompts
         mcp_plugin = next((p for p in app_config.plugins if isinstance(p, LitestarMCP)), None)
         if mcp_plugin is not None:
+            plugins_list = list(app_config.plugins)
+            if (
+                self in plugins_list
+                and plugins_list.index(self) < plugins_list.index(mcp_plugin)
+                and (self._explicit_prompts is None or self._explicit_skill_catalog is None)
+            ):
+                _logger.warning(
+                    "LitestarACP was registered before LitestarMCP in Litestar(plugins=[...]); "
+                    "place LitestarMCP before LitestarACP so discovered MCP prompts and skill catalogs "
+                    "are available during LitestarACP.on_app_init."
+                )
             if skill_catalog is None:
                 skill_catalog = mcp_plugin.skill_catalog
             if prompts is None:
@@ -165,8 +189,14 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
             app_config.route_handlers.append(
                 create_acp_http_controller(self._service, self._config, self._http_connection_manager)
             )
-            app_config.on_shutdown.append(self._http_connection_manager.close_all)
-        app_config.dependencies.setdefault("acp_service", Provide(self._provide_service, sync_to_thread=False))
+            app_config.lifespan.append(self._http_lifespan)
+        register_provider(
+            app_config,
+            name="acp_service",
+            factory=self._provide_service,
+            dep_type=ACPService,
+            sync_to_thread=False,
+        )
         app_config.signature_namespace.setdefault("ACPService", ACPService)
         return app_config
 
@@ -176,7 +206,18 @@ class LitestarACP(InitPluginProtocol, CLIPlugin):
         Args:
             cli: Root Litestar Click command group.
         """
+        from litestar_mcp.acp.cli import acp_group
+
         cli.add_command(acp_group)
 
-    def _provide_service(self) -> "ACPService":
+    def _provide_service(self) -> ACPService:
         return self._service
+
+    @asynccontextmanager
+    async def _http_lifespan(self, _app: "Litestar") -> "AsyncIterator[None]":
+        """Close active ACP HTTP connections during application shutdown."""
+        try:
+            yield
+        finally:
+            if self._http_connection_manager is not None:
+                await self._http_connection_manager.close_all()

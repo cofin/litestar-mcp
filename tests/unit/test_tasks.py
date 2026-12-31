@@ -10,9 +10,10 @@ from typing import Any, cast
 import msgspec
 import pytest
 from litestar import Litestar, get
-from litestar.di import Provide
+from litestar.di import NamedDependency
 from litestar.enums import ScopeType
 from litestar.middleware import ASGIMiddleware
+from litestar.params import FromPath, FromQuery
 from litestar.stores.memory import MemoryStore
 from litestar.testing import AsyncTestClient, TestClient
 
@@ -21,8 +22,8 @@ from litestar_mcp import (
     MCPConfig,
     MCPInputRequiredResult,
     MCPTaskConfig,
-    get_mcp_request_context,
 )
+from litestar_mcp._compat import make_provider
 from litestar_mcp.core.jsonrpc import (
     INTERNAL_ERROR,
     INVALID_PARAMS,
@@ -73,13 +74,13 @@ def _rpc(
 def _make_task_app(task_config: MCPTaskConfig | None = None) -> Litestar:
     @get("/optional-task")
     @mcp_tool(name="optional_task", task_support="optional")
-    async def optional_task(delay: float = 0.01) -> dict[str, str]:
+    async def optional_task(delay: FromQuery[float] = 0.01) -> dict[str, str]:
         await asyncio.sleep(delay)
         return {"status": "completed"}
 
     @get("/required-task")
     @mcp_tool(name="required_task", task_support="required")
-    async def required_task(delay: float = 0.01) -> dict[str, str]:
+    async def required_task(delay: FromQuery[float] = 0.01) -> dict[str, str]:
         await asyncio.sleep(delay)
         return {"status": "completed"}
 
@@ -90,16 +91,15 @@ def _make_task_app(task_config: MCPTaskConfig | None = None) -> Litestar:
 
     @get("/input-task")
     @mcp_tool(name="input_task", task_support="optional")
-    async def input_task() -> MCPInputRequiredResult | dict[str, str]:
-        context = get_mcp_request_context()
-        if not context.input_responses:
+    async def input_task(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | dict[str, str]:
+        if not mcp_context.input_responses:
             return MCPInputRequiredResult(
                 input_requests={"approval": {"method": "elicitation/create", "params": {"message": "Approve?"}}},
                 request_state="signed-or-encrypted-opaque-state",
             )
         return {
-            "answer": str(context.input_responses["approval"]),
-            "meta_value": str((context.meta or {}).get("example.org/value")),
+            "answer": str(mcp_context.input_responses["approval"]),
+            "meta_value": str((mcp_context.meta or {}).get("example.org/value")),
         }
 
     return Litestar(
@@ -488,9 +488,8 @@ def test_removed_legacy_task_methods_are_not_registered() -> None:
 def test_task_promoted_tool_ignores_request_progress_stream() -> None:
     @get("/progress-task")
     @mcp_tool(name="progress_task", task_support="optional")
-    async def progress_task() -> dict[str, str]:
-        context = get_mcp_request_context()
-        await context.report_progress(1, total=2)
+    async def progress_task(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, str]:
+        await mcp_context.report_progress(1, total=2)
         return {"status": "completed"}
 
     app = Litestar(route_handlers=[progress_task], plugins=[LitestarMCP(MCPConfig(tasks=True))])
@@ -562,13 +561,12 @@ async def test_inprocess_promoted_progress_updates_status_message() -> None:
 
     @get("/progress-status")
     @mcp_tool(name="progress_status_task", task_support="optional")
-    async def progress_status_task() -> dict[str, bool]:
-        context = get_mcp_request_context()
+    async def progress_status_task(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
         await _wait_threading_event(phase1_gate)
-        await context.report_progress(1, total=2, message="Phase 1")
+        await mcp_context.report_progress(1, total=2, message="Phase 1")
         phase1_done.set()
         await _wait_threading_event(phase2_gate)
-        await context.report_progress(2, total=2)
+        await mcp_context.report_progress(2, total=2)
         phase2_done.set()
         await _wait_threading_event(finish_gate)
         return {"ok": True}
@@ -692,15 +690,16 @@ async def test_inprocess_multi_round_resume_refreshes_log_level() -> None:
 
     @get("/resume-log-task")
     @mcp_tool(name="resume_log_task", task_support="optional")
-    async def resume_log_task() -> MCPInputRequiredResult | dict[str, str]:
-        context = get_mcp_request_context()
-        if not context.input_responses:
+    async def resume_log_task(
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> MCPInputRequiredResult | dict[str, str]:
+        if not mcp_context.input_responses:
             return MCPInputRequiredResult(
                 input_requests={"confirm": {"type": "boolean"}},
                 request_state="round-1",
             )
-        await context.log("debug", "drop-on-resume")
-        await context.log("error", "keep-on-resume")
+        await mcp_context.log("debug", "drop-on-resume")
+        await mcp_context.log("error", "keep-on-resume")
         return {"resumed": "ok"}
 
     plugin = LitestarMCP(MCPConfig(tasks=True))
@@ -781,11 +780,10 @@ async def test_inprocess_task_reflects_mid_execution_set_logging_level() -> None
 
     @get("/mid-task-log")
     @mcp_tool(name="mid_task_log", task_support="optional")
-    async def mid_task_log() -> dict[str, bool]:
-        context = get_mcp_request_context()
+    async def mid_task_log(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
         started.set()
         await asyncio.wait_for(ready_to_log.wait(), timeout=2.0)
-        await context.log("debug", "live-debug-log")
+        await mcp_context.log("debug", "live-debug-log")
         return {"logged": True}
 
     plugin = LitestarMCP(MCPConfig(logging=True, tasks=MCPTaskConfig()))
@@ -903,7 +901,7 @@ async def test_subscriptions_listen_rejects_anonymous_subscription_to_owned_task
             hdrs = dict(scope.get("headers", ()))
             owner = hdrs.get(b"x-owner")
             if owner:
-                scope[MCP_OWNER_ID_SCOPE_KEY] = owner.decode("utf-8")
+                scope.setdefault("state", {})[MCP_OWNER_ID_SCOPE_KEY] = owner.decode("utf-8")
             await next_app(scope, receive, send)
 
     @get("/owned-task")
@@ -968,7 +966,7 @@ class _HeaderOwnerMiddleware(ASGIMiddleware):
         hdrs = dict(scope.get("headers", ()))
         owner = hdrs.get(b"x-owner")
         if owner:
-            scope[MCP_OWNER_ID_SCOPE_KEY] = owner.decode("utf-8")
+            scope.setdefault("state", {})[MCP_OWNER_ID_SCOPE_KEY] = owner.decode("utf-8")
         await next_app(scope, receive, send)
 
 
@@ -997,7 +995,7 @@ async def test_legacy_2025_tasks_list_pagination_and_owner_isolation() -> None:
 
     @get("/quick-job")
     @mcp_tool(name="quick_job", task_support="optional")
-    async def quick_job(label: str) -> dict[str, str]:
+    async def quick_job(label: FromQuery[str]) -> dict[str, str]:
         return {"label": label}
 
     plugin = LitestarMCP(MCPConfig(tasks=True, list_page_size=2))
@@ -1079,7 +1077,7 @@ async def test_legacy_2025_tasks_result_states_and_isolation() -> None:
 
     @get("/quick-job")
     @mcp_tool(name="quick_job", task_support="optional")
-    async def quick_job(label: str) -> dict[str, str]:
+    async def quick_job(label: FromQuery[str]) -> dict[str, str]:
         return {"label": label}
 
     @get("/slow-job")
@@ -1153,7 +1151,7 @@ async def test_legacy_2025_task_param_promotes_tool_without_extension_capability
 
     @get("/param-task")
     @mcp_tool(name="param_task", task_support="optional")
-    async def param_task(item: str) -> dict[str, str]:
+    async def param_task(item: FromQuery[str]) -> dict[str, str]:
         return {"item": item}
 
     app = Litestar(route_handlers=[param_task], plugins=[LitestarMCP(MCPConfig(tasks=True))])
@@ -1494,27 +1492,27 @@ async def test_completion_complete_end_to_end_and_capabilities() -> None:
         return ["python", "pydantic", "pytest", "ruby"]
 
     @get("/prompts/review", mcp_prompt="review")
-    async def review_prompt(language: str, framework: str = "litestar") -> str:
+    async def review_prompt(language: FromQuery[str], framework: FromQuery[str] = "litestar") -> str:
         return f"{language}:{framework}"
 
     @get("/prompts/hidden", mcp_prompt="hidden_prompt", tags=["hidden"])
-    async def hidden_prompt(topic: str) -> str:
+    async def hidden_prompt(topic: FromQuery[str]) -> str:
         return topic
 
     @get("/repos/{owner:str}/{repo:str}", mcp_resource="repo_info", mcp_resource_template="repo://{owner}/{repo}")
-    async def repo_info(owner: str, repo: str) -> dict[str, str]:
+    async def repo_info(owner: FromPath[str], repo: FromPath[str]) -> dict[str, str]:
         return {"owner": owner, "repo": repo}
 
     @get("/secret/{item:str}", mcp_resource="secret_tmpl", mcp_resource_template="secret://{item}", tags=["hidden"])
-    async def secret_tmpl(item: str) -> dict[str, str]:
+    async def secret_tmpl(item: FromPath[str]) -> dict[str, str]:
         return {"item": item}
 
     @mcp_completion(prompt="review", argument="language")
     async def complete_language(
         value: str,
         choices: list[str],
+        ctx: MCPRequestContext,
     ) -> list[str]:
-        ctx = get_mcp_request_context()
         assert ctx.client_id is not None
         return [item for item in choices if item.startswith(value)]
 
@@ -1562,7 +1560,7 @@ async def test_completion_complete_end_to_end_and_capabilities() -> None:
     )
     app = Litestar(
         route_handlers=[review_prompt, hidden_prompt, repo_info, secret_tmpl],
-        dependencies={"choices": Provide(provide_choices, sync_to_thread=False)},
+        dependencies={"choices": make_provider(provide_choices, key="choices", scope="handler", sync_to_thread=False)},
         plugins=[plugin],
     )
     with TestClient(app=app) as client:

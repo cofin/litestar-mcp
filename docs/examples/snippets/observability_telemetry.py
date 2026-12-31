@@ -1,6 +1,7 @@
 """Snippet: OpenTelemetry TelemetryConfig, SpanManager, and MCP tool lifecycle hooks."""
 
 # --8<-- [start:example]
+import logging
 from typing import Any
 
 from litestar import Litestar, Request, get
@@ -8,6 +9,8 @@ from litestar import Litestar, Request, get
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.agent import Agent, AgentRuntime
 from litestar_mcp.core.observability import SpanManager, TelemetryConfig
+
+logger = logging.getLogger(__name__)
 
 telemetry = TelemetryConfig(
     enable_spans=True,
@@ -52,7 +55,7 @@ async def after_tool_call(
             "mcp.tool.failed": exception is not None,
         },
     ):
-        request.app.logger.info(
+        logger.info(
             "mcp_tool=%s duration_s=%0.4f failed=%s",
             tool_name,
             duration,

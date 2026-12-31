@@ -404,7 +404,7 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
                 "MCPSkillsConfig",
                 "SkillCatalog",
                 "SkillSource",
-                "get_mcp_request_context",
+                "MCPRequestContext",
                 "list-skills",
             ),
             ("_MISSING",),
@@ -747,7 +747,6 @@ def test_guide_pages_keep_inline_backtick_density_readable(nav_page: "str") -> "
                 "::: litestar_mcp.mcp.skill_controller.SkillController",
                 "::: litestar_mcp.mcp.skills.SkillSource",
                 "::: litestar_mcp.mcp.content.MCPToolResult",
-                "::: litestar_mcp.mcp.service.get_mcp_request_context",
             ),
         ),
         (

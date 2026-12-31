@@ -4,6 +4,7 @@ import contextlib
 import copy
 import hashlib
 import inspect
+import logging
 import os
 import re
 import sys
@@ -11,18 +12,18 @@ import urllib.parse
 from collections.abc import Mapping
 from functools import partial, wraps
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, cast, get_args, get_origin, get_type_hints
+from types import UnionType
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
 
 import anyio
 import msgspec
 from litestar import Litestar, Request, Response
-from litestar.constants import RESERVED_KWARGS
-from litestar.di import NamedDependency
 from litestar.handlers import get, post
 from litestar.openapi.spec import Operation
 from litestar.serialization import get_serializer
 from litestar.types import Empty, TypeDecodersSequence
 
+from litestar_mcp._compat import HAS_LOGGING_CONFIG, RESERVED_KWARGS, resolve_handler_type_encoders
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.schema_builder import validate_output_schema_arg
 from litestar_mcp.core.serialization import decode_json, encode_json
@@ -37,7 +38,7 @@ from litestar_mcp.mcp.content import (
 )
 from litestar_mcp.mcp.executor import _is_json_media_type, require_internal_dispatch
 from litestar_mcp.mcp.plugin import LitestarMCP
-from litestar_mcp.mcp.service import MCP_PROTOCOL_VERSION
+from litestar_mcp.mcp.service import MCP_PROTOCOL_VERSION, MCPRequestContext
 from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio
 from litestar_mcp.mcp.ui.a2ui import A2UI_MIME_TYPE, A2UI_URI_SCHEME
 from litestar_mcp.utils import classify_resource_uri, clean_icons, clean_meta, clean_title
@@ -48,6 +49,7 @@ from litestar_mcp.utils.handler_signature import (
     _read_raw_annotations,
     _unwrap_annotated,
     advertise_parameter,
+    ensure_named_dependency,
     extract_di_parameter,
     has_elicitation_marker,
     normalize_synthesized_handler_signature,
@@ -89,6 +91,12 @@ __all__ = ("MCP",)
 
 _FULL_TEMPLATE_SEGMENT_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 _SAFE_SEGMENT_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_OPTIONAL_V3_ROUTE_KWARG_NAMES = (
+    "handler_class",
+    "plugin_configs",
+    "upload_file_class",
+)
+_SUPPORTED_ROUTE_KWARGS = frozenset(inspect.signature(get).parameters)
 _ROUTE_HANDLER_KWARG_NAMES = (
     "after_request",
     "after_response",
@@ -284,6 +292,10 @@ def _standalone_resource_internal_path(
 def _collect_route_handler_kwargs(values: "dict[str, Any]") -> "dict[str, Any]":
     """Collect Litestar route-handler kwargs from a standalone decorator frame."""
     route_kwargs = {key: values[key] for key in _ROUTE_HANDLER_KWARG_NAMES}
+    for key in _OPTIONAL_V3_ROUTE_KWARG_NAMES:
+        val = values.get(key, Empty)
+        if key in _SUPPORTED_ROUTE_KWARGS and val is not Empty:
+            route_kwargs[key] = val
     route_name = values["route_name"]
     if route_name is not None:
         route_kwargs["name"] = route_name
@@ -404,11 +416,11 @@ def _make_type_encoders_resolver(
     handler_ref: list[Any] = []
 
     def _resolve_encoders() -> "TypeEncodersMap | None":
-        if handler_ref and getattr(handler_ref[0], "ownership_layers", None):
+        if handler_ref:
             with contextlib.suppress(Exception):
-                resolved = handler_ref[0].resolve_type_encoders()
+                resolved = resolve_handler_type_encoders(handler_ref[0])
                 if resolved:
-                    return cast("TypeEncodersMap", resolved)
+                    return resolved
         return fallback_encoders
 
     return fallback_encoders, handler_ref, _resolve_encoders
@@ -425,9 +437,23 @@ class _StandaloneToolSpec(msgspec.Struct, frozen=True):
     injected_endpoint_names: "frozenset[str]"
     request_param_names: "frozenset[str]"
     tool_context_param_names: "frozenset[str]"
+    mcp_context_param_names: "frozenset[str]"
     elicitation_param_names: "frozenset[str]"
     elicitation_defaults: "dict[str, Any]"
     has_var_keyword: "bool"
+
+
+_logger = logging.getLogger(__name__)
+
+
+def _unwrap_optional_annotation(annotation: "Any") -> "Any":
+    unwrapped, _ = _unwrap_annotated(annotation)
+    origin = get_origin(unwrapped)
+    if origin in (Union, UnionType):
+        non_none = [arg for arg in get_args(unwrapped) if arg is not type(None)]
+        if len(non_none) == 1:
+            return _unwrap_optional_annotation(non_none[0])
+    return unwrapped
 
 
 def _advertise_standalone_parameter(
@@ -453,8 +479,20 @@ def _read_tool_type_hints(fn: "Callable[..., Any]") -> "dict[str, Any]":
     """Resolve type hints with extras, falling back to raw annotations on forward-reference failure."""
     try:
         return get_type_hints(fn, include_extras=True)
-    except Exception:  # noqa: BLE001
+    except Exception:
+        _logger.debug("Failed to resolve type hints for %r; falling back to raw annotations", fn, exc_info=True)
         return _read_raw_annotations(fn)
+
+
+def _classify_standalone_context_param(pname: "str", ann: "Any", unwrapped_ann: "Any") -> "str | None":
+    """Return the standalone context bucket (`tool_context`, `mcp_context`, `request`, or `endpoint`) if applicable."""
+    if unwrapped_ann is ToolContext or getattr(unwrapped_ann, "__name__", None) == "ToolContext":
+        return "tool_context"
+    if unwrapped_ann is MCPRequestContext or getattr(unwrapped_ann, "__name__", None) == "MCPRequestContext":
+        return "mcp_context"
+    if _is_context_or_connection_type(ann):
+        return "request" if (pname == "request" or unwrapped_ann is Request) else "endpoint"
+    return None
 
 
 def _inspect_standalone_tool_signature(
@@ -474,8 +512,7 @@ def _inspect_standalone_tool_signature(
     metadata_defaults: dict[str, Any] = {}
     wire_names: set[str] = set()
     injected_endpoint_names: set[str] = set()
-    request_param_names: set[str] = set()
-    tool_context_param_names: set[str] = set()
+    context_buckets: dict[str, set[str]] = {"request": set(), "tool_context": set(), "mcp_context": set()}
     elicitation_param_names: set[str] = set()
     elicitation_defaults: dict[str, Any] = {}
     has_var_keyword = False
@@ -494,7 +531,7 @@ def _inspect_standalone_tool_signature(
             has_var_keyword = True
             continue
         ann = Any if (raw_ann := hints.get(pname, param.annotation)) is inspect.Parameter.empty else raw_ann
-        unwrapped_ann, _ = _unwrap_annotated(ann)
+        unwrapped_ann = _unwrap_optional_annotation(ann)
         if has_elicitation_marker(ann):
             elicitation_param_names.add(pname)
             if param.default is not inspect.Parameter.empty:
@@ -503,15 +540,15 @@ def _inspect_standalone_tool_signature(
             di_spec := extract_di_parameter(pname, ann, default=param.default, explicit_dependencies=explicit_deps)
         ) is not None:
             _keep_injected(
-                pname, di_spec.default, cast("Any", NamedDependency)[ann] if di_spec.source_kind == "litestar" else ann
+                pname,
+                di_spec.default,
+                ensure_named_dependency(ann) if di_spec.source_kind == "litestar" else ann,
             )
-        elif unwrapped_ann is ToolContext or getattr(unwrapped_ann, "__name__", None) == "ToolContext":
-            tool_context_param_names.add(pname)
-        elif _is_context_or_connection_type(ann):
-            if pname == "request" or unwrapped_ann is Request:
-                request_param_names.add(pname)
-            else:
+        elif (context_bucket := _classify_standalone_context_param(pname, ann, unwrapped_ann)) is not None:
+            if context_bucket == "endpoint":
                 _keep_injected(pname, param.default, ann)
+            else:
+                context_buckets[context_bucket].add(pname)
         else:
             advertised = _advertise_standalone_parameter(param, ann, doc_descriptions, wire_names, tool_name)
             tool_parameters.append(advertised)
@@ -529,19 +566,42 @@ def _inspect_standalone_tool_signature(
         param_annotations=param_annotations,
         metadata_defaults=metadata_defaults,
         injected_endpoint_names=frozenset(injected_endpoint_names),
-        request_param_names=frozenset(request_param_names),
-        tool_context_param_names=frozenset(tool_context_param_names),
+        request_param_names=frozenset(context_buckets["request"]),
+        tool_context_param_names=frozenset(context_buckets["tool_context"]),
+        mcp_context_param_names=frozenset(context_buckets["mcp_context"]),
         elicitation_param_names=frozenset(elicitation_param_names),
         elicitation_defaults=elicitation_defaults,
         has_var_keyword=has_var_keyword,
     )
 
 
-def _inject_standalone_elicitation_kwargs(spec: "_StandaloneToolSpec", call_kwargs: "dict[str, Any]") -> "None":
-    """Populate declarative elicitation kwargs from active `MCPRequestContext` or defaults."""
-    from litestar_mcp.mcp.service import get_mcp_request_context
+def _inject_standalone_context_kwargs(
+    spec: "_StandaloneToolSpec",
+    req: "Any",
+    call_kwargs: "dict[str, Any]",
+) -> "None":
+    """Populate `Request`, `ToolContext`, `MCPRequestContext`, and elicitation kwargs for a standalone tool."""
+    for pname in spec.request_param_names:
+        call_kwargs[pname] = req
+    if spec.tool_context_param_names:
+        tool_ctx = ToolContext.from_connection(req) if req is not None else ToolContext()
+        for pname in spec.tool_context_param_names:
+            call_kwargs[pname] = tool_ctx
+    if spec.mcp_context_param_names:
+        mcp_ctx = MCPRequestContext.from_request(req)
+        for pname in spec.mcp_context_param_names:
+            call_kwargs[pname] = mcp_ctx
+    if spec.elicitation_param_names:
+        _inject_standalone_elicitation_kwargs(spec, req, call_kwargs)
 
-    mcp_ctx = get_mcp_request_context(default=None)
+
+def _inject_standalone_elicitation_kwargs(
+    spec: "_StandaloneToolSpec",
+    req: "Any",
+    call_kwargs: "dict[str, Any]",
+) -> "None":
+    """Populate declarative elicitation kwargs from request scope state or defaults."""
+    mcp_ctx = MCPRequestContext.from_request(req)
     values = getattr(mcp_ctx, "_elicitation_values", None) if mcp_ctx is not None else None
     for pname in spec.elicitation_param_names:
         if isinstance(values, Mapping) and pname in values:
@@ -573,6 +633,7 @@ async def _decode_standalone_tool_kwargs(
         spec.injected_endpoint_names
         | spec.request_param_names
         | spec.tool_context_param_names
+        | spec.mcp_context_param_names
         | spec.elicitation_param_names
     )
     forbidden = [name for name in raw_args if name in forbidden_names]
@@ -598,14 +659,7 @@ async def _decode_standalone_tool_kwargs(
         except TypeError:
             call_kwargs[pname] = value
 
-    for pname in spec.request_param_names:
-        call_kwargs[pname] = req
-    if spec.tool_context_param_names:
-        tool_ctx = ToolContext.from_connection(req) if req is not None else ToolContext()
-        for pname in spec.tool_context_param_names:
-            call_kwargs[pname] = tool_ctx
-    if spec.elicitation_param_names:
-        _inject_standalone_elicitation_kwargs(spec, call_kwargs)
+    _inject_standalone_context_kwargs(spec, req, call_kwargs)
     return call_kwargs
 
 
@@ -780,10 +834,13 @@ class MCP:
         ensuring all dynamically registered handlers are captured.
         """
         if self._app is None:
+            app_kwargs = dict(self._kwargs)
+            if not HAS_LOGGING_CONFIG and app_kwargs.get("logging_config") is None:
+                app_kwargs.pop("logging_config", None)
             self._app = Litestar(
                 route_handlers=self._route_handlers,
                 plugins=self._plugins,
-                **self._kwargs,
+                **app_kwargs,
             )
         return self._app
 
@@ -830,6 +887,9 @@ class MCP:
         tags: "Sequence[str] | None" = None,
         type_decoders: "TypeDecodersSequence | None" = None,
         type_encoders: "TypeEncodersMap | None" = None,
+        handler_class: "Any" = Empty,
+        plugin_configs: "Any" = Empty,
+        upload_file_class: "Any" = Empty,
         output_schema: "dict[str, Any] | bool | None" = None,
         title: "str | None" = None,
         icons: "Sequence[dict[str, Any]] | None" = None,
@@ -962,6 +1022,9 @@ class MCP:
         tags: "Sequence[str] | None" = None,
         type_decoders: "TypeDecodersSequence | None" = None,
         type_encoders: "TypeEncodersMap | None" = None,
+        handler_class: "Any" = Empty,
+        plugin_configs: "Any" = Empty,
+        upload_file_class: "Any" = Empty,
         title: "str | None" = None,
         icons: "Sequence[dict[str, Any]] | None" = None,
         meta: "Mapping[str, Any] | None" = None,
@@ -1086,6 +1149,9 @@ class MCP:
         tags: "Sequence[str] | None" = None,
         type_decoders: "TypeDecodersSequence | None" = None,
         type_encoders: "TypeEncodersMap | None" = None,
+        handler_class: "Any" = Empty,
+        plugin_configs: "Any" = Empty,
+        upload_file_class: "Any" = Empty,
         title: "str | None" = None,
         arguments: "Sequence[dict[str, Any]] | None" = None,
         icons: "Sequence[dict[str, Any]] | None" = None,
@@ -1403,8 +1469,18 @@ class MCP:
 
     def _execute_cli(self, args: "list[str]") -> "None":
         """Execute the Litestar CLI programmatically."""
-        from litestar.cli._utils import LitestarEnv
-        from litestar.cli.main import litestar_group
+        from litestar_mcp._cli_compat import load_litestar_cli_primitives
+        from litestar_mcp.core.exceptions import MissingDependencyError
+
+        try:
+            env_cls = load_litestar_cli_primitives().env
+            from litestar.cli.main import litestar_group
+        except (ImportError, MissingDependencyError) as exc:
+            msg = (
+                "Running streamable-http via MCP.run() requires Litestar's CLI and an ASGI server. "
+                "Install 'litestar[uvicorn]' (or 'litestar[cli]' on Litestar 2) alongside 'litestar-mcp[cli]'."
+            )
+            raise ImportError(msg) from exc
 
         app_path = _resolve_litestar_app_env(self.app)
         if not app_path:
@@ -1417,7 +1493,7 @@ class MCP:
 
         os.environ["LITESTAR_APP"] = app_path
 
-        env = LitestarEnv.from_env(app_path)
+        env = env_cls.from_env(app_path)
         litestar_group.main(args=args, obj=env)
 
     def _run_stdio(

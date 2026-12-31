@@ -11,10 +11,11 @@ import httpx2
 import pytest
 from anyio.lowlevel import checkpoint
 from litestar import Litestar, get
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.testing import AsyncTestClient
 
-from litestar_mcp import LitestarMCP, MCPConfig, get_mcp_request_context
+from litestar_mcp import LitestarMCP, MCPConfig, MCPRequestContext
+from litestar_mcp._compat import make_provider
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.core.sse import SubscriptionManager
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
@@ -27,9 +28,8 @@ pytestmark = pytest.mark.anyio
 
 
 @get("/slow", mcp_tool="slow")
-async def slow() -> dict[str, Any]:
-    context = get_mcp_request_context()
-    await context.report_progress(1, total=2, message="half")
+async def slow(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, Any]:
+    await mcp_context.report_progress(1, total=2, message="half")
     return {"ok": True}
 
 
@@ -162,32 +162,32 @@ async def test_progress_waits_for_buffer_space_and_preserves_every_report(capaci
     total = capacity + 5
 
     @get("/work", mcp_tool="progress")
-    async def progress() -> dict[str, int]:
-        context = get_mcp_request_context()
-        await context.report_progress(0, total=total)
+    async def progress(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, int]:
+        await mcp_context.report_progress(0, total=total)
         reported.append(0)
         await exchange.first_sent.wait()
         for index in range(1, total):
             if index == capacity + 1:
                 attempted.set()
-            await context.report_progress(index, total=total)
+            await mcp_context.report_progress(index, total=total)
             reported.append(index)
         tool_complete.set()
         return {"reports": total}
 
     app = Litestar(route_handlers=[progress], plugins=[LitestarMCP(MCPConfig(stream_queue_capacity=capacity))])
-    task = asyncio.create_task(
-        app(cast("Any", _progress_scope()), cast("Any", exchange.receive), cast("Any", exchange.send))
-    )
-    with anyio.fail_after(2):
-        try:
-            await attempted.wait()
-            await checkpoint()
-            assert reported == list(range(capacity + 1))
-            assert not tool_complete.is_set()
-        finally:
-            exchange.release_reader.set()
-            await task
+    async with app.lifespan():
+        task = asyncio.create_task(
+            app(cast("Any", _progress_scope()), cast("Any", exchange.receive), cast("Any", exchange.send))
+        )
+        with anyio.fail_after(2):
+            try:
+                await attempted.wait()
+                await checkpoint()
+                assert reported == list(range(capacity + 1))
+                assert not tool_complete.is_set()
+            finally:
+                exchange.release_reader.set()
+                await task
 
     events = _events(b"".join(exchange.chunks).decode())
     assert [event["params"]["progress"] for event in events[:-1]] == list(range(total))
@@ -214,23 +214,29 @@ async def test_full_progress_buffer_disconnect_awaits_tool_and_dependency_cleanu
             await checkpoint()
             dependency_closed.set()
 
-    @get("/work", mcp_tool="progress", dependencies={"resource": Provide(lease)})
-    async def progress(resource: NamedDependency[str]) -> None:
+    @get(
+        "/work",
+        mcp_tool="progress",
+        dependencies={"resource": make_provider(lease, key="resource", scope="handler")},
+    )
+    async def progress(
+        resource: NamedDependency[str],
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> None:
         assert resource == "active"
         current = asyncio.current_task()
         assert current is not None
         producers.append(current)
-        context = get_mcp_request_context()
         try:
-            await context.report_progress(0)
+            await mcp_context.report_progress(0)
             await exchange.first_sent.wait()
-            await context.report_progress(1)
+            await mcp_context.report_progress(1)
             attempted.set()
-            await context.report_progress(2)
+            await mcp_context.report_progress(2)
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             if retry_report:
-                await context.report_progress(99)
+                await mcp_context.report_progress(99)
                 reported_after_close.set()
             raise
         finally:
@@ -239,22 +245,23 @@ async def test_full_progress_buffer_disconnect_awaits_tool_and_dependency_cleanu
             tool_closed.set()
 
     app = Litestar(route_handlers=[progress], plugins=[LitestarMCP(MCPConfig(stream_queue_capacity=1))])
-    task = asyncio.create_task(
-        app(cast("Any", _progress_scope()), cast("Any", exchange.receive), cast("Any", exchange.send))
-    )
-    try:
-        with anyio.fail_after(2):
-            await attempted.wait()
-            exchange.disconnected.set()
-            await task
-        assert tool_closed.is_set() and dependency_closed.is_set()
-        assert not reported_after_close.is_set()
-        assert all(producer.done() for producer in producers)
-    finally:
-        task.cancel()
-        for producer in producers:
-            producer.cancel()
-        await asyncio.gather(task, *producers, return_exceptions=True)
+    async with app.lifespan():
+        task = asyncio.create_task(
+            app(cast("Any", _progress_scope()), cast("Any", exchange.receive), cast("Any", exchange.send))
+        )
+        try:
+            with anyio.fail_after(2):
+                await attempted.wait()
+                exchange.disconnected.set()
+                await task
+            assert tool_closed.is_set() and dependency_closed.is_set()
+            assert not reported_after_close.is_set()
+            assert all(producer.done() for producer in producers)
+        finally:
+            task.cancel()
+            for producer in producers:
+                producer.cancel()
+            await asyncio.gather(task, *producers, return_exceptions=True)
 
 
 @pytest.mark.parametrize("timeout", [0, -1, float("inf"), float("-inf"), float("nan")])
@@ -304,10 +311,9 @@ async def test_inprocess_promoted_progress_routes_to_session_sse_not_listen_stre
 
     @get("/promoted-progress")
     @mcp_tool(name="promoted_progress", task_support="optional")
-    async def promoted_progress() -> dict[str, bool]:
-        context = get_mcp_request_context()
+    async def promoted_progress(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
         await step_gate.wait()
-        await context.report_progress(1, total=3, message="Step 1")
+        await mcp_context.report_progress(1, total=3, message="Step 1")
         await finish_gate.wait()
         return {"done": True}
 
@@ -396,10 +402,9 @@ async def test_inprocess_promoted_log_and_missing_token() -> None:
 
     @get("/promoted-log-missing")
     @mcp_tool(name="promoted_log_missing", task_support="optional")
-    async def promoted_log_missing() -> dict[str, bool]:
-        context = get_mcp_request_context()
-        await context.log("error", "detail")
-        await context.report_progress(1)
+    async def promoted_log_missing(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
+        await mcp_context.log("error", "detail")
+        await mcp_context.report_progress(1)
         return {"ok": True}
 
     plugin = LitestarMCP(MCPConfig(tasks=True))

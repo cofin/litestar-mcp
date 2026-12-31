@@ -24,7 +24,7 @@ classifiers = [
     "Topic :: Internet :: WWW/HTTP :: Dynamic Content",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
-dependencies = ["litestar>=2.23.0", "typing-extensions>=4.0.0", "httpx2>=2.13.1", "anyio>=4.1", "pyyaml>=6.0"]
+dependencies = ["litestar>=2.25.0", "msgspec>=0.19.0", "typing-extensions>=4.0.0", "httpx2>=2.13.1", "anyio>=4.1", "pyyaml>=6.0"]
 description = "Litestar plugin for Model Context Protocol (MCP) integration"
 keywords = ["litestar", "mcp", "model-context-protocol", "ai", "plugin"]
 license = { text = "MIT" }
@@ -49,7 +49,8 @@ Source = "https://github.com/cofin/litestar-mcp"
 [project.optional-dependencies]
 a2a = ["a2a-sdk>=1.4.1", "protobuf>=5.29.5"]
 acp = ["websockets>=15.0"]
-all = ["a2a-sdk>=1.4.1", "google-genai>=2.29.0", "litestar-queues>=0.13.0", "opentelemetry-api>=1.20.0", "protobuf>=5.29.5", "pyjwt[crypto]>=2.10.1", "websockets>=15.0"]
+all = ["a2a-sdk>=1.4.1", "click", "google-genai>=2.29.0", "litestar-queues>=0.13.0", "opentelemetry-api>=1.20.0", "protobuf>=5.29.5", "pyjwt[crypto]>=2.10.1", "websockets>=15.0"]
+cli = ["click"]
 google-genai = ["google-genai>=2.29.0"]
 oauth = ["pyjwt[crypto]>=2.10.1"]
 opentelemetry = ["opentelemetry-api>=1.20.0"]
@@ -267,11 +268,6 @@ addopts = [
     "--cov-fail-under=80",
 ]
 filterwarnings = [
-    "ignore::DeprecationWarning",
-    "ignore::PendingDeprecationWarning",
-    "ignore:.*without setting sync_to_thread is discouraged",
-    "ignore:.*sync_to_thread has no effect on generators",
-    "ignore:.*sync_to_thread has no effect on async callable",
     "ignore:Arrow output on a DB-API result makes an extra copy of the rows:UserWarning",
 ]
 markers = [

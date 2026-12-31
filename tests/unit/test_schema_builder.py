@@ -2,8 +2,10 @@
 
 import copy
 import enum
+import inspect
 import time
 import typing
+import warnings
 from dataclasses import dataclass
 from typing import Annotated, Any, Literal, cast
 
@@ -12,11 +14,20 @@ import pytest
 import typing_extensions
 from litestar import Controller, Litestar, Response, Router, get, post
 from litestar.datastructures import State  # noqa: TC002
-from litestar.di import NamedDependency, Provide
-from litestar.params import Dependency, FromQuery, Parameter, ParameterKwarg, QueryParameter, SkipValidation
+from litestar.di import NamedDependency
+from litestar.exceptions import LitestarDeprecationWarning, LitestarException
+from litestar.params import (
+    FromPath,
+    FromQuery,
+    HeaderParameter,
+    JSONBody,
+    ParameterKwarg,
+    QueryParameter,
+    SkipValidation,
+)
 from pydantic import BaseModel
 
-from litestar_mcp import MCP, LitestarMCP, tool
+from litestar_mcp import MCP, LitestarMCP, _compat, tool
 from litestar_mcp.core.schema_builder import (
     _merge_meta_fields,
     basic_type_to_json_schema,
@@ -108,7 +119,7 @@ def _make_std_typed_dict(name: str, field_types: dict[str, Any], *, total: bool 
 
 class ClassicStdTypedDict(typing.TypedDict):
     id: str
-    note: Annotated[str, Parameter(description="field note")]
+    note: Annotated[str, QueryParameter(description="field note")]
 
 
 class InheritedStdTypedDict(ClassicStdTypedDict, total=False):
@@ -121,7 +132,7 @@ StdOutputTypedDict: Any = _make_std_typed_dict(
         "id": str,
         "count": typing_extensions.NotRequired[int],
         "version": typing_extensions.ReadOnly[int],
-        "note": Annotated[str, Parameter(description="field note")],
+        "note": Annotated[str, QueryParameter(description="field note")],
     },
 )
 PartialStdTypedDict: Any = _make_std_typed_dict(
@@ -137,13 +148,13 @@ PartialStdTypedDict: Any = _make_std_typed_dict(
 
 class ExtOutputTypedDict(typing_extensions.TypedDict):
     id: str
-    count: typing_extensions.NotRequired[Annotated[int, Parameter(description="optional count")]]
+    count: typing_extensions.NotRequired[Annotated[int, QueryParameter(description="optional count")]]
     version: typing_extensions.ReadOnly[int]
     note: Annotated[str, msgspec.Meta(description="meta note")]
 
 
 class PartialExtTypedDict(typing_extensions.TypedDict, total=False):
-    id: typing_extensions.Required[Annotated[str, Parameter(description="required id")]]
+    id: typing_extensions.Required[Annotated[str, QueryParameter(description="required id")]]
     tag: str
 
 
@@ -219,7 +230,9 @@ class TestSchemaBuilder:
     def test_generate_schema_for_simple_handler(self) -> "None":
         """Test schema generation for a handler with simple parameters."""
 
-        def simple_handler(name: "str", age: "int", active: "bool" = True) -> "dict[str, Any]":
+        def simple_handler(
+            name: FromQuery[str], age: FromQuery[int], active: FromQuery[bool] = True
+        ) -> "dict[str, Any]":
             return {"name": name, "age": age, "active": active}
 
         _, handler = create_app_with_handler(simple_handler)
@@ -242,7 +255,7 @@ class TestSchemaBuilder:
         """Test schema generation for handler with optional parameters."""
 
         def handler_with_optional(
-            message: "str", count: "int" = 1, tags: "list[str] | None" = None
+            message: FromQuery[str], count: FromQuery[int] = 1, tags: FromQuery[list[str] | None] = None
         ) -> "dict[str, Any]":
             return {"message": message, "count": count, "tags": tags}
 
@@ -271,7 +284,7 @@ class TestSchemaBuilder:
         """Test schema generation with complex parameter types."""
 
         def complex_handler(
-            config: "dict[str, Any]", items: "list[str]", metadata: "dict[str, int]"
+            config: FromQuery[dict[str, Any]], items: FromQuery[list[str]], metadata: FromQuery[dict[str, int]]
         ) -> "dict[str, Any]":
             return {"processed": True}
 
@@ -295,11 +308,14 @@ class TestSchemaBuilder:
         def provide_config() -> "dict[str, str]":
             return {"setting": "value"}
 
-        def handler_with_di(user_id: "int", config: "dict[str, str]") -> "dict[str, Any]":
+        def handler_with_di(user_id: FromQuery[int], config: NamedDependency[dict[str, str]]) -> "dict[str, Any]":
             return {"user_id": user_id, "config": config}
 
         _, handler = create_app_with_handler(
-            handler_with_di, dependencies={"config": Provide(provide_config, sync_to_thread=False)}
+            handler_with_di,
+            dependencies={
+                "config": _compat.make_provider(provide_config, key="config", scope="handler", sync_to_thread=False)
+            },
         )
 
         schema = generate_schema_for_handler(handler)
@@ -326,7 +342,7 @@ class TestSchemaBuilder:
     def test_generate_schema_with_docstring(self) -> "None":
         """Test that schema includes description from function docstring."""
 
-        def documented_handler(value: "str") -> "str":
+        def documented_handler(value: FromQuery[str]) -> "str":
             """This is a test handler that processes a value.
 
             Args:
@@ -349,7 +365,7 @@ class TestSchemaBuilder:
     def test_generate_schema_without_docstring(self) -> "None":
         """Test schema generation for handler without docstring."""
 
-        def undocumented_handler(value: "str") -> "str":
+        def undocumented_handler(value: FromQuery[str]) -> "str":
             return f"Processed: {value}"
 
         _, handler = create_app_with_handler(undocumented_handler)
@@ -361,7 +377,7 @@ class TestSchemaBuilder:
     def test_pydantic_model_integration(self) -> "None":
         """A POST body declared as a Pydantic model is advertised with Pydantic's schema."""
 
-        def pydantic_handler(data: "UserModel") -> "dict[str, Any]":
+        def pydantic_handler(data: JSONBody[UserModel]) -> "dict[str, Any]":
             return {"user": data.model_dump()}
 
         _, handler = create_app_with_handler(pydantic_handler, route_path="/users", method="POST")
@@ -378,7 +394,9 @@ class TestSchemaBuilder:
     def test_type_annotation_edge_cases(self) -> "None":
         """Test edge cases in type annotation handling."""
 
-        def edge_case_handler(any_param: "Any", union_param: "str | None", raw_param: "Any") -> "dict[str, Any]":
+        def edge_case_handler(
+            any_param: FromQuery[Any], union_param: FromQuery[str | None], raw_param: FromQuery[Any]
+        ) -> "dict[str, Any]":
             return {"processed": True}
 
         _, handler = create_app_with_handler(edge_case_handler)
@@ -398,7 +416,7 @@ class TestSchemaBuilder:
     def test_nested_complex_types(self) -> "None":
         """Test schema generation with nested complex types."""
 
-        def nested_handler(nested_data: "dict[str, list[dict[str, str]]]") -> "dict[str, Any]":
+        def nested_handler(nested_data: FromQuery[dict[str, list[dict[str, str]]]]) -> "dict[str, Any]":
             return {"processed": True}
 
         _, handler = create_app_with_handler(nested_handler)
@@ -608,7 +626,7 @@ class TestMsgspecAsHandlerParam:
     def test_generate_schema_for_handler_with_msgspec_struct_param(self) -> "None":
         """A msgspec.Struct handler param should be expanded via msgspec.json.schema."""
 
-        def struct_handler(payload: "HandlerPayload") -> "dict[str, Any]":
+        def struct_handler(payload: FromQuery[HandlerPayload]) -> "dict[str, Any]":
             return {"ok": True, "name": payload.name, "count": payload.count}
 
         _, handler = create_app_with_handler(struct_handler)
@@ -625,7 +643,7 @@ class TestMsgspecAsHandlerParam:
     def test_generate_schema_for_post_data_struct_param(self) -> "None":
         """A POST body declared as ``data: Struct`` is advertised to MCP clients."""
 
-        def create_payload(data: "CreatePayload") -> "dict[str, Any]":
+        def create_payload(data: JSONBody[CreatePayload]) -> "dict[str, Any]":
             return {"title": data.title, "count": data.count}
 
         _, handler = create_app_with_handler(create_payload, route_path="/payload", method="POST")
@@ -735,9 +753,9 @@ class TestEdgeCasesAndErrorHandling:
         """Test schema generation with complex default values."""
 
         def handler_with_complex_defaults(
-            name: "str",
-            config: "dict[str, Any] | None" = None,
-            items: "list[str] | None" = None,
+            name: FromQuery[str],
+            config: FromQuery[dict[str, Any] | None] = None,
+            items: FromQuery[list[str] | None] = None,
         ) -> "dict[str, Any]":
             return {"name": name, "config": config or {}, "items": items or []}
 
@@ -819,7 +837,7 @@ class TestUnwrapAnnotated:
         assert metas == []
 
     def test_annotated_with_parameter_kwarg_returns_inner_and_meta(self) -> "None":
-        annotation = Annotated[bool, Parameter(description="paid")]
+        annotation = Annotated[bool, QueryParameter(description="paid")]
         inner, metas = _unwrap_annotated(annotation)
         assert inner is bool
         assert len(metas) == 1
@@ -827,7 +845,7 @@ class TestUnwrapAnnotated:
         assert metas[0].description == "paid"
 
     def test_annotated_filters_foreign_metadata(self) -> "None":
-        annotation = Annotated[int, "doc string", Parameter(ge=1)]
+        annotation = Annotated[int, "doc string", QueryParameter(ge=1)]
         inner, metas = _unwrap_annotated(annotation)
         assert inner is int
         assert len(metas) == 1
@@ -837,12 +855,12 @@ class TestUnwrapAnnotated:
 class TestMergeParameterMeta:
     def test_description_merges(self) -> "None":
         schema: dict[str, Any] = {"type": "boolean"}
-        _merge_meta_fields(schema, Parameter(description="paid"), "schema_extra")
+        _merge_meta_fields(schema, QueryParameter(description="paid"), "schema_extra")
         assert schema == {"type": "boolean", "description": "paid"}
 
     def test_numeric_constraints_map_to_json_schema_keywords(self) -> "None":
         schema: dict[str, Any] = {"type": "integer"}
-        _merge_meta_fields(schema, Parameter(ge=1, le=100, gt=0, lt=200, multiple_of=5), "schema_extra")
+        _merge_meta_fields(schema, QueryParameter(ge=1, le=100, gt=0, lt=200, multiple_of=5), "schema_extra")
         assert schema == {
             "type": "integer",
             "minimum": 1,
@@ -854,7 +872,7 @@ class TestMergeParameterMeta:
 
     def test_string_constraints_map_to_json_schema_keywords(self) -> "None":
         schema: dict[str, Any] = {"type": "string"}
-        _merge_meta_fields(schema, Parameter(min_length=3, max_length=50, pattern="^[a-z]+$"), "schema_extra")
+        _merge_meta_fields(schema, QueryParameter(min_length=3, max_length=50, pattern="^[a-z]+$"), "schema_extra")
         assert schema == {
             "type": "string",
             "minLength": 3,
@@ -864,18 +882,18 @@ class TestMergeParameterMeta:
 
     def test_title_and_examples_merge(self) -> "None":
         schema: dict[str, Any] = {"type": "string"}
-        _merge_meta_fields(schema, Parameter(title="Email", examples=["a@b.com"]), "schema_extra")  # type: ignore[list-item]
+        _merge_meta_fields(schema, QueryParameter(title="Email", examples=["a@b.com"]), "schema_extra")  # type: ignore[list-item]
         assert schema["title"] == "Email"
         assert schema["examples"] == ["a@b.com"]
 
     def test_none_fields_skipped(self) -> "None":
         schema: dict[str, Any] = {"type": "string"}
-        _merge_meta_fields(schema, Parameter(), "schema_extra")
+        _merge_meta_fields(schema, QueryParameter(), "schema_extra")
         assert schema == {"type": "string"}
 
     def test_examples_scalar_value_is_wrapped_in_list(self) -> "None":
         schema: dict[str, Any] = {"type": "string"}
-        _merge_meta_fields(schema, Parameter(examples="one@example.com"), "schema_extra")  # type: ignore[arg-type]
+        _merge_meta_fields(schema, QueryParameter(examples="one@example.com"), "schema_extra")  # type: ignore[arg-type]
         assert schema["examples"] == ["one@example.com"]
 
 
@@ -883,7 +901,7 @@ class TestTypeToJsonSchemaAnnotated:
     def test_annotated_bool_optional_yields_any_of_with_description(self) -> "None":
         annotation = Annotated[
             bool | None,
-            Parameter(query="isPaid", description="Whether the order is paid"),
+            QueryParameter(name="isPaid", description="Whether the order is paid"),
         ]
         schema = type_to_json_schema(annotation)
         assert "anyOf" in schema
@@ -892,7 +910,7 @@ class TestTypeToJsonSchemaAnnotated:
         assert schema["description"] == "Whether the order is paid"
 
     def test_annotated_int_with_constraints(self) -> "None":
-        annotation = Annotated[int, Parameter(ge=1, le=100, description="qty")]
+        annotation = Annotated[int, QueryParameter(ge=1, le=100, description="qty")]
         schema = type_to_json_schema(annotation)
         assert schema == {
             "type": "integer",
@@ -902,7 +920,7 @@ class TestTypeToJsonSchemaAnnotated:
         }
 
     def test_annotated_str_pattern_and_length(self) -> "None":
-        annotation = Annotated[str, Parameter(min_length=3, max_length=50, pattern="^[a-z]+$")]
+        annotation = Annotated[str, QueryParameter(min_length=3, max_length=50, pattern="^[a-z]+$")]
         schema = type_to_json_schema(annotation)
         assert schema == {
             "type": "string",
@@ -919,7 +937,7 @@ class TestTypeToJsonSchemaAnnotated:
 class TestGenerateSchemaWireNamesAndDocClobber:
     def test_query_alias_used_as_property_key(self) -> "None":
         def handler(
-            is_paid: "Annotated[bool | None, Parameter(query='isPaid', description='paid?')]" = None,
+            is_paid: "Annotated[bool | None, QueryParameter(name='isPaid', description='paid?')]" = None,
         ) -> "dict[str, Any]":
             return {"is_paid": is_paid}
 
@@ -931,7 +949,7 @@ class TestGenerateSchemaWireNamesAndDocClobber:
 
     def test_required_uses_wire_names(self) -> "None":
         def handler(
-            user_id: "Annotated[str, Parameter(query='userId')]",
+            user_id: "Annotated[str, QueryParameter(name='userId')]",
         ) -> "dict[str, Any]":
             return {"user_id": user_id}
 
@@ -941,7 +959,7 @@ class TestGenerateSchemaWireNamesAndDocClobber:
 
     def test_no_doc_clobber_on_annotated_parameter(self) -> "None":
         def handler(
-            is_paid: "Annotated[bool | None, Parameter(query='isPaid')]" = None,
+            is_paid: "Annotated[bool | None, QueryParameter(name='isPaid')]" = None,
         ) -> "dict[str, Any]":
             return {"is_paid": is_paid}
 
@@ -952,7 +970,7 @@ class TestGenerateSchemaWireNamesAndDocClobber:
         assert "Runtime representation of an annotated type" not in description
 
     def test_no_doc_clobber_on_dataclass_parameter(self) -> "None":
-        def handler(filter: "Filter") -> "dict[str, Any]":  # noqa: A002
+        def handler(filter: "FromQuery[Filter]") -> "dict[str, Any]":  # noqa: A002
             return {"filter": filter}
 
         _, h = create_app_with_handler(handler)
@@ -962,8 +980,8 @@ class TestGenerateSchemaWireNamesAndDocClobber:
 
     def test_wire_name_collision_raises(self) -> "None":
         def handler(
-            a: "Annotated[str, Parameter(query='same')]" = "",
-            b: "Annotated[str, Parameter(query='same')]" = "",
+            a: "Annotated[str, QueryParameter(name='same')]" = "",
+            b: "Annotated[str, QueryParameter(name='same')]" = "",
         ) -> "dict[str, Any]":
             return {"a": a, "b": b}
 
@@ -972,7 +990,7 @@ class TestGenerateSchemaWireNamesAndDocClobber:
             generate_schema_for_handler(h)
 
     def test_bare_types_regression(self) -> "None":
-        def handler(is_paid: "bool | None" = None, name: "str | None" = None) -> "dict[str, Any]":
+        def handler(is_paid: "FromQuery[bool | None]" = None, name: "FromQuery[str | None]" = None) -> "dict[str, Any]":
             return {"is_paid": is_paid, "name": name}
 
         _, h = create_app_with_handler(handler)
@@ -987,22 +1005,25 @@ class TestDependencyProviderParameters:
 
     @staticmethod
     def _build_handler(handler_func: "Any", dependencies: "dict[str, Any]") -> "Any":
-
-        decorated = get("/x", sync_to_thread=False)(handler_func)
+        kwargs: dict[str, Any] = {} if inspect.iscoroutinefunction(handler_func) else {"sync_to_thread": False}
+        decorated = get("/x", **kwargs)(handler_func)
         app = Litestar(route_handlers=[decorated], dependencies=dependencies)
         return get_handler_from_app(app, "/x")
 
     def test_direct_provider_params_appear_in_schema(self) -> "None":
 
-        async def provide_pagination(limit: "int" = 20, offset: "int" = 0) -> "dict[str, int]":
+        async def provide_pagination(limit: "FromQuery[int]" = 20, offset: "FromQuery[int]" = 0) -> "dict[str, int]":
             return {"limit": limit, "offset": offset}
 
         async def handler(
-            pagination: "Annotated[dict[str, int], Dependency(skip_validation=True)]",
+            pagination: "NamedDependency[SkipValidation[dict[str, int]]]",
         ) -> "dict[str, int]":
             return pagination
 
-        h = self._build_handler(handler, {"pagination": Provide(provide_pagination)})
+        h = self._build_handler(
+            handler,
+            {"pagination": _compat.make_provider(provide_pagination, key="pagination", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit", "offset"}
         assert schema["properties"]["limit"] == {"type": "integer"}
@@ -1012,25 +1033,39 @@ class TestDependencyProviderParameters:
     @pytest.mark.parametrize("provider_package", ["advanced_alchemy", "sqlspec"])
     def test_supported_filter_providers_preserve_wire_aliases(self, provider_package: "str") -> "None":
 
-        if provider_package == "advanced_alchemy":
-            from advanced_alchemy.extensions.litestar.providers import create_filter_dependencies as create_aa_filters
-
-            dependencies: dict[str, Any] = create_aa_filters(
-                {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"}
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                category=LitestarDeprecationWarning,
+                module=r"(advanced_alchemy|sqlspec|litestar\.di\._provide)\b",
             )
-        else:
-            from sqlspec.extensions.litestar.providers import create_filter_dependencies as create_sqlspec_filters
+            if provider_package == "advanced_alchemy":
+                from advanced_alchemy.extensions.litestar.providers import (
+                    create_filter_dependencies as create_aa_filters,
+                )
 
-            dependencies = create_sqlspec_filters(
-                cast("Any", {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"})
-            )
+                dependencies: dict[str, Any] = create_aa_filters(
+                    {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"}
+                )
+            else:
+                pytest.importorskip("sqlspec")
+                from sqlspec.extensions.litestar.providers import create_filter_dependencies as create_sqlspec_filters
+
+                dependencies = create_sqlspec_filters(
+                    cast("Any", {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"})
+                )
 
         async def handler(
-            filters: "Annotated[list[Any], Dependency(skip_validation=True)]",
+            filters: "NamedDependency[SkipValidation[list[Any]]]",
         ) -> "list[Any]":
             return filters
 
-        h = self._build_handler(handler, dependencies)
+        try:
+            h = self._build_handler(handler, dependencies)
+        except LitestarException as exc:
+            if not _compat.HAS_OWNERSHIP_LAYERS and "is not marked as a dependency" in str(exc):
+                pytest.skip(f"{provider_package} filter providers are not yet updated for Litestar 3 DI markers")
+            raise
         schema = generate_schema_for_handler(h)
 
         assert set(schema["properties"]) == {
@@ -1045,21 +1080,28 @@ class TestDependencyProviderParameters:
     def test_transitive_provider_params_appear_in_schema(self) -> "None":
 
         async def provide_base(
-            filter_q: "Annotated[str | None, Parameter(query='q')]" = None,
+            filter_q: "Annotated[str | None, QueryParameter(name='q')]" = None,
         ) -> "dict[str, Any]":
             return {"q": filter_q}
 
-        async def provide_pagination(base: "dict[str, Any]", limit: "int" = 20, offset: "int" = 0) -> "dict[str, Any]":
+        async def provide_pagination(
+            base: "NamedDependency[dict[str, Any]]",
+            limit: "FromQuery[int]" = 20,
+            offset: "FromQuery[int]" = 0,
+        ) -> "dict[str, Any]":
             return {"limit": limit, "offset": offset, **base}
 
         async def handler(
-            pagination: "Annotated[dict[str, Any], Dependency(skip_validation=True)]",
+            pagination: "NamedDependency[SkipValidation[dict[str, Any]]]",
         ) -> "dict[str, Any]":
             return pagination
 
         h = self._build_handler(
             handler,
-            {"pagination": Provide(provide_pagination), "base": Provide(provide_base)},
+            {
+                "pagination": _compat.make_provider(provide_pagination, key="pagination", scope="handler"),
+                "base": _compat.make_provider(provide_base, key="base", scope="handler"),
+            },
         )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit", "offset", "q"}
@@ -1069,16 +1111,19 @@ class TestDependencyProviderParameters:
         from litestar import Request
 
         async def provide_context(
-            state: "State", request: "Request[Any, Any, Any]", limit: "int" = 10
+            state: "State", request: "Request[Any, Any, Any]", limit: "FromQuery[int]" = 10
         ) -> "dict[str, Any]":
             return {"limit": limit}
 
         async def handler(
-            ctx: "Annotated[dict[str, Any], Dependency(skip_validation=True)]",
+            ctx: "NamedDependency[SkipValidation[dict[str, Any]]]",
         ) -> "dict[str, Any]":
             return ctx
 
-        h = self._build_handler(handler, {"ctx": Provide(provide_context)})
+        h = self._build_handler(
+            handler,
+            {"ctx": _compat.make_provider(provide_context, key="ctx", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit"}
 
@@ -1088,11 +1133,14 @@ class TestDependencyProviderParameters:
             return {}
 
         async def handler(
-            thing: "Annotated[dict[str, Any], Dependency(skip_validation=True)]",
+            thing: "NamedDependency[SkipValidation[dict[str, Any]]]",
         ) -> "dict[str, Any]":
             return thing
 
-        h = self._build_handler(handler, {"thing": Provide(provide_thing)})
+        h = self._build_handler(
+            handler,
+            {"thing": _compat.make_provider(provide_thing, key="thing", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         assert schema["properties"] == {}
 
@@ -1102,17 +1150,20 @@ class TestDependencyProviderParameters:
         that name rather than raising a wire-name collision.
         """
 
-        async def provide_audit(user_id: "str") -> "dict[str, str]":
+        async def provide_audit(user_id: "FromPath[str]") -> "dict[str, str]":
             return {"user_id": user_id}
 
         async def handler(
-            user_id: "str",
-            audit: "Annotated[dict[str, str], Dependency(skip_validation=True)]",
+            user_id: "FromPath[str]",
+            audit: "NamedDependency[SkipValidation[dict[str, str]]]",
         ) -> "dict[str, str]":
             return {"user_id": user_id, **audit}
 
-        decorated = get("/items/{user_id:str}", sync_to_thread=False)(handler)
-        app = Litestar(route_handlers=[decorated], dependencies={"audit": Provide(provide_audit)})
+        decorated = get("/items/{user_id:str}")(handler)
+        app = Litestar(
+            route_handlers=[decorated],
+            dependencies={"audit": _compat.make_provider(provide_audit, key="audit", scope="handler")},
+        )
         h = next(
             rh
             for route in app.routes
@@ -1127,16 +1178,19 @@ class TestDependencyProviderParameters:
         from litestar_mcp.utils.handler_signature import parameter_aliases
 
         async def provide_filter(
-            user_id: "Annotated[str | None, Parameter(query='userId')]" = None,
+            user_id: "Annotated[str | None, QueryParameter(name='userId')]" = None,
         ) -> "dict[str, Any]":
             return {"user_id": user_id}
 
         async def handler(
-            flt: "Annotated[dict[str, Any], Dependency(skip_validation=True)]",
+            flt: "NamedDependency[SkipValidation[dict[str, Any]]]",
         ) -> "dict[str, Any]":
             return flt
 
-        h = self._build_handler(handler, {"flt": Provide(provide_filter)})
+        h = self._build_handler(
+            handler,
+            {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         assert "userId" in schema["properties"]
         assert "user_id" not in schema["properties"]
@@ -1152,11 +1206,14 @@ class TestDependencyProviderParameters:
             return {"category_name_in": category_name_in}
 
         async def handler(
-            flt: "Annotated[dict[str, Any], Dependency(skip_validation=True)]",
+            flt: "NamedDependency[SkipValidation[dict[str, Any]]]",
         ) -> "dict[str, Any]":
             return flt
 
-        h = self._build_handler(handler, {"flt": Provide(provide_filter)})
+        h = self._build_handler(
+            handler,
+            {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         assert "categoryNameIn" in schema["properties"]
         assert "category_name_in" not in schema["properties"]
@@ -1170,12 +1227,12 @@ class TestDependencyProviderParameters:
         keep the walk O(unique providers) and emit each param once.
         """
 
-        async def shared(limit: "int" = 20) -> "int":
+        async def shared(limit: "FromQuery[int]" = 20) -> "int":
             return limit
 
         async def handler(
-            a: "Annotated[int, Dependency(skip_validation=True)]",
-            b: "Annotated[int, Dependency(skip_validation=True)]",
+            a: "NamedDependency[SkipValidation[int]]",
+            b: "NamedDependency[SkipValidation[int]]",
         ) -> "dict[str, int]":
             return {"a": a, "b": b}
 
@@ -1184,7 +1241,10 @@ class TestDependencyProviderParameters:
         # while the underlying callable is shared.
         h = self._build_handler(
             handler,
-            {"a": Provide(shared), "b": Provide(shared, use_cache=True)},
+            {
+                "a": _compat.make_provider(shared, key="a", scope="handler"),
+                "b": _compat.make_provider(shared, key="b", scope="handler", use_cache=True),
+            },
         )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit"}
@@ -1192,30 +1252,40 @@ class TestDependencyProviderParameters:
     def test_sync_provider_params_appear_in_schema(self) -> "None":
         """The BFS uses ``inspect.signature`` which handles sync providers identically."""
 
-        def provide_pagination(limit: "int" = 20, offset: "int" = 0) -> "dict[str, int]":
+        def provide_pagination(limit: "FromQuery[int]" = 20, offset: "FromQuery[int]" = 0) -> "dict[str, int]":
             return {"limit": limit, "offset": offset}
 
         async def handler(
-            pagination: "Annotated[dict[str, int], Dependency(skip_validation=True)]",
+            pagination: "NamedDependency[SkipValidation[dict[str, int]]]",
         ) -> "dict[str, int]":
             return pagination
 
-        h = self._build_handler(handler, {"pagination": Provide(provide_pagination, sync_to_thread=False)})
+        h = self._build_handler(
+            handler,
+            {
+                "pagination": _compat.make_provider(
+                    provide_pagination, key="pagination", scope="handler", sync_to_thread=False
+                )
+            },
+        )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit", "offset"}
 
     def test_provider_return_type_does_not_leak_into_schema(self) -> "None":
         """Only the provider's *inputs* matter; the model it returns must not surface its own fields."""
 
-        async def provide_filter(q: "str | None" = None) -> "SchemaFilterModel":
+        async def provide_filter(q: "FromQuery[str | None]" = None) -> "SchemaFilterModel":
             return SchemaFilterModel(limit=20, offset=0)
 
         async def handler(
-            flt: "Annotated[SchemaFilterModel, Dependency(skip_validation=True)]",
+            flt: "NamedDependency[SkipValidation[SchemaFilterModel]]",
         ) -> "dict[str, Any]":
             return {"q": flt}
 
-        h = self._build_handler(handler, {"flt": Provide(provide_filter)})
+        h = self._build_handler(
+            handler,
+            {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"q"}
 
@@ -1235,7 +1305,10 @@ class TestDependencyProviderParameters:
 
         monkeypatch.setattr("litestar_mcp.utils.handler_signature._dishka_dependency_key", fail_dishka_key_lookup)
 
-        h = self._build_handler(handler, {"task_service": Provide(provide_task_service)})
+        h = self._build_handler(
+            handler,
+            {"task_service": _compat.make_provider(provide_task_service, key="task_service", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"driver"}
 
@@ -1243,33 +1316,39 @@ class TestDependencyProviderParameters:
         """Two distinct python names aliased to the same wire name -> ValueError."""
 
         async def provide_filter(
-            other_id: "Annotated[str | None, Parameter(query='id')]" = None,
+            other_id: "Annotated[str | None, QueryParameter(name='id')]" = None,
         ) -> "dict[str, Any]":
             return {"id": other_id}
 
         async def handler(
-            user_id: "Annotated[str | None, Parameter(query='id')]" = None,
-            flt: "Annotated[dict[str, Any] | None, Dependency(skip_validation=True)]" = None,
+            user_id: "Annotated[str | None, QueryParameter(name='id')]" = None,
+            flt: "NamedDependency[SkipValidation[dict[str, Any] | None]]" = None,
         ) -> "dict[str, Any]":
             return {"user_id": user_id, **(flt or {})}
 
-        h = self._build_handler(handler, {"flt": Provide(provide_filter)})
+        h = self._build_handler(
+            handler,
+            {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")},
+        )
         with pytest.raises(ValueError, match="Wire-name collision"):
             generate_schema_for_handler(h)
 
     def test_handler_provider_same_python_name_dedupes(self) -> "None":
         """Same python name appearing on both handler and provider is a no-op dedupe, not a collision."""
 
-        async def provide_audit(limit: "int" = 20) -> "dict[str, int]":
+        async def provide_audit(limit: "FromQuery[int]" = 20) -> "dict[str, int]":
             return {"limit": limit}
 
         async def handler(
-            limit: "int" = 20,
-            audit: "Annotated[dict[str, int] | None, Dependency(skip_validation=True)]" = None,
+            limit: "FromQuery[int]" = 20,
+            audit: "NamedDependency[SkipValidation[dict[str, int] | None]]" = None,
         ) -> "dict[str, int]":
             return {"limit": limit, **(audit or {})}
 
-        h = self._build_handler(handler, {"audit": Provide(provide_audit)})
+        h = self._build_handler(
+            handler,
+            {"audit": _compat.make_provider(provide_audit, key="audit", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit"}
 
@@ -1277,16 +1356,19 @@ class TestDependencyProviderParameters:
         """Header-sourced provider params surface under their python name, not as wire aliases."""
 
         async def provide_ctx(
-            tenant: "Annotated[str | None, Parameter(header='X-Tenant')]" = None,
+            tenant: "Annotated[str | None, HeaderParameter(name='X-Tenant')]" = None,
         ) -> "dict[str, Any]":
             return {"tenant": tenant}
 
         async def handler(
-            ctx: "Annotated[dict[str, Any], Dependency(skip_validation=True)]",
+            ctx: "NamedDependency[SkipValidation[dict[str, Any]]]",
         ) -> "dict[str, Any]":
             return ctx
 
-        h = self._build_handler(handler, {"ctx": Provide(provide_ctx)})
+        h = self._build_handler(
+            handler,
+            {"ctx": _compat.make_provider(provide_ctx, key="ctx", scope="handler")},
+        )
         schema = generate_schema_for_handler(h)
         # Header param falls back to python name -- not aliased to the header name.
         from litestar_mcp.utils.handler_signature import parameter_aliases as _pa
@@ -1296,6 +1378,8 @@ class TestDependencyProviderParameters:
         assert _pa(h) == {}
 
     def test_dishka_resolved_provider_param_does_not_appear_in_schema(self) -> "None":
+        if not _compat.HAS_OWNERSHIP_LAYERS:
+            pytest.skip("Litestar 3 Provider requires explicit Litestar DI markers on provider parameters")
         from dishka import Provider, Scope, make_async_container, provide
         from dishka.integrations.litestar import LitestarProvider, setup_dishka
 
@@ -1318,7 +1402,9 @@ class TestDependencyProviderParameters:
 
         app = Litestar(
             route_handlers=[hello],
-            dependencies={"task_service": Provide(provide_task_service)},
+            dependencies={
+                "task_service": _compat.make_provider(provide_task_service, key="task_service", scope="handler")
+            },
         )
         container = make_async_container(LitestarProvider(), DishkaProvider())
         setup_dishka(container=container, app=app)
@@ -1331,34 +1417,44 @@ class TestDependencyProviderParameters:
     def test_unreferenced_inherited_dependencies_do_not_leak_into_schemas_or_prompts(self) -> "None":
         """App, router, and controller providers are walked only when declared by the handler."""
 
-        def provide_settings(dotenv_filename: "str" = ".env") -> "dict[str, str]":
+        def provide_settings(dotenv_filename: "FromQuery[str]" = ".env") -> "dict[str, str]":
             return {"dotenv_filename": dotenv_filename}
 
-        def provide_tenant_scope(tenant_region: "str" = "us") -> "dict[str, str]":
+        def provide_tenant_scope(tenant_region: "FromQuery[str]" = "us") -> "dict[str, str]":
             return {"tenant_region": tenant_region}
 
-        def provide_pagination(current_page: "int" = 1, page_size: "int" = 25) -> "dict[str, int]":
+        def provide_pagination(
+            current_page: "FromQuery[int]" = 1, page_size: "FromQuery[int]" = 25
+        ) -> "dict[str, int]":
             return {"current_page": current_page, "page_size": page_size}
 
         class ItemController(Controller):
             path = "/items"
-            dependencies = {"pagination": Provide(provide_pagination, sync_to_thread=False)}
+            dependencies = {
+                "pagination": _compat.make_provider(
+                    provide_pagination, key="pagination", scope="handler", sync_to_thread=False
+                )
+            }
 
             @get("/", opt={"mcp_tool": "list_items"}, sync_to_thread=False)
             def list_items(
                 self,
-                pagination: "Annotated[dict[str, int], Dependency(skip_validation=True)]",
+                pagination: "NamedDependency[SkipValidation[dict[str, int]]]",
             ) -> "dict[str, int]":
                 return pagination
 
             @get("/{item_id:str}", opt={"mcp_tool": "get_item", "mcp_prompt": "item_prompt"}, sync_to_thread=False)
-            def get_item(self, item_id: "str") -> "dict[str, str]":
+            def get_item(self, item_id: "FromPath[str]") -> "dict[str, str]":
                 return {"item_id": item_id}
 
         router = Router(
             path="/api",
             route_handlers=[ItemController],
-            dependencies={"tenant_scope": Provide(provide_tenant_scope, sync_to_thread=False)},
+            dependencies={
+                "tenant_scope": _compat.make_provider(
+                    provide_tenant_scope, key="tenant_scope", scope="handler", sync_to_thread=False
+                )
+            },
         )
 
         @tool("plain_tool", description="Tool without settings")
@@ -1369,7 +1465,11 @@ class TestDependencyProviderParameters:
         plugin.register_tool(plain_tool)
         app = Litestar(
             route_handlers=[router],
-            dependencies={"settings": Provide(provide_settings, sync_to_thread=False)},
+            dependencies={
+                "settings": _compat.make_provider(
+                    provide_settings, key="settings", scope="handler", sync_to_thread=False
+                )
+            },
             plugins=[plugin],
         )
 
@@ -1394,17 +1494,19 @@ class TestDependencyProviderParameters:
     def test_standalone_mcp_tool_walks_only_referenced_app_dependencies(self) -> "None":
         """Standalone @mcp.tool exposes parameters only for dependencies it actually declares."""
 
-        def provide_settings(dotenv_filename: "str" = ".env") -> "dict[str, str]":
+        def provide_settings(dotenv_filename: "FromQuery[str]" = ".env") -> "dict[str, str]":
             return {"dotenv_filename": dotenv_filename}
 
-        def provide_paging(limit: "int" = 10) -> "dict[str, int]":
+        def provide_paging(limit: "FromQuery[int]" = 10) -> "dict[str, int]":
             return {"limit": limit}
 
         mcp = MCP(
             "demo",
             dependencies={
-                "settings": Provide(provide_settings, sync_to_thread=False),
-                "paging": Provide(provide_paging, sync_to_thread=False),
+                "settings": _compat.make_provider(
+                    provide_settings, key="settings", scope="handler", sync_to_thread=False
+                ),
+                "paging": _compat.make_provider(provide_paging, key="paging", scope="handler", sync_to_thread=False),
             },
         )
 
@@ -1413,9 +1515,7 @@ class TestDependencyProviderParameters:
             return {"query": query}
 
         @mcp.tool()
-        def paged(
-            query: "str", paging: "Annotated[dict[str, int], Dependency(skip_validation=True)]"
-        ) -> "dict[str, Any]":
+        def paged(query: "str", paging: "NamedDependency[SkipValidation[dict[str, int]]]") -> "dict[str, Any]":
             return {"query": query, **paging}
 
         app = mcp.app
@@ -1436,18 +1536,20 @@ class TestDependencyProviderParameters:
 
     def test_variadic_handler_parameters_do_not_match_inherited_dependencies(self) -> "None":
         """Annotated *args and **kwargs do not trigger inherited dependencies of the same name."""
+        if not _compat.HAS_OWNERSHIP_LAYERS:
+            pytest.skip("Litestar 3 forbids variadic *args/**kwargs on HTTP route handlers")
 
-        def provide_args(leaked_pos: "str" = "a") -> "tuple[str, ...]":
+        def provide_args(leaked_pos: "FromQuery[str]" = "a") -> "tuple[str, ...]":
             return (leaked_pos,)
 
-        def provide_kwargs(leaked_kw: "str" = "b") -> "dict[str, str]":
+        def provide_kwargs(leaked_kw: "FromQuery[str]" = "b") -> "dict[str, str]":
             return {"leaked_kw": leaked_kw}
 
-        def provide_real(limit: "int" = 10) -> "dict[str, int]":
+        def provide_real(limit: "FromQuery[int]" = 10) -> "dict[str, int]":
             return {"limit": limit}
 
         def handler(
-            real: "Annotated[dict[str, int], Dependency(skip_validation=True)]",
+            real: "NamedDependency[SkipValidation[dict[str, int]]]",
             *args: "Any",
             **kwargs: "Any",
         ) -> "dict[str, Any]":
@@ -1456,9 +1558,9 @@ class TestDependencyProviderParameters:
         h = self._build_handler(
             handler,
             {
-                "args": Provide(provide_args, sync_to_thread=False),
-                "kwargs": Provide(provide_kwargs, sync_to_thread=False),
-                "real": Provide(provide_real, sync_to_thread=False),
+                "args": _compat.make_provider(provide_args, key="args", scope="handler", sync_to_thread=False),
+                "kwargs": _compat.make_provider(provide_kwargs, key="kwargs", scope="handler", sync_to_thread=False),
+                "real": _compat.make_provider(provide_real, key="real", scope="handler", sync_to_thread=False),
             },
         )
         schema = generate_schema_for_handler(h)
@@ -1489,7 +1591,7 @@ def test_nested_model_definitions_are_hoisted_to_the_tool_schema_root() -> "None
     from litestar import post
 
     @post("/defs", opt={"mcp_tool": "defs"})
-    async def defs(data: "_DefsOuter", items: "list[_DefsPydanticOuter]") -> "None": ...
+    async def defs(data: "JSONBody[_DefsOuter]", items: "FromQuery[list[_DefsPydanticOuter]]") -> "None": ...
 
     schema = generate_schema_for_handler(defs)
 
@@ -1779,7 +1881,7 @@ def test_generate_output_schema_preserves_annotated_metadata_and_signature_names
     class LocalStruct(msgspec.Struct, rename="camel"):
         local_id: str
 
-    def param_annotated() -> Annotated[Outer, Parameter(description="outer desc", title="ParamTitle")]:
+    def param_annotated() -> Annotated[Outer, QueryParameter(description="outer desc", title="ParamTitle")]:
         return Outer(inner=Inner(x=1))
 
     def meta_annotated() -> Annotated[
@@ -1798,7 +1900,9 @@ def test_generate_output_schema_preserves_annotated_metadata_and_signature_names
         "/out-fwd",
         signature_namespace={"LocalStruct": LocalStruct},
     )
-    unmounted_fwd = post("/out-fwd-raw", signature_namespace={"LocalStruct": LocalStruct})(forward_ref_fn)
+    unmounted_fwd = post("/out-fwd-raw", signature_namespace={"LocalStruct": LocalStruct}, sync_to_thread=False)(
+        forward_ref_fn
+    )
 
     param_schema = generate_output_schema_for_handler(mounted_param)
     assert param_schema is not None
@@ -1845,8 +1949,8 @@ def test_generate_output_schema_preserves_annotated_metadata_and_signature_names
         MCPResourceLink,
         MCPInputRequiredResult,
         Outer | None,
-        cast("Any", Annotated[Outer, Parameter(description="x")]) | None,
-        Annotated[Outer | None, Parameter(description="y")],
+        cast("Any", Annotated[Outer, QueryParameter(description="x")]) | None,
+        Annotated[Outer | None, QueryParameter(description="y")],
         Outer | Inner,
     ],
     ids=[
@@ -1886,7 +1990,7 @@ def test_type_to_output_schema_rejects_non_object_and_wrapper_returns(annotation
         (UserModel, "object", None),
         (Filter, "object", "Filter dataclass with a meaningful docstring."),
         (MCPInputRequiredResult | Outer, "object", None),
-        (Annotated[MCPInputRequiredResult | Outer, Parameter(description="mrtr desc")], "object", "mrtr desc"),
+        (Annotated[MCPInputRequiredResult | Outer, QueryParameter(description="mrtr desc")], "object", "mrtr desc"),
     ],
     ids=["bare_dict", "typed_dict_generic", "pydantic_model", "dataclass", "mrtr_union", "annotated_mrtr_union"],
 )
@@ -1953,7 +2057,7 @@ def test_recursive_structured_types_emit_ref_and_defs_without_recursion_error(
     def _tree_handler(node: Any) -> Any:
         return node
 
-    _tree_handler.__annotations__ = {"node": target_type, "return": target_type}
+    _tree_handler.__annotations__ = {"node": cast("Any", FromQuery)[target_type], "return": target_type}
     _, route_handler = create_app_with_handler(_tree_handler, method="POST")
     handler_schema = generate_schema_for_handler(route_handler)
     assert "node" in handler_schema["properties"]

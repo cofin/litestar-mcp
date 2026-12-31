@@ -1,5 +1,6 @@
 """Tests for LitestarMCP integration."""
 
+import asyncio
 import json
 import logging
 from typing import Any
@@ -8,16 +9,18 @@ import pytest
 from litestar import Litestar, Router, get, post
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.openapi.config import OpenAPIConfig
+from litestar.params import FromPath, FromQuery, JSONBody
 from litestar.response import ServerSentEvent
 from litestar.routes import HTTPRoute
-from litestar.testing import TestClient
+from litestar.testing import AsyncTestClient, TestClient
 
 from litestar_mcp import LitestarMCP, SkillController, Tool, mcp_resource, mcp_tool, prompt, tool
 from litestar_mcp.core import _typing
 from litestar_mcp.mcp.config import MCPConfig
 from litestar_mcp.mcp.routes import MCPController
+from litestar_mcp.mcp.service import TASKS_EXTENSION
 from litestar_mcp.utils import get_handler_function, get_mcp_metadata
-from tests.unit.conftest import mcp_post
+from tests.unit.conftest import mcp_post, mcp_post_async
 
 
 def _rpc(client: "TestClient[Any]", method: "str", params: "dict[str, Any] | None" = None) -> "dict[str, Any]":
@@ -80,27 +83,25 @@ class TestLitestarMCP:
             return [{"id": 1, "name": "Alice"}]
 
         app = Litestar(plugins=[LitestarMCP()], route_handlers=[get_users])
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            result = _rpc(client, "server/discover")
+            assert "io.modelcontextprotocol/serverInfo" in result["result"]["_meta"]
+            assert "capabilities" in result["result"]
 
-        result = _rpc(client, "server/discover")
-        assert "io.modelcontextprotocol/serverInfo" in result["result"]["_meta"]
-        assert "capabilities" in result["result"]
+            result = _rpc(client, "tools/list")
+            assert len(result["result"]["tools"]) == 1
+            assert result["result"]["tools"][0]["name"] == "list_users"
 
-        result = _rpc(client, "tools/list")
-        assert len(result["result"]["tools"]) == 1
-        assert result["result"]["tools"][0]["name"] == "list_users"
-
-        result = _rpc(client, "resources/list")
-        assert len(result["result"]["resources"]) == 1
-        assert result["result"]["resources"][0]["name"] == "openapi"
+            result = _rpc(client, "resources/list")
+            assert len(result["result"]["resources"]) == 1
+            assert result["result"]["resources"][0]["name"] == "openapi"
 
     def test_openapi_resource_access(self) -> "None":
         app = Litestar(plugins=[LitestarMCP()])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "resources/read", {"uri": "litestar://openapi"})
-        contents = result["result"]["contents"]
-        assert contents[0]["uri"] == "litestar://openapi"
+        with TestClient(app=app) as client:
+            result = _rpc(client, "resources/read", {"uri": "litestar://openapi"})
+            contents = result["result"]["contents"]
+            assert contents[0]["uri"] == "litestar://openapi"
 
     def test_default_openapi_schema_hides_plugin_routes_only(self) -> "None":
         @get("/users", mcp_tool="list_users")
@@ -155,37 +156,34 @@ class TestLitestarMCP:
 
     def test_tool_execution_real(self) -> "None":
         @post("/analyze", opt={"mcp_tool": "analyze_data"})
-        async def analyze(data: "dict[str, Any]") -> "dict[str, Any]":
+        async def analyze(data: "JSONBody[dict[str, Any]]") -> "dict[str, Any]":
             return {"result": "analyzed", "input": data}
 
         app = Litestar(plugins=[LitestarMCP()], route_handlers=[analyze])
-        client = TestClient(app=app)
-
-        test_data = {"test": "data", "count": 42}
-        result = _rpc(client, "tools/call", {"name": "analyze_data", "arguments": test_data})
-        content = result["result"]["content"]
-        parsed = json.loads(content[0]["text"])
-        assert parsed["result"] == "analyzed"
-        assert parsed["input"] == test_data
+        with TestClient(app=app) as client:
+            test_data = {"test": "data", "count": 42}
+            result = _rpc(client, "tools/call", {"name": "analyze_data", "arguments": test_data})
+            content = result["result"]["content"]
+            parsed = json.loads(content[0]["text"])
+            assert parsed["result"] == "analyzed"
+            assert parsed["input"] == test_data
 
     def test_error_handling(self) -> "None":
         app = Litestar(plugins=[LitestarMCP()])
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            result = _rpc(client, "resources/read", {"uri": "litestar://nonexistent"})
+            assert "error" in result
 
-        result = _rpc(client, "resources/read", {"uri": "litestar://nonexistent"})
-        assert "error" in result
-
-        result = _rpc(client, "tools/call", {"name": "nonexistent", "arguments": {}})
-        assert "error" in result
+            result = _rpc(client, "tools/call", {"name": "nonexistent", "arguments": {}})
+            assert "error" in result
 
     def test_openapi_integration(self) -> "None":
         app = Litestar(plugins=[LitestarMCP()], openapi_config=OpenAPIConfig(title="My Custom API", version="2.1.0"))
-        client = TestClient(app=app)
-
-        result = _rpc(client, "server/discover")
-        server_info = result["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]
-        assert server_info["name"] == "My Custom API"
-        assert server_info["version"] == "2.1.0"
+        with TestClient(app=app) as client:
+            result = _rpc(client, "server/discover")
+            server_info = result["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]
+            assert server_info["name"] == "My Custom API"
+            assert server_info["version"] == "2.1.0"
 
     def test_resource_exception_handling(self) -> "None":
         @get("/custom", opt={"mcp_resource": "custom_data"})
@@ -193,11 +191,10 @@ class TestLitestarMCP:
             return {"custom": "data"}
 
         app = Litestar(plugins=[LitestarMCP()], route_handlers=[custom_route])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "resources/read", {"uri": "litestar://custom_data"})
-        contents = result["result"]["contents"]
-        assert contents[0]["uri"] == "litestar://custom_data"
+        with TestClient(app=app) as client:
+            result = _rpc(client, "resources/read", {"uri": "litestar://custom_data"})
+            contents = result["result"]["contents"]
+            assert contents[0]["uri"] == "litestar://custom_data"
 
     def test_custom_resource_access(self) -> "None":
         @get("/custom", opt={"mcp_resource": "custom_data"})
@@ -205,15 +202,14 @@ class TestLitestarMCP:
             return {"custom": "data", "timestamp": "2024-01-01", "version": "1.0"}
 
         app = Litestar(plugins=[LitestarMCP()], route_handlers=[custom_route])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "resources/read", {"uri": "litestar://custom_data"})
-        contents = result["result"]["contents"]
-        assert contents[0]["uri"] == "litestar://custom_data"
-        parsed = json.loads(contents[0]["text"])
-        assert parsed["custom"] == "data"
-        assert parsed["timestamp"] == "2024-01-01"
-        assert parsed["version"] == "1.0"
+        with TestClient(app=app) as client:
+            result = _rpc(client, "resources/read", {"uri": "litestar://custom_data"})
+            contents = result["result"]["contents"]
+            assert contents[0]["uri"] == "litestar://custom_data"
+            parsed = json.loads(contents[0]["text"])
+            assert parsed["custom"] == "data"
+            assert parsed["timestamp"] == "2024-01-01"
+            assert parsed["version"] == "1.0"
 
     def test_nested_router_tool_discovery(self) -> "None":
         @get("/nested-tool", opt={"mcp_tool": "nested_tool"})
@@ -232,28 +228,27 @@ class TestLitestarMCP:
 
     def test_automatic_schema_generation(self) -> "None":
         @get("/users", opt={"mcp_tool": "list_users"})
-        async def get_users(limit: "int" = 10, active: "bool" = True) -> "list[dict[str, Any]]":
+        async def get_users(limit: "FromQuery[int]" = 10, active: "FromQuery[bool]" = True) -> "list[dict[str, Any]]":
             """Get users with pagination and filtering."""
             return [{"id": 1, "name": "Alice", "active": active}][:limit]
 
         app = Litestar(plugins=[LitestarMCP()], route_handlers=[get_users])
-        client = TestClient(app=app)
-
-        result = _rpc(client, "tools/list")
-        tool = next(t for t in result["result"]["tools"] if t["name"] == "list_users")
-        schema = tool["inputSchema"]
-        assert schema["type"] == "object"
-        assert "properties" in schema
-        assert schema["properties"]["limit"]["type"] == "integer"
-        assert schema["properties"]["active"]["type"] == "boolean"
-        required = schema.get("required", [])
-        assert "limit" not in required
-        assert "active" not in required
+        with TestClient(app=app) as client:
+            result = _rpc(client, "tools/list")
+            tool = next(t for t in result["result"]["tools"] if t["name"] == "list_users")
+            schema = tool["inputSchema"]
+            assert schema["type"] == "object"
+            assert "properties" in schema
+            assert schema["properties"]["limit"]["type"] == "integer"
+            assert schema["properties"]["active"]["type"] == "boolean"
+            required = schema.get("required", [])
+            assert "limit" not in required
+            assert "active" not in required
 
     def test_decorator_based_discovery(self) -> "None":
         @get("/decorator-tool")
         @mcp_tool(name="decorator_tool")
-        async def decorator_tool(message: "str") -> "dict[str, str]":
+        async def decorator_tool(message: "FromQuery[str]") -> "dict[str, str]":
             """A tool marked with decorator."""
             return {"message": f"Processed: {message}"}
 
@@ -269,17 +264,16 @@ class TestLitestarMCP:
         assert "decorator_tool" in plugin.discovered_tools
         assert "decorator_resource" in plugin.discovered_resources
 
-        client = TestClient(app=app)
+        with TestClient(app=app) as client:
+            result = _rpc(client, "tools/call", {"name": "decorator_tool", "arguments": {"message": "test"}})
+            parsed = json.loads(result["result"]["content"][0]["text"])
+            assert parsed["message"] == "Processed: test"
 
-        result = _rpc(client, "tools/call", {"name": "decorator_tool", "arguments": {"message": "test"}})
-        parsed = json.loads(result["result"]["content"][0]["text"])
-        assert parsed["message"] == "Processed: test"
-
-        result = _rpc(client, "resources/read", {"uri": "litestar://decorator_resource"})
-        contents = result["result"]["contents"]
-        parsed = json.loads(contents[0]["text"])
-        assert parsed["config"] == "value"
-        assert parsed["enabled"] is True
+            result = _rpc(client, "resources/read", {"uri": "litestar://decorator_resource"})
+            contents = result["result"]["contents"]
+            parsed = json.loads(contents[0]["text"])
+            assert parsed["config"] == "value"
+            assert parsed["enabled"] is True
 
 
 @pytest.mark.parametrize("tool_outer", [True, False], ids=["tool_outer", "resource_outer"])
@@ -463,8 +457,9 @@ def test_receive_route_plugin_captures_app_and_ownership_layers_before_startup()
     assert "hello" in plugin.discovered_tools
     assert "ping_skill" in plugin.discovered_tools
     assert "boot/guide" in plugin.discovered_prompts
-    assert app in plugin.discovered_tools["hello"].ownership_layers
-    assert app in plugin.discovered_tools["ping_skill"].ownership_layers
+    registered_handlers = {handler for route in app.routes for handler in getattr(route, "route_handlers", ())}
+    assert plugin.discovered_tools["hello"] in registered_handlers
+    assert plugin.discovered_tools["ping_skill"] in registered_handlers
     with TestClient(app=app) as client:
         tools = _rpc(client, "tools/list")["result"]["tools"]
         prompts = _rpc(client, "prompts/list")["result"]["prompts"]
@@ -502,7 +497,7 @@ def test_plugin_rejects_mixed_decorator_uri_and_route_opt_template() -> None:
 
     @mcp_resource("mixed_panel", uri="ui://panel/a")
     @get("/mixed/{slug:str}", mcp_resource_template="ui://panel/{slug}", sync_to_thread=False)
-    def mixed_panel(slug: str) -> str:
+    def mixed_panel(slug: FromPath[str]) -> str:
         return slug
 
     with pytest.raises(ValueError, match="Cannot specify both 'uri' and 'uri_template'"):
@@ -624,3 +619,43 @@ def test_mcp_asyncapi_metadata_preserves_user_route_opt_and_controller_isolation
     assert _typing.ASYNCAPI_OPT_KEY not in _mcp_handlers_by_name(hidden_app)["mcp_jsonrpc"].opt
     assert _typing.ASYNCAPI_OPT_KEY not in MCPController.stream_events.opt
     assert _typing.ASYNCAPI_OPT_KEY not in MCPController.handle_jsonrpc.opt
+
+
+@pytest.mark.asyncio
+async def test_lifespan_shutdown_stops_running_task_and_open_stream() -> None:
+    """Exiting app lifespan cancels in-flight MCP tasks and closes open subscription streams cleanly."""
+    started = asyncio.Event()
+
+    @get("/hang-tool", mcp_tool="hang_tool", opt={"mcp_task_support": "optional"})
+    async def hang_tool() -> dict[str, bool]:
+        started.set()
+        await asyncio.sleep(60)
+        return {"done": True}
+
+    plugin = LitestarMCP(MCPConfig(tasks=True))
+    app = Litestar(route_handlers=[hang_tool], plugins=[plugin])
+    assert not any(getattr(fn, "__self__", None) is plugin for fn in app.on_startup)
+    assert not any(getattr(fn, "__self__", None) is plugin for fn in app.on_shutdown)
+
+    async with AsyncTestClient(app=app) as client:
+        stream_id, stream = await plugin.registry.subscription_manager.open("listen", {"toolsListChanged": True})
+        ack = await stream.__anext__()
+        assert ack["method"] == "notifications/subscriptions/acknowledged"
+        response = await mcp_post_async(
+            client,
+            "tools/call",
+            {
+                "name": "hang_tool",
+                "arguments": {},
+                "task": {},
+                "_meta": {"io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}}},
+            },
+            msg_id=1,
+        )
+        assert response.status_code == 200
+        assert "taskId" in response.json()["result"]
+        await asyncio.wait_for(started.wait(), timeout=2.0)
+
+    assert plugin.registry.subscription_manager._streams.get(stream_id) is None
+    assert plugin.task_store is not None
+    assert not plugin.task_store._runners

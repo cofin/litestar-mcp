@@ -7,9 +7,8 @@ import anyio
 import pytest
 from litestar import Litestar
 from litestar.datastructures import Headers
-from litestar.di import Provide
 from litestar.enums import ScopeType
-from litestar.exceptions import ImproperlyConfiguredException, PermissionDeniedException
+from litestar.exceptions import ImproperlyConfiguredException, LitestarException, PermissionDeniedException
 from litestar.middleware import ASGIMiddleware
 from litestar.openapi.config import OpenAPIConfig
 from litestar.testing import AsyncTestClient
@@ -17,6 +16,7 @@ from litestar.testing import AsyncTestClient
 if TYPE_CHECKING:
     from litestar.types import ASGIApp, Receive, Scope, Send
 
+from litestar_mcp._compat import make_provider
 from litestar_mcp.agent.controller import AgentChatController
 from litestar_mcp.agent.guards import TurnBudget
 from litestar_mcp.agent.models import MockModelClient, ModelDelta
@@ -59,13 +59,15 @@ def get_balance() -> CustomMoney:
 
 def test_chat_dependencies_are_not_query_parameters() -> None:
     """AgentChatController requires runtime dependency and excludes it from query parameters in OpenAPI."""
-    with pytest.raises(ImproperlyConfiguredException):
+    with pytest.raises((ImproperlyConfiguredException, LitestarException)):
         Litestar(route_handlers=[AgentChatController])
 
     dummy_runtime = AgentRuntime(target=Agent(name="bot"))
     app = Litestar(
         route_handlers=[AgentChatController],
-        dependencies={"runtime": Provide(lambda: dummy_runtime, sync_to_thread=False)},
+        dependencies={
+            "runtime": make_provider(lambda: dummy_runtime, key="runtime", scope="handler", sync_to_thread=False)
+        },
         openapi_config=OpenAPIConfig(title="Test", version="1.0.0"),
     )
 
@@ -97,7 +99,7 @@ async def test_chat_streams_session_first_and_completes() -> None:
 
     app = Litestar(
         route_handlers=[AgentChatController],
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -132,7 +134,9 @@ async def test_chat_rejects_unknown_fields() -> None:
     dummy_runtime = AgentRuntime(target=Agent(name="bot"))
     app = Litestar(
         route_handlers=[AgentChatController],
-        dependencies={"runtime": Provide(lambda: dummy_runtime, sync_to_thread=False)},
+        dependencies={
+            "runtime": make_provider(lambda: dummy_runtime, key="runtime", scope="handler", sync_to_thread=False)
+        },
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -149,7 +153,7 @@ async def test_turns_returns_typed_result() -> None:
 
     app = Litestar(
         route_handlers=[AgentChatController],
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -181,7 +185,7 @@ async def test_turn_timeout_maps_to_504() -> None:
 
     app = Litestar(
         route_handlers=[AgentChatController],
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -199,7 +203,7 @@ async def test_session_history_is_owner_scoped() -> None:
     app = Litestar(
         route_handlers=[AgentChatController],
         middleware=[HeaderAuthMiddleware()],
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -232,7 +236,7 @@ async def test_anonymous_cannot_choose_session_id() -> None:
 
     app = Litestar(
         route_handlers=[AgentChatController],
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -264,7 +268,7 @@ async def test_idle_stream_emits_ping() -> None:
 
     app = Litestar(
         route_handlers=[FastPingController],
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -294,7 +298,7 @@ async def test_layered_type_encoders_applied_to_frames() -> None:
     app = Litestar(
         route_handlers=[AgentChatController],
         type_encoders={CustomMoney: lambda m: f"${m.amount}"},
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -323,7 +327,9 @@ async def test_chat_controller_guards_apply() -> None:
     dummy_runtime = AgentRuntime(target=Agent(name="bot"))
     app = Litestar(
         route_handlers=[GuardedChatController],
-        dependencies={"runtime": Provide(lambda: dummy_runtime, sync_to_thread=False)},
+        dependencies={
+            "runtime": make_provider(lambda: dummy_runtime, key="runtime", scope="handler", sync_to_thread=False)
+        },
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -343,7 +349,9 @@ async def test_no_get_turn_stream_route() -> None:
     dummy_runtime = AgentRuntime(target=Agent(name="bot"))
     app = Litestar(
         route_handlers=[AgentChatController],
-        dependencies={"runtime": Provide(lambda: dummy_runtime, sync_to_thread=False)},
+        dependencies={
+            "runtime": make_provider(lambda: dummy_runtime, key="runtime", scope="handler", sync_to_thread=False)
+        },
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -370,7 +378,7 @@ async def test_chat_controller_dynamic_context_opt_in(allow_dynamic: bool, expec
 
     app = Litestar(
         route_handlers=[_ConfiguredController],
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -398,7 +406,7 @@ async def test_chat_emits_sanitized_terminal_error_when_producer_raises_without_
     runtime = _SilentFailRuntime(target=Agent(name="bot"))
     app = Litestar(
         route_handlers=[AgentChatController],
-        dependencies={"runtime": Provide(lambda: runtime, sync_to_thread=False)},
+        dependencies={"runtime": make_provider(lambda: runtime, key="runtime", scope="handler", sync_to_thread=False)},
     )
 
     async with AsyncTestClient(app=app) as client:

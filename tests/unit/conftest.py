@@ -4,13 +4,15 @@ import inspect
 from typing import TYPE_CHECKING, Any
 
 import pytest
-from litestar import Litestar, get
+from litestar import Litestar, get, post
 from litestar.testing import AsyncTestClient, TestClient
 
 from litestar_mcp import LitestarMCP
 from litestar_mcp.mcp.routes import MCP_NAME_FIELDS
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from litestar.handlers import BaseRouteHandler
 
 pytestmark = pytest.mark.unit
@@ -114,9 +116,10 @@ def mcp_app() -> "Litestar":
 
 
 @pytest.fixture
-def client(mcp_app: "Litestar") -> "TestClient[Any]":
-    """Test client for MCP-enabled app."""
-    return TestClient(app=mcp_app)
+def client(mcp_app: "Litestar") -> "Iterator[TestClient[Any]]":
+    """Test client for MCP-enabled app with active lifespan."""
+    with TestClient(app=mcp_app) as test_client:
+        yield test_client
 
 
 def get_handler_from_app(app: "Litestar", path: "str", method: "str" = "GET") -> "BaseRouteHandler":
@@ -162,22 +165,14 @@ def create_app_with_handler(
     Returns:
         Tuple of (app, handler)
     """
-    # Import here to avoid circular imports in tests
-    from litestar import get, post
-
-    # Choose the right decorator based on method
     decorator = get if method.upper() == "GET" else post
 
-    # Apply the route decorator - only set sync_to_thread for sync functions
     decorator_kwargs = {**handler_kwargs}
     if not inspect.iscoroutinefunction(handler_func):
         decorator_kwargs["sync_to_thread"] = False
     decorated_handler = decorator(route_path, **decorator_kwargs)(handler_func)
 
-    # Create app
     app = Litestar(route_handlers=[decorated_handler])
-
-    # Extract the actual handler
     handler = get_handler_from_app(app, route_path, method)
 
     return app, handler

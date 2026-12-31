@@ -58,18 +58,22 @@ Tools running in the background can update `status_message` and emit live progre
 
 ```python title="progress_task.py"
 from litestar import post
+from litestar.di import NamedDependency
+from litestar.params import FromQuery
 
-from litestar_mcp import get_mcp_request_context, mcp_tool
+from litestar_mcp import MCPRequestContext, mcp_tool
 
 
 @post("/datasets/reindex")
 @mcp_tool("reindex_dataset", task=True)
-async def reindex_dataset(dataset: str) -> dict[str, str]:
+async def reindex_dataset(
+    dataset: FromQuery[str],
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> dict[str, str]:
     """Reindex a dataset while reporting progress and log entries."""
-    ctx = get_mcp_request_context()
-    await ctx.log("info", {"phase": "scan", "dataset": dataset}, logger="indexer")
-    await ctx.report_progress(1, total=2, message=f"Scanning {dataset}")
-    await ctx.report_progress(2, total=2, message=f"Indexed {dataset}")
+    await mcp_context.log("info", {"phase": "scan", "dataset": dataset}, logger="indexer")
+    await mcp_context.report_progress(1, total=2, message=f"Scanning {dataset}")
+    await mcp_context.report_progress(2, total=2, message=f"Indexed {dataset}")
     return {"dataset": dataset, "status": "reindexed"}
 ```
 

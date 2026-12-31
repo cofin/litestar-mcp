@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
@@ -129,8 +130,8 @@ class StreamCleanupMiddleware(ASGIMiddleware):
         """Bind a stream state to the ASGI scope and ensure producer cleanup on exit."""
         with anyio.CancelScope() as cancel_scope:
             state = _StreamState(cancel_scope)
-            scope_dict = cast("dict[str, Any]", scope)
-            scope_dict[_STREAM_STATE_KEY] = state
+            scope_state = cast("dict[str, Any]", scope).setdefault("state", {})
+            scope_state[_STREAM_STATE_KEY] = state
             try:
                 await next_app(scope, receive, send)
             finally:
@@ -147,12 +148,13 @@ class StreamCleanupMiddleware(ASGIMiddleware):
                                     except Exception:
                                         _logger.exception("Stream cleanup callback failed")
                     finally:
-                        scope_dict.pop(_STREAM_STATE_KEY, None)
+                        scope_state.pop(_STREAM_STATE_KEY, None)
 
 
 def add_stream_cleanup(scope: "Scope", callback: "Callable[[], Awaitable[None]]") -> None:
     """Register an async cleanup callback invoked on ASGI request exit if bound."""
-    state = cast("dict[str, Any]", scope).get(_STREAM_STATE_KEY)
+    scope_state = cast("dict[str, Any]", scope).get("state")
+    state = scope_state.get(_STREAM_STATE_KEY) if isinstance(scope_state, Mapping) else None
     if isinstance(state, _StreamState):
         state.cleanups.append(callback)
 
@@ -165,7 +167,10 @@ def start_stream(
     cleanup_timeout: "float",
 ) -> "StreamOwner[_T, _R]":
     """Create and register a stream owner on the active ASGI request scope."""
-    state = cast("_StreamState", cast("dict[str, Any]", scope)[_STREAM_STATE_KEY])
+    scope_state = cast("dict[str, Any]", scope).get("state")
+    if not isinstance(scope_state, Mapping) or _STREAM_STATE_KEY not in scope_state:
+        raise KeyError(_STREAM_STATE_KEY)
+    state = cast("_StreamState", scope_state[_STREAM_STATE_KEY])
     previous = state.owner
     if previous is not None:
         state.cleanups.append(previous.close)
@@ -177,7 +182,10 @@ def start_stream(
 
 async def prefetch_stream(scope: "Scope", receive: "Receive", owner: "StreamOwner[_T, Any]") -> "_T":
     """Temporarily own receive until native SSE can take over disconnect detection."""
-    state = cast("_StreamState", cast("dict[str, Any]", scope)[_STREAM_STATE_KEY])
+    scope_state = cast("dict[str, Any]", scope).get("state")
+    if not isinstance(scope_state, Mapping) or _STREAM_STATE_KEY not in scope_state:
+        raise KeyError(_STREAM_STATE_KEY)
+    state = cast("_StreamState", scope_state[_STREAM_STATE_KEY])
 
     async def watch_disconnect() -> None:
         while True:

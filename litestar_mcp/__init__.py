@@ -50,7 +50,7 @@ from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.mcp.prompt_controller import PromptController, prompt
 from litestar_mcp.mcp.request_state import MCPRequestStateStore, RedisRequestStateStore, RequestStateRecord
 from litestar_mcp.mcp.routes import MCPController
-from litestar_mcp.mcp.service import MCPRequestContext, confirm_tool_call, get_mcp_request_context
+from litestar_mcp.mcp.service import MCPRequestContext, confirm_tool_call
 from litestar_mcp.mcp.skill_controller import SkillController
 from litestar_mcp.mcp.skills import (
     FilesystemSkillSource,
@@ -358,7 +358,6 @@ __all__ = (
     "confirm_tool_call",
     "create_proxy",
     "export_aistudio_project",
-    "get_mcp_request_context",
     "load_client_group",
     "load_mcp_servers_config",
     "mcp_completion",
