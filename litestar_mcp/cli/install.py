@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import msgspec
 
-from litestar_mcp._cli_compat import echo, load_click_module
+from litestar_mcp._cli_compat import load_click_module
 from litestar_mcp.core.serialization import decode_json, format_json
 
 if TYPE_CHECKING:
@@ -1190,10 +1190,10 @@ def install_command(
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
 
-    echo(f"Target: {HOST_TARGETS[plan.target].display_name} ({plan.target})")
-    echo(f"Config: {result.config_path} [{plan.config_format}]")
-    echo(f"Status: {result.status}")
+    click.echo(f"Target: {HOST_TARGETS[plan.target].display_name} ({plan.target})")
+    click.echo(f"Config: {result.config_path} [{plan.config_format}]")
+    click.echo(f"Status: {result.status}")
     if result.backup_path is not None:
-        echo(f"Backup: {result.backup_path}")
+        click.echo(f"Backup: {result.backup_path}")
     if dry_run:
-        echo(plan.rendered_content.rstrip("\n"))
+        click.echo(plan.rendered_content.rstrip("\n"))

@@ -82,6 +82,7 @@ jobs:
           uv venv --python "$PYTHON_VERSION" /tmp/litestar-mcp-wheel
           WHEEL=$(ls /tmp/litestar-mcp-dist/litestar_mcp-*.whl)
           uv pip install --python /tmp/litestar-mcp-wheel/bin/python "$WHEEL"
+          uv pip uninstall --python /tmp/litestar-mcp-wheel/bin/python click rich rich-click || true
           cd /tmp
           cat > /tmp/smoke.py <<'PY'
           from importlib.resources import files

@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import msgspec
 
-from litestar_mcp._cli_compat import echo, load_click_module
+from litestar_mcp._cli_compat import load_click_module
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -302,10 +302,10 @@ def dev_command(
     except (ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
 
-    echo(f"Endpoint: {plan.endpoint_url}")
-    echo(f"Server ({plan.server}): {shlex.join(plan.server_argv)}")
+    click.echo(f"Endpoint: {plan.endpoint_url}")
+    click.echo(f"Server ({plan.server}): {shlex.join(plan.server_argv)}")
     if plan.inspector_argv is not None:
-        echo(f"Inspector: {shlex.join(plan.inspector_argv)}")
+        click.echo(f"Inspector: {shlex.join(plan.inspector_argv)}")
 
     if dry_run:
         return

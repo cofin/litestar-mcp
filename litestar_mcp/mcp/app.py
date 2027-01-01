@@ -1419,7 +1419,7 @@ class MCP:
 
         try:
             env_cls = load_litestar_cli_primitives().env
-            from litestar.cli.main import litestar_group
+            from litestar.cli import litestar_group
         except (ImportError, MissingDependencyError) as exc:
             msg = (
                 "Running streamable-http via MCP.run() requires Litestar's CLI and an ASGI server. "

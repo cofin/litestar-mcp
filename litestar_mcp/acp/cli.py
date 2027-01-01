@@ -6,7 +6,7 @@ from typing import TYPE_CHECKING
 
 import anyio
 
-from litestar_mcp._cli_compat import load_click_core, load_click_module, load_litestar_cli_primitives
+from litestar_mcp._cli_compat import load_click_module, load_litestar_cli_primitives
 from litestar_mcp.acp import bridge as bridge_transport
 from litestar_mcp.acp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_ACP_MAX_MESSAGE_BYTES, DEFAULT_AUTH_HEADER_NAME
 from litestar_mcp.acp.stdio import create_stdin_stream, create_stdout_stream, run_acp_stdio_async
@@ -30,7 +30,7 @@ else:
     click = load_click_module()
     LitestarGroup = load_litestar_cli_primitives().group
 
-_, ClickExit = load_click_core()
+ClickExit = click.exceptions.Exit
 
 __all__ = ("acp_bridge", "acp_group", "acp_stdio", "get_acp_plugin")
 

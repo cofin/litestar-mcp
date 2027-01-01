@@ -19,10 +19,8 @@ from litestar.exceptions import SerializationException
 from litestar_mcp._cli_compat import (
     Text,
     create_console,
-    echo,
     echo_error,
     echo_json,
-    load_click_core,
     load_click_module,
     load_litestar_cli_primitives,
 )
@@ -65,7 +63,8 @@ else:
     click = load_click_module()
     LitestarGroup = load_litestar_cli_primitives().group
 
-ParameterSource, ClickExit = load_click_core()
+ParameterSource = click.core.ParameterSource
+ClickExit = click.exceptions.Exit
 
 __all__ = (
     "ToolExecutor",
@@ -471,7 +470,7 @@ def export_aistudio(
     except (FileExistsError, IsADirectoryError, ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
 
-    echo(
+    click.echo(
         f"Exported AI Studio Build project ({result.output_format}) to {result.output_path}: "
         f"{len(result.files_written)} file(s), {result.tool_count} tool(s), "
         f"{result.resource_count} resource(s), {result.surface_count} surface(s)."

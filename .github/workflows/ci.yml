@@ -157,8 +157,10 @@ jobs:
           uv venv --python 3.14 /tmp/litestar-mcp-main-bare
           WHEEL=$(ls /tmp/litestar-mcp-main-dist/litestar_mcp-*.whl)
           uv pip install --python /tmp/litestar-mcp-main-bare/bin/python \
+            --prerelease=if-necessary \
             "$WHEEL" \
             "litestar @ git+https://github.com/litestar-org/litestar.git@main" \
+            "httpx<1" \
             "anyio>=4.10"
           /tmp/litestar-mcp-main-bare/bin/python -I -c '
           import importlib
@@ -190,13 +192,24 @@ jobs:
         run: |
           uv sync --group test --python 3.14
           uv pip install --python .venv/bin/python \
+            --prerelease=if-necessary \
             "litestar[standard,jwt] @ git+https://github.com/litestar-org/litestar.git@main" \
+            "httpx<1" \
             "anyio>=4.10"
 
-      - name: Test against litestar@main
+      - name: Run slotscheck against litestar@main
+        run: uv run --no-sync slotscheck -m litestar_mcp
+
+      - name: Test unit suite against litestar@main
         run: |
           uv run --no-sync pytest tests/unit -m "" -n 2 --no-cov \
             -W error::litestar.exceptions.LitestarDeprecationWarning
+
+      - name: Test integration suite against litestar@main (excluding advanced-alchemy service providers not yet updated for Litestar 3)
+        run: |
+          uv run --no-sync pytest tests/integration -m "" -n 2 --no-cov \
+            --ignore=tests/integration/test_notes_advanced_alchemy.py \
+            --ignore=tests/integration/test_notes_advanced_alchemy_jwt.py
 
       - name: Verify _v2 helper is not loaded on litestar@main
         run: |

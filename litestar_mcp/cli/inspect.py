@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import msgspec
 
-from litestar_mcp._cli_compat import Table, create_console, echo, load_click_module
+from litestar_mcp._cli_compat import Table, create_console, load_click_module
 from litestar_mcp.core.serialization import encode_json, format_json
 from litestar_mcp.mcp.elicitation import extract_elicitation_specs
 from litestar_mcp.mcp.registry import render_prompt_entry, should_include_prompt
@@ -606,7 +606,7 @@ def inspect_command(
         raise click.ClickException(str(exc)) from exc
 
     if as_json:
-        echo(render_inspect_json(report, indent=indent))
+        click.echo(render_inspect_json(report, indent=indent))
         return
 
     render_inspect_text(report, create_console())
