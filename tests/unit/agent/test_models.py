@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Sequence
 from types import SimpleNamespace
 from typing import Any, cast
 
-import httpx2
+import httpx
 import msgspec
 import pytest
 
@@ -155,7 +155,7 @@ def test_google_genai_client_default_model_and_capabilities() -> None:
 @_requires_google_genai
 def test_google_client_defaults_and_http_options() -> None:
     """GoogleGenAIClient configures HttpOptions when google.genai is available."""
-    mock_http_client = httpx2.AsyncClient()
+    mock_http_client = httpx.AsyncClient()
     client_with_http = GoogleGenAIClient(http_client=mock_http_client)
     http_opts = client_with_http._build_http_options(types)
     assert http_opts is not None
@@ -805,8 +805,8 @@ def test_fallback_model_provider_provider_name(client: ModelClient, expected_nam
         ProviderHTTPError(503),
         ProviderHTTPError(504),
         ProviderHTTPError(529),
-        httpx2.ConnectError("connection failed"),
-        httpx2.ReadTimeout("read timeout"),
+        httpx.ConnectError("connection failed"),
+        httpx.ReadTimeout("read timeout"),
         TimeoutError("timed out"),
         ConnectionError("reset by peer"),
     ],
@@ -1437,14 +1437,14 @@ async def test_google_genai_minimal_types_double_and_unary_non_deferred() -> Non
 @pytest.mark.anyio
 async def test_google_genai_client_aclose_ownership_semantics() -> None:
     """GoogleGenAIClient.aclose closes owned resources only and never closes caller-supplied clients."""
-    caller_http = httpx2.AsyncClient()
+    caller_http = httpx.AsyncClient()
     fake_sdk = _FakeInteractionsClient()
     borrowed_client = GoogleGenAIClient(client=fake_sdk, http_client=caller_http)
     await borrowed_client.aclose()
     assert fake_sdk.aio_closed is False
     assert caller_http.is_closed is False
 
-    owned_http = httpx2.AsyncClient()
+    owned_http = httpx.AsyncClient()
     owned_sdk = _FakeInteractionsClient()
     owned_wrapper = GoogleGenAIClient(api_key="test-token-placeholder")
     owned_wrapper._client = owned_sdk
@@ -1461,7 +1461,7 @@ async def test_google_genai_client_aclose_ownership_semantics() -> None:
 @pytest.mark.anyio
 async def test_google_genai_client_real_sdk_aclose_preserves_caller_http_client() -> None:
     """GoogleGenAIClient closes internally constructed SDK client without closing caller http_client."""
-    caller_http = httpx2.AsyncClient()
+    caller_http = httpx.AsyncClient()
     client = GoogleGenAIClient(api_key="test-token-placeholder", http_client=caller_http)
     sdk_client, _ = client._ensure_client()
     assert sdk_client is not None

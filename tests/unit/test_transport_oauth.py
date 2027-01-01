@@ -8,7 +8,7 @@ import time
 import urllib.parse
 from typing import TYPE_CHECKING, Any
 
-import httpx2
+import httpx
 import pytest
 from litestar.stores.memory import MemoryStore
 
@@ -38,18 +38,18 @@ def _s256_challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-def _parse_form_body(request: httpx2.Request) -> dict[str, str]:
+def _parse_form_body(request: httpx.Request) -> dict[str, str]:
     """Decode an `application/x-www-form-urlencoded` request body into a single-value dict."""
     parsed = urllib.parse.parse_qs(request.content.decode("utf-8"), keep_blank_values=True)
     return {key: values[-1] for key, values in parsed.items() if values}
 
 
-def _json_response(status_code: int, payload: dict[str, Any], headers: dict[str, str] | None = None) -> httpx2.Response:
-    """Build an `httpx2.Response` containing UTF-8 JSON bytes encoded via `encode_json`."""
+def _json_response(status_code: int, payload: dict[str, Any], headers: dict[str, str] | None = None) -> httpx.Response:
+    """Build an `httpx.Response` containing UTF-8 JSON bytes encoded via `encode_json`."""
     merged_headers = {"content-type": "application/json"}
     if headers:
         merged_headers.update(headers)
-    return httpx2.Response(status_code, content=encode_json(payload), headers=merged_headers)
+    return httpx.Response(status_code, content=encode_json(payload), headers=merged_headers)
 
 
 @pytest.mark.parametrize(
@@ -203,10 +203,10 @@ def _build_full_flow_handler(
     recorded_dcr_payloads: list[dict[str, Any]],
     recorded_token_forms: list[dict[str, str]],
     resource_auth_headers: list[str | None],
-) -> "Callable[[httpx2.Request], httpx2.Response]":
+) -> "Callable[[httpx.Request], httpx.Response]":
     """Build a stateful `MockTransport` handler implementing RFC 9728, RFC 8414, DCR, and PKCE S256."""
 
-    def _handle_resource(request: httpx2.Request) -> httpx2.Response:
+    def _handle_resource(request: httpx.Request) -> httpx.Response:
         auth_header = request.headers.get("authorization")
         resource_auth_headers.append(auth_header)
         if auth_header != f"Bearer {expected_access_token}":
@@ -217,11 +217,11 @@ def _build_full_flow_handler(
             )
         return _json_response(200, {"jsonrpc": "2.0", "id": "1", "result": {"tools": [{"name": "ping"}]}})
 
-    def _handle_dcr(request: httpx2.Request) -> httpx2.Response:
+    def _handle_dcr(request: httpx.Request) -> httpx.Response:
         recorded_dcr_payloads.append(decode_json(request.content))
         return _json_response(201, {"client_id": "dcr-client-123", "token_endpoint_auth_method": "none"})
 
-    def _handle_token(request: httpx2.Request) -> httpx2.Response:
+    def _handle_token(request: httpx.Request) -> httpx.Response:
         form = _parse_form_body(request)
         recorded_token_forms.append(form)
         assert form["grant_type"] == "authorization_code"
@@ -241,7 +241,7 @@ def _build_full_flow_handler(
             },
         )
 
-    routes: dict[str, Callable[[httpx2.Request], httpx2.Response]] = {
+    routes: dict[str, Callable[[httpx.Request], httpx.Response]] = {
         resource_url: _handle_resource,
         prm_url: lambda _req: _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]}),
         as_meta_url: lambda _req: _json_response(
@@ -259,7 +259,7 @@ def _build_full_flow_handler(
         token_url: _handle_token,
     }
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         route = routes.get(str(request.url))
         if route is None:
             return _json_response(404, {"error": "not_found"})
@@ -316,11 +316,11 @@ async def test_full_oauth_discovery_dcr_pkce_and_retry_end_to_end() -> None:
         return f"http://127.0.0.1:8765/callback?{query}"
 
     memory_store = MemoryStore()
-    mock_transport = httpx2.MockTransport(handler)
+    mock_transport = httpx.MockTransport(handler)
     provider = OAuthClientProvider(storage=memory_store, authorization_handler=_authorize, transport=mock_transport)
     assert isinstance(provider.storage, LitestarStoreOAuthTokenStorage)
 
-    async with provider, httpx2.AsyncClient(auth=provider, transport=mock_transport) as client:
+    async with provider, httpx.AsyncClient(auth=provider, transport=mock_transport) as client:
         first_resp = await client.post(resource_url, content=encode_json({"jsonrpc": "2.0", "id": "1"}))
         assert first_resp.status_code == 200
         second_resp = await client.post(resource_url, content=encode_json({"jsonrpc": "2.0", "id": "2"}))
@@ -356,7 +356,7 @@ async def test_oauth_provider_integrates_with_streamable_http_transport() -> Non
     resource_url = "https://mcp.example.com/mcp"
     expected_token = "test-token-placeholder-transport"
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == resource_url:
             if request.headers.get("authorization") != f"Bearer {expected_token}":
@@ -388,7 +388,7 @@ async def test_oauth_provider_integrates_with_streamable_http_transport() -> Non
         state = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)["state"][0]
         return f"http://127.0.0.1:8765/callback?code=ok&state={state}&iss={urllib.parse.quote(issuer, safe='')}"
 
-    mock_transport = httpx2.MockTransport(_handler)
+    mock_transport = httpx.MockTransport(_handler)
     async with (
         OAuthClientProvider(
             OAuthClientConfig(client_id="static-mcp-client"), authorization_handler=_authorize, transport=mock_transport
@@ -439,7 +439,7 @@ async def test_discovery_well_known_fallback_and_rfc8414_order(
     ]
     requested_urls: list[str] = []
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         requested_urls.append(url)
         if url == prm_candidates[0]:
@@ -467,7 +467,7 @@ async def test_discovery_well_known_fallback_and_rfc8414_order(
     async with OAuthClientProvider(
         OAuthClientConfig(client_id="client-oidc"),
         authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        transport=httpx.MockTransport(_handler),
     ) as provider:
         token = await provider.get_access_token(f"{resource_url}?cursor=1#frag")
 
@@ -485,7 +485,7 @@ async def test_cimd_mode_skips_dcr_and_sends_https_client_id() -> None:
     observed_auth_client_ids: list[str] = []
     observed_token_forms: list[dict[str, str]] = []
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal dcr_calls
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
@@ -518,7 +518,7 @@ async def test_cimd_mode_skips_dcr_and_sends_https_client_id() -> None:
 
     config = OAuthClientConfig(use_cimd=True, client_id=cimd_client_id)
     async with OAuthClientProvider(
-        config, authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
+        config, authorization_handler=_authorize, transport=httpx.MockTransport(_handler)
     ) as provider:
         token = await provider.get_access_token(resource_url)
 
@@ -561,7 +561,7 @@ async def test_confidential_client_token_endpoint_auth_methods(auth_method: str)
     observed_auth_headers: list[str | None] = []
     observed_forms: list[dict[str, str]] = []
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
             return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
@@ -588,7 +588,7 @@ async def test_confidential_client_token_endpoint_auth_methods(auth_method: str)
 
     config = OAuthClientConfig(client_id="conf-client", client_secret="test-token-placeholder-secret")
     async with OAuthClientProvider(
-        config, authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
+        config, authorization_handler=_authorize, transport=httpx.MockTransport(_handler)
     ) as provider:
         token = await provider.get_access_token(resource_url)
 
@@ -616,7 +616,7 @@ async def test_refresh_token_rotation_and_concurrency_serialization() -> None:
     rotated_access = "test-token-placeholder-rotated-access"
     rotated_refresh = "test-token-placeholder-rotated-refresh"
 
-    async def _async_handler(request: httpx2.Request) -> httpx2.Response:
+    async def _async_handler(request: httpx.Request) -> httpx.Response:
         nonlocal refresh_calls
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
@@ -669,10 +669,10 @@ async def test_refresh_token_rotation_and_concurrency_serialization() -> None:
         expires_in=3600,
     )
 
-    mock_transport = httpx2.MockTransport(_async_handler)
+    mock_transport = httpx.MockTransport(_async_handler)
     async with (
         OAuthClientProvider(storage=storage, authorization_handler=None, transport=mock_transport) as provider,
-        httpx2.AsyncClient(auth=provider, transport=mock_transport) as client,
+        httpx.AsyncClient(auth=provider, transport=mock_transport) as client,
     ):
         resp_a, resp_b = await asyncio.gather(client.get(resource_url), client.get(resource_url))
 
@@ -699,7 +699,7 @@ async def test_refresh_preserves_existing_refresh_token_when_omitted_by_server()
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
             return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
@@ -729,7 +729,7 @@ async def test_refresh_preserves_existing_refresh_token_when_omitted_by_server()
     )
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="static-client"), storage=storage, transport=httpx2.MockTransport(_handler)
+        OAuthClientConfig(client_id="static-client"), storage=storage, transport=httpx.MockTransport(_handler)
     ) as provider:
         token = await provider.get_access_token(resource_url)
 
@@ -748,7 +748,7 @@ async def test_403_insufficient_scope_step_up_merges_scopes_and_retries_once() -
     resource_attempts = 0
     stepped_token = "test-token-placeholder-admin"
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal resource_attempts
         url = str(request.url)
         if url == resource_url:
@@ -795,7 +795,7 @@ async def test_403_insufficient_scope_step_up_merges_scopes_and_retries_once() -
         ),
     )
 
-    mock_transport = httpx2.MockTransport(_handler)
+    mock_transport = httpx.MockTransport(_handler)
     async with (
         OAuthClientProvider(
             OAuthClientConfig(client_id="step-up-client"),
@@ -803,7 +803,7 @@ async def test_403_insufficient_scope_step_up_merges_scopes_and_retries_once() -
             authorization_handler=_authorize,
             transport=mock_transport,
         ) as provider,
-        httpx2.AsyncClient(auth=provider, transport=mock_transport) as client,
+        httpx.AsyncClient(auth=provider, transport=mock_transport) as client,
     ):
         response = await client.get(resource_url)
 
@@ -835,7 +835,7 @@ async def test_auth_flow_bounded_retry_prevents_infinite_loops(
     resource_url = "https://mcp.example.com/mcp"
     attempts = 0
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         url = str(request.url)
         if url == resource_url:
@@ -866,12 +866,12 @@ async def test_auth_flow_bounded_retry_prevents_infinite_loops(
         state = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)["state"][0]
         return f"http://127.0.0.1:8765/callback?code=retry-code&state={state}"
 
-    mock_transport = httpx2.MockTransport(_handler)
+    mock_transport = httpx.MockTransport(_handler)
     async with (
         OAuthClientProvider(
             OAuthClientConfig(client_id="loop-guard-client"), authorization_handler=_authorize, transport=mock_transport
         ) as provider,
-        httpx2.AsyncClient(auth=provider, transport=mock_transport) as client,
+        httpx.AsyncClient(auth=provider, transport=mock_transport) as client,
     ):
         response = await client.get(resource_url)
 
@@ -909,11 +909,11 @@ async def test_security_failure_matrix(scenario: str, expected_exc: type[Excepti
     elif scenario == "ssrf_resource_metadata_https_imds":
         www_auth = 'Bearer resource_metadata="https://169.254.169.254/meta"'
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
             if scenario == "redirect_on_discovery":
-                return httpx2.Response(302, headers={"location": "http://169.254.169.254/latest"})
+                return httpx.Response(302, headers={"location": "http://169.254.169.254/latest"})
             return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
         if url == "https://auth.example.com/.well-known/oauth-authorization-server":
             as_doc: dict[str, Any] = {
@@ -958,7 +958,7 @@ async def test_security_failure_matrix(scenario: str, expected_exc: type[Excepti
     auth_cb: AuthorizationHandler | None = None if scenario == "missing_authorization_handler" else _authorize
 
     async with OAuthClientProvider(
-        config, authorization_handler=auth_cb, transport=httpx2.MockTransport(_handler)
+        config, authorization_handler=auth_cb, transport=httpx.MockTransport(_handler)
     ) as provider:
         with pytest.raises(expected_exc, match=match_pattern):
             await provider.get_access_token(resource_url, www_authenticate=www_auth)
@@ -981,8 +981,8 @@ async def test_live_dns_rebinding_rejected_when_no_transport_or_client(monkeypat
 @pytest.mark.asyncio
 async def test_provider_close_respects_caller_owned_http_client() -> None:
     """`OAuthClientProvider.close()` closes internally created clients but leaves caller-supplied `http_client` open."""
-    mock_transport = httpx2.MockTransport(lambda _req: _json_response(404, {"error": "not_found"}))
-    caller_client = httpx2.AsyncClient(transport=mock_transport)
+    mock_transport = httpx.MockTransport(lambda _req: _json_response(404, {"error": "not_found"}))
+    caller_client = httpx.AsyncClient(transport=mock_transport)
     try:
         provider_with_caller = OAuthClientProvider(http_client=caller_client)
         assert provider_with_caller._get_http_client() is caller_client
@@ -1018,8 +1018,8 @@ def test_provider_constructor_type_validation(kwargs: dict[str, Any], expected_e
 @pytest.mark.asyncio
 async def test_provider_rejects_both_http_client_and_transport() -> None:
     """`OAuthClientProvider` rejects mutually exclusive `http_client` and `transport` arguments."""
-    mock_transport = httpx2.MockTransport(lambda _req: _json_response(200, {}))
-    custom_client = httpx2.AsyncClient(transport=mock_transport)
+    mock_transport = httpx.MockTransport(lambda _req: _json_response(200, {}))
+    custom_client = httpx.AsyncClient(transport=mock_transport)
     try:
         with pytest.raises(ValueError, match="Cannot provide both"):
             OAuthClientProvider(http_client=custom_client, transport=mock_transport)
@@ -1053,7 +1053,7 @@ async def test_refresh_failure_deletes_stale_tokens_and_falls_back_or_raises() -
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
             return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
@@ -1086,7 +1086,7 @@ async def test_refresh_failure_deletes_stale_tokens_and_falls_back_or_raises() -
         OAuthClientConfig(client_id="client-a"),
         storage=storage_no_handler,
         authorization_handler=None,
-        transport=httpx2.MockTransport(_handler),
+        transport=httpx.MockTransport(_handler),
     ) as provider_no_handler:
         with pytest.raises(OAuthClientError, match="invalid_grant"):
             await provider_no_handler.get_access_token(resource_url)
@@ -1102,7 +1102,7 @@ async def test_refresh_failure_deletes_stale_tokens_and_falls_back_or_raises() -
         OAuthClientConfig(client_id="client-a"),
         storage=storage_with_handler,
         authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        transport=httpx.MockTransport(_handler),
     ) as provider_with_handler:
         recovered = await provider_with_handler.get_access_token(resource_url)
     assert recovered == "test-token-placeholder-reauth"
@@ -1113,7 +1113,7 @@ async def test_custom_outbound_url_policy_enforces_host_allowlist_on_discovery()
     """Custom `OutboundURLPolicy(allowed_hosts=...)` rejects discovery hosts outside the allowlist."""
     policy = OutboundURLPolicy(allowed_hosts=("mcp.example.com",), require_host_allowlist=True)
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
             return _json_response(
                 200,
@@ -1125,7 +1125,7 @@ async def test_custom_outbound_url_policy_enforces_host_allowlist_on_discovery()
         return _json_response(404, {"error": "not_found"})
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="allowlist-client", url_policy=policy), transport=httpx2.MockTransport(_handler)
+        OAuthClientConfig(client_id="allowlist-client", url_policy=policy), transport=httpx.MockTransport(_handler)
     ) as provider:
         with pytest.raises(URLPolicyError, match="not permitted by allowed_hosts"):
             await provider.get_access_token("https://mcp.example.com/mcp")
@@ -1155,9 +1155,9 @@ async def test_protocol_and_payload_error_matrix(case_name: str, match_pattern: 
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
 
-    prm_responses: dict[str, httpx2.Response] = {
-        "malformed_prm_json": httpx2.Response(200, content=b"{bad-json"),
-        "non_object_prm_json": httpx2.Response(200, content=b"[]"),
+    prm_responses: dict[str, httpx.Response] = {
+        "malformed_prm_json": httpx.Response(200, content=b"{bad-json"),
+        "non_object_prm_json": httpx.Response(200, content=b"[]"),
         "missing_authorization_servers": _json_response(200, {"resource": resource_url, "authorization_servers": []}),
     }
     as_doc: dict[str, Any] = {
@@ -1180,7 +1180,7 @@ async def test_protocol_and_payload_error_matrix(case_name: str, match_pattern: 
         if case_name == "dcr_http_error"
         else _json_response(201, {"token_endpoint_auth_method": "none"})
     )
-    route_responses: dict[str, httpx2.Response] = {
+    route_responses: dict[str, httpx.Response] = {
         "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": prm_responses.get(
             case_name, _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
         ),
@@ -1189,10 +1189,10 @@ async def test_protocol_and_payload_error_matrix(case_name: str, match_pattern: 
         "https://auth.example.com/token": _json_response(200, {"token_type": "Bearer"}),
     }
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         if case_name == "network_error":
             msg = "connection dropped"
-            raise httpx2.ConnectError(msg, request=request)
+            raise httpx.ConnectError(msg, request=request)
         return route_responses.get(str(request.url), _json_response(404, {"error": "not_found"}))
 
     async def _authorize(auth_url: str) -> str:
@@ -1207,7 +1207,7 @@ async def test_protocol_and_payload_error_matrix(case_name: str, match_pattern: 
     async with OAuthClientProvider(
         OAuthClientConfig(client_id=None if use_dcr else "err-client"),
         authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        transport=httpx.MockTransport(_handler),
     ) as provider:
         with pytest.raises(OAuthClientError, match=match_pattern):
             await provider.get_access_token(resource_url)
@@ -1299,7 +1299,7 @@ async def test_authorize_endpoint_rejects_colliding_reserved_query_params(
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
             return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
@@ -1319,7 +1319,7 @@ async def test_authorize_endpoint_rejects_colliding_reserved_query_params(
         return auth_url
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
+        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx.MockTransport(_handler)
     ) as provider:
         with pytest.raises(OAuthClientError, match="reserved OAuth query parameter"):
             await provider.get_access_token(resource_url)
@@ -1340,7 +1340,7 @@ async def test_callback_url_validates_origin_path_and_fragment(callback_template
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
             return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
@@ -1361,7 +1361,7 @@ async def test_callback_url_validates_origin_path_and_fragment(callback_template
         return callback_template.format(state=state)
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
+        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx.MockTransport(_handler)
     ) as provider:
         with pytest.raises(OAuthClientError, match=match_pattern):
             await provider.get_access_token(resource_url)
@@ -1386,7 +1386,7 @@ async def test_prm_resource_verification_rfc9728(prm_resource: str | None, shoul
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/v2/mcp"
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/v2/mcp":
             doc: dict[str, Any] = {"authorization_servers": [issuer]}
@@ -1414,7 +1414,7 @@ async def test_prm_resource_verification_rfc9728(prm_resource: str | None, shoul
         return f"http://127.0.0.1:8765/callback?code=ok&state={state}"
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
+        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx.MockTransport(_handler)
     ) as provider:
         if should_succeed:
             assert await provider.get_access_token(resource_url) == "test-token-placeholder-prm"
@@ -1440,7 +1440,7 @@ async def test_parse_token_response_rejects_unsafe_tokens_and_non_bearer_types(t
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
             return _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
@@ -1463,7 +1463,7 @@ async def test_parse_token_response_rejects_unsafe_tokens_and_non_bearer_types(t
         return f"http://127.0.0.1:8765/callback?code=ok&state={state}"
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
+        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx.MockTransport(_handler)
     ) as provider:
         with pytest.raises(OAuthClientError):
             await provider.get_access_token(resource_url)
@@ -1480,7 +1480,7 @@ async def test_resource_url_pins_server_key_across_multi_endpoint_requests() -> 
     token_forms: list[dict[str, str]] = []
     auth_calls = 0
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         if url in {sse_url, post_url}:
             if request.headers.get("authorization") != f"Bearer {expected_token}":
@@ -1509,14 +1509,14 @@ async def test_resource_url_pins_server_key_across_multi_endpoint_requests() -> 
         state = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)["state"][0]
         return f"http://127.0.0.1:8765/callback?code=ok&state={state}"
 
-    mock_transport = httpx2.MockTransport(_handler)
+    mock_transport = httpx.MockTransport(_handler)
     async with (
         OAuthClientProvider(
             OAuthClientConfig(client_id="sse-client", resource_url="https://MCP.EXAMPLE.COM:443/sse?x=1#frag"),
             authorization_handler=_authorize,
             transport=mock_transport,
         ) as provider,
-        httpx2.AsyncClient(auth=provider, transport=mock_transport) as client,
+        httpx.AsyncClient(auth=provider, transport=mock_transport) as client,
     ):
         resp_post = await client.post(post_url, content=b"{}")
         resp_sse = await client.get(sse_url)

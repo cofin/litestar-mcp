@@ -8,7 +8,7 @@ from types import TracebackType
 from typing import Any, Self
 
 import anyio
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 from litestar.connection import Request
@@ -24,19 +24,19 @@ from tests.conftest import BridgeBytesSink, BridgeQueuedBytesSource
 ENDPOINT = "https://example.test/api/mcp"
 
 
-def _patch_async_client(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx2.Request], Any]) -> None:
-    real_async_client = httpx2.AsyncClient
+def _patch_async_client(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], Any]) -> None:
+    real_async_client = httpx.AsyncClient
 
-    def fake_async_client(**kwargs: Any) -> httpx2.AsyncClient:
+    def fake_async_client(**kwargs: Any) -> httpx.AsyncClient:
         return real_async_client(
-            transport=httpx2.MockTransport(handler),
+            transport=httpx.MockTransport(handler),
             headers=kwargs.get("headers"),
             timeout=kwargs.get("timeout"),
             auth=kwargs.get("auth"),
             follow_redirects=kwargs.get("follow_redirects", False),
         )
 
-    monkeypatch.setattr("litestar_mcp.mcp.bridge.httpx2.AsyncClient", fake_async_client)
+    monkeypatch.setattr("litestar_mcp.mcp.bridge.httpx.AsyncClient", fake_async_client)
 
 
 def _assert_bridge_jsonrpc_error(stdout: BridgeBytesSink, message: str) -> None:
@@ -54,12 +54,12 @@ async def test_token_provider_auth_resolves_fresh_token_and_retries_one_401() ->
     async def token_provider() -> str:
         return next(tokens)
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         seen_auth.append(request.headers["Authorization"])
-        return httpx2.Response(next(statuses), request=request)
+        return httpx.Response(next(statuses), request=request)
 
-    async with httpx2.AsyncClient(
-        transport=httpx2.MockTransport(handler),
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
         auth=_TokenProviderAuth(token_provider, header_name="Authorization", token_prefix="Bearer "),
     ) as client:
         first_response = await client.get("https://example.test/api/mcp")
@@ -81,11 +81,11 @@ async def test_token_provider_auth_offloads_sync_provider_from_event_loop() -> N
         provider_threads.append(threading.get_ident())
         return "token"
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, request=request)
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, request=request)
 
-    async with httpx2.AsyncClient(
-        transport=httpx2.MockTransport(handler),
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handler),
         auth=_TokenProviderAuth(token_provider, header_name="Authorization", token_prefix="Bearer "),
     ) as client:
         response = await client.get("https://example.test/api/mcp")
@@ -101,10 +101,10 @@ async def test_bridge_never_uses_legacy_get_or_delete(monkeypatch: pytest.Monkey
 
     requests: list[tuple[str, str]] = []
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         requests.append((request.method, str(request.url)))
         payload = json.loads(request.content)
-        return httpx2.Response(
+        return httpx.Response(
             200, json={"jsonrpc": "2.0", "id": payload.get("id"), "result": {"ok": True}}, request=request
         )
 
@@ -134,10 +134,10 @@ async def test_bridge_uses_exact_custom_endpoint_for_all_requests(monkeypatch: p
 
     requests: list[tuple[str, str]] = []
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         requests.append((request.method, str(request.url)))
         payload = json.loads(request.content)
-        return httpx2.Response(
+        return httpx.Response(
             200, json={"jsonrpc": "2.0", "id": payload.get("id"), "result": {"ok": True}}, request=request
         )
 
@@ -160,10 +160,10 @@ async def test_bridge_waits_for_tasks_result_without_a_read_timeout(monkeypatch:
 
     read_timeouts: dict[str, float | None] = {}
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         read_timeouts[payload["method"]] = request.extensions["timeout"]["read"]
-        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": {}}, request=request)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": {}}, request=request)
 
     _patch_async_client(monkeypatch, handler)
     exit_code = await bridge.run_stdio_streamable_http_bridge(
@@ -185,9 +185,9 @@ async def test_bridge_waits_for_tasks_result_without_a_read_timeout(monkeypatch:
 async def test_bridge_adds_modern_metadata_and_lazy_custom_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     from litestar_mcp.mcp import bridge
 
-    requests: list[httpx2.Request] = []
+    requests: list[httpx.Request] = []
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         payload = json.loads(request.content)
         result: dict[str, Any]
@@ -205,7 +205,7 @@ async def test_bridge_adds_modern_metadata_and_lazy_custom_headers(monkeypatch: 
             }
         else:
             result = {"ok": True}
-        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result}, request=request)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": payload["id"], "result": result}, request=request)
 
     _patch_async_client(monkeypatch, handler)
     stdout = BridgeBytesSink()
@@ -233,11 +233,11 @@ async def test_bridge_adds_modern_metadata_and_lazy_custom_headers(monkeypatch: 
 async def test_bridge_forwards_independent_requests_concurrently(monkeypatch: pytest.MonkeyPatch) -> None:
     from litestar_mcp.mcp import bridge
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         if payload["id"] == 1:
             await anyio.sleep(0.05)
-        return httpx2.Response(
+        return httpx.Response(
             200, json={"jsonrpc": "2.0", "id": payload["id"], "result": {"ok": True}}, request=request
         )
 
@@ -261,9 +261,9 @@ async def test_bridge_connection_error_is_clean_jsonrpc_error(monkeypatch: pytes
     from litestar_mcp.core.exceptions import BridgeConnectionError
     from litestar_mcp.mcp import bridge
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         message = "connection refused"
-        raise httpx2.ConnectError(message, request=request)
+        raise httpx.ConnectError(message, request=request)
 
     _patch_async_client(monkeypatch, handler)
     stdout = BridgeBytesSink()
@@ -311,9 +311,9 @@ async def test_bridge_max_message_size_minus_one_disables_limit(monkeypatch: pyt
 
     requests: list[dict[str, Any]] = []
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(json.loads(request.content))
-        return httpx2.Response(
+        return httpx.Response(
             200, json={"jsonrpc": "2.0", "id": requests[-1].get("id"), "result": {"ok": True}}, request=request
         )
 
@@ -335,11 +335,11 @@ async def test_bridge_max_message_size_minus_one_disables_limit(monkeypatch: pyt
     assert json.loads(stdout.buffer)["id"] == 1
 
 
-def _sse_result_handler(payload: str) -> Callable[[httpx2.Request], httpx2.Response]:
-    def handler(request: httpx2.Request) -> httpx2.Response:
+def _sse_result_handler(payload: str) -> Callable[[httpx.Request], httpx.Response]:
+    def handler(request: httpx.Request) -> httpx.Response:
         request_id = json.loads(request.content)["id"]
         event = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {"payload": payload}})
-        return httpx2.Response(
+        return httpx.Response(
             200, content=f"data: {event}\n\n".encode(), headers={"content-type": "text/event-stream"}, request=request
         )
 
@@ -407,11 +407,11 @@ async def test_bridge_clean_eof_exits_zero_without_error() -> None:
 async def test_bridge_close_does_not_issue_http_request(monkeypatch: pytest.MonkeyPatch) -> None:
     from litestar_mcp.mcp import bridge
 
-    requests: list[httpx2.Request] = []
+    requests: list[httpx.Request] = []
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         requests.append(request)
-        return httpx2.Response(404, request=request)
+        return httpx.Response(404, request=request)
 
     _patch_async_client(monkeypatch, handler)
     client = bridge._StreamableHTTPBridgeClient(
@@ -500,7 +500,7 @@ async def test_bridge_stdin_eof_closes_open_subscription_streams(monkeypatch: py
 
     closed = anyio.Event()
 
-    class NeverEndingSSE(httpx2.AsyncByteStream):
+    class NeverEndingSSE(httpx.AsyncByteStream):
         async def __aiter__(self) -> "AsyncIterator[bytes]":
             yield b'data: {"jsonrpc":"2.0","method":"notifications/subscriptions/acknowledged","params":{}}\n\n'
             await anyio.sleep_forever()
@@ -508,8 +508,8 @@ async def test_bridge_stdin_eof_closes_open_subscription_streams(monkeypatch: py
         async def aclose(self) -> None:
             closed.set()
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
             200, headers={"content-type": "text/event-stream"}, stream=NeverEndingSSE(), request=request
         )
 
@@ -532,14 +532,14 @@ async def test_bridge_stdin_eof_closes_open_subscription_streams(monkeypatch: py
 async def test_bridge_forwards_jsonrpc_error_envelopes_and_keeps_serving(monkeypatch: pytest.MonkeyPatch) -> None:
     from litestar_mcp.mcp import bridge
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         if payload["method"] == "tools/list":
-            return httpx2.Response(
+            return httpx.Response(
                 200, json={"jsonrpc": "2.0", "id": payload["id"], "result": {"tools": []}}, request=request
             )
         if payload["method"] == "nope":
-            return httpx2.Response(
+            return httpx.Response(
                 404,
                 json={
                     "jsonrpc": "2.0",
@@ -549,12 +549,12 @@ async def test_bridge_forwards_jsonrpc_error_envelopes_and_keeps_serving(monkeyp
                 request=request,
             )
         if payload["method"] == "tools/call":
-            return httpx2.Response(
+            return httpx.Response(
                 400,
                 json={"jsonrpc": "2.0", "id": payload["id"], "error": {"code": -32602, "message": "Unknown tool"}},
                 request=request,
             )
-        return httpx2.Response(
+        return httpx.Response(
             200, json={"jsonrpc": "2.0", "id": payload["id"], "result": {"ok": True}}, request=request
         )
 
@@ -582,13 +582,13 @@ async def test_bridge_forwards_jsonrpc_error_envelopes_and_keeps_serving(monkeyp
 async def test_bridge_non_json_http_error_is_still_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     from litestar_mcp.mcp import bridge
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         if payload["method"] == "tools/list":
-            return httpx2.Response(
+            return httpx.Response(
                 200, json={"jsonrpc": "2.0", "id": payload["id"], "result": {"tools": []}}, request=request
             )
-        return httpx2.Response(502, text="bad gateway", headers={"content-type": "text/plain"}, request=request)
+        return httpx.Response(502, text="bad gateway", headers={"content-type": "text/plain"}, request=request)
 
     _patch_async_client(monkeypatch, handler)
     stdout = BridgeBytesSink()
@@ -608,8 +608,8 @@ async def test_bridge_non_json_http_error_is_still_fatal(monkeypatch: pytest.Mon
 async def test_bridge_json_http_error_without_envelope_is_fatal(monkeypatch: pytest.MonkeyPatch) -> None:
     from litestar_mcp.mcp import bridge
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(401, json={"status_code": 401, "detail": "Unauthorized"}, request=request)
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"status_code": 401, "detail": "Unauthorized"}, request=request)
 
     _patch_async_client(monkeypatch, handler)
     stdout = BridgeBytesSink()
@@ -633,8 +633,8 @@ async def test_bridge_undecodable_json_error_body_reports_http_status(
 ) -> None:
     from litestar_mcp.mcp import bridge
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
             status, content=b"<html>not json</html>", headers={"content-type": "application/json"}, request=request
         )
 
@@ -662,17 +662,17 @@ def _bridge_rpc_line(method: str, params: dict[str, Any] | None = None, *, msg_i
     return encode_json(payload) + b"\n"
 
 
-class _RecordingBridgeTransport(httpx2.AsyncBaseTransport):
+class _RecordingBridgeTransport(httpx.AsyncBaseTransport):
     """Wrap `ASGIStreamingTransport` and capture `(method, headers, body)` tuples in request order."""
 
     def __init__(self, app: Litestar) -> None:
         self._inner = ASGIStreamingTransport(app)
-        self.requests: list[tuple[str, httpx2.Headers, bytes]] = []
+        self.requests: list[tuple[str, httpx.Headers, bytes]] = []
         self.session_ids: list[str] = []
 
-    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = await request.aread()
-        self.requests.append((request.method, httpx2.Headers(request.headers), body))
+        self.requests.append((request.method, httpx.Headers(request.headers), body))
         response = await self._inner.handle_async_request(request)
         sid = response.headers.get(MCP_SESSION_ID_HEADER)
         if sid:
@@ -880,19 +880,19 @@ async def test_bridge_empty_next_cursor_stops_tool_header_pagination(monkeypatch
     """Verify _populate_tool_headers breaks cleanly when server returns an empty string nextCursor."""
     calls = 0
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         body = decode_json(request.content)
         method = body.get("method")
         if method == "tools/list":
             calls += 1
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 headers={"content-type": "application/json"},
                 content=encode_json({"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [], "nextCursor": ""}}),
                 request=request,
             )
-        return httpx2.Response(
+        return httpx.Response(
             200,
             headers={"content-type": "application/json"},
             content=encode_json({
@@ -926,14 +926,14 @@ async def test_bridge_disables_redirects_stops_duplicate_cursors_and_filters_inv
     seen_follow_redirects: list[bool] = []
     list_calls = 0
     captured_call_headers: dict[str, str] = {}
-    real_async_client = httpx2.AsyncClient
+    real_async_client = httpx.AsyncClient
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal list_calls
         body = decode_json(request.content)
         if body.get("method") == "tools/list":
             list_calls += 1
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 headers={"content-type": "application/json"},
                 content=encode_json({
@@ -958,7 +958,7 @@ async def test_bridge_disables_redirects_stops_duplicate_cursors_and_filters_inv
                 request=request,
             )
         captured_call_headers.update({k.lower(): v for k, v in request.headers.items()})
-        return httpx2.Response(
+        return httpx.Response(
             200,
             headers={"content-type": "application/json"},
             content=encode_json({
@@ -969,17 +969,17 @@ async def test_bridge_disables_redirects_stops_duplicate_cursors_and_filters_inv
             request=request,
         )
 
-    def capturing_async_client(**kwargs: Any) -> httpx2.AsyncClient:
+    def capturing_async_client(**kwargs: Any) -> httpx.AsyncClient:
         seen_follow_redirects.append(bool(kwargs.get("follow_redirects")))
         return real_async_client(
-            transport=httpx2.MockTransport(handler),
+            transport=httpx.MockTransport(handler),
             headers=kwargs.get("headers"),
             timeout=kwargs.get("timeout"),
             auth=kwargs.get("auth"),
             follow_redirects=kwargs.get("follow_redirects", False),
         )
 
-    monkeypatch.setattr("litestar_mcp.mcp.bridge.httpx2.AsyncClient", capturing_async_client)
+    monkeypatch.setattr("litestar_mcp.mcp.bridge.httpx.AsyncClient", capturing_async_client)
     stdout = BridgeBytesSink()
     with anyio.fail_after(2):
         exit_code = await run_stdio_streamable_http_bridge(
@@ -1091,18 +1091,18 @@ async def test_bridge_reinitialize_across_protocol_versions(second_version: str)
 async def test_bridge_failed_reinitialize_clears_prior_session_state(
     monkeypatch: pytest.MonkeyPatch, failure_mode: str
 ) -> None:
-    requests: list[httpx2.Request] = []
+    requests: list[httpx.Request] = []
     call_count = 0
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         nonlocal call_count
         requests.append(request)
         if request.method == "GET":
-            return httpx2.Response(405, request=request)
+            return httpx.Response(405, request=request)
         call_count += 1
         body = decode_json(request.content)
         if call_count == 1:
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 headers={MCP_SESSION_ID_HEADER: "sid-1"},
                 json={
@@ -1113,8 +1113,8 @@ async def test_bridge_failed_reinitialize_clears_prior_session_state(
                 request=request,
             )
         if failure_mode == "http_error":
-            return httpx2.Response(500, text="internal error", headers={"content-type": "text/plain"}, request=request)
-        return httpx2.Response(
+            return httpx.Response(500, text="internal error", headers={"content-type": "text/plain"}, request=request)
+        return httpx.Response(
             400,
             json={
                 "jsonrpc": "2.0",
@@ -1154,7 +1154,7 @@ async def test_bridge_failed_reinitialize_clears_prior_session_state(
             "params": {"protocolVersion": "2025-06-18"},
         }
         if failure_mode == "http_error":
-            with pytest.raises(httpx2.HTTPStatusError):
+            with pytest.raises(httpx.HTTPStatusError):
                 await client.post_message(reinit_message)
         else:
             await client.post_message(reinit_message)
@@ -1256,8 +1256,8 @@ async def test_bridge_legacy_initialize_omits_protocol_header_and_negotiates(
 async def test_bridge_rejects_non_jsonrpc_2xx_application_json_response(
     monkeypatch: pytest.MonkeyPatch, bad_payload: Any
 ) -> None:
-    async def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(200, json=bad_payload, request=request)
+    async def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=bad_payload, request=request)
 
     _patch_async_client(monkeypatch, handler)
     stdout = BridgeBytesSink()
@@ -1277,13 +1277,13 @@ async def test_bridge_rejects_non_jsonrpc_2xx_application_json_response(
 
 @pytest.mark.anyio
 async def test_bridge_skips_stdout_for_notification_responses(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         body = decode_json(request.content)
         if body.get("method") == "notifications/initialized":
-            return httpx2.Response(
+            return httpx.Response(
                 200, json={"jsonrpc": "2.0", "id": None, "result": {"ignored": True}}, request=request
             )
-        return httpx2.Response(
+        return httpx.Response(
             200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"ok": True}}, request=request
         )
 
@@ -1308,12 +1308,12 @@ async def test_bridge_skips_stdout_for_notification_responses(monkeypatch: pytes
 
 @pytest.mark.anyio
 async def test_bridge_skips_stdout_for_sse_notification_response_envelopes(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         sse_body = (
             b'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{}}\n\n'
             b'data: {"jsonrpc":"2.0","id":null,"result":{"ignored":true}}\n\n'
         )
-        return httpx2.Response(200, content=sse_body, headers={"content-type": "text/event-stream"}, request=request)
+        return httpx.Response(200, content=sse_body, headers={"content-type": "text/event-stream"}, request=request)
 
     _patch_async_client(monkeypatch, handler)
     stdout = BridgeBytesSink()

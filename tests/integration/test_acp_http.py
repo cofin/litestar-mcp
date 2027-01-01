@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar
 from litestar.connection import ASGIConnection
@@ -99,7 +99,7 @@ async def test_acp_http_end_to_end_sse_prompt_and_delete() -> None:
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         assert plugin.http_connection_manager is not None
         init_resp = await client.post(
@@ -245,7 +245,7 @@ async def test_acp_http_mid_turn_permission_response_correlation() -> None:
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         init_resp = await client.post(
             "/acp",
@@ -577,7 +577,7 @@ async def test_acp_http_concurrent_posts_isolate_per_request_context() -> None:
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         init_resp = await client.post(
             "/acp",

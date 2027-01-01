@@ -7,7 +7,7 @@ import time
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import Any
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, Request, Response, get, post
 from litestar.response import Stream
@@ -245,14 +245,14 @@ def _build_legacy_sse_app(state: _LegacySSEServerState) -> Litestar:
     return Litestar(route_handlers=[sse_stream, post_messages])
 
 
-class _TrackingAuth(httpx2.Auth):
-    """Minimal `httpx2.Auth` implementation tracking close calls and injecting an Authorization header."""
+class _TrackingAuth(httpx.Auth):
+    """Minimal `httpx.Auth` implementation tracking close calls and injecting an Authorization header."""
 
     def __init__(self, header_value: str) -> None:
         self._header_value = header_value
         self.closed = False
 
-    async def async_auth_flow(self, request: httpx2.Request) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
         request.headers["Authorization"] = self._header_value
         yield request
 
@@ -511,16 +511,16 @@ async def test_legacy_sse_allows_cross_origin_endpoint_when_explicitly_permitted
     """`allow_cross_origin_endpoint=True` permits an allowlisted cross-origin `POST` endpoint."""
     posted_urls: list[str] = []
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 headers={"content-type": "text/event-stream"},
                 content=b"event: endpoint\ndata: https://api.mcp.test/messages\n\n",
             )
         posted_urls.append(str(request.url))
         body = decode_json(request.content)
-        return httpx2.Response(
+        return httpx.Response(
             200,
             headers={"content-type": "application/json"},
             content=encode_json({"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [{"name": "ok"}]}}),
@@ -529,7 +529,7 @@ async def test_legacy_sse_allows_cross_origin_endpoint_when_explicitly_permitted
     policy = OutboundURLPolicy(allowed_hosts=("sse.mcp.test", "api.mcp.test"))
     async with LegacySSEClientTransport(
         "https://sse.mcp.test/sse",
-        transport=httpx2.MockTransport(_handler),
+        transport=httpx.MockTransport(_handler),
         url_policy=policy,
         allow_cross_origin_endpoint=True,
     ) as transport:
@@ -680,18 +680,18 @@ async def test_legacy_sse_refuses_http_redirects_without_following(stage: str) -
     """HTTP `3xx` redirects on `GET /sse`, `POST` requests, or `POST` notifications are never followed."""
     seen_urls: list[str] = []
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         seen_urls.append(f"{request.method} {request.url}")
         if request.method == "GET":
             if stage == "sse_get":
-                return httpx2.Response(302, headers={"location": "http://169.254.169.254/latest"})
-            return httpx2.Response(
+                return httpx.Response(302, headers={"location": "http://169.254.169.254/latest"})
+            return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
-        return httpx2.Response(307, headers={"location": "https://evil.example/steal"})
+        return httpx.Response(307, headers={"location": "https://evil.example/steal"})
 
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse", transport=httpx2.MockTransport(_handler), endpoint_timeout=10.0
+        "https://mcp.test/sse", transport=httpx.MockTransport(_handler), endpoint_timeout=10.0
     )
 
     if stage == "sse_get":
@@ -716,31 +716,31 @@ async def test_legacy_sse_refuses_http_redirects_without_following(stage: str) -
 async def test_legacy_sse_http_error_statuses_raise_mcp_client_error(stage: str) -> None:
     """HTTP `>= 400` responses on `GET /sse` or `POST` fail immediately with `MCPClientError`."""
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             if stage == "sse_get_500":
-                return httpx2.Response(500, text="server error")
+                return httpx.Response(500, text="server error")
             if stage == "sse_get_401_json":
-                return httpx2.Response(
+                return httpx.Response(
                     401,
                     headers={"content-type": "application/json"},
                     content=encode_json({"jsonrpc": "2.0", "error": {"code": -32001, "message": "auth required"}}),
                 )
-            return httpx2.Response(
+            return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         if stage == "post_403_json":
-            return httpx2.Response(
+            return httpx.Response(
                 403,
                 headers={"content-type": "application/json"},
                 content=encode_json({"jsonrpc": "2.0", "error": {"code": -32003, "message": "forbidden"}}),
             )
         if stage == "post_502_plain":
-            return httpx2.Response(502, text="bad gateway")
-        return httpx2.Response(500, text="notify failed")
+            return httpx.Response(502, text="bad gateway")
+        return httpx.Response(500, text="notify failed")
 
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse", transport=httpx2.MockTransport(_handler), endpoint_timeout=10.0
+        "https://mcp.test/sse", transport=httpx.MockTransport(_handler), endpoint_timeout=10.0
     )
 
     if stage == "sse_get_500":
@@ -771,17 +771,17 @@ async def test_legacy_sse_http_error_statuses_raise_mcp_client_error(stage: str)
 
 @pytest.mark.asyncio
 async def test_legacy_sse_post_transport_error_wraps_into_mcp_client_error() -> None:
-    """`httpx2.HTTPError` raised while posting a JSON-RPC message is surfaced as `MCPClientError`."""
+    """`httpx.HTTPError` raised while posting a JSON-RPC message is surfaced as `MCPClientError`."""
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
-            return httpx2.Response(
+            return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         msg = "connection reset"
-        raise httpx2.ConnectError(msg, request=request)
+        raise httpx.ConnectError(msg, request=request)
 
-    async with LegacySSEClientTransport("https://mcp.test/sse", transport=httpx2.MockTransport(_handler)) as transport:
+    async with LegacySSEClientTransport("https://mcp.test/sse", transport=httpx.MockTransport(_handler)) as transport:
         with pytest.raises(MCPClientError, match="connection reset"):
             await transport.request("tools/list")
 
@@ -840,18 +840,18 @@ async def test_legacy_sse_token_provider_injects_bearer_and_retries_once_on_401(
     async def _async_provider() -> str:
         return next(tokens)
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             assert request.headers.get("authorization") == "Bearer test-token-placeholder-sse"
-            return httpx2.Response(
+            return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         auth_value = request.headers.get("authorization")
         seen_post_auth.append(auth_value)
         if auth_value == "Bearer test-token-placeholder-expired":
-            return httpx2.Response(401, text="expired")
+            return httpx.Response(401, text="expired")
         body = decode_json(request.content)
-        return httpx2.Response(
+        return httpx.Response(
             200,
             headers={"content-type": "application/json"},
             content=encode_json({"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [{"name": "ok"}]}}),
@@ -859,7 +859,7 @@ async def test_legacy_sse_token_provider_injects_bearer_and_retries_once_on_401(
 
     provider: Any = _async_provider if is_async_provider else _sync_provider
     async with LegacySSEClientTransport(
-        "https://mcp.test/sse", transport=httpx2.MockTransport(_handler), token_provider=provider
+        "https://mcp.test/sse", transport=httpx.MockTransport(_handler), token_provider=provider
     ) as transport:
         tools = await transport.list_tools()
 
@@ -869,7 +869,7 @@ async def test_legacy_sse_token_provider_injects_bearer_and_retries_once_on_401(
 
 @pytest.mark.asyncio
 async def test_legacy_sse_does_not_close_caller_client_or_auth() -> None:
-    """Caller-supplied `httpx2.AsyncClient` and `httpx2.Auth` instances stay open after `close()`."""
+    """Caller-supplied `httpx.AsyncClient` and `httpx.Auth` instances stay open after `close()`."""
     state = _LegacySSEServerState()
     app = _build_legacy_sse_app(state)
     custom_auth = _TrackingAuth("Bearer test-token-placeholder")
@@ -880,7 +880,7 @@ async def test_legacy_sse_does_not_close_caller_client_or_auth() -> None:
         assert echoed["authorization"] == "Bearer test-token-placeholder"
     assert custom_auth.closed is False
 
-    custom_client = httpx2.AsyncClient(transport=ASGIStreamingTransport(app))
+    custom_client = httpx.AsyncClient(transport=ASGIStreamingTransport(app))
     try:
         async with LegacySSEClientTransport(
             "https://mcp.test/sse", client=custom_client, headers={"X-Custom": "custom-client"}
@@ -920,7 +920,7 @@ async def test_legacy_sse_does_not_close_caller_client_or_auth() -> None:
 )
 async def test_legacy_sse_constructor_validation(case_name: str, expected_exc: type[Exception]) -> None:
     """Mutually exclusive or invalid constructor arguments fail fast with clear exceptions."""
-    custom_client = httpx2.AsyncClient() if case_name.startswith("client_and_") else None
+    custom_client = httpx.AsyncClient() if case_name.startswith("client_and_") else None
     cases: dict[str, dict[str, Any]] = {
         "auth_and_token_provider": {
             "auth": _TrackingAuth("Bearer test-token-placeholder"),
@@ -930,7 +930,7 @@ async def test_legacy_sse_constructor_validation(case_name: str, expected_exc: t
         "client_and_token_provider": {"client": custom_client, "token_provider": lambda: "test-token-placeholder"},
         "client_and_transport": {
             "client": custom_client,
-            "transport": httpx2.MockTransport(lambda _req: httpx2.Response(200)),
+            "transport": httpx.MockTransport(lambda _req: httpx.Response(200)),
         },
         "endpoint_timeout_zero": {"endpoint_timeout": 0.0},
         "endpoint_timeout_negative": {"endpoint_timeout": -1.0},
@@ -1030,16 +1030,16 @@ async def test_legacy_sse_async_notification_handler_reentrant_failing_and_close
 async def test_legacy_sse_error_null_treated_as_success(mode: str) -> None:
     """JSON-RPC responses with explicit `'error': None` resolve `result` instead of raising `MCPClientError`."""
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
-            return httpx2.Response(
+            return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         body = decode_json(request.content)
         envelope = {"jsonrpc": "2.0", "id": body["id"], "result": {"ok": True}, "error": None}
         if mode == "inline_200":
-            return httpx2.Response(200, headers={"content-type": "application/json"}, content=encode_json(envelope))
-        return httpx2.Response(200)
+            return httpx.Response(200, headers={"content-type": "application/json"}, content=encode_json(envelope))
+        return httpx.Response(200)
 
     if mode == "sse_message":
         state = _LegacySSEServerState()
@@ -1055,7 +1055,7 @@ async def test_legacy_sse_error_null_treated_as_success(mode: str) -> None:
             assert await asyncio.wait_for(future, timeout=2.0) == {"ok": True}
         return
 
-    async with LegacySSEClientTransport("https://mcp.test/sse", transport=httpx2.MockTransport(_handler)) as transport:
+    async with LegacySSEClientTransport("https://mcp.test/sse", transport=httpx.MockTransport(_handler)) as transport:
         assert await transport.request("tools/list") == {"ok": True}
 
 
@@ -1064,18 +1064,18 @@ async def test_legacy_sse_error_null_treated_as_success(mode: str) -> None:
 async def test_legacy_sse_redirect_raises_url_policy_error_when_policy_set(stage: str) -> None:
     """When `url_policy` is configured, refused HTTP `3xx` redirects raise `URLPolicyError`."""
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         if request.method == "GET":
             if stage == "sse_get":
-                return httpx2.Response(302, headers={"location": "https://evil.example/sse"})
-            return httpx2.Response(
+                return httpx.Response(302, headers={"location": "https://evil.example/sse"})
+            return httpx.Response(
                 200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
-        return httpx2.Response(307, headers={"location": "https://evil.example/post"})
+        return httpx.Response(307, headers={"location": "https://evil.example/post"})
 
     policy = OutboundURLPolicy(allowed_hosts=("mcp.test",))
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse", transport=httpx2.MockTransport(_handler), url_policy=policy, endpoint_timeout=10.0
+        "https://mcp.test/sse", transport=httpx.MockTransport(_handler), url_policy=policy, endpoint_timeout=10.0
     )
     if stage == "sse_get":
         with pytest.raises(URLPolicyError, match="redirect"):

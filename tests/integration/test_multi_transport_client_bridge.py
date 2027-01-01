@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, Request, Response, get, post
 from litestar.response import Stream
@@ -641,12 +641,12 @@ async def test_discover_mcp_tools_single_transports_visibility_initialize_and_no
         await asyncio.wait_for(sse_state.disconnected.wait(), timeout=2.0)
 
 
-def _make_recording_asgi_transport(app: Any, observed_rpc_methods: list[str]) -> httpx2.AsyncBaseTransport:
+def _make_recording_asgi_transport(app: Any, observed_rpc_methods: list[str]) -> httpx.AsyncBaseTransport:
     """Wrap `ASGIStreamingTransport(app)` to record every JSON-RPC method sent in request bodies."""
     inner_transport = ASGIStreamingTransport(app)
 
-    class _RecordingTransport(httpx2.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+    class _RecordingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             if request.content:
                 payload = decode_json(request.content)
                 if isinstance(payload, dict) and isinstance(payload.get("method"), str):
@@ -670,7 +670,7 @@ async def _assert_discovered_http_echo(tools: list[Any], *, message: str) -> Non
 async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_modes(
     monkeypatch: pytest.MonkeyPatch, client_mode: str, initialize: bool
 ) -> None:
-    """`discover_mcp_tools` preserves existing `MCPStreamableHTTPClient`, `httpx2.AsyncClient`, and URL string paths."""
+    """`discover_mcp_tools` preserves existing `MCPStreamableHTTPClient`, `httpx.AsyncClient`, and URL string paths."""
     http_server = _build_http_mcp_server()
     observed_rpc_methods: list[str] = []
     recording_transport = _make_recording_asgi_transport(http_server.app, observed_rpc_methods)
@@ -690,7 +690,7 @@ async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_mod
         return
 
     if client_mode == "httpx_client":
-        http_client = httpx2.AsyncClient(base_url="https://http.mcp.test", transport=recording_transport)
+        http_client = httpx.AsyncClient(base_url="https://http.mcp.test", transport=recording_transport)
         try:
             tools = await discover_mcp_tools(http_client, url="/mcp", initialize=initialize)
             assert http_client.is_closed is False
@@ -701,15 +701,15 @@ async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_mod
             await http_client.aclose()
         return
 
-    created_clients: list[httpx2.AsyncClient] = []
+    created_clients: list[httpx.AsyncClient] = []
 
-    class _ASGIAsyncClient(httpx2.AsyncClient):
+    class _ASGIAsyncClient(httpx.AsyncClient):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             kwargs["transport"] = recording_transport
             super().__init__(*args, **kwargs)
             created_clients.append(self)
 
-    monkeypatch.setattr(httpx2, "AsyncClient", _ASGIAsyncClient)
+    monkeypatch.setattr(httpx, "AsyncClient", _ASGIAsyncClient)
     try:
         tools = await discover_mcp_tools("https://http.mcp.test/mcp", initialize=initialize)
         assert len(created_clients) == 1
@@ -724,23 +724,23 @@ async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_mod
 
 @pytest.mark.asyncio
 async def test_discover_mcp_tools_url_string_closes_client_on_discovery_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    """`discover_mcp_tools(url_str)` closes its transient `httpx2.AsyncClient` even when discovery fails."""
-    created_clients: list[httpx2.AsyncClient] = []
+    """`discover_mcp_tools(url_str)` closes its transient `httpx.AsyncClient` even when discovery fails."""
+    created_clients: list[httpx.AsyncClient] = []
 
-    def _failing_handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
+    def _failing_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
             200,
             headers={"content-type": "application/json"},
             content=encode_json({"jsonrpc": "2.0", "id": "1", "error": {"code": -32000, "message": "boom"}}),
         )
 
-    class _FailingAsyncClient(httpx2.AsyncClient):
+    class _FailingAsyncClient(httpx.AsyncClient):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
-            kwargs["transport"] = httpx2.MockTransport(_failing_handler)
+            kwargs["transport"] = httpx.MockTransport(_failing_handler)
             super().__init__(*args, **kwargs)
             created_clients.append(self)
 
-    monkeypatch.setattr(httpx2, "AsyncClient", _FailingAsyncClient)
+    monkeypatch.setattr(httpx, "AsyncClient", _FailingAsyncClient)
     with pytest.raises(MCPClientError):
         await discover_mcp_tools("https://http.mcp.test/mcp", initialize=True)
 

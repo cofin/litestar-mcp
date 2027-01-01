@@ -13,7 +13,7 @@ from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import anyio
-import httpx2
+import httpx
 import pytest
 from litestar import Controller, Litestar, Request, get
 from litestar.channels import ChannelsPlugin
@@ -1440,7 +1440,7 @@ async def test_cross_replica_channels_session_sse_forwarding() -> None:
                     "subscriptions/listen", {"notifications": {"toolsListChanged": True}}, msg_id="listen-cross-replica"
                 )
                 async with (
-                    httpx2.AsyncClient(
+                    httpx.AsyncClient(
                         transport=ASGIStreamingTransport(web_app), base_url="http://testserver.local"
                     ) as listen_http,
                     listen_http.stream("POST", "/mcp", json=listen_body, headers=listen_headers) as listen_resp,

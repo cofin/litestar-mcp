@@ -1,4 +1,4 @@
-"""Typesafe SystemOne classifier adapter over ``httpx2``."""
+"""Typesafe SystemOne classifier adapter over ``httpx``."""
 
 import os
 from typing import TYPE_CHECKING
@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from typing import Self
 
-    import httpx2
+    import httpx
 
 __all__ = ("TypesafeDecisionsClassifier",)
 
@@ -32,7 +32,7 @@ class TypesafeDecisionsClassifier:
         *,
         api_key: "str | None" = None,
         base_url: "str" = _TYPESAFE_BASE_URL,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         timeout: "float" = 30.0,
     ) -> "None":
         """Initialize the Typesafe SystemOne classifier."""
@@ -56,7 +56,7 @@ class TypesafeDecisionsClassifier:
         await self.aclose()
 
     async def aclose(self) -> "None":
-        """Close an internally created ``httpx2.AsyncClient``."""
+        """Close an internally created ``httpx.AsyncClient``."""
         await self._transport.aclose()
 
     async def classify(self, content: "str", questions: "Mapping[str, Question]") -> "ClassifierResponse":

@@ -23,7 +23,7 @@ classifiers = [
     "Topic :: Internet :: WWW/HTTP :: Dynamic Content",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
 ]
-dependencies = ["litestar>=2.25.0", "typing-extensions>=4.0.0", "httpx2>=2.13.1", "anyio>=4.10", "pyyaml>=6.0"]
+dependencies = ["litestar>=2.25.0", "typing-extensions>=4.0.0", "httpx>=0.29,<1", "anyio>=4.10", "pyyaml>=6.0"]
 description = "Litestar plugin for Model Context Protocol (MCP) integration"
 keywords = ["litestar", "mcp", "model-context-protocol", "ai", "plugin"]
 license = { text = "MIT" }
@@ -70,7 +70,6 @@ doc = [
     "griffe-fieldz>=0.4.0",
     "mkdocstrings-python>=2.0.1",
     "pymdown-extensions>=10.16,<12",
-    "tomli>=2.4.1; python_version < '3.11'",
     "zensical>=0.0.29",
 ]
 lint = ["mypy>=1.13.0", "pre-commit>=3.5.0", "ruff>=0.17.8", "slotscheck>=0.16.5", "zuban>=0.11.0"]
@@ -89,7 +88,8 @@ test = [
     "pytest-sugar",
     "pytest-mock>=3.11.1",
     "pytest-xdist>=3.6.1",
-    "httpx>=0.24.1",
+    "httpx>=0.29,<1",
+    "httpx2>=2.13.1",
     "opentelemetry-sdk",
     "pyjwt[crypto]>=2.10.1",
     "attrs",

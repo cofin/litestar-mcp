@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import anyio
-import httpx2
+import httpx
 import msgspec
 import yaml
 from litestar.exceptions import SerializationException
@@ -938,12 +938,12 @@ def _join_base_url(base_url: "str", rendered_path: "str") -> "str":
     return joined
 
 
-def _is_non_network_client(client: "httpx2.AsyncClient | None") -> "bool":
+def _is_non_network_client(client: "httpx.AsyncClient | None") -> "bool":
     """Return `True` only when `client` uses an explicit non-network ASGI or mock transport."""
     if client is None:
         return False
     transport = getattr(client, "_transport", None)
-    return isinstance(transport, (httpx2.ASGITransport, httpx2.MockTransport)) and not getattr(client, "_mounts", None)
+    return isinstance(transport, (httpx.ASGITransport, httpx.MockTransport)) and not getattr(client, "_mounts", None)
 
 
 def _render_operation_path(binding: "_OperationBinding", arguments: "Mapping[str, Any]") -> "str":
@@ -1096,7 +1096,7 @@ def _parse_content_length(header_value: "str | None") -> "int | None":
 
 
 class OpenAPIProvider:
-    """`Provider` exposing OpenAPI 3.x operations as MCP tools backed by `httpx2.AsyncClient`."""
+    """`Provider` exposing OpenAPI 3.x operations as MCP tools backed by `httpx.AsyncClient`."""
 
     __slots__ = (
         "_base_url",
@@ -1116,14 +1116,14 @@ class OpenAPIProvider:
         base_url: "str",
         operations: "Sequence[_OperationBinding]",
         config: "OpenAPIImportConfig",
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
     ) -> "None":
         """Initialize `OpenAPIProvider` with compiled operations and HTTP execution settings."""
         self._name = name
         self._base_url = base_url
         self._config = config
-        self._custom_client: httpx2.AsyncClient | None = client
-        self._owned_client: httpx2.AsyncClient | None = None
+        self._custom_client: httpx.AsyncClient | None = client
+        self._owned_client: httpx.AsyncClient | None = None
         self._static_headers: dict[str, str] = dict(config.headers)
         for header_name, header_value in self._static_headers.items():
             _validate_header_pair(header_name, header_value)
@@ -1145,21 +1145,21 @@ class OpenAPIProvider:
         """Active `OpenAPIImportConfig` governing tool execution."""
         return self._config
 
-    def _get_client(self) -> "httpx2.AsyncClient":
-        """Return the injected `httpx2.AsyncClient` or lazily create an owned client."""
+    def _get_client(self) -> "httpx.AsyncClient":
+        """Return the injected `httpx.AsyncClient` or lazily create an owned client."""
         if self._custom_client is not None:
             return self._custom_client
         if self._owned_client is None:
 
-            async def _strip_owned_cookie(request: "httpx2.Request") -> "None":
+            async def _strip_owned_cookie(request: "httpx.Request") -> "None":
                 if "cookie" in request.headers:
                     del request.headers["cookie"]
 
-            async def _clear_owned_cookies(_response: "httpx2.Response") -> "None":
+            async def _clear_owned_cookies(_response: "httpx.Response") -> "None":
                 if self._owned_client is not None:
                     self._owned_client.cookies.clear()
 
-            created: httpx2.AsyncClient = httpx2.AsyncClient(
+            created: httpx.AsyncClient = httpx.AsyncClient(
                 timeout=self._config.timeout,
                 follow_redirects=False,
                 event_hooks={"request": [_strip_owned_cookie], "response": [_clear_owned_cookies]},
@@ -1179,7 +1179,7 @@ class OpenAPIProvider:
         *,
         version: "str | None" = None,
     ) -> "dict[str, Any]":
-        """Invoke an OpenAPI operation over `httpx2.AsyncClient` and map the response to MCP."""
+        """Invoke an OpenAPI operation over `httpx.AsyncClient` and map the response to MCP."""
         binding = self._operations.get(name)
         if binding is None or (version is not None and binding.descriptor.version != version):
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {name}"))
@@ -1214,7 +1214,7 @@ class OpenAPIProvider:
         body_content: "bytes | None",
     ) -> "dict[str, Any]":
         """Stream one outbound HTTP request enforcing `follow_redirects=False` and `max_response_bytes`."""
-        http_client: httpx2.AsyncClient = self._get_client()
+        http_client: httpx.AsyncClient = self._get_client()
         max_bytes = self._config.max_response_bytes
         try:
             async with http_client.stream(
@@ -1226,7 +1226,7 @@ class OpenAPIProvider:
                 follow_redirects=False,
                 timeout=self._config.timeout,
             ) as raw_response:
-                response: httpx2.Response = raw_response
+                response: httpx.Response = raw_response
                 declared_length = _parse_content_length(response.headers.get("content-length"))
                 if declared_length is not None and declared_length > max_bytes:
                     return {
@@ -1250,7 +1250,7 @@ class OpenAPIProvider:
                     body_buf.extend(chunk)
                 status_code = response.status_code
                 content_type = response.headers.get("content-type", "")
-        except httpx2.HTTPError as exc:
+        except httpx.HTTPError as exc:
             return {"content": [{"type": "text", "text": f"HTTP request failed: {exc}"}], "isError": True}
         return _build_http_call_result(status_code, content_type, bytes(body_buf))
 
@@ -1286,7 +1286,7 @@ class OpenAPIProvider:
         raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {name}"))
 
     async def close(self) -> "None":
-        """Close any internally created `httpx2.AsyncClient` inside a shielded cancel scope."""
+        """Close any internally created `httpx.AsyncClient` inside a shielded cancel scope."""
         if self._owned_client is not None:
             client_to_close = self._owned_client
             self._owned_client = None
@@ -1372,7 +1372,7 @@ def import_openapi(
     spec: "Mapping[str, Any] | str | bytes | Path",
     *,
     name: "str | None" = None,
-    client: "httpx2.AsyncClient | None" = None,
+    client: "httpx.AsyncClient | None" = None,
     config: "OpenAPIImportConfig | None" = None,
     base_url: "str | None" = None,
     allowed_hosts: "Sequence[str] | None" = None,
@@ -1395,7 +1395,7 @@ def import_openapi(
     Args:
         spec: OpenAPI 3.x mapping, raw JSON/YAML `str` or `bytes`, or local `Path`.
         name: Optional logical provider name overriding `spec['info']['title']`.
-        client: Optional pre-configured `httpx2.AsyncClient` for outbound calls.
+        client: Optional pre-configured `httpx.AsyncClient` for outbound calls.
         config: Optional `OpenAPIImportConfig` supplying full import settings.
         base_url: Explicit target base URL overriding `spec['servers'][0]['url']`.
         allowed_hosts: Allowed outbound target hostnames or `host:port` strings.

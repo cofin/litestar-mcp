@@ -1,4 +1,4 @@
-"""Model provider adapters built on ``httpx2``."""
+"""Model provider adapters built on ``httpx``."""
 
 import importlib
 from typing import TYPE_CHECKING, Any

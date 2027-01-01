@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Any, cast
 
 import anyio
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 
@@ -284,8 +284,8 @@ async def test_a2a_to_tools_roundtrip_over_asgi_and_url_policy(streaming: bool) 
     async def _on_event(event: Any) -> None:
         observed_events.append(event)
 
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as async_client:
+    transport = httpx.ASGITransport(app=cast("Any", app))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as async_client:
         tools = await a2a_to_tools(
             "http://testserver/a2a", streaming=streaming, httpx_client=async_client, on_event=_on_event
         )
@@ -343,8 +343,8 @@ async def test_a2a_to_tools_supports_custom_card_path_client_reuse_and_type_erro
         }
 
     app = Litestar(route_handlers=[custom_card], plugins=[plugin])
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    async with httpx2.AsyncClient(
+    transport = httpx.ASGITransport(app=cast("Any", app))
+    async with httpx.AsyncClient(
         transport=transport, base_url="http://testserver", headers={"A2A-Version": "1.0"}
     ) as async_client:
         tools_from_custom = await a2a_to_tools(
@@ -419,11 +419,11 @@ async def test_a2a_to_tools_calls_either_protocol_version_over_a_shared_client(
     )
     sent_versions: list[str | None] = []
 
-    async def _record_version(request: httpx2.Request) -> None:
+    async def _record_version(request: httpx.Request) -> None:
         sent_versions.append(request.headers.get("A2A-Version"))
 
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    async with httpx2.AsyncClient(
+    transport = httpx.ASGITransport(app=cast("Any", app))
+    async with httpx.AsyncClient(
         transport=transport, base_url="http://testserver", event_hooks={"request": [_record_version]}
     ) as shared:
         tools = await a2a_to_tools(card, streaming=streaming, httpx_client=shared)
@@ -443,8 +443,8 @@ async def test_a2a_to_tools_uses_client_config_httpx_client_for_discovery() -> N
     plugin = agent_to_a2a(agent, path="/a2a", base_url="http://testserver")
     app = Litestar(plugins=[plugin])
 
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as custom:
+    transport = httpx.ASGITransport(app=cast("Any", app))
+    async with httpx.AsyncClient(transport=transport, base_url="http://testserver") as custom:
         tools = await a2a_to_tools(
             "http://testserver/a2a", client_config=ClientConfig(httpx_client=cast("Any", custom))
         )

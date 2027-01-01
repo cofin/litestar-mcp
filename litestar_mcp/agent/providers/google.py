@@ -1,4 +1,4 @@
-"""Zero-SDK Gemini Developer API, Vertex AI, and Interactions API provider over ``httpx2``."""
+"""Zero-SDK Gemini Developer API, Vertex AI, and Interactions API provider over ``httpx``."""
 
 import base64
 import os
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
     from typing import Self
 
-    import httpx2
+    import httpx
 
     from litestar_mcp.agent.models import GenerationOptions, ServiceTier
     from litestar_mcp.agent.spec import AgentMessage, ContentPart
@@ -89,7 +89,7 @@ class GoogleProvider:
         thinking_level: "str | None" = None,
         include_thoughts: "bool | None" = None,
         temperature: "float | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
     ) -> "None":
@@ -697,7 +697,7 @@ class _GoogleDialectState:
             replay=replay,
         )
 
-    def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+    def map_error_status(self, status_code: "int", headers: "httpx.Headers", body: "bytes") -> "int | None":
         if status_code in _PASSTHROUGH_ERROR_STATUSES or not body:
             return None
         try:

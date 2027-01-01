@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import anyio.to_thread
-import httpx2
+import httpx
 import msgspec
 
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
@@ -309,17 +309,17 @@ def _build_url_proxy_provider(
     *,
     resolved_name: "str",
     token_provider: "TokenProvider | None",
-    transport: "httpx2.AsyncBaseTransport | None",
+    transport: "httpx.AsyncBaseTransport | None",
 ) -> "ProxyProvider":
-    """Construct a URL-backed `ProxyProvider` sharing one `httpx2.AsyncClient` pool safely."""
-    shared_http_client: httpx2.AsyncClient | None = None
+    """Construct a URL-backed `ProxyProvider` sharing one `httpx.AsyncClient` pool safely."""
+    shared_http_client: httpx.AsyncClient | None = None
     closed = False
 
-    async def _strip_shared_cookie(request: "httpx2.Request") -> "None":
+    async def _strip_shared_cookie(request: "httpx.Request") -> "None":
         if "cookie" in request.headers:
             del request.headers["cookie"]
 
-    async def _on_response(response: "httpx2.Response") -> "None":
+    async def _on_response(response: "httpx.Response") -> "None":
         if shared_http_client is not None:
             shared_http_client.cookies.clear()
         if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
@@ -329,13 +329,13 @@ def _build_url_proxy_provider(
                 msg = f"{msg} to {location!r}"
             raise URLPolicyError(msg)
 
-    def _get_shared_client() -> "httpx2.AsyncClient":
+    def _get_shared_client() -> "httpx.AsyncClient":
         nonlocal shared_http_client
         if closed:
             msg = f"ProxyProvider {resolved_name!r} is closed"
             raise RuntimeError(msg)
         if shared_http_client is None:
-            created: httpx2.AsyncClient = httpx2.AsyncClient(
+            created: httpx.AsyncClient = httpx.AsyncClient(
                 follow_redirects=False,
                 timeout=proxy_config.timeout,
                 transport=transport,
@@ -352,7 +352,7 @@ def _build_url_proxy_provider(
         forwarded = await resolve_forwarded_headers(proxy_config.header_policy, context, token_provider=token_provider)
         if transport is None:
             await resolve_and_validate_url(proxy_config.endpoint, policy=proxy_config.url_policy)
-        http_client: httpx2.AsyncClient = _get_shared_client()
+        http_client: httpx.AsyncClient = _get_shared_client()
         async with MCPStreamableHTTPClient(
             proxy_config.endpoint, client=http_client, headers=forwarded, protocol_version=proxy_config.protocol_version
         ) as req_client:
@@ -422,7 +422,7 @@ def create_proxy(
     token_provider: "TokenProvider | None" = None,
     protocol_version: "str" = MCP_PROTOCOL_VERSION,
     timeout: "float" = _DEFAULT_TIMEOUT,
-    transport: "httpx2.AsyncBaseTransport | None" = None,
+    transport: "httpx.AsyncBaseTransport | None" = None,
     transforms: "Sequence[Transform] | None" = None,
 ) -> "Provider":
     """Create a fail-closed remote MCP proxy `Provider` with optional transforms and namespacing.
@@ -432,7 +432,7 @@ def create_proxy(
     enforces DNS resolution checks before live requests when `transport is None`,
     disables HTTP redirects (`follow_redirects=False`), isolates per-request
     forwarded headers and credentials across concurrent callers, and closes the
-    shared `httpx2.AsyncClient` cleanly when `close()` is called.
+    shared `httpx.AsyncClient` cleanly when `close()` is called.
 
     When `target` is an existing `RemoteMCPClient`, wraps it directly in a
     `ProxyProvider` without assuming ownership of the caller's client lifecycle.
@@ -449,7 +449,7 @@ def create_proxy(
         token_provider: Optional sync or async callable injecting upstream auth credentials.
         protocol_version: MCP protocol version used for upstream requests.
         timeout: Positive finite HTTP timeout in seconds.
-        transport: Optional custom `httpx2.AsyncBaseTransport` (such as `ASGIStreamingTransport`).
+        transport: Optional custom `httpx.AsyncBaseTransport` (such as `ASGIStreamingTransport`).
         transforms: Optional ordered inner transforms applied before any `namespace` prefix.
 
     Returns:

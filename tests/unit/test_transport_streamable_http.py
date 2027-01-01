@@ -4,7 +4,7 @@ import socket
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
-import httpx2
+import httpx
 import pytest
 
 from litestar_mcp.core.serialization import encode_json
@@ -25,11 +25,11 @@ async def test_client_waits_for_tasks_result_without_a_read_timeout(method: str,
     """`tasks/result` answers when the task finishes, so only that call has no read limit."""
     timeouts: list[dict[str, float | None]] = []
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         timeouts.append(request.extensions["timeout"])
-        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}}, request=request)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}}, request=request)
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), timeout=7.0) as http:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=7.0) as http:
         client = MCPStreamableHTTPClient("https://example.com/mcp", client=http, protocol_version="2025-11-25")
         await client.request(method, {"taskId": "task-1"})
 
@@ -105,14 +105,14 @@ class _InMemoryTransport(BaseMCPClientTransport):
         return None
 
 
-class _TrackingAuth(httpx2.Auth):
-    """Minimal `httpx2.Auth` implementation tracking close calls and injecting a header."""
+class _TrackingAuth(httpx.Auth):
+    """Minimal `httpx.Auth` implementation tracking close calls and injecting a header."""
 
     def __init__(self, header_value: str) -> None:
         self._header_value = header_value
         self.closed = False
 
-    async def async_auth_flow(self, request: httpx2.Request) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
         request.headers["Authorization"] = self._header_value
         yield request
 
@@ -197,8 +197,8 @@ async def test_streamable_http_transport_full_surface_over_asgi(protocol_version
     observed_methods: list[str] = []
     inner_transport = ASGIStreamingTransport(server.app)
 
-    class _RecordingTransport(httpx2.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+    class _RecordingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             observed_methods.append(request.method)
             return await inner_transport.handle_async_request(request)
 
@@ -336,7 +336,7 @@ async def test_streamable_http_transport_dns_ssrf_rejection_on_open_and_lazy_rpc
 )
 async def test_streamable_http_transport_constructor_validation(case_name: str, expected_exc: type[Exception]) -> None:
     """Invalid or mutually exclusive constructor options fail fast instead of being silently ignored."""
-    custom_client = httpx2.AsyncClient() if case_name.startswith("client_and_") else None
+    custom_client = httpx.AsyncClient() if case_name.startswith("client_and_") else None
     cases: dict[str, dict[str, Any]] = {
         "auth_and_token_provider": {
             "auth": _TrackingAuth("Bearer test-token-placeholder"),
@@ -346,7 +346,7 @@ async def test_streamable_http_transport_constructor_validation(case_name: str, 
         "client_and_token_provider": {"client": custom_client, "token_provider": lambda: "test-token-placeholder"},
         "client_and_transport": {
             "client": custom_client,
-            "transport": httpx2.MockTransport(lambda _req: httpx2.Response(200, json={"jsonrpc": "2.0", "result": {}})),
+            "transport": httpx.MockTransport(lambda _req: httpx.Response(200, json={"jsonrpc": "2.0", "result": {}})),
         },
         "timeout_zero": {"timeout": 0.0},
         "timeout_negative": {"timeout": -5.0},
@@ -386,12 +386,12 @@ async def test_streamable_http_transport_token_provider_injects_bearer_and_retri
     async def _async_provider() -> str:
         return next(issued_tokens)
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         auth_header = request.headers.get("authorization")
         seen_auth_headers.append(auth_header)
         if auth_header == "Bearer test-token-placeholder-expired":
-            return httpx2.Response(401, json={"error": {"code": -32000, "message": "expired"}})
-        return httpx2.Response(
+            return httpx.Response(401, json={"error": {"code": -32000, "message": "expired"}})
+        return httpx.Response(
             200,
             content=encode_json({"jsonrpc": "2.0", "id": "1", "result": {"tools": [{"name": "ping"}]}}),
             headers={"content-type": "application/json"},
@@ -399,7 +399,7 @@ async def test_streamable_http_transport_token_provider_injects_bearer_and_retri
 
     provider: Any = _async_provider if is_async_provider else _sync_provider
     async with StreamableHTTPTransport(
-        "https://api.example.com/mcp", transport=httpx2.MockTransport(_handler), token_provider=provider
+        "https://api.example.com/mcp", transport=httpx.MockTransport(_handler), token_provider=provider
     ) as transport:
         tools = await transport.list_tools()
 
@@ -412,10 +412,10 @@ async def test_streamable_http_transport_token_provider_does_not_loop_on_persist
     """A persistent 401 stops after a single retry instead of looping indefinitely."""
     attempts = 0
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         attempts += 1
-        return httpx2.Response(
+        return httpx.Response(
             401,
             content=encode_json({"jsonrpc": "2.0", "id": "1", "error": {"code": -32001, "message": "unauthorized"}}),
             headers={"content-type": "application/json"},
@@ -423,7 +423,7 @@ async def test_streamable_http_transport_token_provider_does_not_loop_on_persist
 
     async with StreamableHTTPTransport(
         "https://api.example.com/mcp",
-        transport=httpx2.MockTransport(_handler),
+        transport=httpx.MockTransport(_handler),
         token_provider=lambda: "test-token-placeholder",
     ) as transport:
         with pytest.raises(MCPClientError, match="unauthorized"):
@@ -434,7 +434,7 @@ async def test_streamable_http_transport_token_provider_does_not_loop_on_persist
 
 @pytest.mark.asyncio
 async def test_streamable_http_transport_does_not_close_caller_client_or_auth() -> None:
-    """Caller-supplied `httpx2.AsyncClient` and `httpx2.Auth` instances remain open after `close()`."""
+    """Caller-supplied `httpx.AsyncClient` and `httpx.Auth` instances remain open after `close()`."""
     server = _build_test_mcp_server()
     custom_auth = _TrackingAuth("Bearer test-token-placeholder")
     async with StreamableHTTPTransport(
@@ -444,7 +444,7 @@ async def test_streamable_http_transport_does_not_close_caller_client_or_auth() 
         assert echoed["authorization"] == "Bearer test-token-placeholder"
     assert custom_auth.closed is False
 
-    custom_client = httpx2.AsyncClient(transport=ASGIStreamingTransport(server.app))
+    custom_client = httpx.AsyncClient(transport=ASGIStreamingTransport(server.app))
     try:
         async with StreamableHTTPTransport(
             "https://mcp.test/mcp", client=custom_client, headers={"X-Custom": "via-custom-client"}
@@ -467,12 +467,12 @@ async def test_streamable_http_transport_refuses_redirects_without_following(
     """Internally owned clients set `follow_redirects=False` and refuse HTTP 3xx responses."""
     requested_urls: list[str] = []
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         requested_urls.append(str(request.url))
-        return httpx2.Response(302, headers={"location": "http://169.254.169.254/latest"}, json={})
+        return httpx.Response(302, headers={"location": "http://169.254.169.254/latest"}, json={})
 
     async with StreamableHTTPTransport(
-        "https://api.example.com/mcp", transport=httpx2.MockTransport(_handler), url_policy=policy
+        "https://api.example.com/mcp", transport=httpx.MockTransport(_handler), url_policy=policy
     ) as transport:
         with pytest.raises(expected_exc, match="redirect"):
             await transport.list_tools()
@@ -629,7 +629,7 @@ async def test_streamable_http_transport_concurrent_close_during_open_closes_cli
 
     server = _build_test_mcp_server()
     open_transport = StreamableHTTPTransport("https://mcp.test/mcp", transport=ASGIStreamingTransport(server.app))
-    created_http_clients: list[httpx2.AsyncClient] = []
+    created_http_clients: list[httpx.AsyncClient] = []
     real_aenter = MCPStreamableHTTPClient.__aenter__
 
     async def _racing_aenter(self: Any) -> Any:

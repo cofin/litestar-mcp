@@ -50,8 +50,17 @@ Install optional extras when you need distributed queues, OAuth JWT helpers, tra
 | `google-genai` | `google-genai>=2.29.0` | Google GenAI model adapter (`GoogleGenAIClient`) for the agent runtime |
 | `oauth` | `pyjwt[crypto]>=2.10.1` | OAuth 2.1 JWT verification and authorization proxy helpers |
 | `opentelemetry` | `opentelemetry-api>=1.20.0` | OpenTelemetry span emission via `TelemetryConfig` |
-| `queues` | `litestar-queues>=0.13.0` | Distributed MCP tasks, durable workflows, and queued agent turns |
+| `queues` | `litestar-queues>=0.21.0` | Distributed MCP tasks, durable workflows, and queued agent turns |
 | `all` | All seven extras above | Every optional integration in one install |
+
+---
+
+## Outbound HTTP and Custom CAs
+
+litestar-mcp uses `httpx` (>=0.29,<1) for outbound HTTP requests and decodes streaming server-sent events with a built-in client SSE reader.
+
+- **Private certificate authorities**: httpx uses the certifi CA bundle by default. Set `SSL_CERT_FILE` to point at an internal CA bundle when connecting to private endpoints.
+- **Opting into httpx2**: Applications that prefer httpx2 can call `httpx2.alias_httpx()` at process startup before importing litestar-mcp so httpx imports resolve to httpx2.
 
 ---
 

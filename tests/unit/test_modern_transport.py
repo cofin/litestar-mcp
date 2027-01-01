@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
-import httpx2
+import httpx
 import msgspec
 import pytest
 from litestar import Litestar, get, post
@@ -211,7 +211,7 @@ async def test_request_meta_is_isolated_between_concurrent_calls() -> None:
         return str(metadata["example.org/entries"][0]["value"])
 
     app = Litestar(route_handlers=[read_meta], plugins=[LitestarMCP()])
-    async with httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client:
+    async with httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client:
         requests = [
             mcp_envelope("tools/call", {"name": "read_meta", "_meta": {"example.org/entries": [{"value": value}]}})
             for value in ("first", "second")
@@ -820,7 +820,7 @@ async def test_get_mcp_resolved_protocol_version_header(mode: str, expected_vers
     app = _app()
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         headers: dict[str, str] = {"Accept": "text/event-stream, application/json"}
         if mode == "explicit_header":
@@ -849,7 +849,7 @@ async def test_get_mcp_returns_503_when_stream_limit_exceeded() -> None:
     app = _app(MCPConfig(subscription_max_streams=1))
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
         client.stream("GET", "/mcp", headers={"Accept": "text/event-stream"}) as first,
     ):
         assert first.status_code == 200
@@ -909,7 +909,7 @@ async def test_post_subscriptions_listen_accepts_authorized_resources() -> None:
     app = _app(MCPConfig(subscription_authorizer=async_auth))
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         body, headers = mcp_envelope(
             "subscriptions/listen", {"notifications": {"resourceSubscriptions": ["allowed://doc"]}}, msg_id="sub-auth"
@@ -933,7 +933,7 @@ async def test_get_mcp_session_sse_delivers_events_strips_2026_meta_and_closes_o
     plugin = app.plugins.get(LitestarMCP)
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         init_resp = await client.post(
             "/mcp",
@@ -1182,7 +1182,7 @@ async def test_meta_log_level_2026_and_post_sse_gating(
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
         client.stream("POST", "/mcp", json=dbg_body, headers=dbg_headers) as dbg_resp,
         client.stream("POST", "/mcp", json=tools_body, headers=tools_headers) as tools_resp,
     ):
@@ -1233,7 +1233,7 @@ async def test_session_set_level_store_sync_and_get_sse() -> None:
         MCPStreamableHTTPClient(
             "http://testserver.local/mcp", transport=ASGIStreamingTransport(app), protocol_version="2025-11-25"
         ) as mcp_client,
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as http_client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as http_client,
     ):
         await mcp_client.initialize()
         sid = mcp_client.session_id
@@ -1390,7 +1390,7 @@ async def test_legacy_post_streams_logs_inline_without_get_sse_and_isolates_mode
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         init_resp = await client.post(
             "/mcp",
@@ -1532,7 +1532,7 @@ async def test_aborted_sse_response_runs_stream_cleanup_and_releases_slot() -> N
         assert plugin.registry.subscription_manager._streams == {}
 
         async with (
-            httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+            httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
             client.stream("GET", "/mcp", headers={"Accept": "text/event-stream"}) as followup,
         ):
             assert followup.status_code == 200

@@ -7,7 +7,7 @@ import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 from litestar.channels import ChannelsPlugin
@@ -25,6 +25,7 @@ from litestar_mcp.core.sse import (
     log_level_allows,
     validate_log_level,
 )
+from litestar_mcp.core.sse_client import EventSource
 from litestar_mcp.mcp.registry import Registry
 from litestar_mcp.mcp.routes import (
     MCP_OWNER_ID_SCOPE_KEY,
@@ -383,7 +384,7 @@ def _with_owner_header(app: "ASGIApp") -> "ASGIApp":
 
 @asynccontextmanager
 async def _open_http_sse_queue(
-    client: httpx2.AsyncClient, url: str, *, headers: dict[str, str]
+    client: httpx.AsyncClient, url: str, *, headers: dict[str, str]
 ) -> "AsyncIterator[asyncio.Queue[dict[str, Any]]]":
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     ready = asyncio.Event()
@@ -393,7 +394,7 @@ async def _open_http_sse_queue(
             async with client.stream("GET", url, headers=headers) as response:
                 assert response.status_code == 200
                 ready.set()
-                async for event in httpx2.EventSource(response):
+                async for event in EventSource(response):
                     if event.data:
                         payload = from_json(event.data)
                         if isinstance(payload, dict):
@@ -743,7 +744,7 @@ async def test_http_resources_subscribe_unsubscribe_and_get_sse_live_delivery() 
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client,
     ):
         modern_sub = await client.post(
             "/mcp",
@@ -885,7 +886,7 @@ async def test_http_subscription_authorizer_denies_subscribe_and_isolates_owner_
     app = Litestar(plugins=[plugin])
     wrapped = _with_owner_header(app)
 
-    async def _init_owner(client: httpx2.AsyncClient, owner: str) -> str:
+    async def _init_owner(client: httpx.AsyncClient, owner: str) -> str:
         resp = await client.post(
             "/mcp",
             headers={
@@ -906,9 +907,9 @@ async def test_http_subscription_authorizer_denies_subscribe_and_isolates_owner_
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(wrapped), base_url="http://testserver") as raw_client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(wrapped), base_url="http://testserver") as raw_client,
     ):
-        client: httpx2.AsyncClient = raw_client
+        client: httpx.AsyncClient = raw_client
         alice_sid = await _init_owner(client, "user:alice")
         bob_sid = await _init_owner(client, "user:bob")
 
@@ -930,7 +931,7 @@ async def test_http_subscription_authorizer_denies_subscribe_and_isolates_owner_
             _open_http_sse_queue(client, "/mcp", headers=bob_sse_headers) as bob_events,
         ):
 
-            async def _subscribe(owner: str, sid: str, uri: str, req_id: int) -> httpx2.Response:
+            async def _subscribe(owner: str, sid: str, uri: str, req_id: int) -> httpx.Response:
                 return await client.post(
                     "/mcp",
                     headers={

@@ -11,11 +11,12 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from uuid import uuid4
 
 import anyio
-import httpx2
+import httpx
 from litestar.exceptions import SerializationException
 
 from litestar_mcp.__metadata__ import __version__
 from litestar_mcp.core.serialization import decode_json, encode_json
+from litestar_mcp.core.sse_client import EventSource, ServerSentEvent
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME, _TokenProviderAuth
 from litestar_mcp.mcp.client import MCPClientError
@@ -151,10 +152,10 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         self,
         sse_url: "str",
         *,
-        client: "httpx2.AsyncClient | None" = None,
-        transport: "httpx2.AsyncBaseTransport | None" = None,
+        client: "httpx.AsyncClient | None" = None,
+        transport: "httpx.AsyncBaseTransport | None" = None,
         headers: "Mapping[str, str] | None" = None,
-        auth: "httpx2.Auth | None" = None,
+        auth: "httpx.Auth | None" = None,
         token_provider: "TokenProvider | None" = None,
         url_policy: "OutboundURLPolicy | None" = None,
         allow_cross_origin_endpoint: "bool" = False,
@@ -170,17 +171,17 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
 
         Args:
             sse_url: Initial `GET` SSE stream endpoint URL.
-            client: Optional caller-managed `httpx2.AsyncClient` (never closed by this transport).
-            transport: Optional `httpx2.AsyncBaseTransport` (for example `ASGIStreamingTransport`).
+            client: Optional caller-managed `httpx.AsyncClient` (never closed by this transport).
+            transport: Optional `httpx.AsyncBaseTransport` (for example `ASGIStreamingTransport`).
             headers: Optional static HTTP headers merged onto outbound `GET` and `POST` requests.
-            auth: Optional `httpx2.Auth` implementation (mutually exclusive with `token_provider`).
+            auth: Optional `httpx.Auth` implementation (mutually exclusive with `token_provider`).
             token_provider: Optional sync or async bearer token callable (mutually exclusive with `auth`).
             url_policy: Optional fail-closed `OutboundURLPolicy` enforced on `sse_url` and `post_endpoint`.
             allow_cross_origin_endpoint: Permit `event: endpoint` targets on a different origin than `sse_url`.
             client_info: Optional `clientInfo` metadata sent during `initialize`.
             capabilities: Optional client capabilities advertised during `initialize`.
             protocol_version: Target legacy MCP protocol version (defaults to `"2025-03-26"`).
-            max_event_size: Maximum SSE event byte size passed to `httpx2.EventSource`.
+            max_event_size: Maximum SSE event byte size passed to `EventSource`.
             endpoint_timeout: Positive finite timeout in seconds to receive the initial `event: endpoint` frame.
             request_timeout: Positive finite timeout in seconds to receive each JSON-RPC response.
             notification_handler: Optional sync or async callback invoked for server-push notifications.
@@ -213,7 +214,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         self._custom_client = client
         self._custom_transport = transport
         self._headers: dict[str, str] = dict(headers) if headers is not None else {}
-        self._effective_auth: httpx2.Auth | None = (
+        self._effective_auth: httpx.Auth | None = (
             auth
             if auth is not None
             else (
@@ -232,7 +233,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         self._endpoint_timeout = validated_endpoint_timeout
         self._request_timeout = validated_request_timeout
         self._notification_handler = notification_handler
-        self._owned_http_client: httpx2.AsyncClient | None = None
+        self._owned_http_client: httpx.AsyncClient | None = None
         self._sse_task: asyncio.Task[None] | None = None
         self._notification_tasks: set[asyncio.Task[None]] = set()
         self._endpoint_ready: asyncio.Event = asyncio.Event()
@@ -247,9 +248,9 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
     @staticmethod
     def _validate_constructor_args(
         *,
-        client: "httpx2.AsyncClient | None",
-        transport: "httpx2.AsyncBaseTransport | None",
-        auth: "httpx2.Auth | None",
+        client: "httpx.AsyncClient | None",
+        transport: "httpx.AsyncBaseTransport | None",
+        auth: "httpx.Auth | None",
         token_provider: "TokenProvider | None",
         url_policy: "OutboundURLPolicy | None",
         protocol_version: "str",
@@ -412,7 +413,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
                 if owned_http_client is not None:
                     await owned_http_client.aclose()
 
-    async def _ensure_connected(self) -> "tuple[httpx2.AsyncClient, str]":
+    async def _ensure_connected(self) -> "tuple[httpx.AsyncClient, str]":
         """Ensure the SSE stream has been opened and the `POST` message endpoint has been validated."""
         existing_endpoint = self.post_endpoint
         if existing_endpoint is not None and self._sse_task is not None:
@@ -448,13 +449,13 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             self._stream_error = None
             self._endpoint_ready = asyncio.Event()
 
-            active_http_client: httpx2.AsyncClient
+            active_http_client: httpx.AsyncClient
             if self._custom_client is not None:
                 active_http_client = self._custom_client
             elif self._owned_http_client is not None:
                 active_http_client = self._owned_http_client
             else:
-                created_owned = httpx2.AsyncClient(
+                created_owned = httpx.AsyncClient(
                     auth=self._effective_auth,
                     follow_redirects=False,
                     timeout=self._request_timeout,
@@ -501,10 +502,10 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             msg = "Legacy SSE stream did not announce a message endpoint"
             raise MCPClientError(msg)
 
-    async def _sse_reader_loop(self, http_client: "httpx2.AsyncClient") -> "None":
+    async def _sse_reader_loop(self, http_client: "httpx.AsyncClient") -> "None":
         """Maintain the persistent `GET` SSE connection and dispatch `endpoint` and `message` frames."""
         stream_headers = _merge_headers(self._headers, {"Accept": "text/event-stream"})
-        stream_timeout = httpx2.Timeout(self._request_timeout, read=None)
+        stream_timeout = httpx.Timeout(self._request_timeout, read=None)
         failure: Exception | None = None
         try:
             async with http_client.stream(
@@ -515,7 +516,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
                 if response.status_code >= _HTTP_ERROR_MIN:
                     raw_body = await response.aread()
                     self._raise_for_sse_http_error(response.status_code, raw_body)
-                event_source = httpx2.EventSource(response, max_event_size=self._max_event_size)
+                event_source = EventSource(response, max_event_size=self._max_event_size)
                 async for sse_event in event_source:
                     await self._handle_sse_event(sse_event)
             if self.post_endpoint is None:
@@ -526,7 +527,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             raise
         except (URLPolicyError, MCPClientError) as exc:
             failure = exc
-        except (httpx2.HTTPError, SerializationException, OSError, RuntimeError, ValueError) as exc:
+        except (httpx.HTTPError, SerializationException, OSError, RuntimeError, ValueError) as exc:
             msg = f"Legacy SSE stream failed: {exc}"
             wrapped = MCPClientError(msg)
             wrapped.__cause__ = exc
@@ -550,7 +551,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             self._fail_pending_futures(closed_error)
         self._endpoint_ready.set()
 
-    async def _handle_sse_event(self, sse_event: "httpx2.ServerSentEvent") -> "None":
+    async def _handle_sse_event(self, sse_event: "ServerSentEvent") -> "None":
         """Process one SSE event frame from the legacy server stream."""
         event_name = sse_event.event.strip().lower()
         if event_name == "endpoint":
@@ -632,13 +633,13 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
 
     async def _post_message(
         self,
-        http_client: "httpx2.AsyncClient",
+        http_client: "httpx.AsyncClient",
         post_endpoint: "str",
         message: "dict[str, Any]",
         headers: "dict[str, str]",
         *,
         method: "str",
-    ) -> "httpx2.Response":
+    ) -> "httpx.Response":
         """Send an encoded JSON-RPC 2.0 `POST` request with redirects disabled."""
         try:
             return await http_client.post(
@@ -648,13 +649,13 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
                 follow_redirects=False,
                 timeout=self._request_timeout,
             )
-        except httpx2.HTTPError as exc:
+        except httpx.HTTPError as exc:
             msg = f"Legacy SSE POST failed for {method!r}: {exc}"
             raise MCPClientError(msg) from exc
 
-    def _try_extract_inline_response(self, response: "httpx2.Response", req_id: "str") -> "dict[str, Any] | None":
+    def _try_extract_inline_response(self, response: "httpx.Response", req_id: "str") -> "dict[str, Any] | None":
         """Return an inline HTTP `200 OK` JSON-RPC result or raise its JSON-RPC error when present."""
-        if response.status_code != httpx2.codes.OK or not response.content:
+        if response.status_code != httpx.codes.OK or not response.content:
             return None
         content_type = response.headers.get("content-type", "").lower()
         if "application/json" not in content_type:
@@ -706,7 +707,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             )
         return MCPClientError(str(error_payload))
 
-    def _raise_for_redirect(self, response: "httpx2.Response", *, context: "str") -> "NoReturn":
+    def _raise_for_redirect(self, response: "httpx.Response", *, context: "str") -> "NoReturn":
         """Raise `URLPolicyError` or `MCPClientError` describing a refused HTTP `3xx` redirect."""
         location = response.headers.get("location", "")
         msg = f"Outbound legacy SSE transport refused HTTP {response.status_code} redirect while {context}"
@@ -717,7 +718,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         raise MCPClientError(msg)
 
     @classmethod
-    def _raise_for_http_error(cls, response: "httpx2.Response", *, context: "str") -> "NoReturn":
+    def _raise_for_http_error(cls, response: "httpx.Response", *, context: "str") -> "NoReturn":
         """Raise `MCPClientError` for HTTP `>= 400` `POST` responses, preserving JSON-RPC error envelopes."""
         err_body: Any = None
         if response.content:

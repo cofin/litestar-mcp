@@ -8,7 +8,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, post
 from litestar.testing import TestClient
@@ -173,7 +173,7 @@ async def test_interop_2025_11_25_sse_logging_task_and_session_delete() -> None:
             await client.terminate_session()
             assert cast("Any", client).session_id is None
 
-            async with httpx2.AsyncClient(transport=ASGIStreamingTransport(conformance_server.app)) as raw_client:
+            async with httpx.AsyncClient(transport=ASGIStreamingTransport(conformance_server.app)) as raw_client:
                 stale_headers = {
                     MCP_SESSION_ID_HEADER: terminated_session_id,
                     "MCP-Protocol-Version": "2025-11-25",

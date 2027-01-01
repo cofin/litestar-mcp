@@ -9,7 +9,7 @@ from importlib import import_module
 from typing import TYPE_CHECKING, Any, Literal, Protocol, runtime_checkable
 from uuid import uuid4
 
-import httpx2
+import httpx
 import msgspec
 
 from litestar_mcp.core.exceptions import MissingDependencyError
@@ -670,7 +670,7 @@ def _parse_chunk_deltas(chunk: "Any") -> "tuple[list[ModelDelta], Any | None, st
 
 
 class GoogleGenAIClient:
-    """First-party Google GenAI model client wrapping google.genai with httpx2 support."""
+    """First-party Google GenAI model client wrapping google.genai with httpx support."""
 
     supports_generation_options = True
 
@@ -689,7 +689,7 @@ class GoogleGenAIClient:
         service_tier: "ServiceTier | None" = None,
         response_schema: "Any | None" = None,
         cached_content: "str | None" = None,
-        http_client: "httpx2.AsyncClient | None" = None,
+        http_client: "httpx.AsyncClient | None" = None,
         http_options: "Any | None" = None,
         client: "Any | None" = None,
     ) -> "None":
@@ -713,7 +713,7 @@ class GoogleGenAIClient:
         self.http_options = http_options
         self._client = client
         self._owns_client = client is None
-        self._owned_http_client: httpx2.AsyncClient | None = None
+        self._owned_http_client: httpx.AsyncClient | None = None
         self._types_module: Any | None = None
 
     async def __aenter__(self) -> "Self":
@@ -725,7 +725,7 @@ class GoogleGenAIClient:
         await self.aclose()
 
     async def aclose(self) -> "None":
-        """Close internally owned Google GenAI SDK and `httpx2.AsyncClient` resources."""
+        """Close internally owned Google GenAI SDK and `httpx.AsyncClient` resources."""
         if self._client is not None and self._owns_client:
             client, self._client = self._client, None
             aio = getattr(client, "aio", None)
@@ -755,7 +755,7 @@ class GoogleGenAIClient:
         )
 
     def _build_http_options(self, types_module: "Any") -> "Any | None":
-        """Build google.genai.types.HttpOptions wired with httpx2.AsyncClient when configured."""
+        """Build google.genai.types.HttpOptions wired with httpx.AsyncClient when configured."""
         if self.http_options is not None:
             return self.http_options
         http_options_cls = getattr(types_module, "HttpOptions", None)
@@ -764,7 +764,7 @@ class GoogleGenAIClient:
         if self.http_client is not None:
             return http_options_cls(httpx_async_client=self.http_client)
         if self._owned_http_client is None:
-            self._owned_http_client = httpx2.AsyncClient(follow_redirects=False)
+            self._owned_http_client = httpx.AsyncClient(follow_redirects=False)
         return http_options_cls(httpx_async_client=self._owned_http_client)
 
     def _ensure_client(self) -> "tuple[Any, Any]":
@@ -1143,7 +1143,7 @@ class FallbackModelProvider:
 
         if isinstance(exc, ProviderHTTPError):
             return exc.status_code in self._retryable_statuses
-        return isinstance(exc, (httpx2.TransportError, TimeoutError, ConnectionError))
+        return isinstance(exc, (httpx.TransportError, TimeoutError, ConnectionError))
 
     async def stream_turn(
         self,
@@ -1167,7 +1167,7 @@ class FallbackModelProvider:
                 async for delta in stream:
                     yielded_any = True
                     yield delta
-            except (ProviderHTTPError, httpx2.TransportError, TimeoutError, ConnectionError) as exc:
+            except (ProviderHTTPError, httpx.TransportError, TimeoutError, ConnectionError) as exc:
                 if yielded_any or idx + 1 >= len(self._models) or not self._is_retryable_error(exc):
                     raise
                 failover_exc = exc

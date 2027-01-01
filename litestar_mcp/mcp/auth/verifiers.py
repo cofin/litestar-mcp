@@ -10,7 +10,7 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-import httpx2
+import httpx
 from litestar.exceptions import SerializationException
 
 from litestar_mcp.core.exceptions import MissingDependencyError
@@ -270,7 +270,7 @@ class StaticTokenVerifier:
 
 
 class IntrospectionTokenVerifier:
-    """RFC 7662 opaque OAuth 2.0 token introspection verifier over `httpx2`."""
+    """RFC 7662 opaque OAuth 2.0 token introspection verifier over `httpx`."""
 
     __slots__ = (
         "_allow_insecure_http",
@@ -297,7 +297,7 @@ class IntrospectionTokenVerifier:
         headers: "Mapping[str, str] | None" = None,
         allow_insecure_http: "bool" = False,
         allow_private_networks: "bool" = False,
-        http_client: "httpx2.AsyncClient | None" = None,
+        http_client: "httpx.AsyncClient | None" = None,
     ) -> "None":
         self._introspection_url = validate_outbound_url(
             introspection_url, allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks
@@ -336,7 +336,7 @@ class IntrospectionTokenVerifier:
         self._allow_private_networks = allow_private_networks
         self._http_client = http_client
 
-    async def _post_introspection(self, client: "httpx2.AsyncClient", url: "str", token: "str") -> "httpx2.Response":
+    async def _post_introspection(self, client: "httpx.AsyncClient", url: "str", token: "str") -> "httpx.Response":
         request_headers = {"Accept": "application/json", **self._headers}
         if self._client_id is not None and self._client_secret is not None:
             return await client.post(
@@ -450,7 +450,7 @@ class TokenInfoVerifier:
         timeout: "float" = 10.0,
         allow_insecure_http: "bool" = False,
         allow_private_networks: "bool" = False,
-        http_client: "httpx2.AsyncClient | None" = None,
+        http_client: "httpx.AsyncClient | None" = None,
     ) -> "None":
         """Initialize the verifier.
 
@@ -527,7 +527,7 @@ class TokenInfoVerifier:
             self._write_cache(digest, verified)
         return verified
 
-    async def _send_token(self, client: "httpx2.AsyncClient", url: "str", token: "str") -> "httpx2.Response":
+    async def _send_token(self, client: "httpx.AsyncClient", url: "str", token: "str") -> "httpx.Response":
         headers = {"Accept": "application/json"}
         if self._use_bearer_header:
             headers["Authorization"] = f"Bearer {token}"
@@ -600,9 +600,9 @@ class TokenInfoVerifier:
 
 async def _fetch_token_payload(
     url: "str",
-    send: "Callable[[httpx2.AsyncClient, str], Awaitable[httpx2.Response]]",
+    send: "Callable[[httpx.AsyncClient, str], Awaitable[httpx.Response]]",
     *,
-    http_client: "httpx2.AsyncClient | None",
+    http_client: "httpx.AsyncClient | None",
     timeout: "float",
     allow_insecure_http: "bool",
     allow_private_networks: "bool",
@@ -614,9 +614,9 @@ async def _fetch_token_payload(
         if http_client is not None:
             response = await send(http_client, url)
         else:
-            async with httpx2.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
                 response = await send(client, url)
-    except httpx2.HTTPError:
+    except httpx.HTTPError:
         return None
     if response.status_code != _HTTP_STATUS_OK:
         return None
@@ -711,7 +711,7 @@ class JWTVerifier:
         timeout: "float" = 10.0,
         allow_insecure_http: "bool" = False,
         allow_private_networks: "bool" = False,
-        http_client: "httpx2.AsyncClient | None" = None,
+        http_client: "httpx.AsyncClient | None" = None,
     ) -> "None":
         jwt_mod = _import_pyjwt()
         if not isinstance(issuer, str) or not issuer.strip():
@@ -783,18 +783,18 @@ class JWTVerifier:
             return self._jwks_signing_keys[0]
         return None
 
-    async def _fetch_jwks_response(self, url: "str") -> "httpx2.Response | None":
+    async def _fetch_jwks_response(self, url: "str") -> "httpx.Response | None":
         try:
             if self._http_client is not None:
                 return await self._http_client.get(
                     url, headers={"Accept": "application/json"}, follow_redirects=False, timeout=self._timeout
                 )
-            async with httpx2.AsyncClient(timeout=self._timeout, follow_redirects=False) as raw_client:
-                client: httpx2.AsyncClient = raw_client
+            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as raw_client:
+                client: httpx.AsyncClient = raw_client
                 return await client.get(
                     url, headers={"Accept": "application/json"}, follow_redirects=False, timeout=self._timeout
                 )
-        except httpx2.HTTPError:
+        except httpx.HTTPError:
             return None
 
     async def _refresh_jwks_locked(self) -> "bool":

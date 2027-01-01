@@ -6,7 +6,7 @@ import subprocess
 import sys
 from typing import Any, cast
 
-import httpx2
+import httpx
 import pytest
 
 from litestar_mcp.core.serialization import encode_json
@@ -256,9 +256,9 @@ async def test_discover_oidc_provider_parses_valid_configuration(
     expected_scopes: tuple[str, ...],
 ) -> None:
     _patch_public_dns(monkeypatch)
-    seen_requests: list[httpx2.Request] = []
+    seen_requests: list[httpx.Request] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_requests.append(request)
         doc: dict[str, Any] = {
             "issuer": doc_issuer,
@@ -272,9 +272,9 @@ async def test_discover_oidc_provider_parses_valid_configuration(
             doc["token_endpoint_auth_methods_supported"] = auth_methods
         if explicit_scopes is None and doc_issuer == "https://idp.example.com":
             doc["scopes_supported"] = ["openid", "email", "profile", "offline_access"]
-        return httpx2.Response(200, content=encode_json(doc), headers={"content-type": "application/json"})
+        return httpx.Response(200, content=encode_json(doc), headers={"content-type": "application/json"})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         config = await discover_oidc_provider(issuer, name="custom-oidc", scopes=explicit_scopes, http_client=client)
 
     assert len(seen_requests) == 1
@@ -300,12 +300,12 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
     _patch_public_dns(monkeypatch)
     request_count = 0
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal request_count
         request_count += 1
-        return httpx2.Response(302, headers={"location": "https://evil.example.com/.well-known/openid-configuration"})
+        return httpx.Response(302, headers={"location": "https://evil.example.com/.well-known/openid-configuration"})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True) as client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True) as client:
         with pytest.raises(ValueError, match="HTTP status 302"):
             await discover_oidc_provider("https://idp.example.com", http_client=client)
 
@@ -399,12 +399,12 @@ async def test_discover_oidc_provider_failure_cases(
     _patch_public_dns(monkeypatch, ip=resolved_ip)
     calls = 0
 
-    def handler(_request: httpx2.Request) -> httpx2.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
-        return httpx2.Response(status_code, content=body)
+        return httpx.Response(status_code, content=body)
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(ValueError, match=error_pattern):
             await discover_oidc_provider(issuer, http_client=client)
 
@@ -415,7 +415,7 @@ async def test_discover_oidc_provider_failure_cases(
 async def test_discover_oidc_provider_local_dev_and_private_network_controls() -> None:
     calls = 0
 
-    def handler(_request: httpx2.Request) -> httpx2.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
         doc = {
@@ -423,9 +423,9 @@ async def test_discover_oidc_provider_local_dev_and_private_network_controls() -
             "authorization_endpoint": "http://127.0.0.1:8080/authorize",
             "token_endpoint": "http://127.0.0.1:8080/token",
         }
-        return httpx2.Response(200, content=encode_json(doc))
+        return httpx.Response(200, content=encode_json(doc))
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
         with pytest.raises(ValueError, match="disallowed IP"):
             await discover_oidc_provider(
                 "http://127.0.0.1:8080", allow_insecure_http=True, allow_private_networks=False, http_client=client
@@ -448,22 +448,22 @@ async def test_discover_oidc_provider_local_dev_and_private_network_controls() -
 async def test_discover_oidc_provider_manages_owned_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_public_dns(monkeypatch)
     seen_client_kwargs: list[dict[str, Any]] = []
-    real_async_client = httpx2.AsyncClient
+    real_async_client = httpx.AsyncClient
 
-    def handler(_request: httpx2.Request) -> httpx2.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         doc = {
             "issuer": "https://idp.example.com",
             "authorization_endpoint": "https://idp.example.com/authorize",
             "token_endpoint": "https://idp.example.com/token",
         }
-        return httpx2.Response(200, content=encode_json(doc))
+        return httpx.Response(200, content=encode_json(doc))
 
-    def client_factory(**kwargs: Any) -> httpx2.AsyncClient:
+    def client_factory(**kwargs: Any) -> httpx.AsyncClient:
         seen_client_kwargs.append(dict(kwargs))
-        kwargs["transport"] = httpx2.MockTransport(handler)
+        kwargs["transport"] = httpx.MockTransport(handler)
         return real_async_client(**kwargs)
 
-    monkeypatch.setattr(httpx2, "AsyncClient", client_factory)
+    monkeypatch.setattr(httpx, "AsyncClient", client_factory)
     config = await discover_oidc_provider("https://idp.example.com", timeout=5.5)
 
     assert seen_client_kwargs == [{"follow_redirects": False, "timeout": 5.5}]

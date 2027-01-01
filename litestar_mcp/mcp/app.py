@@ -58,7 +58,7 @@ from litestar_mcp.utils.handler_signature import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
 
-    import httpx2
+    import httpx
     from litestar.background_tasks import BackgroundTask, BackgroundTasks
     from litestar.config.response_cache import CACHE_FOREVER
     from litestar.datastructures import CacheControlHeader, ETag
@@ -1273,7 +1273,7 @@ class MCP:
         spec: "Mapping[str, Any] | str | bytes | Path",
         *,
         name: "str | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         base_url: "str | None" = None,
         allowed_hosts: "Sequence[str] | None" = None,
         allow_insecure_http: "bool" = False,
@@ -1292,7 +1292,7 @@ class MCP:
         Args:
             spec: OpenAPI 3.x mapping, raw JSON/YAML `str` or `bytes`, or local `Path`.
             name: Optional server and provider name overriding `spec['info']['title']`.
-            client: Optional pre-configured `httpx2.AsyncClient` for outbound API calls.
+            client: Optional pre-configured `httpx.AsyncClient` for outbound API calls.
             base_url: Explicit target API base URL overriding `spec['servers'][0]['url']`.
             allowed_hosts: Allowed outbound hostnames or `host:port` entries.
             allow_insecure_http: Opt-in to allow `http://` target URLs.
@@ -1364,7 +1364,7 @@ class MCP:
             token_provider: Optional sync or async callable injecting upstream auth credentials.
             protocol_version: MCP protocol version used for upstream requests.
             timeout: Positive finite HTTP timeout in seconds.
-            transport: Optional custom `httpx2.AsyncBaseTransport`.
+            transport: Optional custom `httpx.AsyncBaseTransport`.
             config: Optional `MCPConfig` passed to the constructed `MCP` server.
             **kwargs: Additional keyword arguments forwarded to `MCP.__init__`.
 

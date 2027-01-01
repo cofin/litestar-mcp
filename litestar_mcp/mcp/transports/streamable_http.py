@@ -6,7 +6,7 @@ import math
 from typing import TYPE_CHECKING, Any
 
 import anyio
-import httpx2
+import httpx
 
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME, _TokenProviderAuth
@@ -36,10 +36,10 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         self,
         endpoint: "str",
         *,
-        client: "httpx2.AsyncClient | None" = None,
-        transport: "httpx2.AsyncBaseTransport | None" = None,
+        client: "httpx.AsyncClient | None" = None,
+        transport: "httpx.AsyncBaseTransport | None" = None,
         headers: "Mapping[str, str] | None" = None,
-        auth: "httpx2.Auth | None" = None,
+        auth: "httpx.Auth | None" = None,
         token_provider: "TokenProvider | None" = None,
         url_policy: "OutboundURLPolicy | None" = None,
         client_info: "Mapping[str, str] | None" = None,
@@ -52,10 +52,10 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
 
         Args:
             endpoint: Target MCP Streamable HTTP endpoint URL.
-            client: Optional caller-managed `httpx2.AsyncClient` (never closed by this transport).
-            transport: Optional `httpx2.AsyncBaseTransport` (for example `ASGIStreamingTransport`).
+            client: Optional caller-managed `httpx.AsyncClient` (never closed by this transport).
+            transport: Optional `httpx.AsyncBaseTransport` (for example `ASGIStreamingTransport`).
             headers: Optional static HTTP headers merged onto every outbound request.
-            auth: Optional `httpx2.Auth` implementation (mutually exclusive with `token_provider`).
+            auth: Optional `httpx.Auth` implementation (mutually exclusive with `token_provider`).
             token_provider: Optional sync or async bearer token callable (mutually exclusive with `auth`).
             url_policy: Optional fail-closed `OutboundURLPolicy` enforced on `endpoint` and live DNS lookups.
             client_info: Optional `clientInfo` metadata sent during handshake or `2026-07-28` requests.
@@ -106,7 +106,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         self._custom_client = client
         self._custom_transport = transport
         self._headers: dict[str, str] = dict(headers) if headers is not None else {}
-        self._effective_auth: httpx2.Auth | None = (
+        self._effective_auth: httpx.Auth | None = (
             auth
             if auth is not None
             else (
@@ -122,7 +122,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         self._max_event_size = max_event_size
         self._capabilities: dict[str, Any] | None = dict(capabilities) if capabilities is not None else None
         self._timeout = float(timeout)
-        self._owned_http_client: httpx2.AsyncClient | None = None
+        self._owned_http_client: httpx.AsyncClient | None = None
         self._mcp_client: MCPStreamableHTTPClient | None = None
         self._dns_validated = False
         self._lifecycle_gen: int = 0
@@ -164,7 +164,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         await mcp_client.notify(method, params)
 
     async def close(self) -> "None":
-        """Exit the wrapped `MCPStreamableHTTPClient` and close any locally owned `httpx2.AsyncClient`."""
+        """Exit the wrapped `MCPStreamableHTTPClient` and close any locally owned `httpx.AsyncClient`."""
         self._lifecycle_gen += 1
         mcp_client = self._mcp_client
         owned_http_client = self._owned_http_client
@@ -180,7 +180,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
                 if owned_http_client is not None:
                     await owned_http_client.aclose()
 
-    async def _reject_redirect_response(self, response: "httpx2.Response") -> "None":
+    async def _reject_redirect_response(self, response: "httpx.Response") -> "None":
         """Refuse HTTP 3xx responses so redirects are never followed or parsed as RPC payloads."""
         if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
             location = response.headers.get("location", "")
@@ -213,14 +213,14 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
                     raise MCPClientError(msg)
                 self._dns_validated = True
 
-            created_owned: httpx2.AsyncClient | None = None
-            active_http_client: httpx2.AsyncClient
+            created_owned: httpx.AsyncClient | None = None
+            active_http_client: httpx.AsyncClient
             if self._custom_client is not None:
                 active_http_client = self._custom_client
             elif self._owned_http_client is not None:
                 active_http_client = self._owned_http_client
             else:
-                created_owned = httpx2.AsyncClient(
+                created_owned = httpx.AsyncClient(
                     auth=self._effective_auth,
                     follow_redirects=False,
                     timeout=self._timeout,

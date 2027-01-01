@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any, Final, cast
 
-import httpx2
+import httpx
 import jwt
 import msgspec
 from litestar import Controller, post
@@ -171,7 +171,7 @@ async def fetch_jwks(url: "str", *, ttl: "int" = IAP_JWKS_CACHE_TTL) -> "dict[st
     cached = _JWKS_CACHE.get(url)
     if cached is not None and cached[0] > monotonic():
         return cached[1]
-    async with httpx2.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.get(url)
         response.raise_for_status()
         document = cast("dict[str, Any]", response.json())
@@ -219,7 +219,7 @@ def build_iap_token_validator(
                 issuer=issuer,
                 leeway=leeway_seconds,
             )
-        except (jwt.PyJWTError, httpx2.HTTPError, ValueError, KeyError, TypeError):
+        except (jwt.PyJWTError, httpx.HTTPError, ValueError, KeyError, TypeError):
             return None
         if not isinstance(claims, dict):
             return None

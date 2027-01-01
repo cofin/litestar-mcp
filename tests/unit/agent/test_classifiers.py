@@ -8,7 +8,7 @@ import types
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any
 
-import httpx2
+import httpx
 import pytest
 
 from litestar_mcp.agent.classifiers._types import (
@@ -40,12 +40,12 @@ from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json, encode_json
 
 
-def _mock_client(handler: Callable[[httpx2.Request], httpx2.Response]) -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+def _mock_client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-def _json_response(payload: Any, *, status_code: int = 200) -> httpx2.Response:
-    return httpx2.Response(status_code, headers={"content-type": "application/json"}, content=encode_json(payload))
+def _json_response(payload: Any, *, status_code: int = 200) -> httpx.Response:
+    return httpx.Response(status_code, headers={"content-type": "application/json"}, content=encode_json(payload))
 
 
 @pytest.mark.parametrize(
@@ -185,7 +185,7 @@ def test_gemini_vertex_endpoints_and_env_gating(
 async def test_gemini_developer_classify_wire_and_decoding() -> None:
     captured: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append((str(request.url), dict(request.headers), decode_json(request.content)))
         return _json_response({
             "model": "gemini-decision-2",
@@ -261,7 +261,7 @@ async def test_gemini_developer_classify_wire_and_decoding() -> None:
 )
 @pytest.mark.anyio
 async def test_gemini_binary_threshold_boundaries(probability: float, threshold: float, expected_passed: bool) -> None:
-    def handler(_: httpx2.Request) -> httpx2.Response:
+    def handler(_: httpx.Request) -> httpx.Response:
         return _json_response({"answers": {"check": {"type": "noul", "noul": probability}}})
 
     async with _mock_client(handler) as http_client:
@@ -279,7 +279,7 @@ async def test_gemini_vertex_token_provider_authorization(token_factory: Callabl
     seen_auth: list[str] = []
     seen_urls: list[str] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_urls.append(str(request.url))
         seen_auth.append(request.headers["authorization"])
         return _json_response({"answers": {"ok": {"type": "noul", "noul": 0.9}}})
@@ -332,7 +332,7 @@ async def test_gemini_vertex_adc_token_resolution_and_missing_dependency(monkeyp
     monkeypatch.setitem(sys.modules, "google.auth.transport", fake_transport)
     monkeypatch.setitem(sys.modules, "google.auth.transport.requests", fake_requests)
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_auth.append(request.headers.get("authorization", ""))
         return _json_response({"answers": {"ok": {"probability": 0.8}}})
 
@@ -387,7 +387,7 @@ async def test_gemini_missing_credentials_or_project_raises_before_http(
 async def test_provider_transport_json_errors(
     method: str, status_code: int, body: bytes, exc_type: type[Exception]
 ) -> None:
-    async with _mock_client(lambda _: httpx2.Response(status_code, content=body)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(status_code, content=body)) as http_client:
         transport = ProviderTransport(client=http_client)
         with pytest.raises(exc_type):
             if method == "post":
@@ -400,7 +400,7 @@ async def test_provider_transport_json_errors(
 async def test_provider_transport_get_json_and_client_ownership() -> None:
     seen_headers: list[dict[str, str]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_headers.append(dict(request.headers))
         return _json_response({"status": "ok"})
 
@@ -433,7 +433,7 @@ async def test_provider_transport_get_json_and_client_ownership() -> None:
 )
 @pytest.mark.anyio
 async def test_gemini_http_and_decode_errors(status_code: int, body: bytes, exc_type: type[Exception]) -> None:
-    async with _mock_client(lambda _: httpx2.Response(status_code, content=body)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(status_code, content=body)) as http_client:
         classifier = GeminiDecisionsClassifier(api_key="test-token-placeholder", client=http_client)
         with pytest.raises(exc_type):
             await classifier.classify("content", {"q": Binary()})
@@ -443,7 +443,7 @@ async def test_gemini_http_and_decode_errors(status_code: int, body: bytes, exc_
 async def test_gemini_aclose_preserves_injected_client_and_validates_before_http() -> None:
     calls = 0
 
-    def handler(_: httpx2.Request) -> httpx2.Response:
+    def handler(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
         return _json_response({"answers": {}})
@@ -544,7 +544,7 @@ async def test_bearer_decisions_classifier_wire_and_decoding(
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     captured: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append((str(request.url), dict(request.headers), decode_json(request.content)))
         answers: Any
         if classifier_cls is OpenAIDecisionsClassifier:
@@ -684,7 +684,7 @@ async def test_bearer_decisions_classifier_http_and_decode_errors(
     body: bytes,
     exc_type: type[Exception],
 ) -> None:
-    async with _mock_client(lambda _: httpx2.Response(status_code, content=body)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(status_code, content=body)) as http_client:
         classifier = classifier_cls(api_key="test-token-placeholder", client=http_client)
         with pytest.raises(exc_type):
             await classifier.classify("content", {"q": Binary()})
@@ -1084,9 +1084,9 @@ async def test_llm_classifier_malformed_output_with_stop_finish_reason() -> None
     assert exc_info.value.finish_reason is None
 
 
-def _google_payload_response(payload: dict[str, Any], *, stream: bool) -> httpx2.Response:
+def _google_payload_response(payload: dict[str, Any], *, stream: bool) -> httpx.Response:
     if stream:
-        return httpx2.Response(
+        return httpx.Response(
             200, headers={"content-type": "text/event-stream"}, content=b"data: " + encode_json(payload) + b"\n\n"
         )
     return _json_response(payload)
@@ -1315,7 +1315,7 @@ async def test_decisions_classifiers_reject_invalid_numbers(
     | type[TypesafeDecisionsClassifier],
     invalid: Any,
 ) -> None:
-    def handler(_: httpx2.Request) -> httpx2.Response:
+    def handler(_: httpx.Request) -> httpx.Response:
         if classifier_cls is OpenAIDecisionsClassifier:
             return _json_response({
                 "answers": [

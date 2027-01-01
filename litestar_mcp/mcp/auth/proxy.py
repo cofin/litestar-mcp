@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-import httpx2
+import httpx
 import msgspec
 from litestar.exceptions import SerializationException
 
@@ -248,8 +248,8 @@ class OAuthProxyConfig:
     """Permit `http://` URLs for `base_url` and outbound checks when explicitly enabled."""
     allow_private_networks: "bool" = False
     """Permit private, loopback, or link-local IP targets for outbound CIMD and upstream HTTP requests."""
-    http_client: "httpx2.AsyncClient | None" = None
-    """Optional caller-managed `httpx2.AsyncClient` used for outbound CIMD and upstream HTTP requests."""
+    http_client: "httpx.AsyncClient | None" = None
+    """Optional caller-managed `httpx.AsyncClient` used for outbound CIMD and upstream HTTP requests."""
 
     def __post_init__(self) -> "None":
         raw_upstream: object = self.upstream
@@ -898,13 +898,13 @@ class OAuthProxyService:
         try:
             if self._http_client is not None:
                 return await self._read_bounded_cimd_stream(self._http_client, url)
-            async with httpx2.AsyncClient(follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS) as raw_client:
-                client: httpx2.AsyncClient = raw_client
+            async with httpx.AsyncClient(follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS) as raw_client:
+                client: httpx.AsyncClient = raw_client
                 return await self._read_bounded_cimd_stream(client, url)
-        except httpx2.HTTPError as exc:
+        except httpx.HTTPError as exc:
             _raise_oauth_error("invalid_client", f"Failed to fetch CIMD metadata from {url}", cause=exc)
 
-    async def _read_bounded_cimd_stream(self, client: "httpx2.AsyncClient", url: "str") -> "bytes":
+    async def _read_bounded_cimd_stream(self, client: "httpx.AsyncClient", url: "str") -> "bytes":
         async with client.stream(
             "GET",
             url,
@@ -968,12 +968,12 @@ class OAuthProxyService:
                     self._http_client, token_endpoint, request_data, headers, basic_auth
                 )
             else:
-                async with httpx2.AsyncClient(
+                async with httpx.AsyncClient(
                     follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS
                 ) as raw_client:
-                    client: httpx2.AsyncClient = raw_client
+                    client: httpx.AsyncClient = raw_client
                     response = await self._send_token_post(client, token_endpoint, request_data, headers, basic_auth)
-        except httpx2.HTTPError as exc:
+        except httpx.HTTPError as exc:
             _raise_oauth_error(
                 "server_error",
                 "Upstream token endpoint request failed",
@@ -985,12 +985,12 @@ class OAuthProxyService:
 
     @staticmethod
     async def _send_token_post(
-        client: "httpx2.AsyncClient",
+        client: "httpx.AsyncClient",
         url: "str",
         data: "dict[str, str]",
         headers: "dict[str, str]",
         basic_auth: "tuple[str, str] | None",
-    ) -> "httpx2.Response":
+    ) -> "httpx.Response":
         if basic_auth is not None:
             return await client.post(
                 url,
@@ -1005,7 +1005,7 @@ class OAuthProxyService:
         )
 
     @staticmethod
-    def _parse_upstream_token_response(response: "httpx2.Response") -> "dict[str, Any]":
+    def _parse_upstream_token_response(response: "httpx.Response") -> "dict[str, Any]":
         payload: dict[str, Any] | None = None
         try:
             decoded = decode_json(response.content)

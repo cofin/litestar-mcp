@@ -1,4 +1,4 @@
-"""Gemini Decisions API classifier adapter over ``httpx2``."""
+"""Gemini Decisions API classifier adapter over ``httpx``."""
 
 import os
 import re
@@ -21,7 +21,7 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
     from typing import Self
 
-    import httpx2
+    import httpx
 
 __all__ = ("GeminiDecisionsClassifier",)
 
@@ -44,7 +44,7 @@ class GeminiDecisionsClassifier:
         location: "str" = "global",
         base_url: "str | None" = None,
         token_provider: "Callable[[], Awaitable[str] | str] | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         timeout: "float" = 30.0,
     ) -> "None":
         """Initialize the Gemini Decisions API classifier."""
@@ -92,7 +92,7 @@ class GeminiDecisionsClassifier:
         await self.aclose()
 
     async def aclose(self) -> "None":
-        """Close an internally created ``httpx2.AsyncClient``."""
+        """Close an internally created ``httpx.AsyncClient``."""
         await self._transport.aclose()
 
     async def classify(self, content: "str", questions: "Mapping[str, Question]") -> "ClassifierResponse":

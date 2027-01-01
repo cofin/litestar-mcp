@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar
 from litestar.stores.memory import MemoryStore
@@ -69,7 +69,7 @@ def _make_upstream(
 def _make_proxy(
     *,
     upstream: UpstreamOAuthProviderConfig | None = None,
-    http_client: httpx2.AsyncClient | None = None,
+    http_client: httpx.AsyncClient | None = None,
     store: MemoryStore | None = None,
     enable_dcr: bool = True,
     enable_cimd: bool = True,
@@ -236,10 +236,10 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
     _patch_dns(monkeypatch)
     seen_token_requests: list[tuple[dict[str, str], dict[str, str]]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         form = {k: v[0] for k, v in parse_qs(request.content.decode("utf-8")).items()}
         seen_token_requests.append((dict(request.headers), form))
-        return httpx2.Response(
+        return httpx.Response(
             200,
             json={
                 "access_token": "test-token-placeholder",
@@ -250,7 +250,7 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
         )
 
     store = _RecordingStore()
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
         upstream = _make_upstream(
             auth_method=auth_method,
             extra_authorize_params={
@@ -346,10 +346,10 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
 @pytest.mark.anyio
 async def test_failed_exchange_token_burns_single_use_code(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_dns(monkeypatch)
-    transport = httpx2.MockTransport(
-        lambda _request: httpx2.Response(200, json={"access_token": "test-token-placeholder", "token_type": "Bearer"})
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(200, json={"access_token": "test-token-placeholder", "token_type": "Bearer"})
     )
-    async with httpx2.AsyncClient(transport=transport) as http_client:
+    async with httpx.AsyncClient(transport=transport) as http_client:
         service = _make_proxy(http_client=http_client)
         dcr = await service.register_client({"redirect_uris": ["http://localhost:8765/cb"]})
         verifier, challenge = generate_pkce_pair()
@@ -420,11 +420,11 @@ async def test_cimd_resolution_caches_client_and_runs_pkce_flow(monkeypatch: pyt
     cimd_url = "https://client.example.com/oauth/client-metadata.json"
     fetch_count = 0
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal fetch_count
         if str(request.url) == cimd_url:
             fetch_count += 1
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 json={
                     "client_id": cimd_url,
@@ -433,11 +433,11 @@ async def test_cimd_resolution_caches_client_and_runs_pkce_flow(monkeypatch: pyt
                 },
             )
         if str(request.url) == "https://idp.example.com/token":
-            return httpx2.Response(200, json={"access_token": "test-token-placeholder", "token_type": "Bearer"})
-        return httpx2.Response(404)
+            return httpx.Response(200, json={"access_token": "test-token-placeholder", "token_type": "Bearer"})
+        return httpx.Response(404)
 
     store = MemoryStore()
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
         service = _make_proxy(http_client=http_client, store=store, allowed_redirect_hosts=("client.example.com",))
         resolved = await service.resolve_client(cimd_url)
         assert isinstance(resolved, RegisteredClient)
@@ -496,12 +496,12 @@ async def test_cimd_rejects_ssrf_and_invalid_urls_before_network_call(
     _patch_dns(monkeypatch, ip=resolved_ip)
     network_called = False
 
-    def handler(_request: httpx2.Request) -> httpx2.Response:
+    def handler(_request: httpx.Request) -> httpx.Response:
         nonlocal network_called
         network_called = True
-        return httpx2.Response(200, json={})
+        return httpx.Response(200, json={})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
         service = _make_proxy(http_client=http_client, allow_insecure_http=False, allow_private_networks=False)
         with pytest.raises(OAuthProxyError) as exc_info:
             await service.resolve_client(cimd_url)
@@ -534,8 +534,8 @@ async def test_cimd_rejects_metadata_mismatch_and_errors(
     monkeypatch: pytest.MonkeyPatch, doc_payload: dict[str, Any], status_code: int, expected_error: str
 ) -> None:
     _patch_dns(monkeypatch)
-    transport = httpx2.MockTransport(lambda _request: httpx2.Response(status_code, json=doc_payload))
-    async with httpx2.AsyncClient(transport=transport) as http_client:
+    transport = httpx.MockTransport(lambda _request: httpx.Response(status_code, json=doc_payload))
+    async with httpx.AsyncClient(transport=transport) as http_client:
         service = _make_proxy(http_client=http_client)
         with pytest.raises(OAuthProxyError) as exc_info:
             await service.resolve_client("https://client.example.com/c.json")
@@ -546,13 +546,13 @@ async def test_cimd_rejects_metadata_mismatch_and_errors(
 async def test_cimd_aborts_oversized_streaming_body(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_dns(monkeypatch)
 
-    class _ChunkedStream(httpx2.AsyncByteStream):
+    class _ChunkedStream(httpx.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
             yield b'{"client_id":"https://client.example.com/c.json",'
             yield b'"padding":"' + (b"a" * 512) + b'"}'
 
-    transport = httpx2.MockTransport(lambda _request: httpx2.Response(200, stream=_ChunkedStream()))
-    async with httpx2.AsyncClient(transport=transport) as http_client:
+    transport = httpx.MockTransport(lambda _request: httpx.Response(200, stream=_ChunkedStream()))
+    async with httpx.AsyncClient(transport=transport) as http_client:
         service = _make_proxy(http_client=http_client, max_cimd_bytes=128)
         with pytest.raises(OAuthProxyError) as exc_info:
             await service.resolve_client("https://client.example.com/c.json")
@@ -635,8 +635,8 @@ async def test_upstream_token_response_rejection_matrix(
     monkeypatch: pytest.MonkeyPatch, upstream_status: int, upstream_json: dict[str, Any], expected_error: str
 ) -> None:
     _patch_dns(monkeypatch)
-    transport = httpx2.MockTransport(lambda _request: httpx2.Response(upstream_status, json=upstream_json))
-    async with httpx2.AsyncClient(transport=transport) as http_client:
+    transport = httpx.MockTransport(lambda _request: httpx.Response(upstream_status, json=upstream_json))
+    async with httpx.AsyncClient(transport=transport) as http_client:
         service = _make_proxy(http_client=http_client)
         dcr = await service.register_client({"redirect_uris": ["http://127.0.0.1:8080/cb"]})
         _, challenge = generate_pkce_pair()
@@ -666,10 +666,10 @@ async def test_upstream_token_response_rejection_matrix(
 )
 async def test_exchange_token_rejection_matrix(monkeypatch: pytest.MonkeyPatch, case: str, expected_error: str) -> None:
     _patch_dns(monkeypatch)
-    transport = httpx2.MockTransport(
-        lambda _request: httpx2.Response(200, json={"access_token": "test-token-placeholder", "token_type": "Bearer"})
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(200, json={"access_token": "test-token-placeholder", "token_type": "Bearer"})
     )
-    async with httpx2.AsyncClient(transport=transport) as http_client:
+    async with httpx.AsyncClient(transport=transport) as http_client:
         service = _make_proxy(http_client=http_client)
         dcr = await service.register_client({"redirect_uris": ["http://127.0.0.1:8080/cb"]})
         verifier, challenge = generate_pkce_pair()
@@ -712,11 +712,11 @@ async def test_refresh_token_forwarding_and_rotation(monkeypatch: pytest.MonkeyP
     _patch_dns(monkeypatch)
     seen_forms: list[dict[str, str]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         form = {k: v[0] for k, v in parse_qs(request.content.decode("utf-8")).items()}
         seen_forms.append(form)
         if form.get("grant_type") == "authorization_code":
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 json={
                     "access_token": "test-token-placeholder-initial",
@@ -725,7 +725,7 @@ async def test_refresh_token_forwarding_and_rotation(monkeypatch: pytest.MonkeyP
                 },
             )
         if form.get("refresh_token") == "upstream-refresh-1":
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 json={
                     "access_token": "test-token-placeholder-rotated",
@@ -734,10 +734,10 @@ async def test_refresh_token_forwarding_and_rotation(monkeypatch: pytest.MonkeyP
                 },
             )
         if form.get("refresh_token") == "upstream-refresh-2":
-            return httpx2.Response(200, json={"error": "invalid_grant"})
-        return httpx2.Response(200, json={"access_token": "test-token-placeholder-new", "token_type": "Bearer"})
+            return httpx.Response(200, json={"error": "invalid_grant"})
+        return httpx.Response(200, json={"access_token": "test-token-placeholder-new", "token_type": "Bearer"})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
         service = _make_proxy(http_client=http_client)
         client_a = await service.register_client({
             "redirect_uris": ["http://127.0.0.1:8080/cb"],
@@ -816,8 +816,8 @@ async def test_refresh_token_client_binding_rejection_matrix(
     monkeypatch: pytest.MonkeyPatch, case: str, expected_error: str
 ) -> None:
     _patch_dns(monkeypatch)
-    transport = httpx2.MockTransport(
-        lambda _request: httpx2.Response(
+    transport = httpx.MockTransport(
+        lambda _request: httpx.Response(
             200,
             json={
                 "access_token": "test-token-placeholder-initial",
@@ -826,7 +826,7 @@ async def test_refresh_token_client_binding_rejection_matrix(
             },
         )
     )
-    async with httpx2.AsyncClient(transport=transport) as http_client:
+    async with httpx.AsyncClient(transport=transport) as http_client:
         service = _make_proxy(http_client=http_client)
         client_a = await service.register_client({
             "redirect_uris": ["http://127.0.0.1:8080/cb"],
@@ -930,15 +930,15 @@ async def test_proxied_opaque_token_authenticates_an_mcp_request(monkeypatch: py
     """The opaque token that the proxy returns from the provider can call the MCP server."""
     _patch_dns(monkeypatch)
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == "https://idp.example.com/token":
-            return httpx2.Response(200, json={"access_token": "opaque-token", "token_type": "Bearer"})
+            return httpx.Response(200, json={"access_token": "opaque-token", "token_type": "Bearer"})
         if request.content != b"access_token=opaque-token":
-            return httpx2.Response(400, json={"error": "invalid_token"})
+            return httpx.Response(400, json={"error": "invalid_token"})
         expires = str(int(time.time()) + 3600)
-        return httpx2.Response(200, json={"sub": "user-1", "aud": "upstream-client-1", "exp": expires})
+        return httpx.Response(200, json={"sub": "user-1", "aud": "upstream-client-1", "exp": expires})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http_client:
         service = _make_proxy(http_client=http_client)
         client = await service.register_client({"redirect_uris": ["http://localhost:8765/cb"]})
         verifier, challenge = generate_pkce_pair()

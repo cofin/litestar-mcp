@@ -98,7 +98,7 @@ Pick a built-in verifier or implement the `TokenVerifier` protocol:
 | Verifier | How It Checks Tokens | Best For |
 | :--- | :--- | :--- |
 | `JWTVerifier` | Verifies asymmetric JWT signatures and claims against a cached JWKS URL or static key | Production identity providers issuing JWT access tokens |
-| `IntrospectionTokenVerifier` | Calls an upstream introspection endpoint over `httpx2` and checks active status and claims | Opaque access tokens from an authorization server |
+| `IntrospectionTokenVerifier` | Calls an upstream introspection endpoint over `httpx` and checks active status and claims | Opaque access tokens from an authorization server |
 | `TokenInfoVerifier` | Looks up the token at a provider `tokeninfo` or `userinfo` endpoint and checks the client, expiration, and subject | Opaque access tokens from Google and other OpenID Connect providers |
 | `StaticTokenVerifier` | Matches fixed tokens with constant-time digest lookup and optional expiry | Local development, CI tests, and static service tokens |
 

@@ -2,7 +2,7 @@
 
 from typing import Any, cast
 
-import httpx2
+import httpx
 import msgspec
 import pytest
 from litestar.exceptions import SerializationException
@@ -10,6 +10,7 @@ from litestar.serialization import decode_json
 
 from litestar_mcp.agent.streaming import TERMINAL_EVENTS, AgentStreamFrame, iter_agent_stream
 from litestar_mcp.core.serialization import to_json
+from litestar_mcp.core.sse_client import ServerSentEvent
 
 
 def test_frame_round_trip() -> None:
@@ -59,15 +60,13 @@ def test_to_sse_message_uses_seq_and_event() -> None:
 
 def test_from_sse_takes_seq_from_event_id() -> None:
     """from_sse restores seq from SSE event id when missing or zero in json payload."""
-    event = httpx2.ServerSentEvent(
-        event="delta", data='{"turn_id": "t1", "event_type": "delta", "text": "hello"}', id="12"
-    )
+    event = ServerSentEvent(event="delta", data='{"turn_id": "t1", "event_type": "delta", "text": "hello"}', id="12")
     frame = AgentStreamFrame.from_sse(event)
     assert frame.seq == 12
     assert frame.event_type == "delta"
     assert frame.text == "hello"
 
-    event_with_seq = httpx2.ServerSentEvent(
+    event_with_seq = ServerSentEvent(
         event="delta", data='{"turn_id": "t1", "event_type": "delta", "seq": 99, "text": "hello"}', id="12"
     )
     frame_preserved = AgentStreamFrame.from_sse(event_with_seq)
@@ -82,7 +81,7 @@ def test_terminal_events_constant() -> None:
 
 
 @pytest.mark.anyio
-async def test_iter_agent_stream_with_httpx2() -> None:
+async def test_iter_agent_stream_with_httpx() -> None:
     """iter_agent_stream yields AgentStreamFrames until terminal event."""
     sse_lines = [
         b'event: session\r\nid: 1\r\ndata: {"event_type": "session", "turn_id": "t1", "seq": 1}\r\n\r\n',
@@ -90,11 +89,11 @@ async def test_iter_agent_stream_with_httpx2() -> None:
         b'event: complete\r\nid: 3\r\ndata: {"event_type": "complete", "turn_id": "t1", "seq": 3}\r\n\r\n',
     ]
 
-    response = httpx2.Response(
+    response = httpx.Response(
         status_code=200,
         headers={"content-type": "text/event-stream"},
         content=b"".join(sse_lines),
-        request=httpx2.Request("GET", "http://testserver"),
+        request=httpx.Request("GET", "http://testserver"),
     )
     frames = [f async for f in iter_agent_stream(cast("Any", response))]
     assert len(frames) == 3

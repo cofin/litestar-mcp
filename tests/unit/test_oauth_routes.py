@@ -5,7 +5,7 @@ import sys
 from typing import Any, cast
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, MediaType, Request, Response, Router, get, post
 from litestar.connection import ASGIConnection
@@ -90,12 +90,12 @@ def _make_proxy_service(
         "refresh_token": "test-refresh-placeholder",
     }
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == "https://idp.example.com/token":
-            return httpx2.Response(200, json=payload)
-        return httpx2.Response(404, json={"error": "not_found"})
+            return httpx.Response(200, json=payload)
+        return httpx.Response(404, json={"error": "not_found"})
 
-    http_client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     upstream = UpstreamOAuthProviderConfig(
         name="upstream",
         issuer="https://idp.example.com",

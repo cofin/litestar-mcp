@@ -9,7 +9,7 @@ from types import TracebackType
 from typing import Any, Self
 
 import anyio
-import httpx2
+import httpx
 from anyio import EndOfStream, get_cancelled_exc_class
 from anyio.abc import ByteReceiveStream, ByteSendStream
 from anyio.to_thread import run_sync as run_sync_in_worker_thread
@@ -21,6 +21,7 @@ from litestar_mcp.core.exceptions import BridgeConnectionError, BridgeMessageToo
 from litestar_mcp.core.jsonrpc import JSONRPCError, error_response
 from litestar_mcp.core.schema_builder import _HEADER_TOKEN, iter_mcp_header_fields
 from litestar_mcp.core.serialization import from_json, to_json
+from litestar_mcp.core.sse_client import EventSource
 from litestar_mcp.mcp.client import mcp_request_headers, mcp_request_timeout, prepare_mcp_request
 from litestar_mcp.mcp.routes import (
     MCP_FALLBACK_SESSION_VERSION,
@@ -61,7 +62,7 @@ __all__ = (
 async def run_stdio_streamable_http_bridge(
     endpoint: str,
     *,
-    transport: "httpx2.AsyncBaseTransport | None" = None,
+    transport: "httpx.AsyncBaseTransport | None" = None,
     client_info: "Mapping[str, str] | None" = None,
     headers: Mapping[str, str] | None = None,
     token_provider: TokenProvider | None = None,
@@ -78,7 +79,7 @@ async def run_stdio_streamable_http_bridge(
 
     Args:
         endpoint: Full MCP Streamable HTTP endpoint URL.
-        transport: Optional httpx2 transport. Pass
+        transport: Optional httpx transport. Pass
             `litestar_mcp.mcp.stdio.ASGIStreamingTransport` to serve an
             in-process ASGI app instead of a remote endpoint.
         client_info: Default ``io.modelcontextprotocol/clientInfo`` injected
@@ -184,7 +185,7 @@ def run_bridge(
         return 0
 
 
-class _TokenProviderAuth(httpx2.Auth):
+class _TokenProviderAuth(httpx.Auth):
     """Resolve a bearer-style token per request and retry once on 401."""
 
     def __init__(self, token_provider: TokenProvider, *, header_name: str, token_prefix: str) -> None:
@@ -192,7 +193,7 @@ class _TokenProviderAuth(httpx2.Auth):
         self._header_name = header_name
         self._token_prefix = token_prefix
 
-    async def async_auth_flow(self, request: httpx2.Request) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
         request.headers[self._header_name] = await self._header_value()
         response = yield request
         if response.status_code == HTTP_401_UNAUTHORIZED:
@@ -218,8 +219,8 @@ class _StreamableHTTPBridgeClient:
         endpoint: str,
         *,
         headers: Mapping[str, str] | None,
-        auth: httpx2.Auth | None,
-        transport: "httpx2.AsyncBaseTransport | None" = None,
+        auth: httpx.Auth | None,
+        transport: "httpx.AsyncBaseTransport | None" = None,
         client_info: "Mapping[str, str] | None" = None,
         timeout: float,
         sse_read_timeout: float | None,
@@ -233,9 +234,9 @@ class _StreamableHTTPBridgeClient:
         self._stderr = stderr
         self._max_event_size = max_event_size
         self._client_info: dict[str, str] = dict(client_info or _DEFAULT_CLIENT_INFO)
-        self._client = httpx2.AsyncClient(
+        self._client = httpx.AsyncClient(
             headers=dict(headers or {}),
-            timeout=httpx2.Timeout(timeout, read=sse_read_timeout),
+            timeout=httpx.Timeout(timeout, read=sse_read_timeout),
             auth=auth,
             follow_redirects=follow_redirects,
             transport=transport,
@@ -276,7 +277,7 @@ class _StreamableHTTPBridgeClient:
                 MCP_PROTOCOL_VERSION_HEADER: self._negotiated_version or MCP_FALLBACK_SESSION_VERSION,
                 MCP_SESSION_ID_HEADER: session_id,
             }
-            with anyio.CancelScope(shield=True), contextlib.suppress(httpx2.HTTPError, RuntimeError):
+            with anyio.CancelScope(shield=True), contextlib.suppress(httpx.HTTPError, RuntimeError):
                 await self._client.delete(self._endpoint, headers=delete_headers)
 
     async def post_message(self, message: dict[str, Any]) -> None:
@@ -318,7 +319,7 @@ class _StreamableHTTPBridgeClient:
                 )
                 if should_open_stream:
                     await self._start_session_event_stream()
-        except (httpx2.ConnectError, httpx2.ConnectTimeout) as exc:
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             raise BridgeConnectionError(self._endpoint) from exc
         finally:
             if trackable_id:
@@ -382,7 +383,7 @@ class _StreamableHTTPBridgeClient:
             msg = f"Unexpected Streamable HTTP content type: {content_type or '<empty>'}"
             raise RuntimeError(msg)
 
-    def _record_initialize_result(self, payload: Any, headers: httpx2.Headers) -> bool:
+    def _record_initialize_result(self, payload: Any, headers: httpx.Headers) -> bool:
         if not isinstance(payload, dict) or "error" in payload:
             return False
         result = payload.get("result")
@@ -435,7 +436,7 @@ class _StreamableHTTPBridgeClient:
                 content_type = response.headers.get("content-type", "").lower()
                 if not content_type.startswith("text/event-stream"):
                     return
-                async for event in httpx2.EventSource(response, max_event_size=self._max_event_size):
+                async for event in EventSource(response, max_event_size=self._max_event_size):
                     if not event.data:
                         continue
                     payload = from_json(event.data)
@@ -444,7 +445,7 @@ class _StreamableHTTPBridgeClient:
                             await _write_json_line(self._stdout, payload)
         except get_cancelled_exc_class():
             raise
-        except (httpx2.HTTPError, SerializationException, RuntimeError) as exc:
+        except (httpx.HTTPError, SerializationException, RuntimeError) as exc:
             if not self._stdin_closed:
                 self._stderr.write(f"litestar mcp bridge sse stream stopped: {exc}\n")
         finally:
@@ -558,9 +559,9 @@ class _StreamableHTTPBridgeClient:
             self._tool_headers = cache
 
     async def _consume_sse_response(
-        self, response: httpx2.Response, *, expected_id: Any | None
+        self, response: httpx.Response, *, expected_id: Any | None
     ) -> dict[str, Any] | None:
-        async for event in httpx2.EventSource(response, max_event_size=self._max_event_size):
+        async for event in EventSource(response, max_event_size=self._max_event_size):
             if not event.data:
                 continue
             payload = from_json(event.data)

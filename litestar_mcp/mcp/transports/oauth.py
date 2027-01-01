@@ -1,4 +1,4 @@
-"""Client-side OAuth 2.1 `httpx2.Auth` provider for outbound MCP transports."""
+"""Client-side OAuth 2.1 `httpx.Auth` provider for outbound MCP transports."""
 
 import asyncio
 import base64
@@ -15,7 +15,7 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequen
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import anyio
-import httpx2
+import httpx
 import msgspec
 from litestar.exceptions import SerializationException
 from litestar.status_codes import (
@@ -701,7 +701,7 @@ def _scopes_satisfied(granted_scope: "str | None", required_scopes: "Sequence[st
     return required_set <= granted_set
 
 
-def _extract_www_authenticate(response: "httpx2.Response") -> "str | None":
+def _extract_www_authenticate(response: "httpx.Response") -> "str | None":
     """Extract and join all `WWW-Authenticate` header values from `response`."""
     values = response.headers.get_list("www-authenticate")
     if not values:
@@ -720,7 +720,7 @@ def _single_query_param(params: "dict[str, list[str]]", key: "str") -> "str | No
     return values[0]
 
 
-def _extract_oauth_error_detail(response: "httpx2.Response") -> "str":
+def _extract_oauth_error_detail(response: "httpx.Response") -> "str":
     """Extract OAuth JSON `error` and `error_description` fields for diagnostic error messages."""
     try:
         decoded = decode_json(response.content)
@@ -782,8 +782,8 @@ def _build_protected_resource_metadata_urls(canonical_resource: "str") -> "list[
     return [f"{origin}/.well-known/oauth-protected-resource"]
 
 
-class OAuthClientProvider(httpx2.Auth):
-    """`httpx2.Auth` implementation handling RFC 9728 discovery, PKCE S256, DCR/CIMD, and refresh."""
+class OAuthClientProvider(httpx.Auth):
+    """`httpx.Auth` implementation handling RFC 9728 discovery, PKCE S256, DCR/CIMD, and refresh."""
 
     def __init__(
         self,
@@ -791,8 +791,8 @@ class OAuthClientProvider(httpx2.Auth):
         *,
         storage: "OAuthTokenStorage | Store | None" = None,
         authorization_handler: "AuthorizationHandler | None" = None,
-        http_client: "httpx2.AsyncClient | None" = None,
-        transport: "httpx2.AsyncBaseTransport | None" = None,
+        http_client: "httpx.AsyncClient | None" = None,
+        transport: "httpx.AsyncBaseTransport | None" = None,
     ) -> "None":
         """Initialize `OAuthClientProvider` with config, token storage, auth callback, and HTTP client options.
 
@@ -802,9 +802,9 @@ class OAuthClientProvider(httpx2.Auth):
                 `LitestarStoreOAuthTokenStorage`), or `None` (defaulting to `MemoryOAuthTokenStorage`).
             authorization_handler: Async callback `(authorization_url) -> callback_url` invoked when
                 interactive authorization is required.
-            http_client: Optional caller-managed `httpx2.AsyncClient` for OAuth metadata and token calls
+            http_client: Optional caller-managed `httpx.AsyncClient` for OAuth metadata and token calls
                 (never closed by `close()`, mutually exclusive with `transport`).
-            transport: Optional `httpx2.AsyncBaseTransport` used for internally owned OAuth HTTP calls
+            transport: Optional `httpx.AsyncBaseTransport` used for internally owned OAuth HTTP calls
                 (mutually exclusive with `http_client`).
 
         Raises:
@@ -846,7 +846,7 @@ class OAuthClientProvider(httpx2.Auth):
         self._authorization_handler = authorization_handler
         self._custom_http_client = http_client
         self._custom_transport = transport
-        self._owned_http_client: httpx2.AsyncClient | None = None
+        self._owned_http_client: httpx.AsyncClient | None = None
         self._metadata_cache: dict[str, _OAuthServerMetadata] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -869,7 +869,7 @@ class OAuthClientProvider(httpx2.Auth):
         await self.close()
 
     async def close(self) -> "None":
-        """Close any internally owned `httpx2.AsyncClient` without closing caller-provided clients."""
+        """Close any internally owned `httpx.AsyncClient` without closing caller-provided clients."""
         owned = self._owned_http_client
         self._owned_http_client = None
         if owned is not None:
@@ -884,7 +884,7 @@ class OAuthClientProvider(httpx2.Auth):
             self._locks[server_key] = lock
         return lock
 
-    async def _reject_redirect_response(self, response: "httpx2.Response") -> "None":
+    async def _reject_redirect_response(self, response: "httpx.Response") -> "None":
         """Refuse HTTP 3xx responses on OAuth discovery, DCR, and token calls."""
         if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
             location = response.headers.get("location", "")
@@ -893,12 +893,12 @@ class OAuthClientProvider(httpx2.Auth):
                 msg = f"{msg} to {location!r}"
             raise URLPolicyError(msg)
 
-    def _get_http_client(self) -> "httpx2.AsyncClient":
-        """Return the active `httpx2.AsyncClient` for outbound OAuth calls."""
+    def _get_http_client(self) -> "httpx.AsyncClient":
+        """Return the active `httpx.AsyncClient` for outbound OAuth calls."""
         if self._custom_http_client is not None:
             return self._custom_http_client
         if self._owned_http_client is None:
-            created: httpx2.AsyncClient = httpx2.AsyncClient(
+            created: httpx.AsyncClient = httpx.AsyncClient(
                 follow_redirects=False,
                 timeout=self._config.timeout,
                 transport=self._custom_transport,
@@ -922,7 +922,7 @@ class OAuthClientProvider(httpx2.Auth):
         headers: "dict[str, str] | None" = None,
         content: "bytes | None" = None,
         data: "dict[str, str] | None" = None,
-    ) -> "httpx2.Response":
+    ) -> "httpx.Response":
         """Validate `url` and dispatch a non-redirecting HTTP request for OAuth metadata or tokens."""
         await self._validate_url(url)
         client = self._get_http_client()
@@ -932,13 +932,13 @@ class OAuthClientProvider(httpx2.Auth):
             )
         except URLPolicyError:
             raise
-        except httpx2.HTTPError as exc:
+        except httpx.HTTPError as exc:
             msg = f"OAuth {method} request to {url!r} failed: {exc}"
             raise OAuthClientError(msg) from exc
         await self._reject_redirect_response(response)
         return response
 
-    def _decode_json_object(self, response: "httpx2.Response", *, context: "str") -> "dict[str, Any]":
+    def _decode_json_object(self, response: "httpx.Response", *, context: "str") -> "dict[str, Any]":
         """Decode a JSON object payload from an OAuth HTTP response."""
         try:
             decoded = decode_json(response.content)
@@ -1197,7 +1197,7 @@ class OAuthClientProvider(httpx2.Auth):
         return headers, body
 
     def _parse_token_response(
-        self, response: "httpx2.Response", *, fallback_refresh_token: "str | None", fallback_scope: "str | None"
+        self, response: "httpx.Response", *, fallback_refresh_token: "str | None", fallback_scope: "str | None"
     ) -> "tuple[OAuthTokenSet, int]":
         """Parse an OAuth token endpoint JSON response into `(OAuthTokenSet, store_ttl)`."""
         if response.status_code != HTTP_200_OK:
@@ -1517,7 +1517,7 @@ class OAuthClientProvider(httpx2.Auth):
             failed_token=None,
         )
 
-    async def async_auth_flow(self, request: "httpx2.Request") -> "AsyncGenerator[httpx2.Request, httpx2.Response]":
+    async def async_auth_flow(self, request: "httpx.Request") -> "AsyncGenerator[httpx.Request, httpx.Response]":
         """Attach Bearer tokens and retry at most once on HTTP `401` or `403 insufficient_scope`."""
         await request.aread()
         resource_url = self._config.resource_url if self._config.resource_url is not None else str(request.url)

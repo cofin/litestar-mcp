@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator
 from typing import Any, cast
 
 import anyio
-import httpx2
+import httpx
 import pytest
 from anyio.lowlevel import checkpoint
 from litestar import Litestar, get
@@ -340,7 +340,7 @@ async def test_inprocess_promoted_progress_routes_to_session_sse_not_listen_stre
             )
             listen_events: list[dict[str, Any]] = []
             async with (
-                httpx2.AsyncClient(
+                httpx.AsyncClient(
                     transport=ASGIStreamingTransport(app), base_url="http://testserver.local"
                 ) as listen_http,
                 listen_http.stream("POST", "/mcp", json=listen_body, headers=listen_headers) as listen_resp,

@@ -6,7 +6,7 @@ import time
 from typing import Any, cast
 from urllib.parse import parse_qs, urlsplit
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, Request, get
 from litestar.connection import ASGIConnection
@@ -289,7 +289,7 @@ async def test_oauth_scope_enforcement_and_tool_identity_propagation() -> None:
             identity = await alice_client.call_tool("whoami", {})
             assert identity == {"subject": "alice", "scopes": ["mcp:read", "mcp:write"], "owner_id": "user:alice"}
 
-            async with httpx2.AsyncClient(transport=ASGIStreamingTransport(app)) as bob_http:
+            async with httpx.AsyncClient(transport=ASGIStreamingTransport(app)) as bob_http:
                 bob_post = await bob_http.post(
                     "http://testserver.local/mcp",
                     headers={
@@ -330,12 +330,12 @@ async def test_oauth_jwt_verifier_end_to_end(monkeypatch: pytest.MonkeyPatch) ->
     jwk_dict["use"] = "sig"
     jwks_payload = {"keys": [jwk_dict]}
 
-    def jwks_handler(request: httpx2.Request) -> httpx2.Response:
+    def jwks_handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == "https://idp.example.com/.well-known/jwks.json":
-            return httpx2.Response(200, json=jwks_payload)
-        return httpx2.Response(404, json={"error": "not_found"})
+            return httpx.Response(200, json=jwks_payload)
+        return httpx.Response(404, json={"error": "not_found"})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(jwks_handler)) as jwks_http:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(jwks_handler)) as jwks_http:
         verifier = JWTVerifier(
             issuer="https://idp.example.com",
             audience="https://mcp.example.com/mcp",
@@ -396,9 +396,9 @@ async def test_oauth_jwt_verifier_end_to_end(monkeypatch: pytest.MonkeyPatch) ->
 def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
     """Verify OAuthProxy routes mounted by LitestarMCP issue tokens accepted by /mcp."""
 
-    async def upstream_handler(request: httpx2.Request) -> httpx2.Response:
+    async def upstream_handler(request: httpx.Request) -> httpx.Response:
         if str(request.url) == "https://idp.example.com/token":
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 json={
                     "access_token": _PROXY_ISSUED_TOKEN,
@@ -408,9 +408,9 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
                     "scope": "mcp:read mcp:write",
                 },
             )
-        return httpx2.Response(404, json={"error": "not_found"})
+        return httpx.Response(404, json={"error": "not_found"})
 
-    upstream_http = httpx2.AsyncClient(transport=httpx2.MockTransport(upstream_handler))
+    upstream_http = httpx.AsyncClient(transport=httpx.MockTransport(upstream_handler))
     upstream = UpstreamOAuthProviderConfig(
         name="upstream",
         issuer="https://idp.example.com",

@@ -2,9 +2,11 @@
 
 import asyncio
 import contextlib
+import subprocess
+import sys
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 from litestar.params import QueryParameter
@@ -48,7 +50,7 @@ def test_prepare_mcp_request_adds_meta() -> None:
 def test_mcp_request_headers_generation() -> None:
     """mcp_request_headers sets standard headers and encodes tool name."""
     msg = {"jsonrpc": "2.0", "id": "2", "method": "tools/call", "params": {"name": "calculate"}}
-    headers = httpx2.Headers(mcp_request_headers(msg))
+    headers = httpx.Headers(mcp_request_headers(msg))
     assert headers["Accept"] == "application/json, text/event-stream"
     assert headers["Content-Type"] == "application/json"
     assert headers["mcp-protocol-version"] == MCP_PROTOCOL_VERSION
@@ -70,7 +72,7 @@ async def test_mcp_client_against_litestar_server() -> None:
     app = Litestar(plugins=[plugin])
 
     async with app.lifespan():
-        transport = httpx2.ASGITransport(app=cast("Any", app))
+        transport = httpx.ASGITransport(app=cast("Any", app))
         client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
 
         tools = await client.list_tools()
@@ -89,7 +91,7 @@ async def test_mcp_client_error_handling() -> None:
     app = Litestar(plugins=[plugin])
 
     async with app.lifespan():
-        transport = httpx2.ASGITransport(app=cast("Any", app))
+        transport = httpx.ASGITransport(app=cast("Any", app))
         client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
 
         with pytest.raises(MCPClientError):
@@ -127,23 +129,23 @@ async def test_streamable_http_client_encodes_non_ascii_mcp_name_header_with_bas
     assert decode_mcp_header_value(headers["Mcp-Name"]) == "données_créer"
 
     async with app.lifespan():
-        transport = httpx2.ASGITransport(app=cast("Any", app))
+        transport = httpx.ASGITransport(app=cast("Any", app))
         async with MCPStreamableHTTPClient("http://testserver/mcp", transport=transport) as client:
             result = await client.call_tool("données_créer", {})
     assert result == {"status": "créé"}
 
 
-class _RecordingStreamingTransport(httpx2.AsyncBaseTransport):
+class _RecordingStreamingTransport(httpx.AsyncBaseTransport):
     """Wrap `ASGIStreamingTransport` to record outbound method, headers, and body while signaling `GET` readiness."""
 
     def __init__(self, app: Litestar) -> None:
         self._inner = ASGIStreamingTransport(app)
-        self.requests: list[tuple[str, httpx2.Headers, bytes]] = []
+        self.requests: list[tuple[str, httpx.Headers, bytes]] = []
         self.get_opened = asyncio.Event()
 
-    async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         body = await request.aread()
-        self.requests.append((request.method, httpx2.Headers(request.headers), body))
+        self.requests.append((request.method, httpx.Headers(request.headers), body))
         response = await self._inner.handle_async_request(request)
         if request.method == "GET":
             self.get_opened.set()
@@ -539,7 +541,7 @@ async def test_mcp_client_list_skills_paginated_and_filtered(
         )
     )
     app = Litestar(plugins=[plugin])
-    transport = httpx2.ASGITransport(app=cast("Any", app))
+    transport = httpx.ASGITransport(app=cast("Any", app))
 
     async with app.lifespan(), MCPStreamableHTTPClient("http://testserver/mcp", transport=transport) as client:
         entries = await client.list_skills(tags=tags, query=query)
@@ -563,7 +565,7 @@ async def test_mcp_client_get_skill_and_errors(uri: str, expected_name: str | No
         config=MCPConfig(base_path="/mcp", skills=MCPSkillsConfig(sources=[_StaticSkillSource(skills)]))
     )
     app = Litestar(plugins=[plugin])
-    transport = httpx2.ASGITransport(app=cast("Any", app))
+    transport = httpx.ASGITransport(app=cast("Any", app))
 
     async with app.lifespan(), MCPStreamableHTTPClient("http://testserver/mcp", transport=transport) as client:
         if expected_code is None:
@@ -620,13 +622,13 @@ async def test_mcp_client_modern_init_clears_stale_session_and_rejects_malformed
     methods_sent = [from_json(raw.decode("utf-8")).get("method") for _, _, raw in transport.requests if raw]
     assert "notifications/initialized" not in methods_sent
 
-    def _bad_json_handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
+    def _bad_json_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
             200, headers={"content-type": "application/json"}, content=b"{not-valid-json", request=request
         )
 
     async with MCPStreamableHTTPClient(
-        "http://testserver/mcp", transport=httpx2.MockTransport(_bad_json_handler)
+        "http://testserver/mcp", transport=httpx.MockTransport(_bad_json_handler)
     ) as bad_client:
         with pytest.raises(MCPClientError, match="Invalid JSON"):
             await bad_client.request("tools/list", {})
@@ -658,7 +660,7 @@ async def test_mcp_client_read_skill_directory(
         )
     )
     app = Litestar(plugins=[plugin])
-    transport = httpx2.ASGITransport(app=cast("Any", app))
+    transport = httpx.ASGITransport(app=cast("Any", app))
 
     async with app.lifespan(), MCPStreamableHTTPClient("http://testserver/mcp", transport=transport) as client:
         if expected_code is None:
@@ -697,11 +699,11 @@ async def test_mcp_client_paginate_terminates_on_duplicate_cursor() -> None:
     """Verify MCPStreamableHTTPClient._paginate stops cleanly when a server repeats a cursor."""
     calls = 0
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
         body = from_json(request.content)
-        return httpx2.Response(
+        return httpx.Response(
             200,
             headers={"content-type": "application/json"},
             json={
@@ -712,8 +714,49 @@ async def test_mcp_client_paginate_terminates_on_duplicate_cursor() -> None:
             request=request,
         )
 
-    async with MCPStreamableHTTPClient("http://testserver/mcp", transport=httpx2.MockTransport(_handler)) as client:
+    async with MCPStreamableHTTPClient("http://testserver/mcp", transport=httpx.MockTransport(_handler)) as client:
         tools = await client.list_tools()
 
     assert calls == 2
     assert [t["name"] for t in tools] == ["tool_1", "tool_2"]
+
+
+def test_httpx2_alias_httpx_streamable_http_round_trip() -> None:
+    """Calling httpx2.alias_httpx() before importing litestar_mcp supports Streamable HTTP calls."""
+    pytest.importorskip("httpx2")
+    script = """
+import asyncio
+import httpx2
+
+httpx2.alias_httpx()
+
+import httpx
+from litestar import Litestar
+from litestar_mcp.core.tools import tool
+from litestar_mcp.mcp.client import MCPStreamableHTTPClient
+from litestar_mcp.mcp.config import MCPConfig
+from litestar_mcp.mcp.plugin import LitestarMCP
+
+
+@tool(description="Add two numbers.")
+def add(a: int, b: int) -> int:
+    return a + b
+
+
+async def main() -> None:
+    plugin = LitestarMCP(config=MCPConfig(base_path="/mcp"))
+    plugin.register_tool(add)
+    app = Litestar(plugins=[plugin])
+    async with app.lifespan():
+        transport = httpx.ASGITransport(app=app)
+        async with MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport) as client:
+            tools = await client.list_tools()
+            assert "add" in [t["name"] for t in tools]
+            result = await client.call_tool("add", {"a": 2, "b": 5})
+            assert result in (7, "7")
+
+
+asyncio.run(main())
+"""
+    proc = subprocess.run([sys.executable, "-c", script], check=False, capture_output=True, text=True)  # noqa: S603
+    assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"

@@ -27,7 +27,7 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping, Sequence
     from typing import Self
 
-    import httpx2
+    import httpx
 
     from litestar_mcp.agent.spec import AgentMessage
     from litestar_mcp.core.tools import Tool, ToolResult
@@ -98,7 +98,7 @@ class OpenAICompatibleProvider:
         profile: "ChatProfile" = "openai",
         base_url: "str | None" = None,
         api_key: "str | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         request_options: "Mapping[str, Any] | None" = None,
         provider_policy: "Mapping[str, Any] | None" = None,
         replay_scope: "str | None" = None,
@@ -273,7 +273,7 @@ class OpenRouterProvider(OpenAICompatibleProvider):
         *,
         base_url: "str | None" = None,
         api_key: "str | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         request_options: "Mapping[str, Any] | None" = None,
         provider_policy: "Mapping[str, Any] | None" = None,
         replay_scope: "str | None" = None,
@@ -441,7 +441,7 @@ class _OpenAIChatDialectState:
             replay=replay,
         )
 
-    def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+    def map_error_status(self, status_code: "int", headers: "httpx.Headers", body: "bytes") -> "int | None":
         return None
 
     def _consume_frame(self, frame: "dict[str, Any]", out: "list[ModelDelta]") -> "None":

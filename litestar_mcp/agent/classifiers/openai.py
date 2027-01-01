@@ -1,4 +1,4 @@
-"""OpenAI Decisions API classifier adapter over ``httpx2``."""
+"""OpenAI Decisions API classifier adapter over ``httpx``."""
 
 import os
 from typing import TYPE_CHECKING, Any
@@ -17,7 +17,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from typing import Self
 
-    import httpx2
+    import httpx
 
 __all__ = ("OpenAIDecisionsClassifier",)
 
@@ -34,7 +34,7 @@ class OpenAIDecisionsClassifier:
         *,
         api_key: "str | None" = None,
         base_url: "str" = _OPENAI_BASE_URL,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         timeout: "float" = 30.0,
     ) -> "None":
         """Initialize the OpenAI Decisions API classifier."""
@@ -58,7 +58,7 @@ class OpenAIDecisionsClassifier:
         await self.aclose()
 
     async def aclose(self) -> "None":
-        """Close an internally created ``httpx2.AsyncClient``."""
+        """Close an internally created ``httpx.AsyncClient``."""
         await self._transport.aclose()
 
     async def classify(self, content: "str", questions: "Mapping[str, Question]") -> "ClassifierResponse":

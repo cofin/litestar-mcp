@@ -5,7 +5,7 @@ from collections.abc import Callable, Mapping, Sequence
 from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-import httpx2
+import httpx
 from litestar import Litestar, Request
 from litestar.exceptions import SerializationException
 from litestar.handlers import BaseRouteHandler
@@ -474,7 +474,7 @@ class _ScopedStreamableHTTPClient:
 
 
 async def discover_mcp_tools(
-    client_or_url: MCPStreamableHTTPClient | MCPClientTransport | httpx2.AsyncClient | str,
+    client_or_url: MCPStreamableHTTPClient | MCPClientTransport | httpx.AsyncClient | str,
     *,
     url: str = "/mcp",
     include_app_only: bool = False,
@@ -482,10 +482,10 @@ async def discover_mcp_tools(
     include_output_schema: bool = True,
     max_output_schema_chars: int = DEFAULT_MAX_OUTPUT_SCHEMA_CHARS,
 ) -> list[Tool]:
-    """Asynchronously discover tools from an MCP client, transport, ClientGroup, httpx2 client, or URL.
+    """Asynchronously discover tools from an MCP client, transport, ClientGroup, httpx client, or URL.
 
     Caller-owned `MCPStreamableHTTPClient`, `MCPClientTransport`, `ClientGroup`, and
-    `httpx2.AsyncClient` instances are never closed by this helper because the returned `Tool`
+    `httpx.AsyncClient` instances are never closed by this helper because the returned `Tool`
     instances invoke `client.call_tool(...)` on later turns. When `client_or_url` is a URL string,
     discovery runs inside a scoped `MCPStreamableHTTPClient` context and each returned `Tool`
     opens and closes its own `MCPStreamableHTTPClient` per call so no HTTP pool is leaked.
@@ -493,8 +493,8 @@ async def discover_mcp_tools(
     Args:
         client_or_url: An `MCPStreamableHTTPClient`, any `MCPClientTransport` (including
             `StreamableHTTPTransport`, `StdioClientTransport`, `LegacySSEClientTransport`,
-            and `ClientGroup`), an `httpx2.AsyncClient`, or an MCP Streamable HTTP URL string.
-        url: Endpoint path or URL used when `client_or_url` is an `httpx2.AsyncClient`.
+            and `ClientGroup`), an `httpx.AsyncClient`, or an MCP Streamable HTTP URL string.
+        url: Endpoint path or URL used when `client_or_url` is an `httpx.AsyncClient`.
         include_app_only: When `True`, include SEP-1865 app-only tools whose `_meta.ui.visibility`
             omits `"model"`.
         initialize: When `True`, run `await client.initialize()` before listing tools.
@@ -510,10 +510,10 @@ async def discover_mcp_tools(
         ValueError: If `max_output_schema_chars` is not a positive integer.
     """
     _validate_max_output_schema_chars(max_output_schema_chars)
-    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport, httpx2.AsyncClient)):
+    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport, httpx.AsyncClient)):
         active_client: MCPStreamableHTTPClient | MCPClientTransport = (
             MCPStreamableHTTPClient(endpoint=url, client=client_or_url)
-            if isinstance(client_or_url, httpx2.AsyncClient)
+            if isinstance(client_or_url, httpx.AsyncClient)
             else client_or_url
         )
         if initialize:

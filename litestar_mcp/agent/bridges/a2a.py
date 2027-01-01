@@ -8,7 +8,7 @@ from urllib.parse import quote, urlparse
 from uuid import uuid4
 
 import anyio
-import httpx2
+import httpx
 
 from litestar_mcp.core.exceptions import MissingDependencyError
 
@@ -383,7 +383,7 @@ def _validate_card_urls(card: AgentCard, url_policy: "OutboundURLPolicy") -> Non
 
 
 async def _discover_agent_card(
-    url: str, *, httpx_client: "httpx2.AsyncClient | None", relative_card_path: str | None
+    url: str, *, httpx_client: "httpx.AsyncClient | None", relative_card_path: str | None
 ) -> AgentCard:
     """Resolve an ``AgentCard`` from a remote A2A agent URL."""
     if relative_card_path is None:
@@ -396,7 +396,7 @@ async def _discover_agent_card(
         resolver = A2ACardResolver(cast("Any", httpx_client), discovery_base_url)
         return await resolver.get_agent_card(relative_card_path=relative_card_path)
 
-    async with httpx2.AsyncClient() as temp_client:
+    async with httpx.AsyncClient() as temp_client:
         resolver = A2ACardResolver(cast("Any", temp_client), discovery_base_url)
         return await resolver.get_agent_card(relative_card_path=relative_card_path)
 
@@ -454,7 +454,7 @@ def _extract_event_details(event: Any) -> tuple[str | None, str | None, str | No
 async def _resolve_a2a_target(
     client_or_url: "str | AgentCard | Client",
     *,
-    httpx_client: "httpx2.AsyncClient | None",
+    httpx_client: "httpx.AsyncClient | None",
     relative_card_path: str | None,
     url_policy: "OutboundURLPolicy | None",
 ) -> tuple[AgentCard | None, Client | None]:
@@ -486,7 +486,7 @@ async def _resolve_a2a_target(
 
 
 def _resolve_client_config(
-    *, streaming: bool, httpx_client: "httpx2.AsyncClient | None", client_config: "ClientConfig | None"
+    *, streaming: bool, httpx_client: "httpx.AsyncClient | None", client_config: "ClientConfig | None"
 ) -> ClientConfig:
     """Build an effective ``ClientConfig`` preserving caller-supplied HTTP clients."""
     if client_config is None:
@@ -531,7 +531,7 @@ async def a2a_to_tools(
     name: "str | None" = None,
     description: "str | None" = None,
     streaming: "bool" = True,
-    httpx_client: "httpx2.AsyncClient | None" = None,
+    httpx_client: "httpx.AsyncClient | None" = None,
     client_config: "ClientConfig | None" = None,
     relative_card_path: "str | None" = None,
     context_id: "str | None" = None,
@@ -545,7 +545,7 @@ async def a2a_to_tools(
         name: Optional logical tool name overriding the discovered card name.
         description: Optional tool description overriding the discovered card description.
         streaming: Whether newly constructed clients request streaming A2A responses.
-        httpx_client: Optional caller-owned ``httpx2.AsyncClient`` reused without closing.
+        httpx_client: Optional caller-owned ``httpx.AsyncClient`` reused without closing.
         client_config: Optional ``a2a.client.ClientConfig`` overriding default client settings.
         relative_card_path: Optional agent card path relative to ``client_or_url`` when resolving a URL.
         context_id: Optional default A2A context identifier pinned on tool calls.
@@ -562,7 +562,7 @@ async def a2a_to_tools(
     effective_httpx = (
         httpx_client
         if httpx_client is not None
-        else (cast("httpx2.AsyncClient | None", client_config.httpx_client) if client_config is not None else None)
+        else (cast("httpx.AsyncClient | None", client_config.httpx_client) if client_config is not None else None)
     )
     card, caller_client = await _resolve_a2a_target(
         client_or_url, httpx_client=effective_httpx, relative_card_path=relative_card_path, url_policy=url_policy

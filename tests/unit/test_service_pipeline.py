@@ -6,7 +6,7 @@ import sys
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 from litestar.di import NamedDependency  # noqa: TC002
@@ -918,11 +918,11 @@ async def test_mcp_from_openapi_and_as_proxy_classmethods() -> "None":
         },
     }
 
-    def _mock_openapi(request: "httpx2.Request") -> "httpx2.Response":
+    def _mock_openapi(request: "httpx.Request") -> "httpx.Response":
         assert str(request.url) == "https://api.example.com/pets/fido"
-        return httpx2.Response(200, json={"id": "fido", "species": "dog"})
+        return httpx.Response(200, json={"id": "fido", "species": "dog"})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(_mock_openapi)) as mock_client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_openapi)) as mock_client:
         openapi_server = MCP.from_openapi(openapi_spec, allowed_hosts=["api.example.com"], client=mock_client)
         assert openapi_server.config.name == "Pets API"
         oa_service = _make_service(openapi_server)

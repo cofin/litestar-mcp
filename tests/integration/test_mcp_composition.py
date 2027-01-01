@@ -4,7 +4,7 @@ import asyncio
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 from litestar.di import NamedDependency
@@ -246,7 +246,7 @@ async def test_request_meta_absent_empty_and_invalid_across_rpcs(method: "str", 
 
     async with (
         AsyncTestClient(app=server.app),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(server.app), base_url="http://testserver") as http_client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(server.app), base_url="http://testserver") as http_client,
     ):
         init_resp = await http_client.post(
             "/mcp",
@@ -872,7 +872,7 @@ async def test_as_proxy_end_to_end_over_streamable_http() -> "None":
 
 @pytest.mark.asyncio
 async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "None":
-    """Verify `MCP.from_openapi` executes OpenAPI 3.1 `GET` and `POST` tools via `httpx2.MockTransport`."""
+    """Verify `MCP.from_openapi` executes OpenAPI 3.1 `GET` and `POST` tools via `httpx.MockTransport`."""
     spec: dict[str, Any] = {
         "openapi": "3.1.0",
         "info": {"title": "Orders API", "version": "1.0.0"},
@@ -914,19 +914,19 @@ async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "N
 
     seen_requests: list[tuple[str, str, str | None]] = []
 
-    def _mock_handler(request: "httpx2.Request") -> "httpx2.Response":
+    def _mock_handler(request: "httpx.Request") -> "httpx.Response":
         seen_requests.append((request.method, str(request.url), request.headers.get("authorization")))
         if request.method == "GET":
             assert str(request.url) == "https://orders.example.com/orders/ord%2F42?expand=items"
-            return httpx2.Response(200, json={"order_id": "ord/42", "expand": "items", "status": "shipped"})
+            return httpx.Response(200, json={"order_id": "ord/42", "expand": "items", "status": "shipped"})
         if request.method == "POST":
             assert str(request.url) == "https://orders.example.com/orders"
             body_obj = decode_json(request.content)
             assert body_obj == {"sku": "widget-1", "qty": 3}
-            return httpx2.Response(201, json={"order_id": "ord-99", "sku": "widget-1", "qty": 3})
-        return httpx2.Response(405, json={"error": "method not allowed"})
+            return httpx.Response(201, json={"order_id": "ord-99", "sku": "widget-1", "qty": 3})
+        return httpx.Response(405, json={"error": "method not allowed"})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(_mock_handler)) as mock_client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_handler)) as mock_client:
         server = MCP.from_openapi(
             spec,
             allowed_hosts=["orders.example.com"],

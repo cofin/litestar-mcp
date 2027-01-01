@@ -9,7 +9,7 @@ import zlib
 from collections.abc import AsyncIterator, Callable
 from typing import Any, cast, get_args
 
-import httpx2
+import httpx
 import msgspec
 import pytest
 from litestar.stores.memory import MemoryStore
@@ -53,7 +53,7 @@ from litestar_mcp.core.tools import ToolCall, ToolResult, tool
 _FIXED_NOW = 1_700_000_000
 
 
-class _ChunkedByteStream(httpx2.AsyncByteStream):
+class _ChunkedByteStream(httpx.AsyncByteStream):
     """Yield pre-split byte chunks asynchronously for streaming transport tests."""
 
     def __init__(self, chunks: list[bytes]) -> None:
@@ -99,12 +99,12 @@ def _bedrock_exception(exception_type: str, payload: dict[str, Any]) -> bytes:
     )
 
 
-def _sse_response(body: bytes) -> httpx2.Response:
-    return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+def _sse_response(body: bytes) -> httpx.Response:
+    return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
 
 
-def _mock_client(handler: Callable[[httpx2.Request], httpx2.Response]) -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+def _mock_client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
 async def _collect(iterator: AsyncIterator[ModelDelta]) -> list[ModelDelta]:
@@ -378,12 +378,12 @@ async def test_anthropic_streaming_signed_replay_and_runtime_persistence() -> No
     ])
     responses = [first_stream, second_stream]
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         assert request.headers["x-api-key"] == "secret-key"
         assert request.headers["anthropic-version"] == "2023-06-01"
         captured.append(decode_json(request.content))
         body = responses.pop(0)
-        return httpx2.Response(
+        return httpx.Response(
             200, headers={"content-type": "text/event-stream"}, stream=_ChunkedByteStream([body[:40], body[40:]])
         )
 
@@ -497,7 +497,7 @@ async def test_openai_responses_streaming_replay_and_suffix() -> None:
     ])
     requests_seen: list[dict[str, Any]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         requests_seen.append(decode_json(request.content))
         return _sse_response(sse)
 
@@ -617,7 +617,7 @@ async def test_azure_openai_provider_auth_and_env_gating(monkeypatch: pytest.Mon
     seen_auth: list[str] = []
     done_sse = _sse_bytes([(None, '{"type":"response.completed","response":{"status":"completed","output":[]}}')])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_auth.append(request.headers["authorization"])
         return _sse_response(done_sse)
 
@@ -720,7 +720,7 @@ async def test_mistral_native_args_content_parts_and_call_aliasing() -> None:
     ])
     captured: list[dict[str, Any]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse)
 
@@ -880,9 +880,9 @@ async def test_ollama_ndjson_streaming_replay_and_line_bounds() -> None:
     )
     seen: list[dict[str, Any]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen.append(decode_json(request.content))
-        return httpx2.Response(200, stream=_ChunkedByteStream([ndjson[:33], ndjson[33:111], ndjson[111:]]))
+        return httpx.Response(200, stream=_ChunkedByteStream([ndjson[:33], ndjson[33:111], ndjson[111:]]))
 
     async with _mock_client(handler) as http_client:
         provider = OllamaProvider("qwen3", think="medium", client=http_client, replay_scope="ol")
@@ -927,7 +927,7 @@ async def test_ollama_ndjson_streaming_replay_and_line_bounds() -> None:
     assert seen[1]["messages"][0]["thinking"] == "Need weather"
     assert seen[1]["messages"][1] == {"role": "tool", "tool_name": "lookup_weather", "content": '{"ok":true}'}
 
-    async with _mock_client(lambda _: httpx2.Response(200, content=b'{"x":"' + b"a" * 200 + b'"}\n')) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=b'{"x":"' + b"a" * 200 + b'"}\n')) as http_client:
         bounded = OllamaProvider("qwen3", client=http_client, max_frame_bytes=64)
         with pytest.raises(ProviderStreamError, match="size limit"):
             await _collect(bounded.stream_turn(system_instruction=None, messages=[], tools=[]))
@@ -955,7 +955,7 @@ async def test_ollama_ndjson_streaming_replay_and_line_bounds() -> None:
     ],
 )
 async def test_ollama_stream_errors(body: bytes, pattern: str) -> None:
-    async with _mock_client(lambda _: httpx2.Response(200, content=body)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=body)) as http_client:
         provider = OllamaProvider("qwen3", client=http_client)
         with pytest.raises(ProviderStreamError, match=pattern):
             await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
@@ -991,13 +991,13 @@ async def test_bedrock_converse_stream_sigv4_redacted_and_error_mapping(monkeypa
         _bedrock_event("messageStop", {"stopReason": "tool_use"}),
         _bedrock_event("metadata", {"usage": {"inputTokens": 5, "outputTokens": 3, "cacheReadInputTokens": 1}}),
     ])
-    seen_headers: list[httpx2.Headers] = []
+    seen_headers: list[httpx.Headers] = []
     seen_bodies: list[dict[str, Any]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_headers.append(request.headers)
         seen_bodies.append(decode_json(request.content))
-        return httpx2.Response(
+        return httpx.Response(
             200,
             headers={"content-type": "application/vnd.amazon.eventstream"},
             stream=_ChunkedByteStream([stream_bytes[:50], stream_bytes[50:190], stream_bytes[190:]]),
@@ -1053,7 +1053,7 @@ async def test_bedrock_converse_stream_sigv4_redacted_and_error_mapping(monkeypa
     assert seen_bodies[1]["messages"][1]["content"][0]["toolResult"]["toolUseId"] == "t1"
 
     async with _mock_client(
-        lambda _: httpx2.Response(
+        lambda _: httpx.Response(
             400, headers={"x-amzn-errortype": "ThrottlingException:http://internal"}, content=b"{}"
         )
     ) as http_client:
@@ -1105,13 +1105,13 @@ async def test_bedrock_optional_botocore_chain_and_stream_errors(monkeypatch: py
         _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
         _bedrock_event("messageStop", {"stopReason": "end_turn"}),
     ])
-    async with _mock_client(lambda _: httpx2.Response(200, content=unsigned)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=unsigned)) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="tok", client=http_client)
         with pytest.raises(ProviderStreamError, match="unsigned reasoning"):
             await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
 
     throttled = _bedrock_exception("throttlingException", {"message": "slow"})
-    async with _mock_client(lambda _: httpx2.Response(200, content=throttled)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=throttled)) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="tok", client=http_client)
         with pytest.raises(ProviderHTTPError) as exc_info:
             await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
@@ -1122,7 +1122,7 @@ async def test_bedrock_optional_botocore_chain_and_stream_errors(monkeypatch: py
         _bedrock_event("contentBlockStop", {"contentBlockIndex": 0}),
         _bedrock_event("messageStop", {"stopReason": "end_turn"}),
     ])
-    async with _mock_client(lambda _: httpx2.Response(200, content=no_metadata)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=no_metadata)) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="tok", client=http_client)
         deltas = await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
         assert [d.text for d in deltas if d.event_type == "delta"] == ["ok"]
@@ -1176,7 +1176,7 @@ async def test_provider_transport_streaming_timeout_and_sigv4_header_precedence(
     finally:
         await transport.aclose()
 
-    custom = ProviderTransport(timeout=httpx2.Timeout(connect=2.0, read=45.0, write=10.0, pool=2.0))
+    custom = ProviderTransport(timeout=httpx.Timeout(connect=2.0, read=45.0, write=10.0, pool=2.0))
     try:
         assert custom._ensure_client().timeout.read == 45.0
     finally:
@@ -1218,7 +1218,7 @@ async def test_anthropic_zero_arg_tool_null_usage_and_stream_guards() -> None:
         ("message_stop", '{"type":"message_stop"}'),
     ])
     sse_headers = {"content-type": "text/event-stream"}
-    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=payload)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, headers=sse_headers, content=payload)) as http_client:
         provider = AnthropicProvider("claude-x", api_key="k", client=http_client)
         deltas = await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
 
@@ -1244,7 +1244,7 @@ async def test_anthropic_zero_arg_tool_null_usage_and_stream_guards() -> None:
         ("message_delta", '{"type":"message_delta","delta":{"stop_reason":"tool_use"}}'),
         ("message_stop", '{"type":"message_stop"}'),
     ])
-    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=dup_payload)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, headers=sse_headers, content=dup_payload)) as http_client:
         provider = AnthropicProvider("claude-x", api_key="k", client=http_client)
         with pytest.raises(ProviderStreamError, match="duplicate tool call IDs"):
             await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
@@ -1260,7 +1260,7 @@ async def test_anthropic_zero_arg_tool_null_usage_and_stream_guards() -> None:
             '{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"wrong"}}',
         ),
     ])
-    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=bad_kind)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, headers=sse_headers, content=bad_kind)) as http_client:
         provider = AnthropicProvider("claude-x", api_key="k", client=http_client)
         with pytest.raises(ProviderStreamError, match="non-text block"):
             await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
@@ -1342,7 +1342,7 @@ async def test_bedrock_zero_arg_tool_replay_key_and_stream_guards(monkeypatch: p
         _bedrock_event("contentBlockStop", {"contentBlockIndex": 1}),
         _bedrock_event("messageStop", {"stopReason": "tool_use"}),
     ])
-    async with _mock_client(lambda _: httpx2.Response(200, content=zero_arg)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=zero_arg)) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="tok", client=http_client)
         deltas = await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
     assert [d.arguments for d in deltas if d.event_type == "tool_call"] == [{}]
@@ -1358,7 +1358,7 @@ async def test_bedrock_zero_arg_tool_replay_key_and_stream_guards(monkeypatch: p
         _bedrock_event("contentBlockStop", {"contentBlockIndex": 1}),
         _bedrock_event("messageStop", {"stopReason": "tool_use"}),
     ])
-    async with _mock_client(lambda _: httpx2.Response(200, content=dup_tool)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=dup_tool)) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="tok", client=http_client)
         with pytest.raises(ProviderStreamError, match="duplicate tool call IDs"):
             await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
@@ -1378,7 +1378,7 @@ async def test_chat_refusal_parts_and_responses_duplicate_call_id() -> None:
         (None, "[DONE]"),
     ])
     sse_headers = {"content-type": "text/event-stream"}
-    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=chat_sse)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, headers=sse_headers, content=chat_sse)) as http_client:
         provider = OpenAICompatibleProvider("gpt-4o", api_key="k", client=http_client)
         deltas = await _collect(provider.stream_turn(system_instruction=None, messages=[], tools=[]))
     assert [d.text for d in deltas if d.event_type == "delta"] == ["Cannot comply"]
@@ -1392,7 +1392,7 @@ async def test_chat_refusal_parts_and_responses_duplicate_call_id() -> None:
             '{"type":"response.completed","response":{"status":"completed","output":[{"type":"function_call","call_id":"c1","name":"ping","arguments":"{}"},{"type":"function_call","call_id":"c1","name":"ping","arguments":"{}"}]}}',
         )
     ])
-    async with _mock_client(lambda _: httpx2.Response(200, headers=sse_headers, content=dup_resp)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, headers=sse_headers, content=dup_resp)) as http_client:
         resp_provider = OpenAIProvider("gpt-4.1", api_key="k", client=http_client)
         with pytest.raises(ProviderStreamError, match="duplicate tool call IDs"):
             await _collect(resp_provider.stream_turn(system_instruction=None, messages=[], tools=[]))
@@ -1401,9 +1401,7 @@ async def test_chat_refusal_parts_and_responses_duplicate_call_id() -> None:
         ("response.output_text.delta", '{"type":"response.output_text.delta","delta":"hello"}'),
         ("response.completed", '{"type":"response.completed","response":{"status":"completed","output":[]}}'),
     ])
-    async with _mock_client(
-        lambda _: httpx2.Response(200, headers=sse_headers, content=empty_confirmed)
-    ) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, headers=sse_headers, content=empty_confirmed)) as http_client:
         resp_provider_empty = OpenAIProvider("gpt-4.1", api_key="k", client=http_client)
         with pytest.raises(ProviderStreamError, match="terminal text differs"):
             await _collect(resp_provider_empty.stream_turn(system_instruction=None, messages=[], tools=[]))
@@ -1585,10 +1583,10 @@ async def test_google_provider_developer_streaming_thought_signature_replay_and_
     ])
     streams = [turn1_sse, turn2_sse]
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured_requests.append((str(request.url), dict(request.headers), decode_json(request.content)))
         body = streams.pop(0)
-        return httpx2.Response(
+        return httpx.Response(
             200, headers={"content-type": "text/event-stream"}, stream=_ChunkedByteStream([body[:48], body[48:]])
         )
 
@@ -1643,7 +1641,7 @@ async def test_google_provider_vertex_streaming_and_three_kwarg_compat() -> None
     async def fetch_token() -> str:
         return "vertex-token-placeholder"
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_requests.append((str(request.url), dict(request.headers), decode_json(request.content)))
         return _sse_response(sse_payload)
 
@@ -1694,7 +1692,7 @@ async def test_google_provider_multimodal_structured_output_cache_and_service_ti
         )
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -1774,11 +1772,11 @@ async def test_google_provider_multimodal_structured_output_cache_and_service_ti
 async def test_google_provider_interactions_api_deferred_and_get_interaction() -> None:
     seen_calls: list[tuple[str, str, dict[str, Any] | None]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         body = decode_json(request.content) if request.content else None
         seen_calls.append((request.method, str(request.url), body))
         if request.method == "POST":
-            return httpx2.Response(
+            return httpx.Response(
                 200,
                 content=encode_json({
                     "id": "inter-42",
@@ -1802,7 +1800,7 @@ async def test_google_provider_interactions_api_deferred_and_get_interaction() -
                     },
                 }),
             )
-        return httpx2.Response(
+        return httpx.Response(
             200,
             content=encode_json({"id": "inter-42", "status": "completed", "outputs": [{"type": "text", "text": "ok"}]}),
         )
@@ -1860,7 +1858,7 @@ async def test_google_provider_rejects_deferred_with_streaming_fail_fast(
 ) -> None:
     called = False
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal called
         called = True
         return _sse_response(b"")
@@ -1962,7 +1960,7 @@ async def test_google_provider_vertex_adc_token_and_missing_dependency(monkeypat
 @pytest.mark.anyio
 async def test_google_provider_maps_http_errors_to_provider_http_error(status_code: int) -> None:
     async with _mock_client(
-        lambda _: httpx2.Response(status_code, content=b'{"error":{"message":"unavailable"}}')
+        lambda _: httpx.Response(status_code, content=b'{"error":{"message":"unavailable"}}')
     ) as http_client:
         provider = GoogleProvider(api_key="test-token-placeholder", client=http_client)
         with pytest.raises(ProviderHTTPError) as exc_info:
@@ -2033,10 +2031,10 @@ async def test_google_provider_max_tokens_yields_usage_and_raises(mode: str) -> 
     if mode == "deferred_candidates":
         payload["status"] = "completed"
 
-    def handler(_: httpx2.Request) -> httpx2.Response:
+    def handler(_: httpx.Request) -> httpx.Response:
         if mode == "stream":
             return _sse_response(_sse_bytes([(None, encode_json(payload).decode("utf-8"))]))
-        return httpx2.Response(200, headers={"content-type": "application/json"}, content=encode_json(payload))
+        return httpx.Response(200, headers={"content-type": "application/json"}, content=encode_json(payload))
 
     options = (
         GenerationOptions(service_tier="deferred", stream=False)
@@ -2172,7 +2170,7 @@ async def test_anthropic_three_kwarg_stream_turn_and_default_system_string() -> 
         ("message_stop", '{"type":"message_stop"}'),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2217,7 +2215,7 @@ async def test_anthropic_service_tier_payload_mapping(
         ("message_stop", '{"type":"message_stop"}'),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2242,7 +2240,7 @@ async def test_anthropic_rejects_unsupported_service_tier_before_http(bad_tier: 
 
     called = False
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal called
         called = True
         return _sse_response(b"")
@@ -2299,7 +2297,7 @@ async def test_anthropic_structured_output_merges_output_config(
         ("message_stop", '{"type":"message_stop"}'),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2348,7 +2346,7 @@ async def test_anthropic_prompt_caching_blocks_and_usage(
         ("message_stop", '{"type":"message_stop"}'),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2401,7 +2399,7 @@ async def test_anthropic_multimodal_parts_and_mime_guard() -> None:
         ("message_stop", '{"type":"message_stop"}'),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2469,7 +2467,7 @@ async def test_anthropic_multimodal_parts_and_mime_guard() -> None:
 async def test_anthropic_http_529_and_retry_after_mapping(
     status_code: int, headers: dict[str, str], body: bytes, expected_status: int, expected_retry_after: float | None
 ) -> None:
-    async with _mock_client(lambda _: httpx2.Response(status_code, headers=headers, content=body)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(status_code, headers=headers, content=body)) as http_client:
         provider = AnthropicProvider("claude-x", api_key="test-token-placeholder", client=http_client)
         with pytest.raises(ProviderHTTPError) as exc_info:
             await _collect(
@@ -2533,7 +2531,7 @@ def test_openai_and_azure_capabilities_and_options_flag(provider: Any) -> None:
 )
 @pytest.mark.anyio
 async def test_openai_and_azure_three_kwarg_stream_turn_compat(
-    provider_factory: Callable[[httpx2.AsyncClient], OpenAIProvider],
+    provider_factory: Callable[[httpx.AsyncClient], OpenAIProvider],
 ) -> None:
     captured: list[dict[str, Any]] = []
     sse_payload = _sse_bytes([
@@ -2544,7 +2542,7 @@ async def test_openai_and_azure_three_kwarg_stream_turn_compat(
         ),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2591,7 +2589,7 @@ async def test_openai_and_azure_service_tier_payload_mapping(
         )
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2633,7 +2631,7 @@ async def test_openai_and_azure_rejects_unsupported_service_tier_before_http(use
 
     called = False
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal called
         called = True
         return _sse_response(b"")
@@ -2695,7 +2693,7 @@ async def test_openai_and_azure_structured_output_and_generation_options(
         )
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2762,7 +2760,7 @@ async def test_openai_and_azure_prompt_cache_key_and_cached_tokens(
         )
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2806,7 +2804,7 @@ async def test_openai_responses_multimodal_parts_and_string_fallback() -> None:
         )
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
         return _sse_response(sse_payload)
 
@@ -2881,7 +2879,7 @@ async def test_openai_responses_multimodal_parts_and_string_fallback() -> None:
 async def test_openai_http_529_and_retry_after_mapping(
     status_code: int, headers: dict[str, str], body: bytes, expected_status: int, expected_retry_after: float | None
 ) -> None:
-    async with _mock_client(lambda _: httpx2.Response(status_code, headers=headers, content=body)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(status_code, headers=headers, content=body)) as http_client:
         provider = OpenAIProvider("gpt-5", api_key="test-token-placeholder", client=http_client)
         with pytest.raises(ProviderHTTPError) as exc_info:
             await _collect(
@@ -2980,11 +2978,9 @@ async def test_bedrock_three_kwarg_stream_turn_and_default_payload() -> None:
         _bedrock_event("metadata", {"usage": {"inputTokens": 4, "outputTokens": 2}}),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(
-            200, headers={"content-type": "application/vnd.amazon.eventstream"}, content=stream_bytes
-        )
+        return httpx.Response(200, headers={"content-type": "application/vnd.amazon.eventstream"}, content=stream_bytes)
 
     async with _mock_client(handler) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
@@ -3029,9 +3025,9 @@ async def test_bedrock_service_tier_payload_mapping(
         _bedrock_event("metadata", {"usage": {"inputTokens": 2, "outputTokens": 1}}),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=stream_bytes)
+        return httpx.Response(200, content=stream_bytes)
 
     async with _mock_client(handler) as http_client:
         provider = BedrockProvider(
@@ -3060,10 +3056,10 @@ async def test_bedrock_rejects_unsupported_service_tier_before_sigv4_or_http(bad
         cred_called = True
         return AwsCredentials(access_key_id="AKIDTEST", secret_access_key="test-token-placeholder")
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal http_called
         http_called = True
-        return httpx2.Response(200, content=b"")
+        return httpx.Response(200, content=b"")
 
     async with _mock_client(handler) as http_client:
         provider = BedrockProvider("m", region="us-east-1", credentials_provider=spy_creds, client=http_client)
@@ -3115,9 +3111,9 @@ async def test_bedrock_structured_output_and_inference_config(
         _bedrock_event("metadata", {"usage": {"inputTokens": 3, "outputTokens": 4}}),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=stream_bytes)
+        return httpx.Response(200, content=stream_bytes)
 
     async with _mock_client(handler) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
@@ -3160,9 +3156,9 @@ async def test_bedrock_prompt_caching_cache_points_and_usage(
         ),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=stream_bytes)
+        return httpx.Response(200, content=stream_bytes)
 
     options = GenerationOptions(prompt_caching=opt_caching) if opt_caching is not None else None
     async with _mock_client(handler) as http_client:
@@ -3205,9 +3201,9 @@ async def test_bedrock_multimodal_parts_and_uri_guards() -> None:
         _bedrock_event("metadata", {"usage": {"inputTokens": 8, "outputTokens": 2}}),
     ])
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=stream_bytes)
+        return httpx.Response(200, content=stream_bytes)
 
     raw_png = b"\x89PNG\r\n"
     raw_pdf = b"%PDF-1.7"
@@ -3264,7 +3260,7 @@ async def test_bedrock_multimodal_parts_and_uri_guards() -> None:
 @pytest.mark.parametrize("bad_uri", ["https://example.com/a.png", "http://example.com/a.pdf", "file:///tmp/a.png"])
 @pytest.mark.anyio
 async def test_bedrock_rejects_non_s3_uri_parts(bad_uri: str) -> None:
-    async with _mock_client(lambda _: httpx2.Response(200, content=b"")) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=b"")) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
         with pytest.raises(ValueError, match="s3://"):
             await _collect(
@@ -3291,7 +3287,7 @@ async def test_bedrock_http_529_and_overloaded_exception_mapping(
 ) -> None:
     resolved_headers = {"x-amzn-errortype": "OverloadedException", **headers} if status_code == 500 else headers
     async with _mock_client(
-        lambda _: httpx2.Response(status_code, headers=resolved_headers, content=body)
+        lambda _: httpx.Response(status_code, headers=resolved_headers, content=body)
     ) as http_client:
         provider = BedrockProvider("m", region="us-east-1", api_key="test-token-placeholder", client=http_client)
         with pytest.raises(ProviderHTTPError) as exc_info:
@@ -3313,7 +3309,7 @@ async def test_bedrock_aclose_client_ownership() -> None:
     assert owned_client.is_closed
     assert owned_provider._transport._client is None
 
-    external_client = _mock_client(lambda _: httpx2.Response(200, content=b""))
+    external_client = _mock_client(lambda _: httpx.Response(200, content=b""))
     try:
         async with BedrockProvider(
             "m", region="us-east-1", api_key="test-token-placeholder", client=external_client
@@ -3340,9 +3336,9 @@ async def test_ollama_three_kwarg_stream_turn_and_default_payload() -> None:
         b'{"model":"qwen3","done":true,"done_reason":"stop","prompt_eval_count":3,"eval_count":1}\n'
     )
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=ndjson)
+        return httpx.Response(200, content=ndjson)
 
     async with _mock_client(handler) as http_client:
         provider = OllamaProvider("qwen3", client=http_client)
@@ -3370,10 +3366,10 @@ async def test_ollama_rejects_unsupported_service_tier_before_http(bad_tier: Any
 
     called = False
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         nonlocal called
         called = True
-        return httpx2.Response(200, content=b"")
+        return httpx.Response(200, content=b"")
 
     async with _mock_client(handler) as http_client:
         provider = OllamaProvider("qwen3", client=http_client)
@@ -3397,9 +3393,9 @@ async def test_ollama_accepts_standard_service_tier() -> None:
         b'{"model":"qwen3","done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1}\n'
     )
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=ndjson)
+        return httpx.Response(200, content=ndjson)
 
     async with _mock_client(handler) as http_client:
         provider = OllamaProvider("qwen3", service_tier="standard", client=http_client)
@@ -3443,9 +3439,9 @@ async def test_ollama_structured_output_format_and_generation_options(
         b'{"model":"qwen3","done":true,"done_reason":"stop","prompt_eval_count":4,"eval_count":5}\n'
     )
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=ndjson)
+        return httpx.Response(200, content=ndjson)
 
     async with _mock_client(handler) as http_client:
         provider = OllamaProvider("qwen3", client=http_client)
@@ -3475,9 +3471,9 @@ async def test_ollama_multimodal_parts_and_mime_guard() -> None:
         b'{"model":"llava","done":true,"done_reason":"stop","prompt_eval_count":5,"eval_count":2}\n'
     )
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=ndjson)
+        return httpx.Response(200, content=ndjson)
 
     raw_png = b"\x89PNG\r\n"
     encoded_png = base64.b64encode(raw_png).decode("ascii")
@@ -3519,7 +3515,7 @@ async def test_ollama_multimodal_parts_and_mime_guard() -> None:
 @pytest.mark.parametrize("bad_uri", ["https://example.test/image.png", "s3://bucket/image.png"])
 @pytest.mark.anyio
 async def test_ollama_rejects_uri_parts(bad_uri: str) -> None:
-    async with _mock_client(lambda _: httpx2.Response(200, content=b"")) as http_client:
+    async with _mock_client(lambda _: httpx.Response(200, content=b"")) as http_client:
         provider = OllamaProvider("llava", client=http_client)
         with pytest.raises(ValueError, match="uri"):
             await _collect(
@@ -3534,7 +3530,7 @@ async def test_ollama_rejects_uri_parts(bad_uri: str) -> None:
 @pytest.mark.parametrize(("headers", "expected_retry_after"), [({"retry-after": "2.5"}, 2.5), ({}, None)])
 @pytest.mark.anyio
 async def test_ollama_http_529_and_retry_after(headers: dict[str, str], expected_retry_after: float | None) -> None:
-    async with _mock_client(lambda _: httpx2.Response(529, headers=headers, content=b"")) as http_client:
+    async with _mock_client(lambda _: httpx.Response(529, headers=headers, content=b"")) as http_client:
         provider = OllamaProvider("qwen3", client=http_client)
         with pytest.raises(ProviderHTTPError) as exc_info:
             await _collect(
@@ -3555,7 +3551,7 @@ async def test_ollama_aclose_client_ownership() -> None:
     assert owned_client.is_closed
     assert owned_provider._transport._client is None
 
-    external_client = _mock_client(lambda _: httpx2.Response(200, content=b""))
+    external_client = _mock_client(lambda _: httpx.Response(200, content=b""))
     try:
         async with OllamaProvider("qwen3", client=external_client) as borrowed:
             assert borrowed._transport._client is external_client
@@ -3582,9 +3578,9 @@ async def test_ollama_iter_parts_avoids_duplicate_text(
         b'{"model":"llava","done":true,"done_reason":"stop","prompt_eval_count":3,"eval_count":1}\n'
     )
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append(decode_json(request.content))
-        return httpx2.Response(200, content=ndjson)
+        return httpx.Response(200, content=ndjson)
 
     raw_png = b"\x89PNG\r\n"
     parts = [ContentPart(type="text", text=part_text)]
@@ -3609,8 +3605,8 @@ async def test_ollama_iter_parts_avoids_duplicate_text(
 @pytest.mark.anyio
 @pytest.mark.parametrize("status", ["completed", "in_progress", "failed", "cancelled", "requires_action"])
 async def test_google_deferred_turn_requires_terminal_steps(status: str) -> None:
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        return httpx2.Response(
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
             200,
             content=encode_json({
                 "status": status,

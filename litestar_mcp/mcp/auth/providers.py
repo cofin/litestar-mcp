@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
 
-import httpx2
+import httpx
 from litestar.exceptions import SerializationException
 
 from litestar_mcp.core.serialization import decode_json
@@ -298,14 +298,14 @@ def oidc_provider(
 
 
 async def _fetch_oidc_metadata(
-    discovery_url: "str", *, timeout: "float", http_client: "httpx2.AsyncClient | None"
+    discovery_url: "str", *, timeout: "float", http_client: "httpx.AsyncClient | None"
 ) -> "dict[str, Any]":
     headers = {"Accept": "application/json"}
     if http_client is not None:
         response = await http_client.get(discovery_url, headers=headers, follow_redirects=False, timeout=timeout)
     else:
-        async with httpx2.AsyncClient(follow_redirects=False, timeout=timeout) as raw_client:
-            client: httpx2.AsyncClient = raw_client
+        async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as raw_client:
+            client: httpx.AsyncClient = raw_client
             response = await client.get(discovery_url, headers=headers, follow_redirects=False, timeout=timeout)
 
     if response.status_code != _HTTP_STATUS_OK:
@@ -375,7 +375,7 @@ async def discover_oidc_provider(
     timeout: "float" = 10.0,
     allow_insecure_http: "bool" = False,
     allow_private_networks: "bool" = False,
-    http_client: "httpx2.AsyncClient | None" = None,
+    http_client: "httpx.AsyncClient | None" = None,
 ) -> "UpstreamOAuthProviderConfig":
     """Discover an OpenID Connect provider via `{issuer}/.well-known/openid-configuration`.
 
@@ -386,7 +386,7 @@ async def discover_oidc_provider(
         timeout: HTTP request timeout in seconds (must be positive and finite).
         allow_insecure_http: Permit `http://` discovery and endpoint URLs when `True`.
         allow_private_networks: Permit private, loopback, or link-local IP targets when `True`.
-        http_client: Optional caller-managed `httpx2.AsyncClient` instance for HTTP transport.
+        http_client: Optional caller-managed `httpx.AsyncClient` instance for HTTP transport.
 
     Returns:
         Validated `UpstreamOAuthProviderConfig` populated from the OIDC discovery document.

@@ -4,7 +4,7 @@ import logging
 import sys
 from typing import Any
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 from litestar.di import NamedDependency
@@ -267,7 +267,7 @@ async def test_middleware_preserves_progress_sse_stream() -> None:
     )
     app = Litestar(route_handlers=[progress_work], plugins=[LitestarMCP(config)])
 
-    async def _invoke_progress(http_client: httpx2.AsyncClient, msg_id: int, token: str) -> list[dict[str, Any]]:
+    async def _invoke_progress(http_client: httpx.AsyncClient, msg_id: int, token: str) -> list[dict[str, Any]]:
         raw_message = {
             "jsonrpc": "2.0",
             "id": msg_id,
@@ -290,9 +290,7 @@ async def test_middleware_preserves_progress_sse_stream() -> None:
     try:
         async with (
             app.lifespan(),
-            httpx2.AsyncClient(
-                transport=ASGIStreamingTransport(app), base_url="http://testserver.local"
-            ) as http_client,
+            httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as http_client,
         ):
             first_events = await _invoke_progress(http_client, 10, "tok-a")
             second_events = await _invoke_progress(http_client, 11, "tok-b")

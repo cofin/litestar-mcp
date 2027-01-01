@@ -6,7 +6,7 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
 import anyio
-import httpx2
+import httpx
 import msgspec
 import pytest
 from dishka import Provider, Scope, make_async_container, provide
@@ -163,7 +163,7 @@ async def test_discover_mcp_tools() -> None:
     plugin.register_tool(ping)
     app = Litestar(plugins=[plugin])
     async with app.lifespan():
-        transport = httpx2.ASGITransport(app=cast("Any", app))
+        transport = httpx.ASGITransport(app=cast("Any", app))
         client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
 
         tools = await discover_mcp_tools(client)
@@ -438,7 +438,7 @@ async def test_discover_mcp_tools_enforces_visibility_and_preserves_metadata(inc
 
     app = Litestar(route_handlers=[visible_tool, app_refresh], plugins=[LitestarMCP()])
     async with app.lifespan():
-        transport = httpx2.ASGITransport(app=cast("Any", app))
+        transport = httpx.ASGITransport(app=cast("Any", app))
         client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
 
         discovered = {t.name: t for t in await discover_mcp_tools(client, include_app_only=include_app_only)}
@@ -1056,7 +1056,7 @@ async def _stream_workflow(wf: DynamicWorkflow) -> list[dict[str, Any]]:
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as http_client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as http_client,
     ):
         init_resp = await http_client.post(
             "/mcp",
@@ -1265,7 +1265,7 @@ async def test_mcp_to_tools_and_discover_cap_output_schema(
     assert (local_tools["large_local"].output_schema is not None) is expect_large
 
     async with app.lifespan():
-        transport = httpx2.ASGITransport(app=cast("Any", app))
+        transport = httpx.ASGITransport(app=cast("Any", app))
         client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
         discovered = {
             t.name: t
