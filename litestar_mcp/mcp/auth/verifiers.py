@@ -12,10 +12,11 @@ from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 from litestar.exceptions import SerializationException
 
-from litestar_mcp._http import HTTP_ERRORS, default_http_module
+from litestar_mcp._http import HTTP_ERRORS
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth.models import VerifiedToken
+from litestar_mcp.mcp.auth.providers import _async_http_client
 from litestar_mcp.mcp.auth.security import resolve_and_validate_url, validate_outbound_url
 
 if TYPE_CHECKING:
@@ -340,17 +341,18 @@ class IntrospectionTokenVerifier:
 
     async def _post_introspection(self, client: "httpx.AsyncClient", url: "str", token: "str") -> "httpx.Response":
         request_headers = {"Accept": "application/json", **self._headers}
-        if self._client_id is not None and self._client_secret is not None:
-            return await client.post(
-                url,
-                data={"token": token},
-                headers=request_headers,
-                auth=(self._client_id, self._client_secret),
-                follow_redirects=False,
-                timeout=self._timeout,
-            )
+        auth_kwargs: dict[str, Any] = (
+            {"auth": (self._client_id, self._client_secret)}
+            if self._client_id is not None and self._client_secret is not None
+            else {}
+        )
         return await client.post(
-            url, data={"token": token}, headers=request_headers, follow_redirects=False, timeout=self._timeout
+            url,
+            data={"token": token},
+            headers=request_headers,
+            follow_redirects=False,
+            timeout=self._timeout,
+            **auth_kwargs,
         )
 
     async def verify_token(self, token: "str") -> "VerifiedToken | None":
@@ -613,11 +615,8 @@ async def _fetch_token_payload(
     if not allow_private_networks:
         url = await resolve_and_validate_url(url, allow_insecure_http=allow_insecure_http, allow_private_networks=False)
     try:
-        if http_client is not None:
-            response = await send(http_client, url)
-        else:
-            async with default_http_module().AsyncClient(timeout=timeout, follow_redirects=False) as client:
-                response = await send(client, url)
+        async with _async_http_client(http_client, timeout=timeout) as client:
+            response = await send(client, url)
     except HTTP_ERRORS:
         return None
     if response.status_code != _HTTP_STATUS_OK:
@@ -787,12 +786,7 @@ class JWTVerifier:
 
     async def _fetch_jwks_response(self, url: "str") -> "httpx.Response | None":
         try:
-            if self._http_client is not None:
-                return await self._http_client.get(
-                    url, headers={"Accept": "application/json"}, follow_redirects=False, timeout=self._timeout
-                )
-            async with default_http_module().AsyncClient(timeout=self._timeout, follow_redirects=False) as raw_client:
-                client: httpx.AsyncClient = raw_client
+            async with _async_http_client(self._http_client, timeout=self._timeout) as client:
                 return await client.get(
                     url, headers={"Accept": "application/json"}, follow_redirects=False, timeout=self._timeout
                 )

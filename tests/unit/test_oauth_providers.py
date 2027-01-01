@@ -361,7 +361,7 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
                 "token_endpoint": "https://idp.example.com/token",
             }),
             True,
-            "https scheme",
+            "must use https",
         ),
         (
             "https://idp.example.com",
@@ -378,13 +378,13 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
         ("https://169.254.169.254", "93.184.216.34", 200, b"{}", False, "disallowed IP"),
         ("https://127.0.0.1", "93.184.216.34", 200, b"{}", False, "disallowed IP"),
         ("https://localhost", "93.184.216.34", 200, b"{}", False, "loopback"),
-        ("http://idp.example.com", "93.184.216.34", 200, b"{}", False, "https scheme"),
+        ("http://idp.example.com", "93.184.216.34", 200, b"{}", False, "must use https"),
         ("https://idp.example.com?foo=bar", "93.184.216.34", 200, b"{}", False, "query"),
         ("https://rebind.example.com", "10.0.0.1", 200, b"{}", False, "disallowed IP"),
         ("https://rebind.example.com", "64:ff9b::127.0.0.1", 200, b"{}", False, "disallowed IP"),
         ("https://rebind.example.com", "64:ff9b:1::10.0.0.1", 200, b"{}", False, "disallowed IP"),
-        ("https://idp.example.com%2e", "93.184.216.34", 200, b"{}", False, "netloc"),
-        ("https://idp.example.com\\evil", "93.184.216.34", 200, b"{}", False, "netloc"),
+        ("https://idp.example.com%2e", "93.184.216.34", 200, b"{}", False, "authority contains disallowed"),
+        ("https://idp.example.com\\evil", "93.184.216.34", 200, b"{}", False, "authority contains disallowed"),
     ],
 )
 async def test_discover_oidc_provider_failure_cases(

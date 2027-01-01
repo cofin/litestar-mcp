@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
@@ -13,6 +14,8 @@ from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth.security import _is_loopback_url, resolve_and_validate_url, validate_outbound_url
 
 if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
     import httpx
 
 __all__ = (
@@ -300,16 +303,20 @@ def oidc_provider(
     )
 
 
+def _async_http_client(
+    http_client: "httpx.AsyncClient | None", *, timeout: "float"
+) -> "AbstractAsyncContextManager[httpx.AsyncClient]":
+    if http_client is not None:
+        return nullcontext(http_client)
+    return cast("httpx.AsyncClient", default_http_module().AsyncClient(follow_redirects=False, timeout=timeout))
+
+
 async def _fetch_oidc_metadata(
     discovery_url: "str", *, timeout: "float", http_client: "httpx.AsyncClient | None"
 ) -> "dict[str, Any]":
     headers = {"Accept": "application/json"}
-    if http_client is not None:
-        response = await http_client.get(discovery_url, headers=headers, follow_redirects=False, timeout=timeout)
-    else:
-        async with default_http_module().AsyncClient(follow_redirects=False, timeout=timeout) as raw_client:
-            client: httpx.AsyncClient = raw_client
-            response = await client.get(discovery_url, headers=headers, follow_redirects=False, timeout=timeout)
+    async with _async_http_client(http_client, timeout=timeout) as client:
+        response = await client.get(discovery_url, headers=headers, follow_redirects=False, timeout=timeout)
 
     if response.status_code != _HTTP_STATUS_OK:
         msg = f"OIDC discovery failed with HTTP status {response.status_code} from {discovery_url}"

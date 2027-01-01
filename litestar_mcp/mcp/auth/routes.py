@@ -22,6 +22,7 @@ from litestar_mcp._compat import response_to_asgi_response
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth.models import TokenVerificationError, build_www_authenticate_header
 from litestar_mcp.mcp.auth.proxy import OAuthProxyError
+from litestar_mcp.mcp.routes import MCP_OWNER_ID_SCOPE_KEY
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -38,7 +39,6 @@ __all__ = (
     "build_protected_resource_metadata_router",
 )
 
-_MCP_OWNER_ID_SCOPE_KEY = "litestar_mcp.owner_id"
 _BEARER_PARTS_COUNT = 2
 _REQUIRED_AUTHORIZE_PARAMS = ("client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method")
 _METADATA_CACHE_HEADERS = {"Cache-Control": "public, max-age=300"}
@@ -107,24 +107,24 @@ def _token_bad_request(description: "str") -> "Response[dict[str, str]]":
     )
 
 
-def _parse_json_token_params(raw_body: "bytes") -> "tuple[dict[str, str] | None, Response[dict[str, str]] | None]":
+def _parse_json_token_params(raw_body: "bytes") -> "dict[str, str] | Response[dict[str, str]]":
     try:
         decoded = decode_json(raw_body)
     except (SerializationException, ValueError, TypeError):
-        return None, _token_bad_request("Malformed JSON token request body")
+        return _token_bad_request("Malformed JSON token request body")
     if not isinstance(decoded, dict):
-        return None, _token_bad_request("Token request body must be a JSON object")
+        return _token_bad_request("Token request body must be a JSON object")
     params: dict[str, str] = {}
     for key, value in decoded.items():
         if not isinstance(key, str) or not isinstance(value, str):
-            return None, _token_bad_request("Token request parameters must be strings")
+            return _token_bad_request("Token request parameters must be strings")
         params[key] = value
-    return params, None
+    return params
 
 
 def _parse_token_request_params(
     raw_body: "bytes", content_type_header: "str"
-) -> "tuple[dict[str, str] | None, Response[dict[str, str]] | None]":
+) -> "dict[str, str] | Response[dict[str, str]]":
     media_type = content_type_header.split(";", 1)[0].strip().lower()
     if media_type == "application/json":
         return _parse_json_token_params(raw_body)
@@ -133,11 +133,11 @@ def _parse_token_request_params(
         try:
             body_text = raw_body.decode("utf-8")
         except UnicodeDecodeError:
-            return None, _token_bad_request("Token request body must be valid UTF-8")
+            return _token_bad_request("Token request body must be valid UTF-8")
         parsed = parse_qs(body_text, keep_blank_values=True)
-        return {key: values[-1] for key, values in parsed.items() if values}, None
+        return {key: values[-1] for key, values in parsed.items() if values}
 
-    return None, _token_bad_request(f"Unsupported Content-Type for token endpoint: {media_type}")
+    return _token_bad_request(f"Unsupported Content-Type for token endpoint: {media_type}")
 
 
 def build_protected_resource_metadata_router(
@@ -275,16 +275,9 @@ def build_oauth_proxy_router(proxy_service: "OAuthProxyService", *, include_in_s
     @post(f"{prefix}/token", opt={"exclude_from_auth": True}, include_in_schema=include_in_schema)
     async def token(request: "Request[Any, Any, Any]") -> "Response[dict[str, Any]] | Response[dict[str, str]]":
         raw_body = await request.body()
-        params, parse_error = _parse_token_request_params(raw_body, request.headers.get("content-type", ""))
-        if parse_error is not None:
-            return parse_error
-        if params is None:
-            return _oauth_error_response(
-                "invalid_request",
-                "Invalid token request body",
-                status_code=HTTP_400_BAD_REQUEST,
-                headers=_TOKEN_NO_STORE_HEADERS,
-            )
+        params = _parse_token_request_params(raw_body, request.headers.get("content-type", ""))
+        if isinstance(params, Response):
+            return params
         try:
             token_payload = await proxy_service.exchange_token(params)
         except OAuthProxyError as exc:
@@ -382,19 +375,12 @@ async def authenticate_mcp_http_request(
         )
     except ValueError as exc:
         _logger.warning("OAuth token verification failed closed (%s)", type(exc).__name__)
+        verified = None
         description = "Access token is invalid or cannot be verified"
-        return _oauth_challenge_response(
-            status_code=HTTP_401_UNAUTHORIZED,
-            error="invalid_token",
-            error_description=description,
-            resource_metadata=resource_metadata,
-            realm=oauth_config.realm,
-            challenge_error="invalid_token",
-            challenge_description=description,
-        )
+    else:
+        description = "Access token is invalid or expired"
 
     if verified is None:
-        description = "Access token is invalid or expired"
         return _oauth_challenge_response(
             status_code=HTTP_401_UNAUTHORIZED,
             error="invalid_token",
@@ -421,7 +407,7 @@ async def authenticate_mcp_http_request(
     scope_dict["auth"] = verified
     if scope_dict.get("user") is None:
         scope_dict["user"] = {**verified.claims, "sub": verified.subject}
-    scope_dict.setdefault("state", {})[_MCP_OWNER_ID_SCOPE_KEY] = f"user:{verified.subject}"
+    scope_dict.setdefault("state", {})[MCP_OWNER_ID_SCOPE_KEY] = f"user:{verified.subject}"
     return None
 
 

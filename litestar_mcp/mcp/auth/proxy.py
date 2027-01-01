@@ -14,10 +14,17 @@ import msgspec
 from litestar.exceptions import SerializationException
 
 from litestar_mcp._compat import create_default_memory_store
-from litestar_mcp._http import HTTP_ERRORS, default_http_module
+from litestar_mcp._http import HTTP_ERRORS
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.serialization import decode_json, encode_json
-from litestar_mcp.mcp.auth.providers import TokenEndpointAuthMethod, UpstreamOAuthProviderConfig
+from litestar_mcp.mcp._network import _has_control_or_whitespace
+from litestar_mcp.mcp.auth.providers import (
+    TokenEndpointAuthMethod,
+    UpstreamOAuthProviderConfig,
+    _async_http_client,
+    _contains_control_chars,
+    _normalize_string_sequence,
+)
 from litestar_mcp.mcp.auth.security import (
     _is_loopback_url,
     generate_pkce_pair,
@@ -44,8 +51,6 @@ __all__ = (
 OAUTH_PROXY_STORE_NAME: str = "litestar_mcp_oauth"
 """Default Litestar `StoreRegistry` name used by `OAuthProxyService`."""
 
-_CONTROL_CHAR_LIMIT = 32
-_ASCII_DEL = 127
 _HTTP_STATUS_OK = 200
 _HTTP_STATUS_BAD_REQUEST = 400
 _HTTP_STATUS_FORBIDDEN = 403
@@ -66,14 +71,6 @@ _PROTECTED_AUTHORIZE_PARAMS = frozenset({
 })
 
 
-def _contains_control_chars(value: "str") -> "bool":
-    return any(ord(ch) < _CONTROL_CHAR_LIMIT or ord(ch) == _ASCII_DEL for ch in value)
-
-
-def _contains_control_or_whitespace(value: "str") -> "bool":
-    return any(ch.isspace() or ord(ch) < _CONTROL_CHAR_LIMIT or ord(ch) == _ASCII_DEL for ch in value)
-
-
 def _validate_positive_int(value: "object", *, field_name: "str") -> "int":
     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
         msg = f"{field_name} must be a positive integer, got {value!r}"
@@ -81,21 +78,20 @@ def _validate_positive_int(value: "object", *, field_name: "str") -> "int":
     return value
 
 
-def _normalize_string_sequence(value: "object", *, field_name: "str") -> "tuple[str, ...]":
-    if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
-        msg = f"{field_name} must be a sequence of non-empty strings"
-        raise TypeError(msg)
-    items: list[str] = []
-    for raw_item in cast("Sequence[object]", value):
-        if not isinstance(raw_item, str) or _contains_control_chars(raw_item):
-            msg = f"{field_name} entries must be valid strings without control characters"
-            raise ValueError(msg)
-        cleaned = raw_item.strip()
-        if not cleaned:
-            msg = f"{field_name} entries must be non-empty strings"
-            raise ValueError(msg)
-        items.append(cleaned)
-    return tuple(dict.fromkeys(items))
+def _validate_supplied_resource(
+    supplied_resource: "object", expected_resource: "str | None", *, mismatch_message: "str"
+) -> "str | None":
+    if supplied_resource is None:
+        return expected_resource
+    if (
+        not isinstance(supplied_resource, str)
+        or _contains_control_chars(supplied_resource)
+        or not supplied_resource.strip()
+    ):
+        _raise_oauth_error("invalid_target", "resource parameter is invalid")
+    if expected_resource is not None and not hmac.compare_digest(supplied_resource, expected_resource):
+        _raise_oauth_error("invalid_target", mismatch_message)
+    return supplied_resource
 
 
 def _append_query_params(url: "str", params: "Mapping[str, str]") -> "str":
@@ -284,7 +280,7 @@ class OAuthProxyConfig:
             msg = "base_url must not contain a query string"
             raise ValueError(msg)
 
-        if not isinstance(self.path_prefix, str) or _contains_control_or_whitespace(self.path_prefix):
+        if not isinstance(self.path_prefix, str) or _has_control_or_whitespace(self.path_prefix):
             msg = "path_prefix must be a non-empty path string without whitespace or control characters"
             raise ValueError(msg)
         cleaned_prefix = self.path_prefix.strip()
@@ -508,7 +504,7 @@ class OAuthProxyService:
         if code_challenge_method != "S256":
             _raise_oauth_error("invalid_request", 'Only code_challenge_method="S256" is supported')
 
-        if not isinstance(code_challenge, str) or not code_challenge or _contains_control_or_whitespace(code_challenge):
+        if not isinstance(code_challenge, str) or not code_challenge or _has_control_or_whitespace(code_challenge):
             _raise_oauth_error("invalid_request", "code_challenge must be a non-empty string")
 
         if state is not None and (not isinstance(state, str) or _contains_control_chars(state)):
@@ -663,7 +659,7 @@ class OAuthProxyService:
         redirect_uri = params.get("redirect_uri", "")
         code_verifier = params.get("code_verifier", "")
 
-        if not isinstance(code, str) or not code or _contains_control_or_whitespace(code):
+        if not isinstance(code, str) or not code or _has_control_or_whitespace(code):
             _raise_oauth_error("invalid_grant", "Authorization code is missing or invalid")
 
         record = await self._consume_proxy_auth_code(code)
@@ -687,16 +683,9 @@ class OAuthProxyService:
         ):
             _raise_oauth_error("invalid_grant", "PKCE code_verifier verification failed")
 
-        supplied_resource = params.get("resource")
-        if supplied_resource is not None:
-            if (
-                not isinstance(supplied_resource, str)
-                or _contains_control_chars(supplied_resource)
-                or not supplied_resource.strip()
-            ):
-                _raise_oauth_error("invalid_target", "resource parameter is invalid")
-            if record.resource is not None and not hmac.compare_digest(supplied_resource, record.resource):
-                _raise_oauth_error("invalid_target", "resource does not match authorization request")
+        _validate_supplied_resource(
+            params.get("resource"), record.resource, mismatch_message="resource does not match authorization request"
+        )
 
         response_payload = dict(record.upstream_token_response)
         upstream_refresh = response_payload.get("refresh_token")
@@ -720,11 +709,7 @@ class OAuthProxyService:
             _raise_oauth_error("unauthorized_client", "Client is not authorized for refresh_token grant")
 
         refresh_token = params.get("refresh_token")
-        if (
-            not isinstance(refresh_token, str)
-            or not refresh_token.strip()
-            or _contains_control_or_whitespace(refresh_token)
-        ):
+        if not isinstance(refresh_token, str) or not refresh_token.strip() or _has_control_or_whitespace(refresh_token):
             _raise_oauth_error("invalid_request", "Missing or invalid refresh_token parameter")
         cleaned_refresh_token = refresh_token.strip()
 
@@ -740,17 +725,9 @@ class OAuthProxyService:
         if not hmac.compare_digest(binding.client_id, client.client_id):
             _raise_oauth_error("invalid_grant", "Refresh token is not bound to this client")
 
-        supplied_resource = params.get("resource")
-        if supplied_resource is not None:
-            if (
-                not isinstance(supplied_resource, str)
-                or _contains_control_chars(supplied_resource)
-                or not supplied_resource.strip()
-            ):
-                _raise_oauth_error("invalid_target", "resource parameter is invalid")
-            if binding.resource is not None and not hmac.compare_digest(supplied_resource, binding.resource):
-                _raise_oauth_error("invalid_target", "resource does not match original authorization")
-        effective_resource = supplied_resource if supplied_resource is not None else binding.resource
+        effective_resource = _validate_supplied_resource(
+            params.get("resource"), binding.resource, mismatch_message="resource does not match original authorization"
+        )
 
         form_data: dict[str, str] = {"grant_type": "refresh_token", "refresh_token": binding.upstream_refresh_token}
         scope = params.get("scope")
@@ -794,7 +771,7 @@ class OAuthProxyService:
         )
 
     async def _consume_pending_authorization(self, state: "str") -> "PendingAuthorization":
-        if not isinstance(state, str) or not state or _contains_control_or_whitespace(state):
+        if not isinstance(state, str) or not state or _has_control_or_whitespace(state):
             _raise_oauth_error("invalid_request", "Missing or invalid authorization state")
 
         txn_key = self._txn_key(state)
@@ -897,12 +874,7 @@ class OAuthProxyService:
 
     async def _stream_cimd_document(self, url: "str") -> "bytes":
         try:
-            if self._http_client is not None:
-                return await self._read_bounded_cimd_stream(self._http_client, url)
-            async with default_http_module().AsyncClient(
-                follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS
-            ) as raw_client:
-                client: httpx.AsyncClient = raw_client
+            async with _async_http_client(self._http_client, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS) as client:
                 return await self._read_bounded_cimd_stream(client, url)
         except HTTP_ERRORS as exc:
             _raise_oauth_error("invalid_client", f"Failed to fetch CIMD metadata from {url}", cause=exc)
@@ -955,9 +927,9 @@ class OAuthProxyService:
 
         auth_method: TokenEndpointAuthMethod = self._config.upstream.token_endpoint_auth_method
         request_data = dict(form_data)
-        basic_auth: tuple[str, str] | None = None
+        auth_kwargs: dict[str, Any] = {}
         if auth_method == "client_secret_basic":
-            basic_auth = (self._config.upstream_client_id, self._config.upstream_client_secret)
+            auth_kwargs["auth"] = (self._config.upstream_client_id, self._config.upstream_client_secret)
         elif auth_method == "client_secret_post":
             request_data["client_id"] = self._config.upstream_client_id
             request_data["client_secret"] = self._config.upstream_client_secret
@@ -966,16 +938,15 @@ class OAuthProxyService:
 
         headers = {"Accept": "application/json"}
         try:
-            if self._http_client is not None:
-                response = await self._send_token_post(
-                    self._http_client, token_endpoint, request_data, headers, basic_auth
+            async with _async_http_client(self._http_client, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS) as client:
+                response = await client.post(
+                    token_endpoint,
+                    data=request_data,
+                    headers=headers,
+                    follow_redirects=False,
+                    timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS,
+                    **auth_kwargs,
                 )
-            else:
-                async with default_http_module().AsyncClient(
-                    follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS
-                ) as raw_client:
-                    client: httpx.AsyncClient = raw_client
-                    response = await self._send_token_post(client, token_endpoint, request_data, headers, basic_auth)
         except HTTP_ERRORS as exc:
             _raise_oauth_error(
                 "server_error",
@@ -985,27 +956,6 @@ class OAuthProxyService:
             )
 
         return self._parse_upstream_token_response(response)
-
-    @staticmethod
-    async def _send_token_post(
-        client: "httpx.AsyncClient",
-        url: "str",
-        data: "dict[str, str]",
-        headers: "dict[str, str]",
-        basic_auth: "tuple[str, str] | None",
-    ) -> "httpx.Response":
-        if basic_auth is not None:
-            return await client.post(
-                url,
-                data=data,
-                headers=headers,
-                auth=basic_auth,
-                follow_redirects=False,
-                timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS,
-            )
-        return await client.post(
-            url, data=data, headers=headers, follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS
-        )
 
     @staticmethod
     def _parse_upstream_token_response(response: "httpx.Response") -> "dict[str, Any]":

@@ -11,10 +11,7 @@ import msgspec
 from litestar_mcp.core.exceptions import LitestarMCPError
 
 if TYPE_CHECKING:
-    from typing import Protocol
-
-    class _TokenVerifier(Protocol):
-        async def verify_token(self, token: "str") -> "VerifiedToken | None": ...
+    from litestar_mcp.mcp.auth.verifiers import TokenVerifier
 
 
 __all__ = (
@@ -345,7 +342,7 @@ class OAuthAuthConfig:
     """Top-level OAuth 2.1 resource server configuration attached to `MCPConfig.oauth`."""
 
     if TYPE_CHECKING:
-        verifier: "_TokenVerifier"
+        verifier: "TokenVerifier"
         """Bearer token verifier validating inbound `Authorization` tokens."""
     else:
         verifier: "Any"
