@@ -1,32 +1,35 @@
 [build-system]
 build-backend = "hatchling.build"
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 
 [project]
 authors = [{ name = "Cody Fincher", email = "cody@litestar.dev" }]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Web Environment",
-    "License :: OSI Approved :: MIT License",
+    "Framework :: AsyncIO",
+    "Framework :: Litestar",
+    "Intended Audience :: Developers",
     "Natural Language :: English",
     "Operating System :: OS Independent",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
-    "Programming Language :: Python",
-    "Topic :: Software Development",
-    "Typing :: Typed",
-    "Intended Audience :: Developers",
-    "Intended Audience :: System Administrators",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Internet :: WWW/HTTP :: Dynamic Content",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Typing :: Typed",
 ]
 dependencies = ["litestar>=2.25.0", "typing-extensions>=4.0.0", "httpx>=0.29,<1", "anyio>=4.10", "pyyaml>=6.0"]
-description = "Litestar plugin for Model Context Protocol (MCP) integration"
-keywords = ["litestar", "mcp", "model-context-protocol", "ai", "plugin"]
-license = { text = "MIT" }
+description = "Turn Litestar routes into Model Context Protocol (MCP) tools, resources, and prompts for AI agents. Auth, guards, validation, and dependency injection keep working."
+keywords = ["a2a", "acp", "agent-client-protocol", "agent2agent", "agents", "ai-agents", "asgi", "litestar", "litestar-plugin", "llm", "mcp", "mcp-client", "mcp-server", "mcp-tools", "model-context-protocol", "oauth2", "openapi"]
+license = "MIT"
+license-files = ["LICENSE"]
 maintainers = [
     { name = "Litestar Developers", email = "hello@litestar.dev" },
     { name = "Cody Fincher", email = "cody@litestar.dev" },
@@ -42,7 +45,7 @@ Discord = "https://discord.gg/litestar"
 Documentation = "https://cofin.github.io/litestar-mcp/"
 Funding = "https://github.com/sponsors/litestar-org"
 Homepage = "https://cofin.github.io/litestar-mcp/"
-Issue = "https://github.com/cofin/litestar-mcp/issues/"
+Issues = "https://github.com/cofin/litestar-mcp/issues"
 Source = "https://github.com/cofin/litestar-mcp"
 
 [project.optional-dependencies]
@@ -88,7 +91,6 @@ test = [
     "pytest-sugar",
     "pytest-mock>=3.11.1",
     "pytest-xdist>=3.6.1",
-    "httpx>=0.29,<1",
     "httpx2>=2.13.1",
     "opentelemetry-sdk",
     "pyjwt[crypto]>=2.10.1",

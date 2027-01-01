@@ -2,15 +2,20 @@
 
 import ast
 import datetime as dt
+import importlib.util
 import io
 import re
+import sys
 import textwrap
 import tokenize
 import tomllib
 from pathlib import Path
 
 import pytest
+from litestar.testing import TestClient
 from tools.prepare_release import PRInfo, ReleaseInfo, RepoUser, _write_changelog_entry, build_changelog_entry
+
+from tests.unit.conftest import mcp_post
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = REPO_ROOT / "docs"
@@ -467,17 +472,18 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         (
             REPO_ROOT / "README.md",
             (
-                "uv add litestar-mcp",
-                "pip install litestar-mcp",
+                'pip install litestar-mcp "litestar[standard]"',
                 "LitestarMCP",
+                "FromQuery",
                 "a2a",
                 "acp",
+                "cli",
                 "oauth",
                 "queues",
                 "google-genai",
                 "opentelemetry",
             ),
-            ('=== "uv"',),
+            ('=== "uv"', "uv add litestar-mcp"),
         ),
         (
             DOCS_DIR / "index.md",
@@ -647,3 +653,28 @@ def test_learn_guides_embed_snippet_slices_and_reference_directives(
     text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
     missing = [directive for directive in required_directives if directive not in text]
     assert missing == [], f"docs/{rel_path} missing required directives: {missing}"
+
+
+def test_readme_quickstart_exposes_create_note_tool(tmp_path: "Path") -> "None":
+    """Verify the first Python block in README.md loads and lists ``create_note``."""
+    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    match = _FENCED_PYTHON_BLOCK_RE.search(readme_text)
+    assert match is not None, "README.md must contain a fenced Python quickstart block"
+
+    app_file = tmp_path / "readme_quickstart_app.py"
+    app_file.write_text(textwrap.dedent(match.group(2)), encoding="utf-8")
+
+    module_name = "_readme_quickstart_test_app"
+    spec = importlib.util.spec_from_file_location(module_name, app_file)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+        with TestClient(app=module.app) as client:
+            response = mcp_post(client, "tools/list")
+        assert response.status_code == 200
+        tool_names = [tool["name"] for tool in response.json()["result"]["tools"]]
+        assert "create_note" in tool_names
+    finally:
+        sys.modules.pop(module_name, None)
