@@ -7,7 +7,7 @@ variant — Dishka is a pure DI swap.
 """
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard]>=2.25.0",
 #   "litestar-mcp",

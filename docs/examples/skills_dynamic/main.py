@@ -7,7 +7,7 @@ lazily serves a secondary ``runbook.md`` file via ``read_file``.
 """
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard]>=2.0",
 #   "litestar-mcp",

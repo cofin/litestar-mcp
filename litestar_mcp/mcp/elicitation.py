@@ -584,7 +584,7 @@ def build_elicitation_schema(
 
 
 def _read_raw_annotations(obj: "Any") -> "dict[str, Any]":
-    """Read raw annotations safely across Python 3.10 through 3.14."""
+    """Read raw annotations safely across Python 3.11 through 3.14."""
     try:
         raw = inspect.get_annotations(obj)
     except (AttributeError, NameError, TypeError, ValueError):

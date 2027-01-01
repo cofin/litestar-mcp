@@ -55,7 +55,7 @@ jobs:
       - name: Run mypy
         run: uv run mypy litestar_mcp tests
 
-  pyright:
+  zuban:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -73,8 +73,8 @@ jobs:
       - name: Install dependencies
         run: uv sync --all-groups --all-extras --python 3.14
 
-      - name: Run pyright
-        run: uv run pyright litestar_mcp tests
+      - name: Run zuban
+        run: uv run zuban mypy litestar_mcp tests
 
   # # TODO(cofin)
   # # AttributeError: 'SuiteRequirements' object has no attribute 'computed_reflects_normally'
@@ -104,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.10", "3.11", "3.12", "3.13", "3.14"]
+        python-version: ["3.11", "3.12", "3.13", "3.14"]
     uses: ./.github/workflows/test.yml
     with:
       coverage: ${{ matrix.python-version == '3.14' }}
@@ -256,7 +256,7 @@ jobs:
           cache: npm
       - run: uv python install 3.14
       - run: uv sync --group test --python 3.14
-      - run: make conformance NODE_VERSION=24.18.1 UV_RUN_PY310="uv run --no-sync"
+      - run: make conformance NODE_VERSION=24.18.1 UV_RUN="uv run --no-sync"
 
   conformance_queue:
     name: MCP 2026-07-28 conformance (queue executor)
@@ -275,7 +275,7 @@ jobs:
           cache: npm
       - run: uv python install 3.14
       - run: uv sync --group test --extra queues --python 3.14
-      - run: make conformance-queue NODE_VERSION=24.18.1 UV_RUN_PY310="uv run --no-sync"
+      - run: make conformance-queue NODE_VERSION=24.18.1 UV_RUN="uv run --no-sync"
 
   sonar:
     needs:

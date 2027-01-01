@@ -18,7 +18,7 @@ durable persistence or multiworker coordination is demonstrated.
 """
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = ["litestar-mcp[a2a]"]
 # ///
 

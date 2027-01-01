@@ -1,7 +1,7 @@
 """No-auth Advanced Alchemy reference notes example."""
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard]>=2.25.0",
 #   "litestar-mcp",

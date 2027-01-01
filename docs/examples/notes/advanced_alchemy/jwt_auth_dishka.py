@@ -1,7 +1,7 @@
 """JWT-authenticated Advanced Alchemy + Dishka reference notes example."""
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard,jwt]>=2.25.0",
 #   "litestar-mcp",

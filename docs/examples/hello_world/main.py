@@ -8,7 +8,7 @@ transport surface so AI models can discover and interact with your API.
 """
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard]>=2.0",
 #   "litestar-mcp",

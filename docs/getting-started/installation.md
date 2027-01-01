@@ -4,7 +4,7 @@ title: Installation & Extras
 
 # Installation and Extras
 
-`litestar-mcp` requires Python 3.10 or newer and Litestar 2.25 or newer. The base install stays small so you only add the protocol, CLI, auth, or queue integrations your service uses.
+`litestar-mcp` requires Python 3.11 or newer and Litestar 2.25 or newer. The base install stays small so you only add the protocol, CLI, auth, or queue integrations your service uses.
 
 ---
 

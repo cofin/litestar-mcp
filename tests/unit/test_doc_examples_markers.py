@@ -48,7 +48,7 @@ def test_find_disallowed_comments_allows_pep723_and_markers_only(tmp_path: Path)
     """find_disallowed_comments permits PEP 723 headers and # --8<-- markers but rejects inline comments."""
     valid_source = (
         "# /// script\n"
-        '# requires-python = ">=3.10"\n'
+        '# requires-python = ">=3.11"\n'
         "# ///\n"
         "# --8<-- [start:example]\n"
         'url = "https://example.com/#anchor"\n'

@@ -9,7 +9,7 @@ SHELL := /bin/bash
 .SHELLFLAGS := -e -o pipefail -c
 .EXPORT_ALL_VARIABLES:
 MAKEFLAGS += --no-print-directory
-UV_RUN_PY310 ?= uv run --python 3.10
+UV_RUN ?= uv run --python 3.11
 NODE_VERSION ?= 24.18.1
 
 # Detect Rodete and configure index URLs for Python tools
@@ -56,14 +56,14 @@ install-uv:                                         ## Install latest version of
 .PHONY: install
 install: clean setup-env                            ## Install the project, dependencies, and pre-commit for local development
 	@echo "${INFO} Starting fresh installation..."
-	@uv python pin 3.10 >/dev/null 2>&1
+	@uv python pin 3.11 >/dev/null 2>&1
 	@uv sync --all-extras --dev
 	@echo "${OK} Installation complete! ⚡"
 
 .PHONY: destroy
 destroy:                                            ## Destroy the virtual environment
 	@echo "${INFO} Destroying virtual environment... 💥"
-	@$(UV_RUN_PY310) pre-commit clean >/dev/null 2>&1 || true
+	@$(UV_RUN) pre-commit clean >/dev/null 2>&1 || true
 	@rm -rf .venv
 	@echo "${OK} Virtual environment destroyed 💥"
 
@@ -76,7 +76,7 @@ upgrade: setup-env                                  ## Upgrade all dependencies 
 	@echo "${INFO} Updating all dependencies... 🔄"
 	@uv lock --upgrade
 	@echo "${OK} Dependencies updated 🔄"
-	@$(UV_RUN_PY310) pre-commit autoupdate
+	@$(UV_RUN) pre-commit autoupdate
 	@echo "${OK} Updated Pre-commit hooks 🔄"
 
 .PHONY: lock
@@ -103,7 +103,7 @@ release:                                            ## Bump version for a releas
 	fi
 	@echo "${INFO} Preparing release bump ($(bump))... 📦"
 	@$(MAKE) clean
-	@$(UV_RUN_PY310) bump-my-version bump $(bump)
+	@$(UV_RUN) bump-my-version bump $(bump)
 	@$(MAKE) build
 	@echo "${OK} Release version bumped successfully 🎉"
 
@@ -122,7 +122,7 @@ pre-release:                                        ## Start a pre-release: make
 	fi
 	@echo "${INFO} Preparing pre-release $(version)... 🧪"
 	@$(MAKE) clean
-	@$(UV_RUN_PY310) bump-my-version bump --new-version $(version) pre
+	@$(UV_RUN) bump-my-version bump --new-version $(version) pre
 	@$(MAKE) build
 	@echo "${OK} Pre-release version bumped successfully 🧪"
 
@@ -151,7 +151,7 @@ clean:                                              ## Cleanup temporary build a
 .PHONY: test
 test:                                               ## Run the tests
 	@echo "${INFO} Running test cases... 🧪"
-	@$(UV_RUN_PY310) pytest tests docs/examples
+	@$(UV_RUN) pytest tests docs/examples
 	@echo "${OK} Tests complete ✨"
 
 .PHONY: test-all
@@ -160,9 +160,9 @@ test-all: test                                      ## Run all tests
 .PHONY: coverage
 coverage:                                           ## Run tests with coverage report
 	@echo "${INFO} Running tests with coverage... 📊"
-	@$(UV_RUN_PY310) pytest tests --cov -n auto
-	@$(UV_RUN_PY310) coverage html >/dev/null 2>&1
-	@$(UV_RUN_PY310) coverage xml >/dev/null 2>&1
+	@$(UV_RUN) pytest tests --cov -n auto
+	@$(UV_RUN) coverage html >/dev/null 2>&1
+	@$(UV_RUN) coverage xml >/dev/null 2>&1
 	@echo "${OK} Coverage report generated ✨"
 
 # -----------------------------------------------------------------------------
@@ -172,23 +172,23 @@ coverage:                                           ## Run tests with coverage r
 .PHONY: mypy
 mypy:                                               ## Run mypy
 	@echo "${INFO} Running mypy... 🔄"
-	@$(UV_RUN_PY310) dmypy run litestar_mcp tests || $(UV_RUN_PY310) mypy litestar_mcp tests
+	@$(UV_RUN) dmypy run litestar_mcp tests || $(UV_RUN) mypy litestar_mcp tests
 	@echo "${OK} Mypy checks passed ✨"
 
 .PHONY: mypy-nocache
 mypy-nocache:                                       ## Run Mypy without cache
 	@echo "${INFO} Running mypy without cache... 🔄"
-	@$(UV_RUN_PY310) mypy litestar_mcp tests
+	@$(UV_RUN) mypy litestar_mcp tests
 	@echo "${OK} Mypy checks passed ✨"
 
-.PHONY: pyright
-pyright:                                            ## Run pyright
-	@echo "${INFO} Running pyright... 🔄"
-	@$(UV_RUN_PY310) pyright litestar_mcp tests
-	@echo "${OK} Pyright checks passed ✨"
+.PHONY: zuban
+zuban:                                              ## Run zuban
+	@echo "${INFO} Running zuban... 🔄"
+	@$(UV_RUN) zuban mypy litestar_mcp tests
+	@echo "${OK} Zuban checks passed ✨"
 
 .PHONY: type-check
-type-check: mypy pyright                            ## Run all type checking
+type-check: mypy zuban                              ## Run all type checking
 
 # -----------------------------------------------------------------------------
 # Linting and Formatting
@@ -197,29 +197,29 @@ type-check: mypy pyright                            ## Run all type checking
 .PHONY: pre-commit
 pre-commit:                                         ## Run pre-commit hooks
 	@echo "${INFO} Running pre-commit checks... ="
-	@$(UV_RUN_PY310) pre-commit run --all-files
+	@$(UV_RUN) pre-commit run --all-files
 	@echo "${OK} Pre-commit checks passed ✨"
 
 .PHONY: ruff-check
 ruff-check:                                         ## Run ruff linting
 	@echo "${INFO} Running ruff checks... 🔄"
-	@$(UV_RUN_PY310) ruff check --fix litestar_mcp tests docs/examples tools/ci tools/docs
+	@$(UV_RUN) ruff check --fix litestar_mcp tests docs/examples tools/ci tools/docs
 	@echo "${OK} Ruff checks passed ✨"
 
 .PHONY: ruff-format
 ruff-format:                                        ## Run ruff formatting
 	@echo "${INFO} Running ruff formatting... 🎨"
-	@$(UV_RUN_PY310) ruff format litestar_mcp tests docs/examples tools/ci tools/docs
+	@$(UV_RUN) ruff format litestar_mcp tests docs/examples tools/ci tools/docs
 	@echo "${OK} Ruff formatting complete ✨"
 
 .PHONY: slotscheck
 slotscheck:                                         ## Run slotscheck
 	@echo "${INFO} Running slots check... 🔄"
-	@$(UV_RUN_PY310) slotscheck litestar_mcp
+	@$(UV_RUN) slotscheck litestar_mcp
 	@echo "${OK} Slots check passed ✨"
 
 .PHONY: lint
-lint: UV_RUN_PY310 := $(UV_RUN_PY310) --all-extras
+lint: UV_RUN := $(UV_RUN) --all-extras
 lint: ruff-check ruff-format type-check slotscheck  ## Run all linting checks
 
 .PHONY: check-all
@@ -268,7 +268,7 @@ docs-serve: docs-cli                                ## Serve documentation local
 .PHONY: mcp-test
 mcp-test:                                           ## Run MCP protocol tests specifically
 	@echo "${INFO} Running MCP protocol tests... 🔌"
-	@$(UV_RUN_PY310) pytest tests -m "not slow" -k "mcp" -v
+	@$(UV_RUN) pytest tests -m "not slow" -k "mcp" -v
 	@echo "${OK} MCP tests complete ✨"
 
 .PHONY: conformance-install
@@ -285,9 +285,9 @@ conformance-install:                                ## Install the pinned MCP co
 conformance: conformance-install                    ## Run MCP 2026-07-28 conformance without baselines
 	@echo "${INFO} Running MCP 2026-07-28 conformance... 🔌"
 	@if command -v nodenv >/dev/null 2>&1; then \
-		NODENV_VERSION="$(NODE_VERSION)" nodenv exec $(UV_RUN_PY310) python tools/ci/run_mcp_conformance.py; \
+		NODENV_VERSION="$(NODE_VERSION)" nodenv exec $(UV_RUN) python tools/ci/run_mcp_conformance.py; \
 	else \
-		$(UV_RUN_PY310) python tools/ci/run_mcp_conformance.py; \
+		$(UV_RUN) python tools/ci/run_mcp_conformance.py; \
 	fi
 	@echo "${OK} MCP conformance complete ✨"
 
@@ -295,34 +295,34 @@ conformance: conformance-install                    ## Run MCP 2026-07-28 confor
 conformance-queue: conformance-install              ## Run MCP 2026-07-28 conformance with the queue task executor
 	@echo "${INFO} Running MCP 2026-07-28 conformance with queue task executor... 🔌"
 	@if command -v nodenv >/dev/null 2>&1; then \
-		MCP_CONFORMANCE_TASK_EXECUTOR=queue NODENV_VERSION="$(NODE_VERSION)" nodenv exec $(UV_RUN_PY310) python tools/ci/run_mcp_conformance.py; \
+		MCP_CONFORMANCE_TASK_EXECUTOR=queue NODENV_VERSION="$(NODE_VERSION)" nodenv exec $(UV_RUN) python tools/ci/run_mcp_conformance.py; \
 	else \
-		MCP_CONFORMANCE_TASK_EXECUTOR=queue $(UV_RUN_PY310) python tools/ci/run_mcp_conformance.py; \
+		MCP_CONFORMANCE_TASK_EXECUTOR=queue $(UV_RUN) python tools/ci/run_mcp_conformance.py; \
 	fi
 	@echo "${OK} MCP conformance with queue task executor complete ✨"
 
 .PHONY: websocket-test
 websocket-test:                                     ## Run WebSocket handler tests
 	@echo "${INFO} Running WebSocket tests... 🔌"
-	@$(UV_RUN_PY310) pytest tests -k "websocket" -v
+	@$(UV_RUN) pytest tests -k "websocket" -v
 	@echo "${OK} WebSocket tests complete ✨"
 
 .PHONY: integration-test
 integration-test:                                   ## Run integration tests
 	@echo "${INFO} Running integration tests... 🔗"
-	@$(UV_RUN_PY310) pytest tests/integration/ -v
+	@$(UV_RUN) pytest tests/integration/ -v
 	@echo "${OK} Integration tests complete ✨"
 
 .PHONY: example-run
 example-run:                                        ## Run basic example
 	@echo "${INFO} Running basic example... 🚀"
-	@$(UV_RUN_PY310) python examples/basic_usage.py
+	@$(UV_RUN) python examples/basic_usage.py
 	@echo "${OK} Example completed ✨"
 
 .PHONY: validate-examples
 validate-examples:                                  ## Validate docs/examples marker blocks
 	@echo "${INFO} Validating doc example markers... 🔎"
-	@$(UV_RUN_PY310) python tools/ci/validate_doc_markers.py
+	@$(UV_RUN) python tools/ci/validate_doc_markers.py
 	@echo "${OK} Doc example markers valid ✨"
 
 .PHONY: validate-uvx
@@ -334,7 +334,7 @@ validate-uvx:                                       ## Validate uvx snippets in 
 .PHONY: validate-pep723
 validate-pep723:                                    ## Validate PEP 723 blocks in runnable examples
 	@echo "${INFO} Validating PEP 723 script blocks... 🔎"
-	@$(UV_RUN_PY310) python tools/ci/validate_pep723_blocks.py
+	@$(UV_RUN) python tools/ci/validate_pep723_blocks.py
 	@echo "${OK} PEP 723 blocks valid ✨"
 
 # =============================================================================
@@ -348,16 +348,16 @@ dev-setup: install lint test                       ## Complete development setup
 .PHONY: quick-test
 quick-test:                                         ## Run quick tests (no coverage)
 	@echo "${INFO} Running quick tests... ⚡"
-	@$(UV_RUN_PY310) pytest tests -x --ff
+	@$(UV_RUN) pytest tests -x --ff
 	@echo "${OK} Quick tests complete ✨"
 
 .PHONY: watch-test
 watch-test:                                         ## Run tests in watch mode
 	@echo "${INFO} Running tests in watch mode... 👀"
-	@$(UV_RUN_PY310) pytest-watch tests
+	@$(UV_RUN) pytest-watch tests
 
 .PHONY: format-check
 format-check:                                       ## Check if code is formatted correctly
 	@echo "${INFO} Checking code formatting... 🔍"
-	@$(UV_RUN_PY310) ruff format --check litestar_mcp tests docs/examples tools/ci tools/docs
+	@$(UV_RUN) ruff format --check litestar_mcp tests docs/examples tools/ci tools/docs
 	@echo "${OK} Code formatting check complete ✨"

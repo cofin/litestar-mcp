@@ -6,15 +6,10 @@ every runnable reference example under ``docs/examples/`` must expose a
 ``dependencies`` list containing ``litestar-mcp`` (optionally with extras).
 """
 
-import sys
+import tomllib
 from pathlib import Path
 
 import pytest
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:  # pragma: no cover - Python 3.10 fallback
-    import tomli as tomllib
 
 from tools.ci.validate_pep723_blocks import EXAMPLES, extract_block, validate_file
 
@@ -30,8 +25,8 @@ def test_pep723_block_present_and_parses(path: "Path") -> "None":
 
     requires = data.get("requires-python")
     assert isinstance(requires, str) and requires.strip(), f"{path}: `requires-python` must be a non-empty string"
-    assert any(marker in requires for marker in (">=3.10", ">=3.11", ">=3.12")), (
-        f"{path}: `requires-python` must target >=3.10 or stricter (got {requires!r})"
+    assert any(marker in requires for marker in (">=3.11", ">=3.12", ">=3.13")), (
+        f"{path}: `requires-python` must target >=3.11 or stricter (got {requires!r})"
     )
 
     deps = data.get("dependencies")
@@ -65,7 +60,7 @@ def test_extract_block_round_trip(tmp_path: "Path") -> "None":
         '"""Demo."""\n'
         "\n"
         "# /// script\n"
-        '# requires-python = ">=3.10"\n'
+        '# requires-python = ">=3.11"\n'
         "# dependencies = [\n"
         '#   "litestar-mcp",\n'
         "# ]\n"
@@ -77,5 +72,25 @@ def test_extract_block_round_trip(tmp_path: "Path") -> "None":
     body = extract_block(script.read_text(encoding="utf-8"))
     assert body is not None
     parsed = tomllib.loads(body)
-    assert parsed["requires-python"] == ">=3.10"
+    assert parsed["requires-python"] == ">=3.11"
     assert parsed["dependencies"] == ["litestar-mcp"]
+
+
+def test_validate_file_rejects_python_310(tmp_path: "Path") -> "None":
+    """Examples declaring ``>=3.10`` are rejected after dropping Python 3.10."""
+    script = tmp_path / "old_py.py"
+    script.write_text(
+        '"""Demo."""\n'
+        "\n"
+        "# /// script\n"
+        '# requires-python = ">=3.10"\n'
+        "# dependencies = [\n"
+        '#   "litestar-mcp",\n'
+        "# ]\n"
+        "# ///\n"
+        "\n"
+        'print("old")\n',
+        encoding="utf-8",
+    )
+    errors = validate_file(script)
+    assert any(">=3.11" in err for err in errors)
