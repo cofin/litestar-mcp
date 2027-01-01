@@ -3,14 +3,17 @@
 import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
-import httpx
 from litestar.exceptions import SerializationException
 
+from litestar_mcp._http import default_http_module
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth.security import _is_loopback_url, resolve_and_validate_url, validate_outbound_url
+
+if TYPE_CHECKING:
+    import httpx
 
 __all__ = (
     "TokenEndpointAuthMethod",
@@ -304,7 +307,7 @@ async def _fetch_oidc_metadata(
     if http_client is not None:
         response = await http_client.get(discovery_url, headers=headers, follow_redirects=False, timeout=timeout)
     else:
-        async with httpx.AsyncClient(follow_redirects=False, timeout=timeout) as raw_client:
+        async with default_http_module().AsyncClient(follow_redirects=False, timeout=timeout) as raw_client:
             client: httpx.AsyncClient = raw_client
             response = await client.get(discovery_url, headers=headers, follow_redirects=False, timeout=timeout)
 

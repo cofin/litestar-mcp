@@ -5,10 +5,16 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Self
 from uuid import uuid4
 
-import httpx
 from litestar.exceptions import SerializationException
+from litestar.status_codes import (
+    HTTP_202_ACCEPTED,
+    HTTP_400_BAD_REQUEST,
+    HTTP_404_NOT_FOUND,
+    HTTP_405_METHOD_NOT_ALLOWED,
+)
 
 from litestar_mcp.__metadata__ import __version__
+from litestar_mcp._http import HTTP_ERRORS, http_module_for
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.schema_builder import _HEADER_TOKEN, iter_mcp_header_fields
 from litestar_mcp.core.serialization import from_json
@@ -27,6 +33,8 @@ from litestar_mcp.mcp.routes import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
+
+    import httpx
 
 __all__ = ("MCPClientError", "MCPStreamableHTTPClient", "mcp_request_headers", "prepare_mcp_request")
 
@@ -78,7 +86,7 @@ def mcp_request_timeout(method: "Any", timeout: "httpx.Timeout") -> "httpx.Timeo
     """Return `timeout` without a read limit for `tasks/result`, which waits until the task finishes."""
     if method != "tasks/result":
         return timeout
-    return httpx.Timeout(connect=timeout.connect, read=None, write=timeout.write, pool=timeout.pool)
+    return type(timeout)(connect=timeout.connect, read=None, write=timeout.write, pool=timeout.pool)
 
 
 def mcp_request_headers(
@@ -182,15 +190,14 @@ class MCPStreamableHTTPClient:
 
     async def __aenter__(self) -> "Self":
         """Enter client context manager, initializing HTTP client if needed."""
-        if self._client is None:
-            self._client = httpx.AsyncClient(headers=self._headers, transport=self._transport)
+        self._get_client()
         return self
 
     async def __aexit__(self, *exc: object) -> "None":
         """Exit client context manager, terminating any active session and closing locally owned client."""
         try:
             if self._session_id is not None:
-                with contextlib.suppress(httpx.HTTPError, MCPClientError, RuntimeError):
+                with contextlib.suppress(*HTTP_ERRORS, MCPClientError, RuntimeError):
                     await self.terminate_session()
         finally:
             self._tool_schemas = None
@@ -265,7 +272,7 @@ class MCPStreamableHTTPClient:
             mcp_request_headers(prepared, protocol_version=self.protocol_version, session_id=self._session_id),
         )
         response = await self._get_client().post(self.endpoint, json=prepared, headers=req_headers)
-        if response.status_code >= httpx.codes.BAD_REQUEST:
+        if response.status_code >= HTTP_400_BAD_REQUEST:
             self._raise_for_error_response(response)
 
     async def request(
@@ -316,14 +323,14 @@ class MCPStreamableHTTPClient:
         response = await http.post(
             self.endpoint, json=prepared, headers=req_headers, timeout=mcp_request_timeout(method, http.timeout)
         )
-        if response.status_code == httpx.codes.ACCEPTED:
+        if response.status_code == HTTP_202_ACCEPTED:
             return {}
 
         content_type = response.headers.get("content-type", "").lower()
         if "text/event-stream" in content_type:
             result = await self._parse_sse_result(response, req_id)
         else:
-            if response.status_code >= httpx.codes.BAD_REQUEST:
+            if response.status_code >= HTTP_400_BAD_REQUEST:
                 try:
                     self._raise_for_error_response(response)
                 except MCPClientError as exc:
@@ -361,7 +368,7 @@ class MCPStreamableHTTPClient:
             stream_overrides[MCP_SESSION_ID_HEADER] = self._session_id
         req_headers = _merge_headers(self._headers, stream_overrides)
         async with self._get_client().stream("GET", self.endpoint, headers=req_headers) as response:
-            if response.status_code >= httpx.codes.BAD_REQUEST:
+            if response.status_code >= HTTP_400_BAD_REQUEST:
                 raw_body = await response.aread()
                 self._raise_for_sse_error(response.status_code, raw_body)
             event_source = EventSource(response, max_event_size=self._max_event_size)
@@ -394,9 +401,9 @@ class MCPStreamableHTTPClient:
             self._headers, {MCP_PROTOCOL_VERSION_HEADER: self.protocol_version, MCP_SESSION_ID_HEADER: session_id}
         )
         response = await self._get_client().delete(self.endpoint, headers=req_headers)
-        if response.status_code in {httpx.codes.NOT_FOUND, httpx.codes.METHOD_NOT_ALLOWED}:
+        if response.status_code in {HTTP_404_NOT_FOUND, HTTP_405_METHOD_NOT_ALLOWED}:
             return
-        if response.status_code >= httpx.codes.BAD_REQUEST:
+        if response.status_code >= HTTP_400_BAD_REQUEST:
             self._raise_for_error_response(response)
 
     async def _paginate(
@@ -480,7 +487,9 @@ class MCPStreamableHTTPClient:
     def _get_client(self) -> "httpx.AsyncClient":
         """Get or create active HTTP client."""
         if self._client is None:
-            self._client = httpx.AsyncClient(headers=self._headers, transport=self._transport)
+            self._client = http_module_for(self._transport).AsyncClient(
+                headers=self._headers, transport=self._transport
+            )
         return self._client
 
     def _cache_tool_schemas(self, tools: "Any") -> "None":

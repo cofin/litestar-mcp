@@ -9,17 +9,19 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import anyio
-import httpx
 import msgspec
 import yaml
 from litestar.exceptions import SerializationException
 
+from litestar_mcp._http import HTTP_ERRORS, NON_NETWORK_TRANSPORT_TYPES, default_http_module
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp._network import OutboundURLPolicy, resolve_and_validate_url, validate_outbound_url
 from litestar_mcp.mcp.providers import ToolDescriptor
 
 if TYPE_CHECKING:
+    import httpx
+
     from litestar_mcp.mcp.providers import PromptDescriptor, ResourceDescriptor, ResourceTemplateDescriptor
     from litestar_mcp.mcp.service import MCPRequestContext
 
@@ -943,7 +945,7 @@ def _is_non_network_client(client: "httpx.AsyncClient | None") -> "bool":
     if client is None:
         return False
     transport = getattr(client, "_transport", None)
-    return isinstance(transport, (httpx.ASGITransport, httpx.MockTransport)) and not getattr(client, "_mounts", None)
+    return isinstance(transport, NON_NETWORK_TRANSPORT_TYPES) and not getattr(client, "_mounts", None)
 
 
 def _render_operation_path(binding: "_OperationBinding", arguments: "Mapping[str, Any]") -> "str":
@@ -1159,7 +1161,7 @@ class OpenAPIProvider:
                 if self._owned_client is not None:
                     self._owned_client.cookies.clear()
 
-            created: httpx.AsyncClient = httpx.AsyncClient(
+            created: httpx.AsyncClient = default_http_module().AsyncClient(
                 timeout=self._config.timeout,
                 follow_redirects=False,
                 event_hooks={"request": [_strip_owned_cookie], "response": [_clear_owned_cookies]},
@@ -1250,7 +1252,7 @@ class OpenAPIProvider:
                     body_buf.extend(chunk)
                 status_code = response.status_code
                 content_type = response.headers.get("content-type", "")
-        except httpx.HTTPError as exc:
+        except HTTP_ERRORS as exc:
             return {"content": [{"type": "text", "text": f"HTTP request failed: {exc}"}], "isError": True}
         return _build_http_call_result(status_code, content_type, bytes(body_buf))
 

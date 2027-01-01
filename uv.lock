@@ -1534,6 +1534,9 @@ cli = [
 google-genai = [
     { name = "google-genai" },
 ]
+httpx2 = [
+    { name = "httpx2" },
+]
 oauth = [
     { name = "pyjwt", extra = ["crypto"] },
 ]
@@ -1626,6 +1629,7 @@ requires-dist = [
     { name = "google-genai", marker = "extra == 'all'", specifier = ">=2.29.0" },
     { name = "google-genai", marker = "extra == 'google-genai'", specifier = ">=2.29.0" },
     { name = "httpx", specifier = ">=0.29,<1" },
+    { name = "httpx2", marker = "extra == 'httpx2'", specifier = ">=2.13.1" },
     { name = "litestar", specifier = ">=2.25.0" },
     { name = "litestar-queues", marker = "extra == 'all'", specifier = ">=0.21.0" },
     { name = "litestar-queues", marker = "extra == 'queues'", specifier = ">=0.21.0" },
@@ -1640,7 +1644,7 @@ requires-dist = [
     { name = "websockets", marker = "extra == 'acp'", specifier = ">=15.0" },
     { name = "websockets", marker = "extra == 'all'", specifier = ">=15.0" },
 ]
-provides-extras = ["a2a", "acp", "all", "cli", "google-genai", "oauth", "opentelemetry", "queues"]
+provides-extras = ["a2a", "acp", "all", "cli", "google-genai", "httpx2", "oauth", "opentelemetry", "queues"]
 
 [package.metadata.requires-dev]
 build = [{ name = "bump-my-version" }]

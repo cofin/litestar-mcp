@@ -6,8 +6,8 @@ import math
 from typing import TYPE_CHECKING, Any
 
 import anyio
-import httpx
 
+from litestar_mcp._http import http_module_for
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME, _TokenProviderAuth
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
@@ -17,6 +17,8 @@ from litestar_mcp.mcp.transports.base import BaseMCPClientTransport
 if TYPE_CHECKING:
     from collections.abc import Mapping
     from typing import Self
+
+    import httpx
 
     from litestar_mcp.mcp.bridge import TokenProvider
 
@@ -220,7 +222,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
             elif self._owned_http_client is not None:
                 active_http_client = self._owned_http_client
             else:
-                created_owned = httpx.AsyncClient(
+                created_owned = http_module_for(self._custom_transport, self._effective_auth).AsyncClient(
                     auth=self._effective_auth,
                     follow_redirects=False,
                     timeout=self._timeout,

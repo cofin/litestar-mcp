@@ -36,7 +36,7 @@ def _patch_async_client(monkeypatch: pytest.MonkeyPatch, handler: Callable[[http
             follow_redirects=kwargs.get("follow_redirects", False),
         )
 
-    monkeypatch.setattr("litestar_mcp.mcp.bridge.httpx.AsyncClient", fake_async_client)
+    monkeypatch.setattr("httpx.AsyncClient", fake_async_client)
 
 
 def _assert_bridge_jsonrpc_error(stdout: BridgeBytesSink, message: str) -> None:
@@ -979,7 +979,7 @@ async def test_bridge_disables_redirects_stops_duplicate_cursors_and_filters_inv
             follow_redirects=kwargs.get("follow_redirects", False),
         )
 
-    monkeypatch.setattr("litestar_mcp.mcp.bridge.httpx.AsyncClient", capturing_async_client)
+    monkeypatch.setattr("httpx.AsyncClient", capturing_async_client)
     stdout = BridgeBytesSink()
     with anyio.fail_after(2):
         exit_code = await run_stdio_streamable_http_bridge(

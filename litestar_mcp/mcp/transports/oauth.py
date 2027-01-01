@@ -15,7 +15,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequen
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import anyio
-import httpx
 import msgspec
 from litestar.exceptions import SerializationException
 from litestar.status_codes import (
@@ -27,12 +26,15 @@ from litestar.status_codes import (
 )
 from litestar.stores.base import Store
 
+from litestar_mcp._http import HTTP_ERRORS, AuthBase, http_module_for
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
 
 if TYPE_CHECKING:
     from typing import Self
+
+    import httpx
 
 __all__ = (
     "AuthorizationHandler",
@@ -782,7 +784,7 @@ def _build_protected_resource_metadata_urls(canonical_resource: "str") -> "list[
     return [f"{origin}/.well-known/oauth-protected-resource"]
 
 
-class OAuthClientProvider(httpx.Auth):
+class OAuthClientProvider(AuthBase):
     """`httpx.Auth` implementation handling RFC 9728 discovery, PKCE S256, DCR/CIMD, and refresh."""
 
     def __init__(
@@ -898,7 +900,7 @@ class OAuthClientProvider(httpx.Auth):
         if self._custom_http_client is not None:
             return self._custom_http_client
         if self._owned_http_client is None:
-            created: httpx.AsyncClient = httpx.AsyncClient(
+            created: httpx.AsyncClient = http_module_for(self._custom_transport).AsyncClient(
                 follow_redirects=False,
                 timeout=self._config.timeout,
                 transport=self._custom_transport,
@@ -932,7 +934,7 @@ class OAuthClientProvider(httpx.Auth):
             )
         except URLPolicyError:
             raise
-        except httpx.HTTPError as exc:
+        except HTTP_ERRORS as exc:
             msg = f"OAuth {method} request to {url!r} failed: {exc}"
             raise OAuthClientError(msg) from exc
         await self._reject_redirect_response(response)

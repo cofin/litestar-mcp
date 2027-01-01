@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import anyio
-import httpx
 from litestar import Litestar
 
 from litestar_mcp.__metadata__ import __version__
+from litestar_mcp._http import AsyncByteStreamBase, AsyncTransportBase, http_module_for
 from litestar_mcp.mcp.bridge import (
     BEARER_TOKEN_PREFIX,
     DEFAULT_AUTH_HEADER_NAME,
@@ -25,6 +25,7 @@ from litestar_mcp.mcp.routes import MCP_OWNER_ID_SCOPE_KEY
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable
 
+    import httpx
     from anyio.abc import ByteReceiveStream, ByteSendStream
     from litestar.types import ASGIApp
 
@@ -72,10 +73,10 @@ async def _wait(awaitable: "Awaitable[_T]", read_timeout: "float | None", reques
         return await asyncio.wait_for(awaitable, read_timeout)
     except TimeoutError as exc:
         msg = "In-process ASGI response timed out"
-        raise httpx.ReadTimeout(msg, request=request) from exc
+        raise http_module_for(request).ReadTimeout(msg, request=request) from exc
 
 
-class _ASGIResponseStream(httpx.AsyncByteStream):
+class _ASGIResponseStream(AsyncByteStreamBase):
     def __init__(
         self,
         state: "_ASGIResponseState",
@@ -162,7 +163,7 @@ def _build_scope(request: "httpx.Request", client: "tuple[str, int]", root_path:
     }
 
 
-class ASGIStreamingTransport(httpx.AsyncBaseTransport):
+class ASGIStreamingTransport(AsyncTransportBase):
     """Run an ASGI application in-process and stream its response body to httpx.
 
     ``httpx.ASGITransport`` buffers every ``http.response.body`` chunk until
@@ -299,13 +300,16 @@ class ASGIStreamingTransport(httpx.AsyncBaseTransport):
                 state.receiver.close()
             msg = "ASGI application completed without sending http.response.start"
             raise RuntimeError(msg)
-        return httpx.Response(
-            state.status_code,
-            headers=state.headers,
-            stream=_ASGIResponseStream(
-                state, task, read_timeout=read_timeout, shutdown_timeout=self._shutdown_timeout, request=request
+        return cast(
+            "httpx.Response",
+            http_module_for(request).Response(
+                state.status_code,
+                headers=state.headers,
+                stream=_ASGIResponseStream(
+                    state, task, read_timeout=read_timeout, shutdown_timeout=self._shutdown_timeout, request=request
+                ),
+                request=request,
             ),
-            request=request,
         )
 
     @staticmethod

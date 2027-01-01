@@ -10,11 +10,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn, cast
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-import httpx
 import msgspec
 from litestar.exceptions import SerializationException
 
 from litestar_mcp._compat import create_default_memory_store
+from litestar_mcp._http import HTTP_ERRORS, default_http_module
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.auth.providers import TokenEndpointAuthMethod, UpstreamOAuthProviderConfig
@@ -28,6 +28,7 @@ from litestar_mcp.mcp.auth.security import (
 )
 
 if TYPE_CHECKING:
+    import httpx
     from litestar.stores.base import Store
 
 __all__ = (
@@ -898,10 +899,12 @@ class OAuthProxyService:
         try:
             if self._http_client is not None:
                 return await self._read_bounded_cimd_stream(self._http_client, url)
-            async with httpx.AsyncClient(follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS) as raw_client:
+            async with default_http_module().AsyncClient(
+                follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS
+            ) as raw_client:
                 client: httpx.AsyncClient = raw_client
                 return await self._read_bounded_cimd_stream(client, url)
-        except httpx.HTTPError as exc:
+        except HTTP_ERRORS as exc:
             _raise_oauth_error("invalid_client", f"Failed to fetch CIMD metadata from {url}", cause=exc)
 
     async def _read_bounded_cimd_stream(self, client: "httpx.AsyncClient", url: "str") -> "bytes":
@@ -968,12 +971,12 @@ class OAuthProxyService:
                     self._http_client, token_endpoint, request_data, headers, basic_auth
                 )
             else:
-                async with httpx.AsyncClient(
+                async with default_http_module().AsyncClient(
                     follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS
                 ) as raw_client:
                     client: httpx.AsyncClient = raw_client
                     response = await self._send_token_post(client, token_endpoint, request_data, headers, basic_auth)
-        except httpx.HTTPError as exc:
+        except HTTP_ERRORS as exc:
             _raise_oauth_error(
                 "server_error",
                 "Upstream token endpoint request failed",

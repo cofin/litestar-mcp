@@ -10,30 +10,30 @@ This guide adds MCP support to a Litestar app in under five minutes. You will ma
 
 ## Install Dependencies
 
-Install `litestar-mcp` and `uvicorn` to serve the app locally:
+Install `litestar-mcp` and `litestar[standard]` to serve the app and run the CLI locally:
 
 === "uv"
 
     ```bash
-    uv add litestar-mcp uvicorn
+    uv add litestar-mcp "litestar[standard]"
     ```
 
 === "pip"
 
     ```bash
-    pip install litestar-mcp uvicorn
+    pip install litestar-mcp "litestar[standard]"
     ```
 
 === "pdm"
 
     ```bash
-    pdm add litestar-mcp uvicorn
+    pdm add litestar-mcp "litestar[standard]"
     ```
 
 === "poetry"
 
     ```bash
-    poetry add litestar-mcp uvicorn
+    poetry add litestar-mcp "litestar[standard]"
     ```
 
 ---

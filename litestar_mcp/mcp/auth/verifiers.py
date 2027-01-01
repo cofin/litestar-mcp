@@ -10,9 +10,9 @@ from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-import httpx
 from litestar.exceptions import SerializationException
 
+from litestar_mcp._http import HTTP_ERRORS, default_http_module
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth.models import VerifiedToken
@@ -20,6 +20,8 @@ from litestar_mcp.mcp.auth.security import resolve_and_validate_url, validate_ou
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+
+    import httpx
 
 __all__ = (
     "GOOGLE_TOKENINFO_URL",
@@ -614,9 +616,9 @@ async def _fetch_token_payload(
         if http_client is not None:
             response = await send(http_client, url)
         else:
-            async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
+            async with default_http_module().AsyncClient(timeout=timeout, follow_redirects=False) as client:
                 response = await send(client, url)
-    except httpx.HTTPError:
+    except HTTP_ERRORS:
         return None
     if response.status_code != _HTTP_STATUS_OK:
         return None
@@ -789,12 +791,12 @@ class JWTVerifier:
                 return await self._http_client.get(
                     url, headers={"Accept": "application/json"}, follow_redirects=False, timeout=self._timeout
                 )
-            async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=False) as raw_client:
+            async with default_http_module().AsyncClient(timeout=self._timeout, follow_redirects=False) as raw_client:
                 client: httpx.AsyncClient = raw_client
                 return await client.get(
                     url, headers={"Accept": "application/json"}, follow_redirects=False, timeout=self._timeout
                 )
-        except httpx.HTTPError:
+        except HTTP_ERRORS:
             return None
 
     async def _refresh_jwks_locked(self) -> "bool":

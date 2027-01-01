@@ -9,9 +9,9 @@ from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import anyio.to_thread
-import httpx
 import msgspec
 
+from litestar_mcp._http import http_module_for
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
@@ -21,6 +21,8 @@ from litestar_mcp.mcp.transforms import Namespace, Transform
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+
+    import httpx
 
     from litestar_mcp.mcp.bridge import TokenProvider
     from litestar_mcp.mcp.providers import Provider
@@ -335,7 +337,7 @@ def _build_url_proxy_provider(
             msg = f"ProxyProvider {resolved_name!r} is closed"
             raise RuntimeError(msg)
         if shared_http_client is None:
-            created: httpx.AsyncClient = httpx.AsyncClient(
+            created: httpx.AsyncClient = http_module_for(transport).AsyncClient(
                 follow_redirects=False,
                 timeout=proxy_config.timeout,
                 transport=transport,

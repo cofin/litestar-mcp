@@ -26,16 +26,21 @@ SOFTWARE.
 """
 
 from collections.abc import AsyncGenerator, Iterator
+from typing import TYPE_CHECKING
 
-import httpx
 import msgspec
+
+from litestar_mcp._http import TransportErrorBase
+
+if TYPE_CHECKING:
+    import httpx
 
 DEFAULT_MAX_EVENT_SIZE_BYTES = 1_048_576
 
 __all__ = ("DEFAULT_MAX_EVENT_SIZE_BYTES", "EventSource", "SSEError", "ServerSentEvent")
 
 
-class SSEError(httpx.TransportError):
+class SSEError(TransportErrorBase):
     """Error raised while connecting to or framing a server-sent events response."""
 
 
@@ -187,7 +192,7 @@ class _SSEParser:
 class EventSource:
     """Streaming server-sent events consumer wrapping an ``httpx.Response``."""
 
-    def __init__(self, response: httpx.Response, max_event_size: int | None = DEFAULT_MAX_EVENT_SIZE_BYTES) -> None:
+    def __init__(self, response: "httpx.Response", max_event_size: int | None = DEFAULT_MAX_EVENT_SIZE_BYTES) -> None:
         """Initialize an SSE consumer for ``response``.
 
         Args:

@@ -5,10 +5,10 @@ import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-import httpx
 import msgspec
 from litestar.exceptions import SerializationException
 
+from litestar_mcp._http import http_module_for
 from litestar_mcp.agent.models import ModelDelta
 from litestar_mcp.agent.providers._eventstream import EventStreamDecoder, EventStreamFrameError
 from litestar_mcp.agent.providers._sigv4 import SigV4Credentials, sign_sigv4_headers
@@ -20,6 +20,8 @@ from litestar_mcp.core.sse_client import EventSource, SSEError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection
+
+    import httpx
 
     from litestar_mcp.agent.models import ServiceTier
     from litestar_mcp.agent.spec import AgentMessage
@@ -173,9 +175,7 @@ class ProviderTransport:
         self._client = client
         self._owns_client = client is None
         self._max_frame_bytes = max_frame_bytes
-        self._timeout: httpx.Timeout | float = (
-            httpx.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0) if timeout is None else timeout
-        )
+        self._timeout: httpx.Timeout | float | None = timeout
 
     async def stream_deltas(
         self,
@@ -263,7 +263,13 @@ class ProviderTransport:
 
     def _ensure_client(self) -> "httpx.AsyncClient":
         if self._client is None:
-            self._client = httpx.AsyncClient(follow_redirects=False, timeout=self._timeout)
+            http_mod = http_module_for(self._timeout)
+            timeout = (
+                http_mod.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
+                if self._timeout is None
+                else self._timeout
+            )
+            self._client = http_mod.AsyncClient(follow_redirects=False, timeout=timeout)
         return self._client
 
     @staticmethod

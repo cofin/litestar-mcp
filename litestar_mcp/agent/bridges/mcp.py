@@ -5,12 +5,12 @@ from collections.abc import Callable, Mapping, Sequence
 from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-import httpx
 from litestar import Litestar, Request
 from litestar.exceptions import SerializationException
 from litestar.handlers import BaseRouteHandler
 
 from litestar_mcp._compat import find_owning_app, resolve_handler_tags
+from litestar_mcp._http import ASYNC_CLIENT_TYPES
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.spec import Agent, AgentGroup
 from litestar_mcp.agent.workflow import WorkflowContext, WorkflowEngine, _collect_workflow_edges
@@ -57,6 +57,8 @@ from litestar_mcp.utils.handler_signature import get_typed_tool_parameters
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable
+
+    import httpx
 
     from litestar_mcp.agent.workflow import DynamicWorkflow
     from litestar_mcp.mcp.config import MCPOptKeys
@@ -474,7 +476,7 @@ class _ScopedStreamableHTTPClient:
 
 
 async def discover_mcp_tools(
-    client_or_url: MCPStreamableHTTPClient | MCPClientTransport | httpx.AsyncClient | str,
+    client_or_url: "MCPStreamableHTTPClient | MCPClientTransport | httpx.AsyncClient | str",
     *,
     url: str = "/mcp",
     include_app_only: bool = False,
@@ -510,11 +512,11 @@ async def discover_mcp_tools(
         ValueError: If `max_output_schema_chars` is not a positive integer.
     """
     _validate_max_output_schema_chars(max_output_schema_chars)
-    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport, httpx.AsyncClient)):
+    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport, *ASYNC_CLIENT_TYPES)):
         active_client: MCPStreamableHTTPClient | MCPClientTransport = (
-            MCPStreamableHTTPClient(endpoint=url, client=client_or_url)
-            if isinstance(client_or_url, httpx.AsyncClient)
-            else client_or_url
+            MCPStreamableHTTPClient(endpoint=url, client=cast("Any", client_or_url))
+            if isinstance(client_or_url, ASYNC_CLIENT_TYPES)
+            else cast("MCPStreamableHTTPClient | MCPClientTransport", client_or_url)
         )
         if initialize:
             await active_client.initialize()
@@ -532,12 +534,12 @@ async def discover_mcp_tools(
         msg = f"Unsupported MCP client or URL target: {type(raw_target).__name__}"
         raise TypeError(msg)
 
-    async with MCPStreamableHTTPClient(endpoint=client_or_url) as discovery_client:
+    async with MCPStreamableHTTPClient(endpoint=raw_target) as discovery_client:
         if initialize:
             await discovery_client.initialize()
         raw_tools = await discovery_client.list_tools()
     return mcp_to_tools(
-        _ScopedStreamableHTTPClient(client_or_url),
+        _ScopedStreamableHTTPClient(raw_target),
         tools=raw_tools,
         include_app_only=include_app_only,
         include_output_schema=include_output_schema,

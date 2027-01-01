@@ -11,10 +11,11 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from uuid import uuid4
 
 import anyio
-import httpx
 from litestar.exceptions import SerializationException
+from litestar.status_codes import HTTP_200_OK
 
 from litestar_mcp.__metadata__ import __version__
+from litestar_mcp._http import HTTP_ERRORS, http_module_for
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.sse_client import EventSource, ServerSentEvent
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
@@ -26,9 +27,19 @@ if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
     from typing import Self
 
+    import httpx
+
     from litestar_mcp.mcp.bridge import TokenProvider
 
 __all__ = ("LegacySSEClientTransport",)
+
+_SSE_READER_ERRORS: tuple[type[Exception], ...] = (
+    *HTTP_ERRORS,
+    SerializationException,
+    OSError,
+    RuntimeError,
+    ValueError,
+)
 
 _logger = logging.getLogger(__name__)
 _DEFAULT_CLIENT_INFO: dict[str, str] = {"name": "litestar-mcp-client", "version": __version__}
@@ -455,7 +466,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             elif self._owned_http_client is not None:
                 active_http_client = self._owned_http_client
             else:
-                created_owned = httpx.AsyncClient(
+                created_owned = http_module_for(self._custom_transport, self._effective_auth).AsyncClient(
                     auth=self._effective_auth,
                     follow_redirects=False,
                     timeout=self._request_timeout,
@@ -505,7 +516,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
     async def _sse_reader_loop(self, http_client: "httpx.AsyncClient") -> "None":
         """Maintain the persistent `GET` SSE connection and dispatch `endpoint` and `message` frames."""
         stream_headers = _merge_headers(self._headers, {"Accept": "text/event-stream"})
-        stream_timeout = httpx.Timeout(self._request_timeout, read=None)
+        stream_timeout = http_module_for(http_client).Timeout(self._request_timeout, read=None)
         failure: Exception | None = None
         try:
             async with http_client.stream(
@@ -527,7 +538,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             raise
         except (URLPolicyError, MCPClientError) as exc:
             failure = exc
-        except (httpx.HTTPError, SerializationException, OSError, RuntimeError, ValueError) as exc:
+        except _SSE_READER_ERRORS as exc:
             msg = f"Legacy SSE stream failed: {exc}"
             wrapped = MCPClientError(msg)
             wrapped.__cause__ = exc
@@ -649,13 +660,13 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
                 follow_redirects=False,
                 timeout=self._request_timeout,
             )
-        except httpx.HTTPError as exc:
+        except HTTP_ERRORS as exc:
             msg = f"Legacy SSE POST failed for {method!r}: {exc}"
             raise MCPClientError(msg) from exc
 
     def _try_extract_inline_response(self, response: "httpx.Response", req_id: "str") -> "dict[str, Any] | None":
         """Return an inline HTTP `200 OK` JSON-RPC result or raise its JSON-RPC error when present."""
-        if response.status_code != httpx.codes.OK or not response.content:
+        if response.status_code != HTTP_200_OK or not response.content:
             return None
         content_type = response.headers.get("content-type", "").lower()
         if "application/json" not in content_type:

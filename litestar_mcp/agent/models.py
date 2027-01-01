@@ -12,6 +12,7 @@ from uuid import uuid4
 import httpx
 import msgspec
 
+from litestar_mcp._http import TRANSPORT_ERRORS
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.schema_builder import type_to_json_schema, type_to_output_schema
 
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
     from litestar_mcp.core.tools import Tool
 
 _HTTP_REQUEST_TIMEOUT = 408
+_FAILOVER_ERRORS: tuple[type[Exception], ...] = (*TRANSPORT_ERRORS, TimeoutError, ConnectionError)
 ModelEventType = Literal["delta", "thought", "tool_call", "usage"]
 ServiceTier = Literal["flex", "standard", "priority", "deferred"]
 VALID_SERVICE_TIERS: "frozenset[str]" = frozenset({"flex", "standard", "priority", "deferred"})
@@ -1143,7 +1145,7 @@ class FallbackModelProvider:
 
         if isinstance(exc, ProviderHTTPError):
             return exc.status_code in self._retryable_statuses
-        return isinstance(exc, (httpx.TransportError, TimeoutError, ConnectionError))
+        return isinstance(exc, _FAILOVER_ERRORS)
 
     async def stream_turn(
         self,
@@ -1156,6 +1158,7 @@ class FallbackModelProvider:
         """Stream a turn, failing over to subsequent clients strictly before the first delta."""
         from litestar_mcp.agent.providers._http import ProviderHTTPError
 
+        failover_types: tuple[type[Exception], ...] = (ProviderHTTPError, *_FAILOVER_ERRORS)
         for idx, client in enumerate(self._models):
             yielded_any = False
             stream: AsyncIterator[ModelDelta] | None = None
@@ -1167,7 +1170,7 @@ class FallbackModelProvider:
                 async for delta in stream:
                     yielded_any = True
                     yield delta
-            except (ProviderHTTPError, httpx.TransportError, TimeoutError, ConnectionError) as exc:
+            except failover_types as exc:
                 if yielded_any or idx + 1 >= len(self._models) or not self._is_retryable_error(exc):
                     raise
                 failover_exc = exc
