@@ -9,7 +9,7 @@ variant — Dishka is a pure DI swap.
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "litestar[standard]>=2.0",
+#   "litestar[standard]>=2.25.0",
 #   "litestar-mcp",
 #   "sqlspec[aiosqlite]>=0.43",
 #   "dishka",
@@ -25,6 +25,7 @@ import msgspec
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, LitestarProvider, inject, setup_dishka
 from litestar import Litestar, delete, get, post
+from litestar.params import FromPath, JSONBody
 from litestar.status_codes import HTTP_200_OK
 from sqlspec import SQLSpec
 from sqlspec.adapters.aiosqlite import AiosqliteConfig
@@ -87,13 +88,13 @@ def create_app(database_path: "str | None" = None) -> "Litestar":
 
     @post("/notes", mcp_tool=True)
     @inject
-    async def create_note(data: "CreateNoteInput", note_service: "FromDishka[SQLSpecNoteService]") -> "Note":
+    async def create_note(data: JSONBody[CreateNoteInput], note_service: "FromDishka[SQLSpecNoteService]") -> "Note":
         row = await note_service.create(title=data.title, body=data.body)
         return msgspec.convert(note_row_to_public(row), Note)
 
     @delete("/notes/{note_id:str}", status_code=HTTP_200_OK, mcp_tool=True)
     @inject
-    async def delete_note(note_id: "str", note_service: "FromDishka[SQLSpecNoteService]") -> "DeleteNoteResult":
+    async def delete_note(note_id: FromPath[str], note_service: "FromDishka[SQLSpecNoteService]") -> "DeleteNoteResult":
         await note_service.delete(note_id)
         return DeleteNoteResult(deleted=True, note_id=note_id)
 

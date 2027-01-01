@@ -12,9 +12,9 @@ from uuid import uuid4
 
 import anyio
 import msgspec
-from litestar.di import Provide
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 
+from litestar_mcp._compat import register_provider
 from litestar_mcp.agent.guards import BudgetExceededError, TurnBudget
 from litestar_mcp.agent.models import (
     GenerationOptions,
@@ -459,7 +459,7 @@ def _check_agent_transfer(
     return None, None
 
 
-class AgentRuntime(InitPluginProtocol):
+class AgentRuntime(InitPlugin):
     """Runs agent turns with budgets, owner-scoped sessions, and streamed frames.
 
     Register the runtime in `Litestar(plugins=[...])` to provide it as the
@@ -512,7 +512,13 @@ class AgentRuntime(InitPluginProtocol):
         Returns:
             The updated application configuration.
         """
-        app_config.dependencies.setdefault("runtime", Provide(self._provide_runtime, sync_to_thread=False))
+        register_provider(
+            app_config,
+            name="runtime",
+            factory=self._provide_runtime,
+            dep_type=AgentRuntime,
+            sync_to_thread=False,
+        )
         app_config.signature_namespace.setdefault("AgentRuntime", AgentRuntime)
         return app_config
 

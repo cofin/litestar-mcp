@@ -6,10 +6,11 @@ from typing import Any
 import msgspec
 import pytest
 from litestar import Litestar, get, post
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.testing import TestClient
 
 from litestar_mcp import MCP, LitestarMCP
+from litestar_mcp._compat import make_provider
 from litestar_mcp.mcp.content import MCPBlobResource, MCPToolResult
 from tests.unit.conftest import mcp_post
 
@@ -71,7 +72,7 @@ def test_invalid_request_id_is_rejected_before_tool_dependencies(id_fields: dict
         calls.append("dependency")
         return "value"
 
-    @get("/work", mcp_tool="work", dependencies={"value": Provide(dependency)})
+    @get("/work", mcp_tool="work", dependencies={"value": make_provider(dependency, key="value", scope="handler")})
     async def work(value: NamedDependency[str]) -> str:
         calls.append("tool")
         return value

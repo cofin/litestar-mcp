@@ -5,7 +5,7 @@ import inspect
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
 
 from litestar.handlers import BaseRouteHandler  # noqa: TC002
 
@@ -25,7 +25,9 @@ from litestar_mcp.utils import (
     should_include_handler,
 )
 from litestar_mcp.utils.handler_signature import (
+    _is_context_or_connection_type,
     _parse_docstring_args,
+    _read_raw_annotations,
     extract_advertised_handler_arguments,
 )
 
@@ -241,11 +243,18 @@ class PromptRegistration:
         if self.fn is None:
             return []
         sig = inspect.signature(self.fn)
+        try:
+            hints = get_type_hints(self.fn, include_extras=True)
+        except (NameError, TypeError, ValueError):
+            hints = _read_raw_annotations(self.fn)
         doc_descriptions = _parse_docstring_args(getattr(self.fn, "__doc__", None))
         _skip = {inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD}
         args: list[dict[str, Any]] = []
         for param_name, param in sig.parameters.items():
             if param.kind in _skip or param_name == "self":
+                continue
+            ann = hints.get(param_name, param.annotation)
+            if ann is not inspect.Parameter.empty and _is_context_or_connection_type(ann):
                 continue
             arg: dict[str, Any] = {"name": param_name}
             desc = doc_descriptions.get(param_name)

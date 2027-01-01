@@ -87,16 +87,34 @@ jobs:
           from importlib.resources import files
           from pkgutil import walk_packages
           import importlib
+          import importlib.util
           import sys
 
+          from litestar import Litestar
           import litestar_mcp
+          from litestar_mcp import LitestarMCP
           from litestar_mcp.core.exceptions import MissingDependencyError
+
+          app = Litestar(plugins=[LitestarMCP()])
+          assert app is not None
+          for forbidden in ("click", "rich", "rich_click", "uvicorn"):
+              assert forbidden not in sys.modules, f"Unexpected eager import: {forbidden}"
 
           OPTIONAL_MODULES = {
               "litestar_mcp.a2a": "a2a-sdk",
               "litestar_mcp.agent.bridges.a2a": "a2a-sdk",
               "litestar_mcp.queues": "litestar-queues",
           }
+          if importlib.util.find_spec("click") is None:
+              OPTIONAL_MODULES.update(
+                  {
+                      "litestar_mcp.acp.cli": "click",
+                      "litestar_mcp.cli.dev": "click",
+                      "litestar_mcp.cli.inspect": "click",
+                      "litestar_mcp.cli.install": "click",
+                      "litestar_mcp.mcp.cli": "click",
+                  }
+              )
 
           with_extras = sys.argv[1] == "extras"
           for module in walk_packages(litestar_mcp.__path__, "litestar_mcp."):
@@ -117,7 +135,7 @@ jobs:
           assert "pytest" not in sys.modules
           PY
           /tmp/litestar-mcp-wheel/bin/python -I /tmp/smoke.py base
-          uv pip install --python /tmp/litestar-mcp-wheel/bin/python "${WHEEL}[a2a,queues]"
+          uv pip install --python /tmp/litestar-mcp-wheel/bin/python "${WHEEL}[cli,a2a,queues]"
           /tmp/litestar-mcp-wheel/bin/python -I /tmp/smoke.py extras
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

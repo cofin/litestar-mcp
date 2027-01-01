@@ -6,11 +6,21 @@ from typing import Annotated, Any, TypedDict
 import msgspec
 import pytest
 from litestar import Litestar, Request, get, post
-from litestar.di import NamedDependency, Provide
-from litestar.params import CookieParameter, HeaderParameter, Parameter, ParameterKwarg, QueryParameter, SkipValidation
+from litestar import params as litestar_params
+from litestar.datastructures import State  # noqa: TC002
+from litestar.di import NamedDependency  # noqa: TC002
+from litestar.params import (
+    CookieParameter,
+    FromPath,
+    FromQuery,
+    HeaderParameter,
+    ParameterKwarg,
+    QueryParameter,
+    SkipValidation,
+)
 from litestar.testing import TestClient
 
-from litestar_mcp import LitestarMCP, MCPConfig, mcp_resource, mcp_tool, validate_tool_descriptions
+from litestar_mcp import LitestarMCP, MCPConfig, _compat, mcp_resource, mcp_tool, validate_tool_descriptions
 from litestar_mcp.core.schema_builder import generate_output_schema_for_handler, generate_schema_for_handler
 from litestar_mcp.utils import (
     extract_description_sources,
@@ -23,6 +33,12 @@ from litestar_mcp.utils.handler_signature import (
     parameter_aliases,
 )
 from tests.unit.conftest import create_app_with_handler, mcp_post
+
+_LEGACY_PARAMETER: Any = getattr(litestar_params, "Parameter", None)
+_SKIP_WITHOUT_LEGACY_PARAMETER = pytest.mark.skipif(
+    _LEGACY_PARAMETER is None,
+    reason="Litestar 2 Parameter() removed in Litestar 3",
+)
 
 pytestmark = pytest.mark.unit
 
@@ -42,33 +58,36 @@ class _IntrospectionTaskService:
 
 class TestParameterAliases:
     def test_no_aliases_returns_empty_map(self) -> "None":
-        def handler(name: "str", age: "int") -> "dict[str, Any]":
+        def handler(name: "FromQuery[str]", age: "FromQuery[int]") -> "dict[str, Any]":
             return {"name": name, "age": age}
 
         _, h = create_app_with_handler(handler)
         assert parameter_aliases(h) == {}
 
+    @_SKIP_WITHOUT_LEGACY_PARAMETER
     def test_query_alias_is_included(self) -> "None":
         def handler(
-            is_paid: "Annotated[bool, Parameter(query='isPaid')]" = False,
+            is_paid: "Annotated[bool, _LEGACY_PARAMETER(query='isPaid')]" = False,
         ) -> "dict[str, Any]":
             return {"is_paid": is_paid}
 
         _, h = create_app_with_handler(handler)
         assert parameter_aliases(h) == {"isPaid": "is_paid"}
 
+    @_SKIP_WITHOUT_LEGACY_PARAMETER
     def test_query_matching_python_name_is_omitted(self) -> "None":
         def handler(
-            page: "Annotated[int, Parameter(query='page')]" = 1,
+            page: "Annotated[int, _LEGACY_PARAMETER(query='page')]" = 1,
         ) -> "dict[str, Any]":
             return {"page": page}
 
         _, h = create_app_with_handler(handler)
         assert parameter_aliases(h) == {}
 
+    @_SKIP_WITHOUT_LEGACY_PARAMETER
     def test_header_alias_ignored(self) -> "None":
         def handler(
-            tenant_id: "Annotated[str, Parameter(header='X-Tenant')]" = "",
+            tenant_id: "Annotated[str, _LEGACY_PARAMETER(header='X-Tenant')]" = "",
         ) -> "dict[str, Any]":
             return {"tenant_id": tenant_id}
 
@@ -85,6 +104,9 @@ class TestParameterAliases:
         assert parameter_aliases(h) == {"categoryNameIn": "category_name_in"}
 
     def test_parameter_kwarg_name_alias_is_included(self) -> "None":
+        if not _compat.HAS_OWNERSHIP_LAYERS:
+            pytest.skip("Litestar 2 bare ParameterKwarg() is abstract in Litestar 3")
+
         def handler(
             category_name_in: "Annotated[list[str] | None, ParameterKwarg(name='categoryNameIn')]" = None,
         ) -> "dict[str, Any]":
@@ -117,13 +139,17 @@ class TestParameterAliases:
         ) -> "list[str]":
             return category_name_in or []
 
-        def handler(filter_data: "list[str]") -> "dict[str, Any]":
+        def handler(filter_data: "NamedDependency[list[str]]") -> "dict[str, Any]":
             return {"data": filter_data}
 
         _, h = create_app_with_handler(
             handler,
             route_path="/items",
-            dependencies={"filter_data": Provide(provide_filter, sync_to_thread=False)},
+            dependencies={
+                "filter_data": _compat.make_provider(
+                    provide_filter, key="filter_data", scope="handler", sync_to_thread=False
+                )
+            },
         )
         assert parameter_aliases(h) == {"categoryNameIn": "category_name_in"}
 
@@ -134,19 +160,21 @@ class TestParameterAliases:
         ) -> "str":
             return auth_header or cookie_val
 
-        def handler(ctx: "str") -> "dict[str, Any]":
+        def handler(ctx: "NamedDependency[str]") -> "dict[str, Any]":
             return {"ctx": ctx}
 
         _, h = create_app_with_handler(
             handler,
             route_path="/items",
-            dependencies={"ctx": Provide(provide_context, sync_to_thread=False)},
+            dependencies={
+                "ctx": _compat.make_provider(provide_context, key="ctx", scope="handler", sync_to_thread=False)
+            },
         )
         assert parameter_aliases(h) == {}
 
     def test_no_query_omitted_even_when_annotated(self) -> "None":
         def handler(
-            n: "Annotated[int, Parameter(description='count')]" = 0,
+            n: "Annotated[int, QueryParameter(description='count')]" = 0,
         ) -> "dict[str, Any]":
             return {"n": n}
 
@@ -165,11 +193,11 @@ class TestHandlerSignature:
             return "secret"
 
         def handler(
-            item_id: "str",
+            item_id: "FromPath[str]",
             request: "Request[Any, Any, Any]",
-            secret: "str",
-            q: "str",
-            limit: "int" = 10,
+            secret: "NamedDependency[str]",
+            q: "FromQuery[str]",
+            limit: "FromQuery[int]" = 10,
         ) -> "dict[str, Any]":
             return {"item_id": item_id, "q": q, "limit": limit, "secret": secret, "path": request.url.path}
 
@@ -177,7 +205,7 @@ class TestHandlerSignature:
             handler,
             route_path="/items/{item_id:str}",
             mcp_prompt="item_prompt",
-            dependencies={"secret": Provide(provide_secret)},
+            dependencies={"secret": _compat.make_provider(provide_secret, key="secret", scope="handler")},
         )
 
         args = extract_advertised_handler_arguments(route_handler, path_parameters={"item_id"})
@@ -185,8 +213,8 @@ class TestHandlerSignature:
 
     def test_extract_advertised_handler_arguments_uses_query_alias_and_docstring_description(self) -> "None":
         def handler(
-            is_paid: "Annotated[bool, Parameter(query='isPaid')]",
-            page_size: "Annotated[int, Parameter(query='pageSize')]" = 50,
+            is_paid: "Annotated[bool, QueryParameter(name='isPaid')]",
+            page_size: "Annotated[int, QueryParameter(name='pageSize')]" = 50,
         ) -> "dict[str, Any]":
             """List invoices.
 
@@ -204,18 +232,19 @@ class TestHandlerSignature:
         ]
 
     def test_extract_advertised_handler_arguments_filters_litestar_signature_namespace(self) -> "None":
-        def handler(headers: "dict[str, str]", text: "str") -> "dict[str, str]":
-            return {"text": text, "headers": str(headers)}
+        def handler(state: "State", text: "FromQuery[str]") -> "dict[str, str]":
+            return {"text": text, "state": str(state)}
 
         _, route_handler = create_app_with_handler(handler)
         args = extract_advertised_handler_arguments(route_handler)
         assert [arg["name"] for arg in args] == ["text"]
 
     def test_extract_advertised_handler_arguments_filters_dishka_resolved_provider_params(self) -> "None":
+        if not _compat.HAS_OWNERSHIP_LAYERS:
+            pytest.skip("Litestar 3 Provider requires explicit Litestar DI markers on provider parameters")
         from dishka import Provider, Scope, make_async_container, provide
         from dishka.integrations.litestar import LitestarProvider, setup_dishka
         from litestar import Litestar, get
-        from litestar.params import FromQuery
 
         from tests.unit.conftest import get_handler_from_app
 
@@ -232,7 +261,9 @@ class TestHandlerSignature:
         @get(
             "/hello",
             opt={"mcp_tool": "hello"},
-            dependencies={"task_service": Provide(provide_task_service)},
+            dependencies={
+                "task_service": _compat.make_provider(provide_task_service, key="task_service", scope="handler")
+            },
             sync_to_thread=False,
         )
         def hello(
@@ -253,7 +284,7 @@ class TestHandlerSignature:
         from litestar_mcp.utils.handler_signature import iter_dependency_input_parameters
 
         # A simple test to verify it works
-        def handler(q: "str") -> "None":
+        def handler(q: "FromQuery[str]") -> "None":
             pass
 
         _, route_handler = create_app_with_handler(handler)
@@ -263,7 +294,7 @@ class TestHandlerSignature:
     def test_import_parameter_aliases(self) -> "None":
         from litestar_mcp.utils.handler_signature import parameter_aliases
 
-        def handler(q: "Annotated[str, Parameter(query='query_alias')]") -> "None":
+        def handler(q: "Annotated[str, QueryParameter(name='query_alias')]") -> "None":
             pass
 
         _, route_handler = create_app_with_handler(handler)
@@ -279,7 +310,7 @@ class TestHandlerSignature:
 class TestToolDescriptionPrecedence:
     def test_opt_wins_over_decorator_and_docstring(self) -> "None":
         @mcp_tool("foo", description="from-decorator")
-        @get("/", opt={"mcp_description": "from-opt"})
+        @get("/", opt={"mcp_description": "from-opt"}, sync_to_thread=False)
         def handler() -> "str":
             """from-docstring."""
             return ""
@@ -289,7 +320,7 @@ class TestToolDescriptionPrecedence:
 
     def test_decorator_wins_over_docstring(self) -> "None":
         @mcp_tool("foo", description="from-decorator")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             """from-docstring."""
             return ""
@@ -299,7 +330,7 @@ class TestToolDescriptionPrecedence:
 
     def test_docstring_wins_over_fallback(self) -> "None":
         @mcp_tool("foo")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             """from-docstring."""
             return ""
@@ -309,7 +340,7 @@ class TestToolDescriptionPrecedence:
 
     def test_fallback_when_nothing_set(self) -> "None":
         @mcp_tool("foo")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -318,7 +349,7 @@ class TestToolDescriptionPrecedence:
 
     def test_empty_string_treated_as_absent(self) -> "None":
         @mcp_tool("foo", description="")
-        @get("/", opt={"mcp_description": ""})
+        @get("/", opt={"mcp_description": ""}, sync_to_thread=False)
         def handler() -> "str":
             """from-docstring."""
             return ""
@@ -327,7 +358,9 @@ class TestToolDescriptionPrecedence:
         assert render_description(handler, fn, kind="tool", fallback_name="foo") == "from-docstring."
 
     def test_route_handler_description_wins_over_docstring_and_loses_to_mcp_overrides(self) -> "None":
-        @get("/items", description="Clean REST route description.", opt={"mcp_tool": "list_items"})
+        @get(
+            "/items", description="Clean REST route description.", opt={"mcp_tool": "list_items"}, sync_to_thread=False
+        )
         def handler_with_route_desc() -> "list[str]":
             """Internal docstring that should not be used."""
             return []
@@ -339,7 +372,7 @@ class TestToolDescriptionPrecedence:
         )
 
         @mcp_tool("list_items", description="Decorator MCP description.")
-        @get("/items", description="Clean REST route description.")
+        @get("/items", description="Clean REST route description.", sync_to_thread=False)
         def handler_with_decorator() -> "list[str]":
             """Internal docstring."""
             return []
@@ -351,7 +384,12 @@ class TestToolDescriptionPrecedence:
         )
 
         @mcp_tool("list_items", description="Decorator MCP description.")
-        @get("/items", description="Clean REST route description.", opt={"mcp_description": "Opt MCP description."})
+        @get(
+            "/items",
+            description="Clean REST route description.",
+            opt={"mcp_description": "Opt MCP description."},
+            sync_to_thread=False,
+        )
         def handler_with_opt() -> "list[str]":
             """Internal docstring."""
             return []
@@ -395,8 +433,8 @@ class TestToolDescriptionPrecedence:
         )
         assert strip_docstring_sections(numpy_doc) == "Compute summary metrics."
 
-        @get("/inventory", opt={"mcp_tool": "list_inventory"})
-        def list_inventory(limit: "int" = 10) -> "list[str]":
+        @get("/inventory", opt={"mcp_tool": "list_inventory"}, sync_to_thread=False)
+        def list_inventory(limit: "FromQuery[int]" = 10) -> "list[str]":
             """List active inventory items.
 
             Args:
@@ -817,7 +855,7 @@ class TestToolDescriptionPrecedence:
         RootSummaryOut.__doc__ = "r" * 400
 
         @get("/valid-long-doc", description="d" * 900, mcp_tool="valid_long_doc", sync_to_thread=False)
-        def valid_long_doc(q: str) -> RootSummaryOut:
+        def valid_long_doc(q: FromQuery[str]) -> RootSummaryOut:
             return RootSummaryOut(ok=q)
 
         in_schema = generate_schema_for_handler(valid_long_doc)
@@ -856,13 +894,13 @@ class TestToolDescriptionPrecedence:
 
         @dataclass
         class DataclassFilter:
-            opt_query: Annotated[str, Parameter(description=long_in)] | None = None
+            opt_query: Annotated[str, QueryParameter(description=long_in)] | None = None
 
         class TypedOutput(TypedDict):
             opt_detail: Annotated[str, msgspec.Meta(description=long_out)] | None
 
         @post("/models", mcp_tool="model_tool", opt={"mcp_output_schema": True}, sync_to_thread=False)
-        def model_tool(payload: NestedPayload, dc_filter: DataclassFilter) -> TypedOutput:
+        def model_tool(payload: FromQuery[NestedPayload], dc_filter: FromQuery[DataclassFilter]) -> TypedOutput:
             raise NotImplementedError
 
         violations = validate_tool_descriptions(
@@ -888,7 +926,7 @@ class TestToolDescriptionPrecedence:
 class TestStructuredRendering:
     def test_plain_when_no_structured_fields(self) -> "None":
         @mcp_tool("foo", description="simple")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -905,7 +943,7 @@ class TestStructuredRendering:
             returns="A Thing struct.",
             agent_instructions="Never do this without confirming.",
         )
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -919,7 +957,7 @@ class TestStructuredRendering:
 
     def test_partial_structured_fields(self) -> "None":
         @mcp_tool("foo", description="Do.", when_to_use="Sometimes.")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -956,7 +994,7 @@ class TestStructuredRendering:
 
     def test_structured_false_ignores_structured_fields(self) -> "None":
         @mcp_tool("foo", description="Do.", when_to_use="Sometimes.")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -974,6 +1012,7 @@ class TestStructuredRendering:
                 "mcp_returns": "opt-ret",
                 "mcp_agent_instructions": "opt-ai",
             },
+            sync_to_thread=False,
         )
         def handler() -> "str":
             return ""
@@ -989,7 +1028,7 @@ class TestStructuredRendering:
 class TestResourceDescriptionPrecedence:
     def test_opt_key_is_mcp_resource_description(self) -> "None":
         @mcp_resource("bar", description="decorator-desc")
-        @get("/", opt={"mcp_resource_description": "opt-desc"})
+        @get("/", opt={"mcp_resource_description": "opt-desc"}, sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -998,7 +1037,7 @@ class TestResourceDescriptionPrecedence:
 
     def test_resource_docstring_wins_over_fallback(self) -> "None":
         @mcp_resource("bar")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             """res-docstring."""
             return ""
@@ -1008,7 +1047,7 @@ class TestResourceDescriptionPrecedence:
 
     def test_resource_fallback(self) -> "None":
         @mcp_resource("bar")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -1019,7 +1058,7 @@ class TestResourceDescriptionPrecedence:
         """``mcp_description`` is the tool key; resources use ``mcp_resource_description``."""
 
         @mcp_resource("bar")
-        @get("/", opt={"mcp_description": "wrong-key"})
+        @get("/", opt={"mcp_description": "wrong-key"}, sync_to_thread=False)
         def handler() -> "str":
             """res-docstring."""
             return ""
@@ -1037,7 +1076,7 @@ class TestCustomOptKeys:
         opt_keys = MCPOptKeys(description="x_mcp_description")
 
         @mcp_tool("foo")
-        @get("/", opt={"x_mcp_description": "opt-prose"})
+        @get("/", opt={"x_mcp_description": "opt-prose"}, sync_to_thread=False)
         def handler() -> "str":
             """Docstring."""
             return ""
@@ -1055,7 +1094,7 @@ class TestCustomOptKeys:
         opt_keys = MCPOptKeys(resource_description="x_mcp_resource_description")
 
         @mcp_resource("bar")
-        @get("/", opt={"x_mcp_resource_description": "opt-res"})
+        @get("/", opt={"x_mcp_resource_description": "opt-res"}, sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -1080,6 +1119,7 @@ class TestCustomOptKeys:
                 "x_ret": "ret",
                 "x_ai": "ai",
             },
+            sync_to_thread=False,
         )
         def handler() -> "str":
             return ""
@@ -1095,7 +1135,7 @@ class TestCustomOptKeys:
 class TestExtractDescriptionSources:
     def test_returns_structured_dataclass(self) -> "None":
         @mcp_tool("foo", description="d", when_to_use="wtu", returns="r", agent_instructions="ai")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -1108,7 +1148,7 @@ class TestExtractDescriptionSources:
 
     def test_missing_structured_fields_are_none(self) -> "None":
         @mcp_tool("foo", description="d")
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 

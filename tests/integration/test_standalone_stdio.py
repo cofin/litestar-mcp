@@ -8,11 +8,13 @@ from typing import TYPE_CHECKING, Any, cast
 import anyio
 import pytest
 from litestar import Request, get
-from litestar.di import Provide
+from litestar.di import NamedDependency
 from litestar.exceptions import NotAuthorizedException
+from litestar.params import FromQuery
 
 import litestar_mcp
 from litestar_mcp import MCP, MCPConfig, MCPSkillsConfig
+from litestar_mcp._compat import make_provider
 from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio_async
 from litestar_mcp.utils import mcp_tool
 from tests.conftest import BridgeBytesSink, BridgeQueuedBytesSource
@@ -274,7 +276,7 @@ async def test_standalone_stdio_context_propagates_identity_to_resources() -> "N
 
 @pytest.mark.anyio
 async def test_standalone_stdio_task_owner_defaults_to_auth_subject() -> "None":
-    @get("/optional-task", sync_to_thread=False)
+    @get("/optional-task")
     @mcp_tool(name="owner_task", task_support="optional")
     async def owner_task(request: "Request[Any, Any, Any]") -> "dict[str, Any]":
         return {"auth_sub": request.scope["auth"]["sub"]}
@@ -307,7 +309,7 @@ async def test_standalone_stdio_task_owner_defaults_to_auth_subject() -> "None":
 
 @pytest.mark.anyio
 async def test_standalone_stdio_task_owner_prefers_explicit_owner_id() -> "None":
-    @get("/optional-task", sync_to_thread=False)
+    @get("/optional-task")
     @mcp_tool(name="explicit_owner_task", task_support="optional")
     async def explicit_owner_task() -> "dict[str, bool]":
         return {"ok": True}
@@ -343,9 +345,9 @@ async def test_standalone_stdio_litestar_dependency_resolution() -> "None":
     @get(
         "/greet",
         mcp_tool="greet",
-        dependencies={"suffix": Provide(provide_suffix, sync_to_thread=False)},
+        dependencies={"suffix": make_provider(provide_suffix, key="suffix", scope="handler", sync_to_thread=False)},
     )
-    async def greet(name: "str", suffix: "str") -> "dict[str, str]":
+    async def greet(name: FromQuery[str], suffix: NamedDependency[str]) -> "dict[str, str]":
         return {"message": f"Hello {name}{suffix}"}
 
     mcp = MCP(name="stdio-di-test", route_handlers=[greet])

@@ -2,6 +2,7 @@
 
 # --8<-- [start:example]
 from litestar import Litestar, get
+from litestar.params import FromPath
 
 from litestar_mcp import LitestarMCP, SkillController, tool
 from litestar_mcp.agent import (
@@ -17,7 +18,7 @@ from litestar_mcp.agent import (
 
 
 @get("/inventory/{sku:str}", mcp_tool="lookup_inventory")
-async def lookup_inventory(sku: str) -> dict[str, str | int]:
+async def lookup_inventory(sku: FromPath[str]) -> dict[str, str | int]:
     """Look up warehouse stock levels for a product SKU."""
     return {"sku": sku, "available": 42}
 

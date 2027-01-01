@@ -3,7 +3,7 @@
 # /// script
 # requires-python = ">=3.10"
 # dependencies = [
-#   "litestar[standard]>=2.0",
+#   "litestar[standard]>=2.25.0",
 #   "litestar-mcp",
 #   "advanced-alchemy[litestar]>=1.0",
 #   "aiosqlite",
@@ -22,6 +22,8 @@ from advanced_alchemy.extensions.litestar import (
 )
 from advanced_alchemy.service import OffsetPagination
 from litestar import Controller, Litestar, delete, get, post
+from litestar.di import NamedDependency
+from litestar.params import FromPath, JSONBody
 from litestar.status_codes import HTTP_200_OK
 
 from docs.examples.notes.advanced_alchemy.common import NoteService
@@ -57,17 +59,21 @@ def create_app(database_path: "str | None" = None) -> "Litestar":
         dependencies = providers.create_service_dependencies(NoteService, "note_service", config=alchemy_config)
 
         @get("/", mcp_tool=True)
-        async def list_notes(self, note_service: "NoteService") -> "OffsetPagination[Note]":
+        async def list_notes(self, note_service: NamedDependency[NoteService]) -> "OffsetPagination[Note]":
             notes = await note_service.list()
             return note_service.to_schema(notes, schema_type=Note)
 
         @post("/", mcp_tool=True)
-        async def create_note(self, data: "CreateNoteInput", note_service: "NoteService") -> "Note":
+        async def create_note(
+            self, data: JSONBody[CreateNoteInput], note_service: NamedDependency[NoteService]
+        ) -> "Note":
             note = await note_service.create({"title": data.title, "body": data.body}, auto_commit=True)
             return note_service.to_schema(note, schema_type=Note)
 
         @delete("/{note_id:str}", status_code=HTTP_200_OK, mcp_tool=True)
-        async def delete_note(self, note_id: "str", note_service: "NoteService") -> "DeleteNoteResult":
+        async def delete_note(
+            self, note_id: FromPath[str], note_service: NamedDependency[NoteService]
+        ) -> "DeleteNoteResult":
             await note_service.delete(UUID(note_id), auto_commit=True)
             return DeleteNoteResult(deleted=True, note_id=note_id)
 

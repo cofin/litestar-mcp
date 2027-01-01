@@ -40,7 +40,7 @@ plugin.register_tool(total_quantity)
 app = Litestar(plugins=[plugin])
 ```
 
-Inside any tool call, read client-supplied metadata from `get_mcp_request_context().meta`, and treat those values as untrusted input.
+Inside any tool call, inject `mcp_context: NamedDependency[MCPRequestContext]` (or `ctx: MCPRequestContext` on `@tool` functions) to read client-supplied metadata from `mcp_context.meta`, and treat those values as untrusted input.
 
 When you need custom JSON Schema constraints such as disallowing extra keys or union rules, pass an explicit `input_schema`:
 

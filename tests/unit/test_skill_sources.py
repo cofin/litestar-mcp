@@ -1,7 +1,6 @@
 """Unit tests for SkillSource protocol, in-memory Skill/SkillFile models, and async SkillCatalog."""
 
 import asyncio
-import contextlib
 import logging
 from pathlib import Path  # noqa: TC003
 from typing import TYPE_CHECKING, Any
@@ -10,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from litestar import Litestar, Request
 from litestar.exceptions import ImproperlyConfiguredException
-from litestar.testing import TestClient
+from litestar.testing import RequestFactory, TestClient
 
 from litestar_mcp import (
     FilesystemSkillSource,
@@ -21,7 +20,6 @@ from litestar_mcp import (
     SkillFile,
     SkillIntegrityError,
     SkillSource,
-    get_mcp_request_context,
 )
 from litestar_mcp.mcp.service import MCPHandlerService, MCPRequestContext
 from litestar_mcp.mcp.skills import SkillCatalog, compute_digest
@@ -65,24 +63,24 @@ class _InMemorySource:
         caller = request.headers.get("x-user", "")
         return caller in allowed_users
 
-    def _record_context_request(self) -> "None":
-        with contextlib.suppress(RuntimeError):
-            self.observed_context_requests.append(get_mcp_request_context().request)
+    def _record_context_request(self, request: "Request[Any, Any, Any] | None") -> "None":
+        ctx = MCPRequestContext.from_request(request)
+        if ctx is not None:
+            self.observed_context_requests.append(ctx.request)
 
     async def list_skills(self, request: "Request[Any, Any, Any]", /) -> "Sequence[Skill]":
-        self._record_context_request()
+        self._record_context_request(request)
         return [s for s in self._skills if self._visible(request, s)]
 
     async def get_skill(self, request: "Request[Any, Any, Any]", name: "str", /) -> "Skill | None":
-        self._record_context_request()
+        self._record_context_request(request)
         for skill in self._skills:
             if skill.name == name and self._visible(request, skill):
                 return skill
         return None
 
     async def read_file(self, request: "Request[Any, Any, Any]", skill: "Skill", file: "SkillFile", /) -> "bytes":
-        self._record_context_request()
-        del request
+        self._record_context_request(request)
         self.read_calls.append((skill.name, file.relative_path))
         if self._read_error is not None:
             raise self._read_error
@@ -102,16 +100,15 @@ def test_sources_satisfy_skill_source_protocol(tmp_path: "Path") -> "None":
 
 
 def test_sources_run_inside_the_mcp_request_context() -> "None":
-    """Every source call executed through MCPHandlerService has get_mcp_request_context() bound."""
+    """Every source call executed through MCPHandlerService binds MCPRequestContext on request scope state."""
     skill = Skill.build("alpha", "Alpha skill", body="# Alpha\n")
     source = _InMemorySource([skill])
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[source])))])
-    client = TestClient(app=app)
-
-    resp = mcp_post(client, "skills/list")
-    assert resp.status_code == 200
-    assert len(source.observed_context_requests) == 1
-    assert source.observed_context_requests[0] is not None
+    with TestClient(app=app) as client:
+        resp = mcp_post(client, "skills/list")
+        assert resp.status_code == 200
+        assert len(source.observed_context_requests) == 1
+        assert source.observed_context_requests[0] is not None
 
 
 def test_skill_file_from_content_computes_manifest() -> "None":
@@ -514,20 +511,19 @@ def test_hidden_skill_reads_like_an_unknown_uri() -> "None":
     secret = Skill.build("secret", "Secret skill", files={"info.txt": "secret"})
     source = _InMemorySource([secret], acl={"secret": {"alice"}})
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[source])))])
-    client = TestClient(app=app)
-
-    hidden_resp = mcp_post(
-        client,
-        "resources/read",
-        {"uri": "skill://secret/info.txt"},
-        headers={"X-User": "bob"},
-    )
-    unknown_resp = mcp_post(
-        client,
-        "resources/read",
-        {"uri": "skill://nonexistent/info.txt"},
-        headers={"X-User": "bob"},
-    )
+    with TestClient(app=app) as client:
+        hidden_resp = mcp_post(
+            client,
+            "resources/read",
+            {"uri": "skill://secret/info.txt"},
+            headers={"X-User": "bob"},
+        )
+        unknown_resp = mcp_post(
+            client,
+            "resources/read",
+            {"uri": "skill://nonexistent/info.txt"},
+            headers={"X-User": "bob"},
+        )
     hidden_err = hidden_resp.json()["error"]
     unknown_err = unknown_resp.json()["error"]
     assert hidden_err["code"] == unknown_err["code"] == -32602
@@ -553,9 +549,8 @@ def test_source_lookup_error_on_read_is_resource_not_found() -> "None":
     )
     source = _InMemorySource([skill], read_error=LookupError("row deleted"))
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[source])))])
-    client = TestClient(app=app)
-
-    resp = mcp_post(client, "resources/read", {"uri": "skill://ephemeral/gone.txt"})
+    with TestClient(app=app) as client:
+        resp = mcp_post(client, "resources/read", {"uri": "skill://ephemeral/gone.txt"})
     err = resp.json()["error"]
     assert err["code"] == -32602
     assert err["data"] == {"uri": "skill://ephemeral/gone.txt"}
@@ -566,43 +561,28 @@ def test_dynamic_only_config_serves_skills_over_the_wire() -> "None":
     skill = Skill.build("dynamic-demo", "Dynamic skill", body="# Dynamic\n", files={"extra.txt": "extra"})
     source = _InMemorySource([skill])
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[source])))])
-    client = TestClient(app=app)
+    with TestClient(app=app) as client:
+        discover = mcp_post(client, "server/discover").json()["result"]
+        assert "io.modelcontextprotocol/skills" in discover["capabilities"]["extensions"]
+        assert len(source.observed_context_requests) == 0
 
-    discover = mcp_post(client, "server/discover").json()["result"]
-    assert "io.modelcontextprotocol/skills" in discover["capabilities"]["extensions"]
-    assert len(source.observed_context_requests) == 0
-
-    listed = mcp_post(client, "skills/list").json()["result"]["skills"]
-    assert [item["uri"] for item in listed] == ["skill://dynamic-demo/SKILL.md"]
-
-
-def test_get_mcp_request_context_zero_arg_raises_outside_mcp() -> "None":
-    """Zero-argument get_mcp_request_context raises RuntimeError outside an active MCP handler."""
-    with pytest.raises(RuntimeError, match="No MCP request is currently executing"):
-        get_mcp_request_context()
+        listed = mcp_post(client, "skills/list").json()["result"]["skills"]
+        assert [item["uri"] for item in listed] == ["skill://dynamic-demo/SKILL.md"]
 
 
-@pytest.mark.parametrize(
-    ("call_fn", "expected"),
-    [
-        (lambda _marker: get_mcp_request_context(None), None),
-        (lambda _marker: get_mcp_request_context(default=None), None),
-        (lambda marker: get_mcp_request_context(default=marker), "sentinel-marker"),
-    ],
-)
-def test_get_mcp_request_context_default_outside_mcp(call_fn: "Any", expected: "Any") -> "None":
-    """Supplying default positionally or by keyword returns it cleanly outside an MCP call."""
-    assert call_fn("sentinel-marker") == expected
+def test_mcp_request_context_from_request_returns_none_outside_mcp() -> "None":
+    """MCPRequestContext.from_request returns None for None or plain non-MCP requests."""
+    assert MCPRequestContext.from_request(None) is None
+    assert MCPRequestContext.from_request(RequestFactory().get("/")) is None
 
 
-def test_get_mcp_request_context_default_inside_mcp_returns_active_context() -> "None":
-    """Inside an active MCP call, get_mcp_request_context(default=None) returns the live context."""
+def test_mcp_request_context_from_request_inside_mcp_returns_active_context() -> "None":
+    """Inside an active MCP call, MCPRequestContext.from_request(request) returns the live context."""
     observed: list[Any] = []
 
     class _ContextInspectingSource:
         async def list_skills(self, request: "Request[Any, Any, Any]", /) -> "Sequence[Skill]":
-            del request
-            observed.append(get_mcp_request_context(default=None))
+            observed.append(MCPRequestContext.from_request(request))
             return [Skill.build("inspected", "Context inspected skill")]
 
         async def get_skill(self, request: "Request[Any, Any, Any]", name: "str", /) -> "Skill | None":

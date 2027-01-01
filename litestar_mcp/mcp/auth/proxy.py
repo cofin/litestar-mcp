@@ -13,8 +13,8 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx2
 import msgspec
 from litestar.exceptions import SerializationException
-from litestar.stores.memory import MemoryStore
 
+from litestar_mcp._compat import create_default_memory_store
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.auth.providers import TokenEndpointAuthMethod, UpstreamOAuthProviderConfig
@@ -331,7 +331,9 @@ class OAuthProxyService:
     def __init__(self, config: "OAuthProxyConfig", *, store: "Store | None" = None) -> "None":
         self._config = config
         self._store: Store = (
-            store if store is not None else (config.store if config.store is not None else MemoryStore())
+            store
+            if store is not None
+            else (config.store if config.store is not None else create_default_memory_store())
         )
         self._http_client = config.http_client
         self._lock = asyncio.Lock()

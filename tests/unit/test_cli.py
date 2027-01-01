@@ -14,10 +14,11 @@ from click import Context, Group
 from click.testing import CliRunner
 from litestar import Controller, Litestar, Router, get, post
 from litestar.cli._utils import LitestarEnv
-from litestar.di import NamedDependency, Provide
-from litestar.params import QueryParameter
+from litestar.di import NamedDependency
+from litestar.params import FromPath, FromQuery, JSONBody, QueryParameter
 
 from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill, mcp_prompt, mcp_resource, tool
+from litestar_mcp._compat import make_provider
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.mcp.auth import IntrospectionTokenVerifier, OAuthAuthConfig, OAuthMetadataConfig
 from litestar_mcp.mcp.cli import ToolExecutor, list_resources, list_tools, mcp_group
@@ -111,7 +112,10 @@ def test_typed_tool_json_cli_preserves_omitted_values_and_explicit_null(cli_runn
         assert capacity == limit
         return {"values": [item["key"] for item in data[:limit]], "label": label, "enabled": enabled, "flag": flag}
 
-    plugin.register_tool(labels, dependencies={"capacity": Provide(capacity)})
+    plugin.register_tool(
+        labels,
+        dependencies={"capacity": make_provider(capacity, key="capacity", scope="handler")},
+    )
     app = Litestar(plugins=[plugin])
     env = LitestarEnv(app_path="tests.unit.test_cli:app", app=app, cwd=Path.cwd(), host=None, port=None)
 
@@ -347,7 +351,7 @@ def test_mcp_export_tool_spec_stdout_file_and_strict_bounds(
     tmp_path: Path,
 ) -> None:
     @get("/items", description="List catalog items.", opt={"mcp_tool": "list_items"}, sync_to_thread=False)
-    def list_items(limit: int = 10) -> list[str]:
+    def list_items(limit: FromQuery[int] = 10) -> list[str]:
         """List catalog items.
 
         Args:
@@ -525,7 +529,7 @@ def test_mcp_export_tool_spec_strict_bounds_catches_nested_msgspec_and_optional_
         path = "/search"
 
         @post("/run", mcp_tool="run_search", opt={"mcp_output_schema": True}, sync_to_thread=False)
-        def run_search(self, data: SearchRequest) -> SearchResponse:
+        def run_search(self, data: JSONBody[SearchRequest]) -> SearchResponse:
             """Execute search."""
             raise NotImplementedError
 
@@ -795,7 +799,7 @@ def test_cli_inherits_controller_and_router_tags_and_lists_template_resources(
 
     @mcp_resource("user_card", uri_template="app://users/{user_id}")
     @get("/users/{user_id:str}", sync_to_thread=False)
-    def user_card(user_id: str) -> dict[str, str]:
+    def user_card(user_id: FromPath[str]) -> dict[str, str]:
         return {"user": user_id}
 
     router = Router(path="/v1", route_handlers=[InternalController, user_card])
@@ -817,7 +821,7 @@ def test_validate_command_json_and_text_output(cli_runner: CliRunner) -> None:
     """Litestar mcp validate emits structured JSON and concise text summaries with accurate exit codes."""
 
     @get("/items", description="List catalog items.", opt={"mcp_tool": "list_items"}, sync_to_thread=False)
-    def list_items(limit: int = 10) -> list[str]:
+    def list_items(limit: FromQuery[int] = 10) -> list[str]:
         """List catalog items.
 
         Args:

@@ -9,6 +9,7 @@ import msgspec
 import pytest
 from litestar import Litestar, get, post
 from litestar.openapi.config import OpenAPIConfig
+from litestar.params import FromPath, FromQuery
 
 from litestar_mcp import MCP, LitestarMCP, MCPConfig, MCPSkillsConfig, mcp_prompt
 from litestar_mcp.mcp.ui.a2ui import A2UI_MIME_TYPE, a2ui_tool_meta
@@ -71,7 +72,7 @@ def _build_full_litestar_app(tmp_path: Path) -> Litestar:
         ),
         sync_to_thread=False,
     )
-    def get_order_summary(order_id: str) -> _OrderSummary:
+    def get_order_summary(order_id: FromQuery[str]) -> _OrderSummary:
         """Fetch an order summary for the interactive dashboard."""
         return _OrderSummary(total=len(order_id), status="ok")
 
@@ -105,7 +106,7 @@ def _build_full_litestar_app(tmp_path: Path) -> Litestar:
         mcp_resource_template="litestar://orders/{order_id}",
         sync_to_thread=False,
     )
-    def read_order_template(order_id: str) -> dict[str, str]:
+    def read_order_template(order_id: FromPath[str]) -> dict[str, str]:
         """Templated order resource."""
         return {"order_id": order_id}
 

@@ -12,7 +12,7 @@ from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, LitestarProvider, inject, setup_dishka
 from dishka.integrations.litestar import FromDishka as Inject  # Phase 2.7: annotation alias
 from litestar import Controller, Litestar, get
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency  # noqa: TC002
 from litestar.params import FromQuery  # noqa: TC002
 from sqlalchemy.orm import Mapped, mapped_column
 from sqlspec import SQLSpec
@@ -21,6 +21,7 @@ from sqlspec.adapters.duckdb import DuckDBConfig, DuckDBDriver
 from sqlspec.extensions.litestar import SQLSpecPlugin
 
 from litestar_mcp import LitestarMCP, MCPConfig
+from litestar_mcp._compat import make_provider
 from tests.integration._auth import build_oauth_backend
 
 AuthMode = Literal["none", "bearer"]
@@ -215,7 +216,7 @@ def build_sqlspec_asyncpg_app(
     @get(
         "/sqlspec/reports",
         opt={"mcp_tool": "sqlspec_create_report"},
-        dependencies={"report_service": Provide(provide_report_service)},
+        dependencies={"report_service": make_provider(provide_report_service, key="report_service", scope="handler")},
     )
     async def create_report(
         title: "FromQuery[str]", report_service: "NamedDependency[SQLSpecReportService]"
@@ -355,7 +356,7 @@ def build_sqlspec_duckdb_app(
     @get(
         "/sqlspec/duckdb/reports",
         opt={"mcp_tool": "sqlspec_duckdb_create_report"},
-        dependencies={"report_service": Provide(provide_report_service)},
+        dependencies={"report_service": make_provider(provide_report_service, key="report_service", scope="handler")},
         sync_to_thread=False,
     )
     def create_report(

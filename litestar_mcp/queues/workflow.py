@@ -4,17 +4,18 @@ import logging
 import math
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import anyio
 import msgspec
-from litestar.di import Provide
 from litestar.exceptions import ImproperlyConfiguredException, SerializationException
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 from litestar_queues import QueuePlugin, task
 
+from litestar_mcp._compat import register_provider
 from litestar_mcp.agent.spec import Agent
 from litestar_mcp.agent.workflow import (
     DynamicWorkflow,
@@ -243,7 +244,7 @@ class WorkflowRegistry:
         return self._response_schemas.get(name, {})
 
 
-class DurableWorkflowEngine(InitPluginProtocol):
+class DurableWorkflowEngine(InitPlugin):
     """Runs DynamicWorkflow definitions on litestar-queues with Store-backed state.
 
     Register the engine as a Litestar plugin next to ``QueuePlugin``. On app
@@ -352,10 +353,25 @@ class DurableWorkflowEngine(InitPluginProtocol):
                 resolve_app_store(app_config, WORKFLOW_STORE_NAME),
                 ttl_seconds=self.store_ttl_seconds,
             )
-        app_config.dependencies.setdefault("workflow_engine", Provide(self._provide_engine, sync_to_thread=False))
-        app_config.on_startup.append(self._capture_app)
+        register_provider(
+            app_config,
+            name="workflow_engine",
+            factory=self._provide_engine,
+            dep_type=DurableWorkflowEngine,
+            sync_to_thread=False,
+        )
+        app_config.lifespan.append(self._lifespan)
         app_config.signature_namespace.setdefault("DurableWorkflowEngine", DurableWorkflowEngine)
         return app_config
+
+    @asynccontextmanager
+    async def _lifespan(self, app: "Litestar") -> AsyncIterator[None]:
+        """Bind the running application for workflow queue service resolution and release it on shutdown."""
+        self._capture_app(app)
+        try:
+            yield
+        finally:
+            self._app = None
 
     async def resolve_task_dependencies(
         self,

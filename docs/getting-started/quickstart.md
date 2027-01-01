@@ -46,11 +46,12 @@ Save this two-route app as `app.py`:
 
 ```python title="app.py"
 from litestar import Litestar, get, post
+from litestar.params import FromQuery
 from litestar_mcp import LitestarMCP, MCPConfig
 
 
 @post("/notes", mcp_tool="create_note")
-async def create_note(title: str, content: str) -> dict[str, str]:
+async def create_note(title: FromQuery[str], content: FromQuery[str]) -> dict[str, str]:
     """Create a note and return its fields."""
     return {"title": title, "content": content}
 
@@ -66,6 +67,8 @@ app = Litestar(
     plugins=[LitestarMCP(MCPConfig(name="Notes Quickstart"))],
 )
 ```
+
+Litestar 3 requires explicit parameter markers (`FromPath`, `FromQuery`, `JSONBody`, `NamedDependency`, or `TypeDependency`) on route handlers; adding them now keeps handlers working across both Litestar 2.25+ and Litestar 3.
 
 ---
 

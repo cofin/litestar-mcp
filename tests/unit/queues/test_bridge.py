@@ -13,9 +13,9 @@ pytest.importorskip("litestar_queues")
 from litestar import Litestar, Request
 from litestar.channels import ChannelsPlugin
 from litestar.channels.backends.memory import MemoryChannelsBackend
-from litestar.di import Provide
 from litestar.testing import AsyncTestClient
 
+from litestar_mcp._compat import make_provider
 from litestar_mcp.agent.streaming import AgentStreamFrame
 from litestar_mcp.core.serialization import decode_json, to_json
 from litestar_mcp.queues.bridge import (
@@ -89,7 +89,9 @@ async def test_queued_agent_chat_controller_enqueue_generates_turn_id_and_reject
 
     app = Litestar(
         route_handlers=[QueuedAgentChatController],
-        dependencies={"turn_manager": Provide(lambda: manager, sync_to_thread=False)},
+        dependencies={
+            "turn_manager": make_provider(lambda: manager, key="turn_manager", scope="handler", sync_to_thread=False)
+        },
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -146,8 +148,8 @@ async def test_queued_agent_chat_controller_stream_scopes_owner_and_skips_malfor
         route_handlers=[QueuedAgentChatController],
         before_request=inject_user,
         dependencies={
-            "turn_manager": Provide(QueuedTurnManager, sync_to_thread=False),
-            "channels": Provide(FakeChannels, sync_to_thread=False),
+            "turn_manager": make_provider(QueuedTurnManager, key="turn_manager", scope="handler", sync_to_thread=False),
+            "channels": make_provider(FakeChannels, key="channels", scope="handler", sync_to_thread=False),
         },
     )
 
@@ -191,7 +193,9 @@ async def test_enqueue_turn_extracts_dict_principal_and_dynamic_context_opt_in(
 
     app = Litestar(
         route_handlers=[_ConfiguredQueuedController],
-        dependencies={"turn_manager": Provide(lambda: manager, sync_to_thread=False)},
+        dependencies={
+            "turn_manager": make_provider(lambda: manager, key="turn_manager", scope="handler", sync_to_thread=False)
+        },
         before_request=inject_principal,
     )
 
@@ -257,8 +261,8 @@ async def test_stream_turn_resumes_after_last_event_id(
     app = Litestar(
         route_handlers=[QueuedAgentChatController],
         dependencies={
-            "turn_manager": Provide(QueuedTurnManager, sync_to_thread=False),
-            "channels": Provide(FakeChannels, sync_to_thread=False),
+            "turn_manager": make_provider(QueuedTurnManager, key="turn_manager", scope="handler", sync_to_thread=False),
+            "channels": make_provider(FakeChannels, key="channels", scope="handler", sync_to_thread=False),
         },
     )
 
@@ -296,8 +300,8 @@ async def test_stream_turn_idle_ping_preserves_live_subscriber() -> None:
     app = Litestar(
         route_handlers=[_FastPingController],
         dependencies={
-            "turn_manager": Provide(QueuedTurnManager, sync_to_thread=False),
-            "channels": Provide(FakeChannels, sync_to_thread=False),
+            "turn_manager": make_provider(QueuedTurnManager, key="turn_manager", scope="handler", sync_to_thread=False),
+            "channels": make_provider(FakeChannels, key="channels", scope="handler", sync_to_thread=False),
         },
     )
 
@@ -353,8 +357,8 @@ async def test_enqueue_and_stream_turn_align_owner_channels(
         route_handlers=[QueuedAgentChatController],
         before_request=inject,
         dependencies={
-            "turn_manager": Provide(lambda: manager, sync_to_thread=False),
-            "channels": Provide(FakeChannels, sync_to_thread=False),
+            "turn_manager": make_provider(lambda: manager, key="turn_manager", scope="handler", sync_to_thread=False),
+            "channels": make_provider(FakeChannels, key="channels", scope="handler", sync_to_thread=False),
         },
     )
     async with AsyncTestClient(app=app) as client:

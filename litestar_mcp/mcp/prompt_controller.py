@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, cast
 from litestar import Controller, Router
 from litestar.handlers import HTTPRouteHandler, post
 
+from litestar_mcp import _compat
 from litestar_mcp.core._typing import DISHKA_INSTALLED, dishka_inject
 from litestar_mcp.core.tools import has_dishka_parameters
 from litestar_mcp.mcp.executor import require_internal_dispatch
@@ -83,7 +84,10 @@ class PromptController(Controller):
 
     def __init__(self, owner: Router | None = None) -> None:
         """Allow direct construction for agent use; Litestar passes its router when mounting."""
-        super().__init__(cast("Router", owner))
+        if _compat.HAS_OWNERSHIP_LAYERS:
+            super().__init__(cast("Router", owner))
+        else:
+            cast("Any", super()).__init__()
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         """Give each subclass a unique internal mount path unless it declares path."""

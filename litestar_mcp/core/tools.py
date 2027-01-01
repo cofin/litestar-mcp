@@ -6,19 +6,23 @@ import inspect
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
-from contextvars import ContextVar
-from typing import Any, cast, get_type_hints
+from types import UnionType
+from typing import Any, Union, cast, get_args, get_origin, get_type_hints
 
 import anyio
 import anyio.to_thread
 import msgspec
 from litestar import Request
 from litestar.connection import ASGIConnection
-from litestar.di import Provide
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.serialization import get_serializer
 
-from litestar_mcp.core.context import ToolContext
+from litestar_mcp._compat import (
+    get_provider_sync_to_thread,
+    is_provider,
+    unwrap_provider_callable,
+)
+from litestar_mcp.core.context import MCP_REQUEST_CONTEXT_STATE_KEY, ToolContext
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.schema_builder import (
     hoist_definitions,
@@ -48,14 +52,11 @@ __all__ = (
     "ToolArgumentError",
     "ToolCall",
     "ToolResult",
-    "current_tool_context",
     "execute_tool_calls",
     "extract_di_parameter",
     "has_dishka_parameters",
     "tool",
 )
-
-_current_tool_context: ContextVar[ToolContext | None] = ContextVar("litestar_mcp_current_tool_context", default=None)
 
 
 class ToolCall(msgspec.Struct, kw_only=True):
@@ -318,6 +319,28 @@ class Tool:
             target_call = _noop
         else:
             target_call = call
+        raw_props = param_schema.get("properties")
+        schema_prop_names = set(raw_props.keys()) if isinstance(raw_props, Mapping) else set()
+        injected: dict[str, Callable[[ToolContext], Any]] = {}
+        try:
+            call_sig = inspect.signature(target_call)
+        except (TypeError, ValueError):
+            call_sig = None
+        if call_sig is not None:
+            try:
+                call_hints = get_type_hints(target_call, include_extras=True)
+            except (NameError, TypeError, ValueError):
+                call_hints = _read_raw_annotations(target_call)
+            for pname, param in call_sig.parameters.items():
+                if (
+                    pname == "self"
+                    or pname in schema_prop_names
+                    or param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+                ):
+                    continue
+                hint = call_hints.get(pname, param.annotation)
+                if hint is not inspect.Parameter.empty and is_injected_parameter(hint):
+                    injected[pname] = _resolve_injector(hint)
         return cls(
             target_call,
             name=name,
@@ -330,7 +353,7 @@ class Tool:
             read_only=read_only,
             parameters=param_schema,
             _args_model=None,
-            _injected={},
+            _injected=injected,
             _di_injected={},
             _raw_schema=True,
         )
@@ -391,16 +414,12 @@ class Tool:
                 )
                 kwargs.update(resolved_di)
 
-            token = _current_tool_context.set(effective_ctx)
-            try:
-                if inspect.iscoroutinefunction(self.fn):
-                    result = await callable_fn(**kwargs)
-                else:
-                    result = await anyio.to_thread.run_sync(functools.partial(callable_fn, **kwargs))
-                if inspect.iscoroutine(result):
-                    result = await result
-            finally:
-                _current_tool_context.reset(token)
+            if inspect.iscoroutinefunction(self.fn):
+                result = await callable_fn(**kwargs)
+            else:
+                result = await anyio.to_thread.run_sync(functools.partial(callable_fn, **kwargs))
+            if inspect.iscoroutine(result):
+                result = await result
 
         result_cls = type(result)
         if any(
@@ -600,11 +619,6 @@ def tool(
     return decorator
 
 
-def current_tool_context() -> "ToolContext | None":
-    """Return the active ToolContext for the current execution task."""
-    return _current_tool_context.get()
-
-
 async def execute_tool_calls(
     calls: "Sequence[ToolCall]",
     tools: "Mapping[str, Tool]",
@@ -655,10 +669,33 @@ async def execute_tool_calls(
     return [r for r in results if r is not None]
 
 
+def _is_mcp_request_context_type(unwrapped: "Any") -> "bool":
+    if isinstance(unwrapped, str):
+        return unwrapped == "MCPRequestContext"
+    return (
+        isinstance(unwrapped, type)
+        and unwrapped.__name__ == "MCPRequestContext"
+        and unwrapped.__module__ == "litestar_mcp.mcp.service"
+    )
+
+
+def _extract_mcp_context(ctx: "ToolContext") -> "Any | None":
+    if ctx.mcp_context is not None:
+        return ctx.mcp_context
+    req = ctx.request
+    if req is not None:
+        scope = getattr(req, "scope", None)
+        if isinstance(scope, Mapping):
+            scope_state = scope.get("state")
+            if isinstance(scope_state, Mapping):
+                return scope_state.get(MCP_REQUEST_CONTEXT_STATE_KEY)
+    return None
+
+
 def is_injected_parameter(annotation: "Any") -> "bool":
     """Return whether an annotation indicates an injected context parameter."""
     unwrapped = _unwrap_type(annotation)
-    if unwrapped is ToolContext:
+    if unwrapped is ToolContext or _is_mcp_request_context_type(unwrapped):
         return True
     if isinstance(unwrapped, type):
         if issubclass(unwrapped, ToolContext):
@@ -670,11 +707,18 @@ def is_injected_parameter(annotation: "Any") -> "bool":
 
 def _unwrap_type(annotation: "Any") -> "Any":
     inner, _ = _unwrap_all_annotated_metadata(annotation)
+    origin = get_origin(inner)
+    if origin in (Union, UnionType):
+        non_none = [arg for arg in get_args(inner) if arg is not type(None)]
+        if len(non_none) == 1:
+            return _unwrap_type(non_none[0])
     return inner
 
 
 def _resolve_injector(hint: "Any") -> "Callable[[ToolContext], Any]":
     unwrapped = _unwrap_type(hint)
+    if _is_mcp_request_context_type(unwrapped):
+        return _extract_mcp_context
     if unwrapped is ToolContext or (isinstance(unwrapped, type) and issubclass(unwrapped, ToolContext)):
         return lambda ctx: ctx
     if isinstance(unwrapped, type) and issubclass(unwrapped, ASGIConnection):
@@ -688,10 +732,8 @@ def _make_elicitation_injector(
 ) -> "Callable[[ToolContext], Any]":
     """Build a tool-context injector reading resolved declarative elicitation values."""
 
-    def _inject_elicitation(_ctx: "ToolContext") -> "Any":
-        from litestar_mcp.mcp.service import get_mcp_request_context
-
-        mcp_ctx = get_mcp_request_context(default=None)
+    def _inject_elicitation(ctx: "ToolContext") -> "Any":
+        mcp_ctx = _extract_mcp_context(ctx)
         if mcp_ctx is not None:
             values = getattr(mcp_ctx, "_elicitation_values", None)
             if isinstance(values, Mapping) and param_name in values:
@@ -724,10 +766,19 @@ async def _resolve_di_parameters(
                 continue
 
         if spec.provider is not None and (
-            isinstance(spec.provider, Provide) or callable(getattr(spec.provider, "dependency", None))
+            is_provider(spec.provider)
+            or callable(getattr(spec.provider, "fn", None))
+            or callable(getattr(spec.provider, "dependency", None))
         ):
             resolved[spec.name] = await _invoke_callable_provider(spec.provider, exit_stack)
             continue
+
+        di_ctx = _find_litestar_di_context(ctx)
+        if di_ctx is not None:
+            found_di, di_val = await _resolve_from_di_context(di_ctx, spec)
+            if found_di:
+                resolved[spec.name] = di_val
+                continue
 
         if spec.source_kind == "dishka" or (
             spec.source_kind in {"container", "litestar"} and _find_dishka_container(ctx) is not None
@@ -766,19 +817,47 @@ async def _invoke_callable_provider(
     provider: "Any",
     exit_stack: "AsyncExitStack",
 ) -> "Any":
-    dep_fn = getattr(provider, "dependency", provider)
+    dep_fn = unwrap_provider_callable(provider)
+    if dep_fn is None:
+        msg = f"Dependency provider {provider!r} does not expose a callable factory"
+        raise ImproperlyConfiguredException(msg)
     if inspect.isasyncgenfunction(dep_fn):
         cm = asynccontextmanager(dep_fn)()
         return await exit_stack.enter_async_context(cm)
     if inspect.isgeneratorfunction(dep_fn):
         sync_cm = contextmanager(dep_fn)()
         return exit_stack.enter_context(sync_cm)
-    if isinstance(provider, Provide):
-        return await provider()
+    if inspect.iscoroutinefunction(dep_fn):
+        return await dep_fn()
+    if get_provider_sync_to_thread(provider) is True:
+        return await anyio.to_thread.run_sync(dep_fn)
     res = dep_fn()
     if inspect.isawaitable(res):
         return await res
     return res
+
+
+def _find_litestar_di_context(ctx: "ToolContext") -> "Any | None":
+    for candidate in (ctx.container, getattr(getattr(ctx.request, "app", None), "dependency_context", None)):
+        if candidate is not None and callable(getattr(candidate, "resolve", None)):
+            return candidate
+    return None
+
+
+async def _resolve_from_di_context(di_context: "Any", spec: "DIParameterSpec") -> "tuple[bool, Any]":
+    keys: list[Any] = [spec.name]
+    if spec.type_hint is not Any and spec.type_hint is not inspect.Parameter.empty:
+        keys.append(spec.type_hint)
+    for key in keys:
+        try:
+            val = di_context.resolve(key)
+            if inspect.isawaitable(val):
+                val = await val
+        except Exception:
+            _logger.debug("Litestar DIContext resolution failed for key %r", key, exc_info=True)
+            continue
+        return True, val
+    return False, None
 
 
 def _is_dishka_container(container: "Any") -> "bool":
@@ -859,6 +938,7 @@ async def _try_call_container_method(
         if inspect.isawaitable(val):
             val = await val
     except Exception:
+        _logger.debug("Container resolution method %r failed for %r", method, type_hint, exc_info=True)
         return False, None
     return True, val
 
@@ -903,6 +983,7 @@ async def _resolve_from_generic_container(
                     _depth=_depth + 1,
                 )
         except Exception:
+            _logger.debug("Scoped container resolution failed for %r", type_hint, exc_info=True)
             return False, None
 
     return False, None

@@ -1481,3 +1481,40 @@ def test_bridges_lazy_a2a_to_tools_export() -> None:
         assert "a2a" not in sys.modules
         assert "litestar_mcp.a2a" not in sys.modules
         assert "litestar_mcp.agent.bridges.a2a" not in sys.modules
+
+
+def test_base_import_and_app_creation_without_click_rich_or_uvicorn() -> None:
+    """Core imports and Litestar(plugins=[LitestarMCP()]) work with click, rich, rich_click, and uvicorn absent."""
+    script = textwrap.dedent(
+        """
+        import sys
+        for blocked in ("click", "click.core", "click.exceptions", "rich", "rich.console", "rich_click", "uvicorn"):
+            sys.modules[blocked] = None
+
+        from litestar import Litestar
+        import litestar_mcp
+        import litestar_mcp.acp
+        from litestar_mcp import LitestarMCP
+        from litestar_mcp.core.exceptions import MissingDependencyError
+
+        app = Litestar(plugins=[LitestarMCP()])
+        assert app is not None
+        assert "litestar_mcp.mcp.cli" not in sys.modules
+        assert "litestar_mcp.acp.cli" not in sys.modules
+
+        for cli_mod in ("litestar_mcp.mcp.cli", "litestar_mcp.acp.cli"):
+            try:
+                __import__(cli_mod)
+            except MissingDependencyError as exc:
+                assert "litestar-mcp[cli]" in str(exc)
+            else:
+                raise AssertionError(f"Expected MissingDependencyError for {cli_mod}")
+        """
+    )
+    completed = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout

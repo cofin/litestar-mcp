@@ -406,7 +406,7 @@ def _with_owner_header(app: "ASGIApp") -> "ASGIApp":
             headers = {bytes(k).lower(): bytes(v).decode("latin-1") for k, v in scope.get("headers", ())}
             owner = headers.get(b"x-test-owner")
             if owner:
-                cast("dict[str, Any]", scope)[MCP_OWNER_ID_SCOPE_KEY] = owner
+                cast("dict[str, Any]", scope).setdefault("state", {})[MCP_OWNER_ID_SCOPE_KEY] = owner
         await app(scope, receive, send)
 
     return wrapper
@@ -930,7 +930,7 @@ async def test_http_subscription_authorizer_denies_subscribe_and_isolates_owner_
     def _sync_auth(request: "Request[Any, Any, Any]", uri: str) -> bool:
         if uri.startswith("secret://"):
             return False
-        owner = request.scope.get(MCP_OWNER_ID_SCOPE_KEY)
+        owner = request.scope.get("state", {}).get(MCP_OWNER_ID_SCOPE_KEY)
         if uri.startswith("user://alice/"):
             return owner == "user:alice"
         return True

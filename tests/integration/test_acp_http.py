@@ -8,10 +8,12 @@ import httpx2
 import pytest
 from litestar import Litestar
 from litestar.connection import ASGIConnection
+from litestar.datastructures import Headers
 from litestar.exceptions import PermissionDeniedException
 from litestar.handlers import BaseRouteHandler
-from litestar.middleware import AbstractAuthenticationMiddleware, AuthenticationResult, DefineMiddleware
+from litestar.middleware import ASGIMiddleware
 from litestar.testing import AsyncTestClient, create_test_client
+from litestar.types import ASGIApp, Receive, Scope, Send
 
 from litestar_mcp.acp import ACPConfig, LitestarACP
 from litestar_mcp.acp.http_transport import ACP_CONNECTION_ID_HEADER, ACP_SESSION_ID_HEADER
@@ -25,12 +27,14 @@ from litestar_mcp.core.tools import tool
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 
 
-class _HeaderUserAuthMiddleware(AbstractAuthenticationMiddleware):
+class _HeaderUserAuthMiddleware(ASGIMiddleware):
     """Test authentication middleware binding request user from `X-Test-User` header."""
 
-    async def authenticate_request(self, connection: ASGIConnection[Any, Any, Any, Any]) -> AuthenticationResult:
-        user_id = connection.headers.get("x-test-user") or "anonymous"
-        return AuthenticationResult(user={"id": user_id}, auth="test-token-placeholder")
+    async def handle(self, scope: Scope, receive: Receive, send: Send, next_app: ASGIApp) -> None:
+        user_id = Headers.from_scope(scope).get("x-test-user") or "anonymous"
+        scope["user"] = {"id": user_id}
+        scope["auth"] = "test-token-placeholder"
+        await next_app(scope, receive, send)
 
 
 def _rejecting_guard(connection: ASGIConnection[Any, Any, Any, Any], handler: BaseRouteHandler) -> None:
@@ -356,7 +360,7 @@ async def test_acp_http_mid_turn_permission_response_correlation() -> None:
 def test_acp_http_owner_isolation_rejects_wrong_owner_with_404(method: str) -> None:
     """Another principal using an existing Acp-Connection-Id receives 404 Not Found."""
     plugin = _build_plugin(ACPConfig(path="/acp", enable_http_transport=True))
-    auth_mw = DefineMiddleware(_HeaderUserAuthMiddleware)
+    auth_mw = _HeaderUserAuthMiddleware()
 
     with create_test_client(route_handlers=[], plugins=[plugin], middleware=[auth_mw]) as client:
         init_resp = client.post(

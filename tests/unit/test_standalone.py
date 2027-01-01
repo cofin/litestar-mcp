@@ -6,13 +6,13 @@ import msgspec
 import pytest
 from litestar import Litestar, Response, get
 from litestar.datastructures import ResponseHeader
-from litestar.di import Provide
 from litestar.openapi.datastructures import ResponseSpec
 from litestar.params import QueryParameter
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 from litestar.testing import TestClient
 
 from litestar_mcp import MCP, MCPStdioContext, tool
+from litestar_mcp._compat import make_provider
 from litestar_mcp.mcp.config import UI_EXTENSION, UI_MIME_TYPE, MCPConfig
 from litestar_mcp.mcp.content import MCPBlobResource, MCPInputRequiredResult, MCPResourceLink, MCPToolResult
 from litestar_mcp.mcp.executor import execute_tool
@@ -42,7 +42,7 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
         enabled: bool = True,
         limit: Annotated[int, QueryParameter(ge=1)] = 10,
         *,
-        style: Annotated[Literal["plain", "fancy"], QueryParameter(default="plain")],
+        style: Literal["plain", "fancy"] = "plain",
         empty_tags: Annotated[list[str], QueryParameter(max_items=0)] = [],  # noqa: B006
         version: Annotated[str, QueryParameter(const=True)] = "v1",
     ) -> dict[str, Any]:
@@ -337,7 +337,7 @@ def test_standalone_tool_decorator_accepts_litestar_route_dependencies() -> "Non
 
     @mcp.tool(
         name="greet",
-        dependencies={"suffix": Provide(provide_suffix, sync_to_thread=False)},
+        dependencies={"suffix": make_provider(provide_suffix, key="suffix", scope="handler", sync_to_thread=False)},
         sync_to_thread=False,
     )
     def greet(name: "str", suffix: "str") -> "dict[str, str]":
@@ -359,7 +359,7 @@ def test_standalone_resource_decorator_accepts_litestar_route_dependencies() -> 
     @mcp.resource(
         uri="app://settings",
         name="settings",
-        dependencies={"suffix": Provide(provide_suffix, sync_to_thread=False)},
+        dependencies={"suffix": make_provider(provide_suffix, key="suffix", scope="handler", sync_to_thread=False)},
         sync_to_thread=False,
     )
     def settings(suffix: "str") -> "dict[str, str]":
@@ -397,7 +397,7 @@ def test_standalone_prompt_decorator_accepts_litestar_route_dependencies() -> "N
 
     @mcp.prompt(
         name="explain",
-        dependencies={"suffix": Provide(provide_suffix, sync_to_thread=False)},
+        dependencies={"suffix": make_provider(provide_suffix, key="suffix", scope="handler", sync_to_thread=False)},
         sync_to_thread=False,
     )
     def explain(topic: "str", suffix: "str") -> "str":
@@ -437,7 +437,7 @@ def test_standalone_tool_decorator_preserves_litestar_route_opt_kwargs() -> "Non
     assert handler.opt["mcp_description"] == "Has route opts"
     assert handler.name == "optioned_route"
     assert handler.description == "Has route opts"
-    assert handler.response_headers[0].description == "Trace id"
+    assert next(iter(handler.response_headers)).description == "Trace id"
     assert handler.responses[202].description == "Accepted"
     assert handler.summary == "Optioned tool"
     assert set(handler.tags or []) == {"Utility"}
@@ -466,7 +466,7 @@ def test_standalone_tool_decorator_merges_user_guards_with_internal_guard() -> "
 
 
 def test_standalone_plugin_coexistence() -> "None":
-    class DummyPlugin(InitPluginProtocol):
+    class DummyPlugin(InitPlugin):
         def on_app_init(self, app_config: "AppConfig") -> "AppConfig":
             app_config.tags.append("dummy-tag")
             return app_config

@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 import msgspec
 import pytest
 from litestar import Litestar, get
+from litestar.params import FromQuery
 
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, JSONRPCErrorException
 from litestar_mcp.mcp.config import MCPConfig, MCPSkillsConfig
@@ -112,7 +113,7 @@ async def test_tools_list(
 ) -> "None":
     # Set up a real handler for schema generation tests
     @get("/tool1", sync_to_thread=False)
-    def tool_one(param1: "str", param2: "int" = 1) -> "str":
+    def tool_one(param1: FromQuery[str], param2: FromQuery[int] = 1) -> "str":
         return "result"
 
     # Extract the route handler from dummy app (need to register it first)
@@ -178,7 +179,7 @@ async def test_tools_call_success(
     called_with: dict[str, Any] = {}
 
     @get("/tool", sync_to_thread=False)
-    def my_tool(x: "str", y: "int") -> "dict[str, Any]":
+    def my_tool(x: FromQuery[str], y: FromQuery[int]) -> "dict[str, Any]":
         called_with["x"] = x
         called_with["y"] = y
         return {"ok": True}
@@ -208,7 +209,7 @@ async def test_tools_call_invalid_arguments(
     dummy_app: "Litestar", request_context: "MCPRequestContext", basic_config: "MCPConfig"
 ) -> "None":
     @get("/tool", sync_to_thread=False)
-    def my_tool(x: "int") -> "str":
+    def my_tool(x: FromQuery[int]) -> "str":
         return "ok"
 
     app = Litestar(route_handlers=[my_tool])

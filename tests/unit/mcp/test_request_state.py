@@ -10,21 +10,23 @@ import anyio
 import msgspec
 import pytest
 from litestar import Litestar, Request, Response, post
+from litestar.di import NamedDependency
 from litestar.enums import ScopeType
 from litestar.middleware import ASGIMiddleware
-from litestar.testing import AsyncTestClient, TestClient
+from litestar.params import FromQuery
+from litestar.testing import AsyncTestClient, RequestFactory, TestClient
 
 from litestar_mcp import (
     LitestarMCP,
     MCPConfig,
     MCPInputRequiredResult,
+    MCPRequestContext,
     MCPRequestStateConfig,
     MCPStdioContext,
     MCPTaskConfig,
     RedisRequestStateStore,
     RequestStateRecord,
     confirm_tool_call,
-    get_mcp_request_context,
     mcp_tool,
     tool,
 )
@@ -47,14 +49,14 @@ class _TrustedOwnerMiddleware(ASGIMiddleware):
     scopes = (ScopeType.HTTP,)
 
     async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
-        cast("dict[str, Any]", scope)["litestar_mcp.owner_id"] = "test-owner"
+        cast("dict[str, Any]", scope).setdefault("state", {})["litestar_mcp.owner_id"] = "test-owner"
         await next_app(scope, receive, send)
 
 
 def test_state_only_round_trip() -> None:
     @post("/resume", mcp_tool="resume")
-    async def resume() -> "MCPInputRequiredResult | dict[str, str]":
-        state = get_mcp_request_context().request_state
+    async def resume(mcp_context: NamedDependency[MCPRequestContext]) -> "MCPInputRequiredResult | dict[str, str]":
+        state = mcp_context.request_state
         if state is None:
             return MCPInputRequiredResult(request_state="internal-value")
         return {"state": state}
@@ -111,9 +113,9 @@ async def test_confirmation_has_at_most_one_accepted_call(
     completed = 0
 
     @post("/confirm", mcp_tool="confirm")
-    async def confirm() -> "MCPInputRequiredResult | dict[str, bool]":
+    async def confirm(mcp_context: NamedDependency[MCPRequestContext]) -> "MCPInputRequiredResult | dict[str, bool]":
         nonlocal completed
-        if challenge := confirm_tool_call("Proceed with the example?", confirmation_id="example"):
+        if challenge := confirm_tool_call("Proceed with the example?", confirmation_id="example", context=mcp_context):
             return challenge
         completed += 1
         return {"complete": True}
@@ -146,8 +148,8 @@ async def test_confirmation_has_at_most_one_accepted_call(
 def test_state_only_continuation_admits_a_pre_start_task() -> None:
     @mcp_tool(name="prepare", task_support="required", task_input_before_start=True)
     @post("/prepare")
-    async def prepare() -> "MCPInputRequiredResult | dict[str, str]":
-        state = get_mcp_request_context().request_state
+    async def prepare(mcp_context: NamedDependency[MCPRequestContext]) -> "MCPInputRequiredResult | dict[str, str]":
+        state = mcp_context.request_state
         return MCPInputRequiredResult(request_state="prepared") if state is None else {"state": state}
 
     app = Litestar(
@@ -174,8 +176,10 @@ def test_confirmation_is_scoped_to_the_issued_action() -> None:
     action = "draft"
 
     @post("/confirm", mcp_tool="confirm")
-    async def confirm() -> "MCPInputRequiredResult | dict[str, str]":
-        return confirm_tool_call("Confirm this action?", confirmation_id=action) or {"action": action}
+    async def confirm(mcp_context: NamedDependency[MCPRequestContext]) -> "MCPInputRequiredResult | dict[str, str]":
+        return confirm_tool_call("Confirm this action?", confirmation_id=action, context=mcp_context) or {
+            "action": action
+        }
 
     app = Litestar(
         route_handlers=[confirm],
@@ -201,9 +205,9 @@ async def test_confirmation_is_cleared_on_a_new_task_attempt(queued: bool) -> No
 
     @mcp_tool(name="prepare", task_support="required", task_input_before_start=True)
     @post("/prepare")
-    async def prepare() -> "MCPInputRequiredResult | dict[str, bool]":
+    async def prepare(mcp_context: NamedDependency[MCPRequestContext]) -> "MCPInputRequiredResult | dict[str, bool]":
         nonlocal completed_attempts
-        if challenge := confirm_tool_call("Publish the example?", confirmation_id="publish"):
+        if challenge := confirm_tool_call("Publish the example?", confirmation_id="publish", context=mcp_context):
             return challenge
         completed_attempts += 1
         return MCPInputRequiredResult(input_requests={"next": {"method": "roots/list"}}, request_state="after-publish")
@@ -265,7 +269,7 @@ class _HeaderOwnerMiddleware(ASGIMiddleware):
     async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> None:
         headers = {k.lower(): v.decode("latin1") for k, v in scope.get("headers", ())}
         if owner := headers.get(b"x-test-owner"):
-            cast("dict[str, Any]", scope)["litestar_mcp.owner_id"] = owner
+            cast("dict[str, Any]", scope).setdefault("state", {})["litestar_mcp.owner_id"] = owner
         await next_app(scope, receive, send)
 
 
@@ -273,9 +277,12 @@ def test_confirm_tool_call_on_registered_tool_and_catchall_exception_handler() -
     completed = 0
 
     @tool("remove_item", description="Remove an item after confirmation")
-    async def remove_item(item_id: str) -> "MCPInputRequiredResult | dict[str, str]":
+    async def remove_item(
+        item_id: str,
+        mcp_context: MCPRequestContext,
+    ) -> "MCPInputRequiredResult | dict[str, str]":
         nonlocal completed
-        if challenge := confirm_tool_call(f"Remove {item_id}?", confirmation_id="remove-item"):
+        if challenge := confirm_tool_call(f"Remove {item_id}?", confirmation_id="remove-item", context=mcp_context):
             return challenge
         completed += 1
         return {"removed": item_id}
@@ -331,9 +338,11 @@ async def test_confirmation_mismatch_on_pre_start_task_rejects_with_invalid_para
 
     @mcp_tool(name="publish_task", task_support="required", task_input_before_start=True)
     @post("/publish-task")
-    async def publish_task() -> "MCPInputRequiredResult | dict[str, str]":
+    async def publish_task(
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> "MCPInputRequiredResult | dict[str, str]":
         nonlocal ran
-        if challenge := confirm_tool_call("Proceed?", confirmation_id=action):
+        if challenge := confirm_tool_call("Proceed?", confirmation_id=action, context=mcp_context):
             return challenge
         ran += 1
         return {"action": action}
@@ -404,9 +413,12 @@ def test_request_state_binding_isolation_canonical_digest_and_capacity() -> None
     ran = 0
 
     @tool("first", description="First tool")
-    async def first(payload: dict[str, Any] | None = None) -> "MCPInputRequiredResult | dict[str, Any]":
+    async def first(
+        mcp_context: MCPRequestContext,
+        payload: dict[str, Any] | None = None,
+    ) -> "MCPInputRequiredResult | dict[str, Any]":
         nonlocal ran
-        state = get_mcp_request_context().request_state
+        state = mcp_context.request_state
         if state is None:
             return MCPInputRequiredResult(request_state="round-1")
         ran += 1
@@ -474,8 +486,8 @@ def test_request_state_binding_isolation_canonical_digest_and_capacity() -> None
 
 def test_request_state_custom_owner_key_isolates_overlapping_subjects() -> None:
     @post("/tenant-op", mcp_tool="tenant_op")
-    async def tenant_op() -> "MCPInputRequiredResult | dict[str, str]":
-        state = get_mcp_request_context().request_state
+    async def tenant_op(mcp_context: NamedDependency[MCPRequestContext]) -> "MCPInputRequiredResult | dict[str, str]":
+        state = mcp_context.request_state
         return MCPInputRequiredResult(request_state="ok") if state is None else {"state": state}
 
     def tenant_owner(ctx: Any) -> str | None:
@@ -510,9 +522,8 @@ def test_request_state_custom_owner_key_isolates_overlapping_subjects() -> None:
 
 def test_request_state_partial_input_responses_and_envelope_validation() -> None:
     @post("/multi", mcp_tool="multi")
-    async def multi() -> "MCPInputRequiredResult | dict[str, Any]":
-        ctx = get_mcp_request_context()
-        if ctx.request_state is None:
+    async def multi(mcp_context: NamedDependency[MCPRequestContext]) -> "MCPInputRequiredResult | dict[str, Any]":
+        if mcp_context.request_state is None:
             return MCPInputRequiredResult(
                 request_state="step-1",
                 input_requests={
@@ -520,7 +531,7 @@ def test_request_state_partial_input_responses_and_envelope_validation() -> None
                     "sample": {"method": "sampling/createMessage"},
                 },
             )
-        return {"state": ctx.request_state, "responses": ctx.input_responses}
+        return {"state": mcp_context.request_state, "responses": mcp_context.input_responses}
 
     app = Litestar(
         route_handlers=[multi],
@@ -577,14 +588,17 @@ def test_request_state_partial_input_responses_and_envelope_validation() -> None
 
 
 def test_confirm_tool_call_error_paths() -> None:
+    empty_ctx = MCPRequestContext(client_id="unit", owner_id="test-owner")
     with pytest.raises(ValueError, match="confirmation_id"):
-        confirm_tool_call("Proceed?", confirmation_id="   ")
+        confirm_tool_call("Proceed?", confirmation_id="   ", context=empty_ctx)
     with pytest.raises(RuntimeError):
-        confirm_tool_call("Proceed?", confirmation_id="outside")
+        confirm_tool_call("Proceed?", confirmation_id="outside", context=RequestFactory().get("/"))
 
     @post("/unprotected", mcp_tool="unprotected")
-    async def unprotected() -> "MCPInputRequiredResult | dict[str, bool]":
-        if challenge := confirm_tool_call("Proceed?", confirmation_id="action"):
+    async def unprotected(
+        mcp_context: NamedDependency[MCPRequestContext],
+    ) -> "MCPInputRequiredResult | dict[str, bool]":
+        if challenge := confirm_tool_call("Proceed?", confirmation_id="action", context=mcp_context):
             return challenge
         return {"ok": True}
 
@@ -626,8 +640,8 @@ async def test_redis_request_state_store_adapter() -> None:
 @pytest.mark.anyio
 async def test_request_state_over_stdio_transport() -> None:
     @tool("confirm_stdio", description="State-only tool over stdio")
-    async def confirm_stdio() -> "MCPInputRequiredResult | dict[str, str]":
-        state = get_mcp_request_context().request_state
+    async def confirm_stdio(mcp_context: MCPRequestContext) -> "MCPInputRequiredResult | dict[str, str]":
+        state = mcp_context.request_state
         if state is None:
             return MCPInputRequiredResult(request_state="stdio-secret")
         return {"state": state}
@@ -793,7 +807,7 @@ class _OwnerHeaderMiddleware(ASGIMiddleware):
         headers = {k.decode("latin1").lower(): v.decode("utf-8") for k, v in scope.get("headers", ())}
         owner = headers.get("x-owner")
         if owner:
-            cast("dict[str, Any]", scope)["litestar_mcp.owner_id"] = owner
+            cast("dict[str, Any]", scope).setdefault("state", {})["litestar_mcp.owner_id"] = owner
         await next_app(scope, receive, send)
 
 
@@ -803,7 +817,7 @@ def test_declarative_form_elicit_request_state_binding_replay_tamper_and_capabil
 
     @post("/deploy-form", mcp_tool="deploy_form")
     async def deploy_form(
-        env: str,
+        env: FromQuery[str],
         approval: Annotated[_DeployApproval, Elicit("Approve deployment?")],
     ) -> dict[str, Any]:
         nonlocal calls
@@ -1049,11 +1063,14 @@ def test_declarative_elicit_coexists_with_confirm_tool_call_across_rounds() -> N
 
     @post("/deploy-confirmed", mcp_tool="deploy_confirmed")
     async def deploy_confirmed(
-        env: str,
+        env: FromQuery[str],
         approval: Annotated[_DeployApproval, Elicit("Provide deployment details")],
+        mcp_context: NamedDependency[MCPRequestContext],
     ) -> "MCPInputRequiredResult | dict[str, Any]":
         nonlocal executed
-        if challenge := confirm_tool_call(f"Confirm deploy to {env}?", confirmation_id=f"deploy:{env}"):
+        if challenge := confirm_tool_call(
+            f"Confirm deploy to {env}?", confirmation_id=f"deploy:{env}", context=mcp_context
+        ):
             return challenge
         executed += 1
         return {"env": env, "approved": approval.approved, "reason": approval.reason}

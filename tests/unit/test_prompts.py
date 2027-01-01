@@ -1,15 +1,19 @@
 """Tests for MCP Prompts support (prompts/list and prompts/get)."""
 
+import warnings
 from collections.abc import Callable  # noqa: TC003
 from typing import Any
 
 import pytest
 from litestar import Litestar, Request, Response, Router, get
-from litestar.exceptions import ImproperlyConfiguredException
+from litestar.datastructures import Headers  # noqa: TC002
+from litestar.di import NamedDependency  # noqa: TC002
+from litestar.exceptions import ImproperlyConfiguredException, LitestarDeprecationWarning
+from litestar.params import FromPath, FromQuery
 from litestar.status_codes import HTTP_400_BAD_REQUEST, HTTP_500_INTERNAL_SERVER_ERROR
 from litestar.testing import TestClient
 
-from litestar_mcp import LitestarMCP, MCPConfig, PromptController, SkillController, mcp_prompt, prompt
+from litestar_mcp import LitestarMCP, MCPConfig, PromptController, SkillController, _compat, mcp_prompt, prompt
 from litestar_mcp.mcp.executor import MCPToolErrorResult, execute_handler
 from litestar_mcp.mcp.registry import (
     PromptRegistration,
@@ -139,7 +143,7 @@ class TestPromptRegistration:
             PromptRegistration(name="x")
 
     def test_handler_with_no_params_returns_empty_arguments(self) -> "None":
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -152,8 +156,8 @@ class TestPromptRegistration:
         instead of an empty list.
         """
 
-        @get("/x", mcp_prompt="x_prompt")
-        def x_handler(code: "str", style: "str" = "brief") -> "str":
+        @get("/x", mcp_prompt="x_prompt", sync_to_thread=False)
+        def x_handler(code: "FromQuery[str]", style: "FromQuery[str]" = "brief") -> "str":
             """Review handler.
 
             Args:
@@ -187,7 +191,7 @@ class TestPromptRegistration:
         """Litestar's magic-injected ``request`` must not leak into prompts/list."""
 
         @get("/with-request", mcp_prompt="needs_req")
-        async def needs_req(text: "str", request: "Request[Any, Any, Any]") -> "str":
+        async def needs_req(text: "FromQuery[str]", request: "Request[Any, Any, Any]") -> "str":
             return text
 
         plugin = LitestarMCP(config=MCPConfig())
@@ -201,23 +205,32 @@ class TestPromptRegistration:
         """``headers`` is a framework-injected name and must be filtered."""
 
         @get("/with-headers", mcp_prompt="needs_hdr")
-        async def needs_hdr(text: "str", headers: "dict[str, str]") -> "str":
+        async def needs_hdr(text: "FromQuery[str]", headers: "Headers") -> "str":
             return text
 
         plugin = LitestarMCP(config=MCPConfig())
-        Litestar(route_handlers=[needs_hdr], plugins=[plugin])
+        with warnings.catch_warnings():
+            warnings.filterwarnings(
+                "ignore",
+                message=r".*Parameter 'headers' declares 'Headers'.*",
+                category=LitestarDeprecationWarning,
+            )
+            Litestar(route_handlers=[needs_hdr], plugins=[plugin])
         names = [a["name"] for a in plugin.discovered_prompts["needs_hdr"].get_arguments()]
         assert "headers" not in names
 
     def test_handler_di_dependency_filtered_from_arguments(self) -> "None":
         """Provide() dependencies must be excluded from prompts/list."""
-        from litestar.di import Provide
 
         async def supply_secret() -> "str":
             return "shh"
 
-        @get("/with-di", mcp_prompt="needs_di", dependencies={"secret": Provide(supply_secret)})
-        async def needs_di(text: "str", secret: "str") -> "str":
+        @get(
+            "/with-di",
+            mcp_prompt="needs_di",
+            dependencies={"secret": _compat.make_provider(supply_secret, key="secret", scope="handler")},
+        )
+        async def needs_di(text: "FromQuery[str]", secret: "NamedDependency[str]") -> "str":
             return text
 
         plugin = LitestarMCP(config=MCPConfig())
@@ -230,17 +243,17 @@ class TestPromptRegistration:
         self,
         monkeypatch: pytest.MonkeyPatch,
     ) -> "None":
-        """resolve_dependencies raising AttributeError omits only DI params without propagating."""
+        """resolve_handler_dependencies raising AttributeError omits only DI params without propagating."""
 
-        @get("/broken-di", mcp_prompt="broken_di")
-        def broken_di(topic: "str") -> "str":
+        @get("/broken-di", mcp_prompt="broken_di", sync_to_thread=False)
+        def broken_di(topic: "FromQuery[str]") -> "str":
             return topic
 
         Litestar(route_handlers=[broken_di], plugins=[LitestarMCP(config=MCPConfig())])
         monkeypatch.setattr(
-            broken_di,
-            "resolve_dependencies",
-            lambda: (_ for _ in ()).throw(AttributeError("nope")),
+            _compat,
+            "resolve_handler_dependencies",
+            lambda _handler: (_ for _ in ()).throw(AttributeError("nope")),
         )
         assert extract_advertised_handler_arguments(broken_di) == [{"name": "topic", "required": True}]
 
@@ -420,7 +433,7 @@ class TestRegistryPrompts:
         assert registry.prompts["doc_prompt"].description == "Docstring description."
 
     def test_register_prompt_handler(self, registry: "Registry") -> "None":
-        @get("/")
+        @get("/", sync_to_thread=False)
         def handler() -> "dict[str, Any]":
             return {"messages": []}
 
@@ -773,7 +786,7 @@ class TestPromptsCapability:
 class TestHandlerBasedPromptDiscovery:
     def test_opt_key_prompt_discovered(self) -> "None":
         @get("/review", mcp_prompt="code_review", mcp_prompt_description="Review code")
-        async def review_handler(code: "str") -> "dict[str, Any]":
+        async def review_handler(code: "FromQuery[str]") -> "dict[str, Any]":
             return {"messages": [{"role": "user", "content": {"type": "text", "text": f"Review: {code}"}}]}
 
         plugin = LitestarMCP(config=MCPConfig())
@@ -824,7 +837,7 @@ class TestHandlerBasedPromptDiscovery:
         """MCP spec: missing a required prompt argument MUST surface as INVALID_PARAMS."""
 
         @get("/needs-code", mcp_prompt="needs_code", mcp_prompt_description="Needs code")
-        async def needs_code(code: "str") -> "dict[str, Any]":
+        async def needs_code(code: "FromQuery[str]") -> "dict[str, Any]":
             return {"messages": [{"role": "user", "content": {"type": "text", "text": code}}]}
 
         plugin = LitestarMCP(config=MCPConfig())
@@ -839,7 +852,7 @@ class TestHandlerBasedPromptDiscovery:
         """Unknown prompt argument names MUST surface as INVALID_PARAMS."""
 
         @get("/typed-handler", mcp_prompt="typed_handler", mcp_prompt_description="Typed handler")
-        async def typed_handler(name: "str") -> "dict[str, Any]":
+        async def typed_handler(name: "FromQuery[str]") -> "dict[str, Any]":
             return {"messages": [{"role": "user", "content": {"type": "text", "text": name}}]}
 
         plugin = LitestarMCP(config=MCPConfig())
@@ -903,7 +916,7 @@ class TestHandlerPromptOptKeys:
             mcp_prompt_arguments=explicit_args,
             mcp_prompt_icons=icons,
         )
-        async def summarise(topic: "str") -> "dict[str, Any]":
+        async def summarise(topic: "FromQuery[str]") -> "dict[str, Any]":
             return {"messages": [{"role": "user", "content": {"type": "text", "text": topic}}]}
 
         plugin = LitestarMCP(config=MCPConfig())
@@ -1097,7 +1110,7 @@ class TestCaptureAsgiResponseStatusZero:
     @pytest.mark.asyncio
     async def test_asgi_app_without_response_start_classified_as_500(self) -> "None":
         class SilentResponse(Response[None]):
-            def to_asgi_response(self, app: "Any", request: "Any", **kwargs: "Any") -> "Any":
+            def to_asgi_response(self, *args: "Any", **kwargs: "Any") -> "Any":
                 async def _silent_asgi(scope: "Any", receive: "Any", send: "Any") -> "None":
                     return
 
@@ -1303,7 +1316,7 @@ def test_prompt_registration_and_resource_template_normalize_and_hash(
     exp_meta: dict[str, Any] | None,
 ) -> None:
     @get("/tpl/{slug:str}", sync_to_thread=False)
-    def sample_handler(slug: str) -> str:
+    def sample_handler(slug: FromPath[str]) -> str:
         return slug
 
     icons_in = [dict(item) for item in raw_icons] if raw_icons is not None else None

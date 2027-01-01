@@ -12,9 +12,9 @@ import pytest
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, inject, setup_dishka
 from litestar import Litestar, Request, Router, get, post
-from litestar.di import Provide
+from litestar.di import NamedDependency
 from litestar.exceptions import PermissionDeniedException
-from litestar.params import QueryParameter
+from litestar.params import FromPath, FromQuery, QueryParameter
 from litestar.testing import TestClient
 
 from litestar_mcp import (
@@ -31,6 +31,7 @@ from litestar_mcp import (
     mcp_tool,
     prompt,
 )
+from litestar_mcp._compat import make_provider
 from litestar_mcp.agent.bridges.mcp import (
     DEFAULT_MAX_OUTPUT_SCHEMA_CHARS,
     agent_to_mcp,
@@ -161,10 +162,11 @@ async def test_discover_mcp_tools() -> None:
     plugin = LitestarMCP()
     plugin.register_tool(ping)
     app = Litestar(plugins=[plugin])
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
+    async with app.lifespan():
+        transport = httpx2.ASGITransport(app=cast("Any", app))
+        client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
 
-    tools = await discover_mcp_tools(client)
+        tools = await discover_mcp_tools(client)
     assert len(tools) >= 1
     tool_names = [t.name for t in tools]
     assert "ping" in tool_names
@@ -456,10 +458,11 @@ async def test_discover_mcp_tools_enforces_visibility_and_preserves_metadata(
         return _BridgeItem(item_id="r-1")
 
     app = Litestar(route_handlers=[visible_tool, app_refresh], plugins=[LitestarMCP()])
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
+    async with app.lifespan():
+        transport = httpx2.ASGITransport(app=cast("Any", app))
+        client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
 
-    discovered = {t.name: t for t in await discover_mcp_tools(client, include_app_only=include_app_only)}
+        discovered = {t.name: t for t in await discover_mcp_tools(client, include_app_only=include_app_only)}
     assert "visible_tool" in discovered
     vis = discovered["visible_tool"]
     assert vis.title == "Visible Tool"
@@ -694,10 +697,12 @@ async def test_mcp_to_tools_local_route_executes_provide_di_and_propagates_tool_
     @get(
         "/items/{item_id:int}",
         mcp_tool="get_item",
-        dependencies={"repo": Provide(provide_repo, sync_to_thread=False)},
+        dependencies={"repo": make_provider(provide_repo, key="repo", scope="handler", sync_to_thread=False)},
         sync_to_thread=False,
     )
-    def get_item(item_id: int, repo: _BridgeRepo, request: Request[Any, Any, Any]) -> dict[str, Any]:
+    def get_item(
+        item_id: FromPath[int], repo: NamedDependency[_BridgeRepo], request: Request[Any, Any, Any]
+    ) -> dict[str, Any]:
         assert isinstance(request, Request)
         return {
             "key": f"{repo.prefix}:{item_id}",
@@ -747,7 +752,7 @@ async def test_mcp_to_tools_local_route_executes_dishka_request_scope_per_call()
 
     @get("/dishka-op", mcp_tool="dishka_op")
     @inject
-    async def dishka_op(label: str, unit: FromDishka[_BridgeDishkaUnit]) -> dict[str, Any]:
+    async def dishka_op(label: FromQuery[str], unit: FromDishka[_BridgeDishkaUnit]) -> dict[str, Any]:
         return {"label": label, "instance": unit.instance_id, "closed_inside": unit.closed}
 
     container = make_async_container(UnitProvider())
@@ -1328,16 +1333,17 @@ async def test_mcp_to_tools_and_discover_cap_output_schema(
     assert (local_tools["small_local"].output_schema is not None) is expect_small
     assert (local_tools["large_local"].output_schema is not None) is expect_large
 
-    transport = httpx2.ASGITransport(app=cast("Any", app))
-    client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
-    discovered = {
-        t.name: t
-        for t in await discover_mcp_tools(
-            client,
-            include_output_schema=include_output_schema,
-            max_output_schema_chars=max_output_schema_chars,
-        )
-    }
+    async with app.lifespan():
+        transport = httpx2.ASGITransport(app=cast("Any", app))
+        client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
+        discovered = {
+            t.name: t
+            for t in await discover_mcp_tools(
+                client,
+                include_output_schema=include_output_schema,
+                max_output_schema_chars=max_output_schema_chars,
+            )
+        }
     assert (discovered["small_local"].output_schema is not None) is expect_small
     assert (discovered["large_local"].output_schema is not None) is expect_large
 

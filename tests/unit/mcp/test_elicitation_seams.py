@@ -8,19 +8,20 @@ from typing import Annotated, Any, get_type_hints
 import msgspec
 import pytest
 from litestar import Litestar, post
-from litestar.di import Provide
-from litestar.params import Parameter
+from litestar.di import NamedDependency
+from litestar.params import FromQuery, QueryParameter
 from litestar.routes import HTTPRoute
 from litestar.testing import RequestFactory
 
-from litestar_mcp.core.context import ToolContext
+from litestar_mcp._compat import make_provider
+from litestar_mcp.core.context import MCP_REQUEST_CONTEXT_STATE_KEY, ToolContext
 from litestar_mcp.core.tools import Tool, ToolArgumentError, tool
 from litestar_mcp.mcp.app import MCP
 from litestar_mcp.mcp.completions import CompletionRegistration
 from litestar_mcp.mcp.config import MCPConfig
 from litestar_mcp.mcp.elicitation import Elicit, Resolve
 from litestar_mcp.mcp.plugin import LitestarMCP
-from litestar_mcp.mcp.service import MCPRequestContext, _request_context
+from litestar_mcp.mcp.service import MCPRequestContext
 from litestar_mcp.utils.handler_signature import (
     get_advertised_handler_parameters,
     has_elicitation_marker,
@@ -52,8 +53,8 @@ def _sample_marker_annotations(
     elicit_multi: Annotated[str, "extra", Elicit("x")],
     plain_str: str,
     plain_opt: str | None,
-    plain_param: Annotated[str, Parameter(description="plain")],
-    plain_param_opt: Annotated[str, Parameter(description="plain")] | None,
+    plain_param: Annotated[str, QueryParameter(description="plain")],
+    plain_param_opt: Annotated[str, QueryParameter(description="plain")] | None,
 ) -> None:
     return None
 
@@ -83,17 +84,21 @@ def test_has_elicitation_marker_detection(param_name: str, expected: bool) -> No
 
 
 def test_advertised_handler_parameters_omits_elicit_and_resolve() -> None:
-    @post("/deploy", dependencies={"svc": Provide(_provide_service, sync_to_thread=False)})
+    @post(
+        "/deploy",
+        opt={"mcp_tool": "deploy"},
+        dependencies={"svc": make_provider(_provide_service, key="svc", scope="handler", sync_to_thread=False)},
+    )
     async def deploy_handler(
-        target: str,
-        svc: str,
+        target: FromQuery[str],
+        svc: NamedDependency[str],
         approval: Annotated[_ApprovalPayload, Elicit("Approve deploy?")],
         region: Annotated[str, Resolve(_resolve_region)],
-        dry_run: bool = False,
+        dry_run: FromQuery[bool] = False,
     ) -> dict[str, Any]:
         return {"target": target, "svc": svc, "approved": approval.approved, "region": region, "dry_run": dry_run}
 
-    app = Litestar(route_handlers=[deploy_handler])
+    app = Litestar(route_handlers=[deploy_handler], plugins=[LitestarMCP()])
     route = next(r for r in app.routes if isinstance(r, HTTPRoute) and r.path == "/deploy")
     handler = route.route_handlers[0]
     advertised = get_advertised_handler_parameters(handler)
@@ -125,7 +130,7 @@ def test_normalize_synthesized_handler_signature_skips_elicitation_markers() -> 
 
 @pytest.mark.asyncio
 async def test_core_tool_excludes_elicitation_params_and_injects_from_context() -> None:
-    @tool(dependencies={"svc": Provide(_provide_service, sync_to_thread=False)})
+    @tool(dependencies={"svc": make_provider(_provide_service, key="svc", scope="handler", sync_to_thread=False)})
     async def deploy(
         target: str,
         svc: str,
@@ -153,11 +158,7 @@ async def test_core_tool_excludes_elicitation_params_and_injects_from_context() 
 
     mcp_ctx: Any = MCPRequestContext(client_id="client-1", owner_id="alice")
     mcp_ctx._elicitation_values = {"approval": True}
-    token_var = _request_context.set(mcp_ctx)
-    try:
-        result = await deploy.execute({"target": "prod"})
-    finally:
-        _request_context.reset(token_var)
+    result = await deploy.execute({"target": "prod"}, context=ToolContext(mcp_context=mcp_ctx))
 
     assert result == {
         "target": "prod",
@@ -227,11 +228,8 @@ async def test_standalone_mcp_tool_excludes_and_injects_elicitation_params() -> 
 
     mcp_ctx: Any = MCPRequestContext(client_id="client-1", owner_id="alice")
     mcp_ctx._elicitation_values = {"approval": True}
-    token_var = _request_context.set(mcp_ctx)
-    try:
-        response = await handler.fn(request=valid_req)
-    finally:
-        _request_context.reset(token_var)
+    valid_req.scope.setdefault("state", {})[MCP_REQUEST_CONTEXT_STATE_KEY] = mcp_ctx
+    response = await handler.fn(request=valid_req)
 
     assert response.content == {
         "service": "api",
@@ -280,7 +278,7 @@ def test_mcp_completion_decorator_registers_bare_and_parameterized() -> None:
     def complete_default(value: str) -> list[str]:
         return [value]
 
-    dep_override = {"dep": Provide(_provide_service, sync_to_thread=False)}
+    dep_override = {"dep": make_provider(_provide_service, key="dep", scope="handler", sync_to_thread=False)}
 
     @mcp.completion(prompt="greet", argument="name", dependencies=dep_override)
     def complete_prompt(value: str) -> list[str]:

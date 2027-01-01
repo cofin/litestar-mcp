@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 from litestar import Litestar, get, post
+from litestar.params import FromQuery
 
 from litestar_mcp import MCP, LitestarMCP, MCPConfig
 from litestar_mcp.core.serialization import decode_json, encode_json
@@ -324,7 +325,7 @@ def test_validate_mcp_readiness_missing_plugin_and_invalid_output_schema() -> No
         mcp_output_schema={"type": "string"},
         mcp_annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False},
     )
-    async def create_item(name: str) -> str:
+    async def create_item(name: FromQuery[str]) -> str:
         """Create a named item."""
         return name
 
@@ -438,9 +439,9 @@ def test_validate_mcp_readiness_accounts_for_versioned_tools_and_version_filter(
         mcp_output_schema={"type": "string"},
         sync_to_thread=False,
     )
-    def search_v1(query: str) -> str:
+    def search_v1(search_term: FromQuery[str]) -> str:
         """Legacy search."""
-        return query
+        return search_term
 
     @get(
         "/search-v2",
@@ -448,9 +449,9 @@ def test_validate_mcp_readiness_accounts_for_versioned_tools_and_version_filter(
         mcp_tool_version="2.0.0",
         sync_to_thread=False,
     )
-    def search_v2(query: str) -> dict[str, str]:
+    def search_v2(search_term: FromQuery[str]) -> dict[str, str]:
         """Current search."""
-        return {"query": query}
+        return {"query": search_term}
 
     unfiltered_app = Litestar(
         route_handlers=[search_v1, search_v2],

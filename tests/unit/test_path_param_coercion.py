@@ -22,6 +22,7 @@ from uuid import UUID
 import pytest
 from litestar import Litestar, get
 from litestar.exceptions import PermissionDeniedException
+from litestar.params import FromPath
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP
@@ -49,7 +50,7 @@ def test_uuid_path_param_coerced_from_tool_args() -> "None":
     captured: dict[str, Any] = {}
 
     @get("/items/{wid:uuid}", mcp_tool="get_item", sync_to_thread=False)
-    def tool(wid: "UUID") -> "dict[str, Any]":
+    def tool(wid: FromPath[UUID]) -> "dict[str, Any]":
         captured["wid"] = wid
         captured["wid_type"] = type(wid).__name__
         return {"ok": True}
@@ -67,7 +68,7 @@ def test_int_path_param_coerced() -> "None":
     captured: dict[str, Any] = {}
 
     @get("/items/{item_id:int}", mcp_tool="get_item", sync_to_thread=False)
-    def tool(item_id: "int") -> "dict[str, Any]":
+    def tool(item_id: FromPath[int]) -> "dict[str, Any]":
         captured["item_id"] = item_id
         return {"ok": True}
 
@@ -84,7 +85,7 @@ def test_datetime_path_param_coerced() -> "None":
     captured: dict[str, Any] = {}
 
     @get("/events/{when:datetime}", mcp_tool="get_event", sync_to_thread=False)
-    def tool(when: "datetime") -> "dict[str, Any]":
+    def tool(when: FromPath[datetime]) -> "dict[str, Any]":
         captured["when"] = when
         return {"ok": True}
 
@@ -102,7 +103,7 @@ def test_str_path_param_unchanged() -> "None":
     captured: dict[str, Any] = {}
 
     @get("/users/{name:str}", mcp_tool="get_user", sync_to_thread=False)
-    def tool(name: "str") -> "dict[str, Any]":
+    def tool(name: FromPath[str]) -> "dict[str, Any]":
         captured["name"] = name
         return {"ok": True}
 
@@ -119,7 +120,7 @@ def test_mixed_typed_and_untyped_path_params() -> "None":
     captured: dict[str, Any] = {}
 
     @get("/orgs/{org_id:uuid}/projects/{project:str}", mcp_tool="get_project", sync_to_thread=False)
-    def tool(org_id: "UUID", project: "str") -> "dict[str, Any]":
+    def tool(org_id: FromPath[UUID], project: FromPath[str]) -> "dict[str, Any]":
         captured["org_id"] = org_id
         captured["project"] = project
         return {"ok": True}
@@ -147,7 +148,7 @@ def test_bad_uuid_path_param_surfaces_invalid_params_error() -> "None":
     called = False
 
     @get("/items/{wid:uuid}", mcp_tool="get_item", sync_to_thread=False)
-    def tool(wid: "UUID") -> "dict[str, Any]":
+    def tool(wid: FromPath[UUID]) -> "dict[str, Any]":
         nonlocal called
         called = True
         return {"wid": str(wid)}
@@ -208,7 +209,7 @@ def test_guard_sees_coerced_uuid_path_param() -> "None":
         guards=[requires_uuid],
         sync_to_thread=False,
     )
-    def list_files(workspace_id: "UUID") -> "dict[str, Any]":
+    def list_files(workspace_id: FromPath[UUID]) -> "dict[str, Any]":
         return {"workspace_id": str(workspace_id), "files": []}
 
     app = Litestar(route_handlers=[list_files], plugins=[LitestarMCP()])

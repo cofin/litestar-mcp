@@ -28,9 +28,9 @@ import pytest
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, inject, setup_dishka
 from litestar import Controller, Litestar, Response, delete, get, post
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency
 from litestar.exceptions import NotAuthorizedException
-from litestar.params import QueryParameter
+from litestar.params import FromPath, FromQuery, JSONBody, QueryParameter
 from litestar.status_codes import (
     HTTP_200_OK,
     HTTP_422_UNPROCESSABLE_ENTITY,
@@ -38,7 +38,7 @@ from litestar.status_codes import (
 )
 from litestar.testing import TestClient
 
-from litestar_mcp import LitestarMCP, tool
+from litestar_mcp import LitestarMCP, _compat, tool
 from litestar_mcp.mcp.executor import MCPToolErrorResult, execute_tool
 from tests.unit.conftest import get_handler_from_app, mcp_post
 
@@ -78,14 +78,14 @@ class UpdateInput(msgspec.Struct):
 def test_typed_tool_json_feeds_overlapping_provider_fields_per_registration() -> None:
     lifecycle: list[str] = []
 
-    async def first(locale: Annotated[str, QueryParameter(name="lang")], prefix: str) -> AsyncIterator[str]:
+    async def first(locale: Annotated[str, QueryParameter(name="lang")], prefix: FromQuery[str]) -> AsyncIterator[str]:
         lifecycle.append("entered")
         try:
             yield f"{prefix}/{locale}"
         finally:
             lifecycle.append("closed")
 
-    async def second(suffix: str) -> str:
+    async def second(suffix: FromQuery[str]) -> str:
         return suffix
 
     @tool
@@ -97,9 +97,15 @@ def test_typed_tool_json_feeds_overlapping_provider_fields_per_registration() ->
         return {"result": [language, values[0]["message"], translation]}
 
     first_plugin, second_plugin = LitestarMCP(), LitestarMCP()
-    first_plugin.register_tool(localize, dependencies={"translation": Provide(first)})
+    first_plugin.register_tool(
+        localize,
+        dependencies={"translation": _compat.make_provider(first, key="translation", scope="handler")},
+    )
     first_app = Litestar(plugins=[first_plugin])
-    second_plugin.register_tool(localize, dependencies={"translation": Provide(second)})
+    second_plugin.register_tool(
+        localize,
+        dependencies={"translation": _compat.make_provider(second, key="translation", scope="handler")},
+    )
     second_app = Litestar(plugins=[second_plugin])
     inputs = {"lang": "en", "values": [{"message": "hello"}]}
 
@@ -140,7 +146,7 @@ def test_data_param_accepts_mcp_argument_shapes(arguments: "dict[str, Any]") -> 
     """Handler declaring ``data: StructT`` receives a parsed msgspec struct."""
 
     @post("/notes", opt={"mcp_tool": "create_note"}, sync_to_thread=False)
-    def create_note(data: "NoteInput") -> "dict[str, str]":
+    def create_note(data: "JSONBody[NoteInput]") -> "dict[str, str]":
         assert isinstance(data, NoteInput)
         return {"title": data.title, "body": data.body}
 
@@ -167,7 +173,7 @@ def test_request_body_serialization_uses_route_type_encoders() -> "None":
         sync_to_thread=False,
         type_encoders={WorkspaceId: lambda value: value.value},
     )
-    def encoded_body(data: "dict[str, Any]") -> "dict[str, Any]":
+    def encoded_body(data: "JSONBody[dict[str, Any]]") -> "dict[str, Any]":
         return data
 
     app = Litestar(route_handlers=[encoded_body], plugins=[LitestarMCP()])
@@ -198,7 +204,7 @@ def test_path_param_routes_through_scope() -> "None":
         opt={"mcp_tool": "delete_note"},
         sync_to_thread=False,
     )
-    def delete_note(note_id: "str") -> "dict[str, str]":
+    def delete_note(note_id: "FromPath[str]") -> "dict[str, str]":
         return {"id": note_id}
 
     app = Litestar(route_handlers=[delete_note], plugins=[LitestarMCP()])
@@ -217,7 +223,7 @@ def test_controller_path_param_routes_through_scope() -> "None":
         path = "/notes"
 
         @get("/{note_id:int}", mcp_tool="get_note", sync_to_thread=False)
-        def get_note(self, note_id: "int") -> "dict[str, int]":
+        def get_note(self, note_id: "FromPath[int]") -> "dict[str, int]":
             return {"id": note_id}
 
     app = Litestar(route_handlers=[NotesController], plugins=[LitestarMCP()])
@@ -236,7 +242,7 @@ def test_controller_invalid_path_param_fails() -> "None":
         path = "/notes"
 
         @get("/{note_id:int}", mcp_tool="get_note", sync_to_thread=False)
-        def get_note(self, note_id: "int") -> "dict[str, int]":
+        def get_note(self, note_id: "FromPath[int]") -> "dict[str, int]":
             return {"id": note_id}
 
     app = Litestar(route_handlers=[NotesController], plugins=[LitestarMCP()])
@@ -251,7 +257,7 @@ def test_omitted_optional_data_uses_handler_default() -> "None":
     """An omitted MCP body is omitted from handler kwargs as it is in HTTP dispatch."""
 
     @post("/optional", mcp_tool="optional_body", sync_to_thread=False)
-    def optional_body(data: "Any" = "declared-default") -> "dict[str, Any]":
+    def optional_body(data: "JSONBody[Any]" = "declared-default") -> "dict[str, Any]":
         return {"received": data}
 
     app = Litestar(route_handlers=[optional_body], plugins=[LitestarMCP()])
@@ -278,7 +284,7 @@ def test_explicit_falsey_data_is_not_omitted(explicit_body: "Any") -> "None":
     """Every explicit JSON body value remains distinct from an omitted body."""
 
     @post("/optional", mcp_tool="optional_body", sync_to_thread=False)
-    def optional_body(data: "Any" = "declared-default") -> "dict[str, Any]":
+    def optional_body(data: "JSONBody[Any]" = "declared-default") -> "dict[str, Any]":
         return {"received": data}
 
     app = Litestar(route_handlers=[optional_body], plugins=[LitestarMCP()])
@@ -294,7 +300,7 @@ def test_omitted_required_data_fails() -> "None":
     """Omitting a required body still produces a normal validation failure."""
 
     @post("/required", mcp_tool="required_body", sync_to_thread=False)
-    def required_body(data: "dict[str, str]") -> "dict[str, str]":
+    def required_body(data: "JSONBody[dict[str, str]]") -> "dict[str, str]":
         return data
 
     app = Litestar(route_handlers=[required_body], plugins=[LitestarMCP()])
@@ -314,7 +320,7 @@ def test_query_param_routes_through_scope() -> "None":
     """
 
     @get("/search", opt={"mcp_tool": "search_notes"}, sync_to_thread=False)
-    def search(q: "str", limit: "int" = 10) -> "dict[str, object]":
+    def search(q: "FromQuery[str]", limit: "FromQuery[int]" = 10) -> "dict[str, object]":
         return {"q": q, "limit": limit}
 
     app = Litestar(route_handlers=[search], plugins=[LitestarMCP()])
@@ -336,7 +342,9 @@ def test_mixed_path_data_and_query_params() -> "None":
         opt={"mcp_tool": "update_note"},
         sync_to_thread=False,
     )
-    def update_note(note_id: "str", data: "UpdateInput", notify: "bool" = False) -> "dict[str, object]":
+    def update_note(
+        note_id: "FromPath[str]", data: "JSONBody[UpdateInput]", notify: "FromQuery[bool]" = False
+    ) -> "dict[str, object]":
         return {"id": note_id, "body": data.body, "notify": notify}
 
     app = Litestar(route_handlers=[update_note], plugins=[LitestarMCP()])
@@ -359,7 +367,7 @@ def test_dto_validation_error_surfaces_cleanly() -> "None":
     """Malformed payload → MCP tool-error carrying the framework validation message."""
 
     @post("/notes", opt={"mcp_tool": "create_note"}, sync_to_thread=False)
-    def create_note(data: "NoteInput") -> "dict[str, str]":
+    def create_note(data: "JSONBody[NoteInput]") -> "dict[str, str]":
         return {"title": data.title}
 
     app = Litestar(route_handlers=[create_note], plugins=[LitestarMCP()])
@@ -423,10 +431,10 @@ def test_request_scope_dependency_resolves_natively() -> "None":
     @get(
         "/greet",
         opt={"mcp_tool": "greet"},
-        dependencies={"greeting": Provide(make_greeting)},
+        dependencies={"greeting": _compat.make_provider(make_greeting, key="greeting", scope="handler")},
         sync_to_thread=False,
     )
-    def greet(greeting: "str") -> "dict[str, str]":
+    def greet(greeting: "NamedDependency[str]") -> "dict[str, str]":
         return {"greeting": greeting}
 
     app = Litestar(route_handlers=[greet], plugins=[LitestarMCP()])

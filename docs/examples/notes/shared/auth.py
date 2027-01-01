@@ -14,6 +14,7 @@ from litestar.datastructures import Headers
 from litestar.enums import ScopeType
 from litestar.exceptions import NotAuthorizedException
 from litestar.middleware import ASGIMiddleware
+from litestar.params import JSONBody
 from litestar.security.jwt import OAuth2PasswordBearerAuth, Token
 from litestar.types import ASGIApp, Receive, Scope, Send
 
@@ -150,7 +151,7 @@ def build_login_controller(
         path = controller_path
 
         @post("/", sync_to_thread=False)
-        def login(self, data: "LoginInput") -> "LoginResponse":
+        def login(self, data: JSONBody[LoginInput]) -> "LoginResponse":
             expected = directory.get(data.username)
             if expected is None or expected != data.password:
                 msg = "Invalid credentials"

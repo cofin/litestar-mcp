@@ -4,6 +4,8 @@ from typing import Any
 
 import pytest
 from litestar import Litestar, get
+from litestar.di import NamedDependency
+from litestar.params import FromPath
 from litestar.testing import AsyncTestClient
 
 from litestar_mcp import MCP, LitestarMCP, MCPConfig, mcp_resource
@@ -15,7 +17,7 @@ from litestar_mcp.mcp.config import (
     UI_MIME_TYPE,
     A2UIConfig,
 )
-from litestar_mcp.mcp.service import MCPRequestContext, get_mcp_request_context
+from litestar_mcp.mcp.service import MCPRequestContext
 from litestar_mcp.mcp.ui.a2ui import (
     A2UI_BASIC_CATALOG_ID,
     A2UI_MCP_CATALOG_ID,
@@ -99,7 +101,7 @@ def _cap_app_pure_a2ui_template() -> Litestar:
         mcp_resource_template="a2ui://surface/{surface_id}",
         sync_to_thread=False,
     )
-    def surface_tpl(surface_id: str) -> str:
+    def surface_tpl(surface_id: FromPath[str]) -> str:
         return encode_a2ui_messages(SAMPLE_MESSAGES).decode("utf-8")
 
     return Litestar(route_handlers=[surface_tpl], plugins=[LitestarMCP()])
@@ -445,7 +447,7 @@ def _build_route_a2ui_app(mode: str, read_uri: str, config: MCPConfig) -> Litest
             mcp_resource_template="a2ui://surface/tpl/{surface_id}",
             sync_to_thread=False,
         )
-        def _h_tpl(surface_id: str) -> bytes:
+        def _h_tpl(surface_id: FromPath[str]) -> bytes:
             assert surface_id == "dashboard"
             return expected_bytes
 
@@ -546,12 +548,11 @@ async def test_dual_era_a2ui_renderer_capabilities_precedence() -> None:
     """Resolve `MCPRequestContext.a2ui_capabilities` in strict 3-level spec precedence across both eras."""
 
     @get("/inspect-a2ui", mcp_tool="inspect_a2ui", mcp_output_schema=True, sync_to_thread=False)
-    def inspect_a2ui() -> dict[str, Any]:
-        ctx = get_mcp_request_context()
+    def inspect_a2ui(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, Any]:
         return {
-            "caps": ctx.a2ui_capabilities if ctx is not None else None,
-            "dataModel": ctx.a2ui_data_model if ctx is not None else None,
-            "uiCaps": ctx.ui_capabilities if ctx is not None else None,
+            "caps": mcp_context.a2ui_capabilities if mcp_context is not None else None,
+            "dataModel": mcp_context.a2ui_data_model if mcp_context is not None else None,
+            "uiCaps": mcp_context.ui_capabilities if mcp_context is not None else None,
         }
 
     session_a2ui_caps = {"supportedCatalogIds": ["session:catalog"], "acceptsInlineCatalogs": False}
@@ -655,9 +656,8 @@ async def test_a2ui_renderer_data_model_extraction_both_eras(
     """Extract `a2ui_data_model` on both `2026-07-28` and `2025-11-25` without 2026 misclassification."""
 
     @get("/inspect-model", mcp_tool="inspect_model", mcp_output_schema=True, sync_to_thread=False)
-    def inspect_model() -> dict[str, Any]:
-        ctx = get_mcp_request_context()
-        return {"dataModel": ctx.a2ui_data_model if ctx is not None else None}
+    def inspect_model(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, Any]:
+        return {"dataModel": mcp_context.a2ui_data_model if mcp_context is not None else None}
 
     app = Litestar(route_handlers=[inspect_model], plugins=[LitestarMCP()])
     async with AsyncTestClient(app=app) as client:

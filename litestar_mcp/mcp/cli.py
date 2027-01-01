@@ -14,15 +14,19 @@ from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast, get_args
 
 from anyio.abc import ByteSendStream
 from anyio.to_thread import run_sync as run_sync_in_worker_thread
-from click.core import ParameterSource
-from click.exceptions import Exit as ClickExit
-from litestar.cli._utils import LitestarGroup
-from litestar.constants import RESERVED_KWARGS
 from litestar.exceptions import SerializationException
-from rich.console import Console
-from rich.json import JSON
-from rich.text import Text
 
+from litestar_mcp._cli_compat import (
+    Text,
+    create_console,
+    echo,
+    echo_error,
+    echo_json,
+    load_click_core,
+    load_click_module,
+    load_litestar_cli_primitives,
+)
+from litestar_mcp._compat import RESERVED_KWARGS, resolve_handler_dependencies
 from litestar_mcp.core.serialization import decode_json, format_json
 from litestar_mcp.mcp import bridge as bridge_transport
 from litestar_mcp.mcp import stdio as stdio_transport
@@ -44,14 +48,10 @@ from litestar_mcp.utils.handler_signature import (
     iter_dependency_input_parameters,
 )
 
-try:
-    import rich_click as click
-except ImportError:  # pragma: no cover
-    import click  # type: ignore[no-redef]
-
 if TYPE_CHECKING:
+    import click
     from litestar import Litestar
-    from litestar.cli._utils import LitestarEnv
+    from litestar.cli._utils import LitestarEnv, LitestarGroup
     from litestar.handlers import BaseRouteHandler
 
     from litestar_mcp.cli.dev import dev_command
@@ -61,6 +61,11 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.plugin import LitestarMCP
     from litestar_mcp.mcp.validator import ReadinessReport
     from litestar_mcp.utils.handler_signature import AdvertisedHandlerParameter
+else:
+    click = load_click_module()
+    LitestarGroup = load_litestar_cli_primitives().group
+
+ParameterSource, ClickExit = load_click_core()
 
 __all__ = (
     "ToolExecutor",
@@ -110,7 +115,8 @@ class ToolExecutor(click.MultiCommand):  # type: ignore[valid-type,misc,unused-i
     def __init__(self, **attrs: "Any") -> "None":  # pragma: no cover
         """Initialize the tool executor."""
         super().__init__(**attrs)
-        self._console = Console()
+        self._console = create_console()
+        self._err_console = create_console(stderr=True)
 
     def list_commands(self, ctx: "click.Context") -> "list[str]":  # pragma: no cover
         """List the names of all discovered tools and resources."""
@@ -156,16 +162,24 @@ class ToolExecutor(click.MultiCommand):  # type: ignore[valid-type,misc,unused-i
                 _display_result(self._console, {"error": "Invalid tool arguments", "errors": errors})
                 ctx.exit(1)
 
+            async def _run_in_lifespan() -> "Any":
+                async with app.lifespan():
+                    return await execute_tool(handler, app, parsed_kwargs)
+
             try:
-                result = asyncio.run(execute_tool(handler, app, parsed_kwargs))
+                result = asyncio.run(_run_in_lifespan())
                 _display_result(self._console, result)
             except (NotCallableInCLIContextError, ValueError) as e:
-                self._console.print(f"[bold red]Error executing tool '{cmd_name}':[/bold red]")
-                self._console.print(str(e))
+                echo_error(
+                    f"[bold red]Error executing tool '{cmd_name}':[/bold red]", str(e), console=self._err_console
+                )
                 ctx.exit(1)
             except Exception as e:  # noqa: BLE001
-                self._console.print(f"[bold red]Unexpected error executing tool '{cmd_name}':[/bold red]")
-                self._console.print(str(e))
+                echo_error(
+                    f"[bold red]Unexpected error executing tool '{cmd_name}':[/bold red]",
+                    str(e),
+                    console=self._err_console,
+                )
                 ctx.exit(1)
 
         fn_doc = render_description(
@@ -276,7 +290,7 @@ class _LazyMCPGroup(LitestarGroup):
 def mcp_group(ctx: "click.Context | None" = None, app: "Litestar | None" = None) -> "None":
     """Manage MCP tools and resources."""
     if ctx is None:
-        ctx = cast("click.Context", click.get_current_context())
+        ctx = click.get_current_context()
     app = app or _get_ctx_app(ctx)
     ctx.meta["mcp_plugin"] = get_mcp_plugin(app)
 
@@ -285,7 +299,7 @@ def mcp_group(ctx: "click.Context | None" = None, app: "Litestar | None" = None)
 def list_tools(app: "Litestar") -> "None":
     """List all available MCP tools."""
     plugin = get_mcp_plugin(app)
-    console = Console()
+    console = create_console()
     tools = _filter_entries(plugin.discovered_tools, plugin)
 
     if not tools:  # pragma: no cover
@@ -312,7 +326,7 @@ def list_tools(app: "Litestar") -> "None":
 def list_resources(app: "Litestar") -> "None":
     """List all available MCP resources."""
     plugin = get_mcp_plugin(app)
-    console = Console()
+    console = create_console()
     resources = _filter_entries(plugin.discovered_resources, plugin)
     templates = _filter_entries(plugin.registry.templates, plugin, get_handler=lambda entry: entry.handler)
     combined: dict[str, tuple[Any, str | None]] = {name: (handler, None) for name, handler in resources.items()}
@@ -350,7 +364,7 @@ def list_skills(
 ) -> "None":
     """List all available MCP skills."""
     plugin = _get_ctx_plugin(ctx)
-    console = Console()
+    console = create_console()
     if plugin.skill_catalog is None:
         console.print("[yellow]No MCP skills configured.[/yellow]")
         return
@@ -442,11 +456,11 @@ def export_tool_spec(
         if violations:
             raise click.ClickException("\n".join(violations))
 
-    rendered = format_json({"tools": tools}, indent=indent)
     if output_path is not None:
+        rendered = format_json({"tools": tools}, indent=indent)
         Path(output_path).write_text(rendered + "\n", encoding="utf-8")
     else:
-        click.echo(rendered)
+        echo_json({"tools": tools}, indent=indent)
 
 
 @mcp_group.command(name="export-aistudio")  # type: ignore[untyped-decorator]
@@ -506,7 +520,7 @@ def export_aistudio(
     except (FileExistsError, IsADirectoryError, ValueError, RuntimeError) as exc:
         raise click.ClickException(str(exc)) from exc
 
-    click.echo(
+    echo(
         f"Exported AI Studio Build project ({result.output_format}) to {result.output_path}: "
         f"{len(result.files_written)} file(s), {result.tool_count} tool(s), "
         f"{result.resource_count} resource(s), {result.surface_count} surface(s)."
@@ -590,7 +604,7 @@ def validate_command(
         require_annotations=require_annotations,
     )
     if as_json:
-        click.echo(format_json(report.to_dict(), indent=2))
+        echo_json(report.to_dict(), indent=2)
     else:
         _render_readiness_summary(report)
     if not report.ok:
@@ -598,7 +612,7 @@ def validate_command(
 
 
 def _render_readiness_summary(report: "ReadinessReport") -> "None":
-    console = Console()
+    console = create_console()
     status_line = Text()
     status_line.append("PASS" if report.ok else "FAIL", style="bold green" if report.ok else "bold red")
     oauth_label = "configured" if report.oauth_configured else "not configured"
@@ -808,7 +822,7 @@ def _build_cli_options(
     if typed_parameters is None:
         di_params: set[str] = set()
         with contextlib.suppress(Exception):
-            di_params = set(handler.resolve_dependencies())
+            di_params = {str(key) for key in resolve_handler_dependencies(handler)}
         for param in inspect.signature(fn).parameters.values():
             if param.name not in di_params:
                 _append_cli_option(options, seen, param.name, param)
@@ -914,11 +928,11 @@ def _parse_cli_kwargs(
     return parsed_kwargs
 
 
-def _display_result(console: "Console", result: "Any") -> "None":  # pragma: no cover
+def _display_result(console: "Any", result: "Any") -> "None":  # pragma: no cover
     if isinstance(result, str):
         console.print(result)
     else:
-        console.print(JSON.from_data(result))
+        echo_json(result, pretty=True, console=console)
 
 
 def _default_bridge_base_url(env: "LitestarEnv | None") -> "str":

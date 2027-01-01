@@ -10,6 +10,7 @@ import pytest
 from click.testing import CliRunner
 from litestar import Litestar, get
 from litestar.cli._utils import LitestarEnv
+from litestar.params import FromPath, FromQuery
 
 from litestar_mcp import (
     MCP,
@@ -68,7 +69,7 @@ def _build_full_app(skills_dir: Path) -> tuple[Litestar, LitestarMCP]:
     @get("/run-job")
     @mcp_tool(name="run_job", task_support="optional", output_schema=True)
     async def run_job(
-        job_name: str,
+        job_name: FromQuery[str],
         reason: Annotated[str, Elicit("Provide reason for running job")],
     ) -> _TaskOutput:
         """Execute a background-capable job with elicitation."""
@@ -82,13 +83,13 @@ def _build_full_app(skills_dir: Path) -> tuple[Litestar, LitestarMCP]:
 
     @get("/items/{item_id:str}")
     @mcp_resource(name="item_detail", uri_template="items://{item_id}")
-    async def item_detail(item_id: str) -> dict[str, str]:
+    async def item_detail(item_id: FromPath[str]) -> dict[str, str]:
         """Return item details by identifier."""
         return {"item_id": item_id}
 
     @get("/review-handler")
     @mcp_prompt(name="review_handler")
-    async def review_handler(topic: str) -> str:
+    async def review_handler(topic: FromQuery[str]) -> str:
         """Review handler prompt."""
         return f"Reviewing {topic}"
 
@@ -242,7 +243,7 @@ def test_build_inspect_report_excludes_filtered_tools_resources_prompts_and_skil
 
     @get("/hidden-template/{item_id:str}")
     @mcp_resource(name="hidden_template", uri_template="tpl://{item_id}")
-    async def hidden_template(item_id: str) -> str:
+    async def hidden_template(item_id: FromPath[str]) -> str:
         return item_id
 
     @get("/visible-prompt")

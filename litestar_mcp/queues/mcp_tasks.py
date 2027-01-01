@@ -12,6 +12,7 @@ from litestar.exceptions import ImproperlyConfiguredException
 from litestar_queues.events.context import get_current_task_context
 from litestar_queues.task import task
 
+from litestar_mcp._compat import channels_plugin_supports_channel
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, JSONRPCError
 from litestar_mcp.core.sse import _BROKER_CHANNEL, validate_log_level
 from litestar_mcp.mcp.tasks import ToolTaskCall
@@ -191,12 +192,7 @@ class QueueTaskExecutor:
     @staticmethod
     def _is_compatible_channels_plugin(channels_plugin: ChannelsPlugin) -> bool:
         """Return whether `channels_plugin` accepts the MCP subscription broker channel."""
-        configured_channels = getattr(channels_plugin, "_channels", None) or ()
-        return bool(
-            getattr(channels_plugin, "_arbitrary_channels_allowed", False)
-            or getattr(channels_plugin, "arbitrary_channels_allowed", False)
-            or _BROKER_CHANNEL in configured_channels
-        )
+        return channels_plugin_supports_channel(channels_plugin, _BROKER_CHANNEL)
 
 
 @task(RUN_TOOL_TASK, queue="mcp", retries=0)

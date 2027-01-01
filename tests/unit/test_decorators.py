@@ -6,6 +6,7 @@ from typing import Any
 import pytest
 from litestar import Litestar
 from litestar.handlers import get
+from litestar.params import FromPath
 
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.core.tools import tool
@@ -242,7 +243,7 @@ def test_mcp_resource_template_uri_classification_and_discovery(
 ) -> "None":
     @mcp_resource(res_name, **kwargs)
     @get("/items/{item_id:str}", sync_to_thread=False)
-    def templated_handler(item_id: "str") -> "str":
+    def templated_handler(item_id: FromPath[str]) -> "str":
         return item_id
 
     metadata = get_mcp_metadata(templated_handler)

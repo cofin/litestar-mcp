@@ -7,11 +7,13 @@ from typing import Any
 import httpx2
 import pytest
 from litestar import Litestar, get
+from litestar.di import NamedDependency
+from litestar.params import FromQuery
 from litestar.stores.memory import MemoryStore
 from litestar.stores.registry import StoreRegistry
 from litestar.testing import TestClient
 
-from litestar_mcp import LitestarMCP, MCPConfig, Tool, get_mcp_request_context
+from litestar_mcp import LitestarMCP, MCPConfig, Tool
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, JSONRPCRequest
 from litestar_mcp.core.observability import (
     GEN_AI_TOOL_NAME,
@@ -186,7 +188,7 @@ async def test_middleware_pipeline_2025_session_mode() -> None:
     """2025-11-25 sessions execute TimingMiddleware and TelemetryMiddleware with session and version span attributes."""
 
     @get("/echo", mcp_tool="echo", sync_to_thread=False)
-    def echo(message: str) -> dict[str, str]:
+    def echo(message: FromQuery[str]) -> dict[str, str]:
         return {"echo": message}
 
     provider = _RecordingProvider()
@@ -242,12 +244,11 @@ async def test_middleware_preserves_progress_sse_stream() -> None:
     handler_calls = 0
 
     @get("/progress-work", mcp_tool="progress_work")
-    async def progress_work() -> dict[str, Any]:
+    async def progress_work(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, Any]:
         nonlocal handler_calls
         handler_calls += 1
-        ctx = get_mcp_request_context()
-        await ctx.report_progress(1, total=2, message="step 1")
-        await ctx.report_progress(2, total=2, message="step 2")
+        await mcp_context.report_progress(1, total=2, message="step 1")
+        await mcp_context.report_progress(2, total=2, message="step 2")
         return {"run": handler_calls}
 
     class _ListLogHandler(logging.Handler):
@@ -406,10 +407,9 @@ def test_non_string_client_info_name_falls_back_to_anonymous(bad_name: Any) -> N
     observed_client_ids: list[str] = []
 
     @get("/inspect", mcp_tool="inspect_ctx", sync_to_thread=False)
-    def inspect_ctx() -> dict[str, str]:
-        ctx = get_mcp_request_context()
-        observed_client_ids.append(ctx.client_id)
-        return {"client_id": ctx.client_id}
+    def inspect_ctx(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, str]:
+        observed_client_ids.append(mcp_context.client_id)
+        return {"client_id": mcp_context.client_id}
 
     app = Litestar(route_handlers=[inspect_ctx], plugins=[LitestarMCP()])
     with TestClient(app=app) as client:

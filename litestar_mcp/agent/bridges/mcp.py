@@ -10,9 +10,11 @@ from litestar import Litestar, Request
 from litestar.exceptions import SerializationException
 from litestar.handlers import BaseRouteHandler
 
+from litestar_mcp._compat import find_owning_app, resolve_handler_tags
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.spec import Agent, AgentGroup
 from litestar_mcp.agent.workflow import WorkflowContext, WorkflowEngine, _collect_workflow_edges
+from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.schema_builder import (
     cached_schema_for_handler,
     type_to_json_schema,
@@ -20,7 +22,7 @@ from litestar_mcp.core.schema_builder import (
     unwrap_root_object_schema,
 )
 from litestar_mcp.core.serialization import decode_json, to_json
-from litestar_mcp.core.tools import Tool, current_tool_context
+from litestar_mcp.core.tools import Tool
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.mcp.config import MCPConfig
 from litestar_mcp.mcp.content import (
@@ -39,7 +41,7 @@ from litestar_mcp.mcp.registry import (
     resolve_tool_annotations,
     resolve_tool_output_schema,
 )
-from litestar_mcp.mcp.service import _validate_tool_arguments, get_mcp_request_context
+from litestar_mcp.mcp.service import MCPRequestContext, _validate_tool_arguments
 from litestar_mcp.mcp.skill_controller import SkillController
 from litestar_mcp.mcp.transports.base import MCPClientTransport
 from litestar_mcp.utils import (
@@ -54,10 +56,9 @@ from litestar_mcp.utils import (
 from litestar_mcp.utils.handler_signature import get_typed_tool_parameters
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Iterable
+    from collections.abc import Awaitable
 
     from litestar_mcp.agent.workflow import DynamicWorkflow
-    from litestar_mcp.core.context import ToolContext
     from litestar_mcp.mcp.config import MCPOptKeys
 
 DEFAULT_MAX_OUTPUT_SCHEMA_CHARS = 16_384
@@ -169,12 +170,17 @@ def _build_agent_tool_plugin(
     }
     output_schema = _resolve_bridge_output_schema(root_agent.output_schema)
 
-    async def _invoke_agent_tool(prompt: str, session_id: str | None = None) -> Any:
+    async def _invoke_agent_tool(
+        prompt: str,
+        session_id: str | None = None,
+        *,
+        _tool_context: ToolContext | None = None,
+    ) -> Any:
         turn_res = await effective_runtime.run_turn(
             TurnRequest(
                 user_message=prompt,
                 session_id=session_id,
-                context=current_tool_context(),
+                context=_tool_context,
             )
         )
         if output_schema is not None and isinstance(turn_res.output, str):
@@ -306,10 +312,10 @@ async def _run_workflow_for_mcp(
     initial_state: dict[str, Any],
     *,
     has_output_schema: bool,
+    tool_ctx: ToolContext | None = None,
+    mcp_ctx: MCPRequestContext | None = None,
 ) -> dict[str, Any]:
     """Execute `workflow` through `engine`, streaming `notifications/progress` when requested."""
-    tool_ctx = current_tool_context()
-    mcp_ctx = get_mcp_request_context(default=None)
     run_id = ""
     outputs: dict[str, Any] = {}
     final_ctx: WorkflowContext | None = None
@@ -378,7 +384,12 @@ def workflow_to_mcp(
     raw_output_schema = workflow.output_schema
     output_schema = _resolve_bridge_output_schema(raw_output_schema)
 
-    async def _invoke_workflow_tool(**kwargs: Any) -> dict[str, Any]:
+    async def _invoke_workflow_tool(
+        *,
+        _tool_context: ToolContext | None = None,
+        _mcp_context: MCPRequestContext | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
         if raw_input_schema is not None:
             initial_state = dict(kwargs)
         elif isinstance(kwargs.get("input"), Mapping):
@@ -390,6 +401,8 @@ def workflow_to_mcp(
             effective_engine,
             initial_state,
             has_output_schema=raw_output_schema is not None,
+            tool_ctx=_tool_context,
+            mcp_ctx=_mcp_context,
         )
 
     plugin = LitestarMCP(config=MCPConfig(base_path=path))
@@ -723,7 +736,7 @@ def _scan_local_tool_handlers(client: LitestarMCP) -> tuple[dict[str, Any], dict
 
 
 def _resolve_owning_app(client: LitestarMCP, handlers: Sequence[Any]) -> Litestar | None:
-    """Resolve the owning `Litestar` app from `client` or handler `ownership_layers`."""
+    """Resolve the owning `Litestar` app from `client` or handler compatibility lookup."""
     direct = getattr(client, "_app", None)
     if isinstance(direct, Litestar):
         return direct
@@ -734,18 +747,15 @@ def _resolve_owning_app(client: LitestarMCP, handlers: Sequence[Any]) -> Litesta
     )
     for group in candidate_groups:
         for handler in group:
-            for layer in getattr(handler, "ownership_layers", ()):
-                if isinstance(layer, Litestar):
-                    return layer
+            found = find_owning_app(handler)
+            if found is not None:
+                return found
     return None
 
 
 def _resolve_handler_tags(handler: Any) -> set[str]:
     """Resolve effective route tags including inherited router and controller tags."""
-    resolve_tags = getattr(handler, "resolve_tags", None)
-    if callable(resolve_tags):
-        return set(cast("Iterable[str]", resolve_tags()))
-    return set(cast("Iterable[str]", getattr(handler, "tags", None) or ()))
+    return resolve_handler_tags(handler)
 
 
 def _build_execution_request(app: Litestar, ctx: "ToolContext | None") -> Request[Any, Any, Any] | None:
@@ -821,13 +831,13 @@ def _make_local_call(
 ) -> Callable[..., Any]:
     """Build an async delegate executing an app-bound route tool through `execute_tool`."""
 
-    async def _local_call(**kwargs: Any) -> Any:
+    async def _local_call(*, _tool_context: ToolContext | None = None, **kwargs: Any) -> Any:
         is_synthesized_json_tool = get_typed_tool_parameters(handler) is not None or bool(
             (getattr(handler, "opt", None) or {}).get("_mcp_raw_tool_args")
         )
         if is_synthesized_json_tool and (errors := _validate_tool_arguments(handler, kwargs)):
             raise MCPToolErrorResult({"error": "Invalid tool arguments", "errors": errors}, status_code=400)
-        request = _build_execution_request(app, current_tool_context())
+        request = _build_execution_request(app, _tool_context)
         result = await execute_tool(
             handler,
             app,
@@ -835,6 +845,7 @@ def _make_local_call(
             request=request,
             config=client.config,
             tool_name=tool_name,
+            mcp_context=_tool_context.mcp_context if _tool_context is not None else None,
         )
         return _normalize_local_tool_result(result, max_blob_bytes=client.config.max_blob_bytes)
 

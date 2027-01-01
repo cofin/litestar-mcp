@@ -20,7 +20,6 @@ from litestar_mcp.utils.handler_signature import advertise_parameter
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
-    from litestar.di import Provide
     from litestar.types import Guard
 
     from litestar_mcp.utils.handler_signature import AdvertisedHandlerParameter
@@ -258,7 +257,7 @@ def build_tool_route_handler(
     *,
     base_path: str,
     guards: "Sequence[Guard] | None" = None,
-    dependencies: "dict[str, Provide] | None" = None,
+    dependencies: "dict[str, Any] | None" = None,
 ) -> HTTPRouteHandler:
     """Return a standalone POST <base_path>/internal/tools/<name> handler for a tool."""
     if dependencies:

@@ -6,17 +6,16 @@ from typing import Any, Literal
 import msgspec
 import pytest
 from litestar import Litestar
-from litestar.di import Provide
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
+from litestar_mcp._compat import make_provider
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.core.tools import (
     Tool,
     ToolArgumentError,
     ToolCall,
-    current_tool_context,
     execute_tool_calls,
     tool,
 )
@@ -91,20 +90,17 @@ async def test_tool_execute_with_validation() -> None:
 
 
 @pytest.mark.anyio
-async def test_tool_current_context_injection() -> None:
-    """Verify current_tool_context access during tool execution."""
+async def test_tool_explicit_context_injection() -> None:
+    """Verify explicit ToolContext parameter injection during tool execution."""
 
     @tool
-    async def check_tenant() -> str:
+    async def check_tenant(ctx: ToolContext) -> str:
         """Return the active tenant ID."""
-        ctx = current_tool_context()
-        return ctx.tenant_id if ctx and ctx.tenant_id is not None else "none"
+        return ctx.tenant_id if ctx.tenant_id is not None else "none"
 
     ctx = ToolContext(tenant_id="tenant-42")
     res = await check_tenant.execute({}, context=ctx)
     assert res == "tenant-42"
-
-    assert current_tool_context() is None
 
 
 @pytest.mark.anyio
@@ -632,7 +628,11 @@ async def test_tool_execute_rejects_caller_injected_dependency_override() -> Non
     def provide_user() -> dict[str, str]:
         return {"id": "trusted", "role": "viewer"}
 
-    @tool(dependencies={"current_user": Provide(provide_user, sync_to_thread=False)})
+    @tool(
+        dependencies={
+            "current_user": make_provider(provide_user, key="current_user", scope="handler", sync_to_thread=False)
+        }
+    )
     async def secret_op(query: str, current_user: dict[str, str], ctx: ToolContext) -> dict[str, Any]:
         return {"query": query, "user": current_user, "has_ctx": isinstance(ctx, ToolContext)}
 

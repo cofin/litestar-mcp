@@ -5,10 +5,12 @@ import sys
 from typing import TYPE_CHECKING
 
 import anyio
-import click
-from click.exceptions import Exit as ClickExit
-from litestar.cli._utils import LitestarGroup
 
+from litestar_mcp._cli_compat import (
+    load_click_core,
+    load_click_module,
+    load_litestar_cli_primitives,
+)
 from litestar_mcp.acp import bridge as bridge_transport
 from litestar_mcp.acp.bridge import (
     BEARER_TOKEN_PREFIX,
@@ -27,9 +29,16 @@ from litestar_mcp.mcp.cli import (
 )
 
 if TYPE_CHECKING:
+    import click
     from litestar import Litestar
+    from litestar.cli._utils import LitestarGroup
 
     from litestar_mcp.acp.plugin import LitestarACP
+else:
+    click = load_click_module()
+    LitestarGroup = load_litestar_cli_primitives().group
+
+_, ClickExit = load_click_core()
 
 __all__ = (
     "acp_bridge",

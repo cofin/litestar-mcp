@@ -48,12 +48,13 @@ from a2a.utils.errors import (
 )
 from litestar import Litestar
 from litestar.exceptions import ImproperlyConfiguredException, LitestarException
-from litestar.plugins import InitPluginProtocol
+from litestar.plugins import InitPlugin
 from litestar.testing import AsyncTestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.a2a import A2AConfig, LitestarA2A
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION
+from tests.conftest import NO_LOGGING_KWARGS
 
 pytestmark = pytest.mark.integration
 
@@ -406,7 +407,7 @@ async def test_tenant_from_params_reaches_context() -> None:
     assert [context.tenant for context in handler.contexts] == ["", "acme", ""]
 
 
-def _plugin_orders(card: AgentCard, handler: RequestHandler, mcp: LitestarMCP) -> dict[str, list[InitPluginProtocol]]:
+def _plugin_orders(card: AgentCard, handler: RequestHandler, mcp: LitestarMCP) -> dict[str, list[InitPlugin]]:
     a2a = LitestarA2A(card, handler)
     return {"mcp_first": [mcp, a2a], "a2a_first": [a2a, mcp]}
 
@@ -611,7 +612,7 @@ async def test_prefetch_disconnect_wins_ready_first_event(
                 await anyio.lowlevel.checkpoint()
                 finalized.set()
 
-    app = Litestar(plugins=[LitestarA2A(make_card(), Handler())], logging_config=None)
+    app = Litestar(plugins=[LitestarA2A(make_card(), Handler())], **NO_LOGGING_KWARGS)
     messages: Iterator[dict[str, Any]] = iter(
         [
             {"type": "http.request", "body": json.dumps(send_payload("SendStreamingMessage")).encode()},
@@ -699,7 +700,7 @@ async def test_stream_cleanup_deadline_reports_incomplete_finalization(caplog: p
                 finalized.set()
 
     config = A2AConfig(stream_cleanup_timeout=0.01)
-    app = Litestar(plugins=[LitestarA2A(make_card(), Handler(), config)], logging_config=None)
+    app = Litestar(plugins=[LitestarA2A(make_card(), Handler(), config)], **NO_LOGGING_KWARGS)
     requested = False
 
     async def receive() -> dict[str, Any]:

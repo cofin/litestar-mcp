@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 from litestar import Litestar, delete, get, post, put
+from litestar.params import FromPath
 from litestar.testing import AsyncTestClient
 
 from litestar_mcp import MCP, LitestarMCP, MCPConfig
@@ -104,7 +105,7 @@ async def test_http_method_annotation_inference_and_opt_overrides() -> "None":
         return []
 
     @put("/items/{item_id:str}", opt={"mcp_tool": "replace_item"}, sync_to_thread=False)
-    def replace_item(item_id: "str") -> "dict[str, str]":
+    def replace_item(item_id: FromPath[str]) -> "dict[str, str]":
         """Replace item."""
         return {"id": item_id}
 
@@ -117,7 +118,7 @@ async def test_http_method_annotation_inference_and_opt_overrides() -> "None":
         sync_to_thread=False,
     )
     @mcp_tool("delete_item", scopes=["items:delete"])
-    def delete_item(item_id: "str") -> "None":
+    def delete_item(item_id: FromPath[str]) -> "None":
         """Delete item."""
 
     @tool(name="standalone_plain")

@@ -8,12 +8,13 @@ from dishka import Provider, Scope, from_context, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, LitestarProvider, setup_dishka
 from litestar import Litestar
 from litestar.connection import ASGIConnection
-from litestar.di import Provide
+from litestar.di import NamedDependency
 from litestar.exceptions import PermissionDeniedException
 from litestar.handlers import BaseRouteHandler
-from litestar.params import Dependency
+from litestar.params import SkipValidation
 from litestar.testing import TestClient
 
+from litestar_mcp._compat import make_provider
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.tools import tool
 from litestar_mcp.mcp.config import MCPConfig
@@ -54,7 +55,11 @@ class StateAndDISkillController(SkillController):
     description = "Demonstrates state sharing and DI."
     tags = ("state", "demo")
     examples = ("Run state test",)
-    dependencies = {"service_token": Provide(lambda: "secret-token-123", sync_to_thread=False)}
+    dependencies = {
+        "service_token": make_provider(
+            lambda: "secret-token-123", key="service_token", scope="handler", sync_to_thread=False
+        )
+    }
 
     def __init__(self, owner: Any = None) -> None:
         super().__init__(owner)
@@ -213,19 +218,31 @@ class UniversalDISkillController(SkillController):
     name = "universal_di"
     description = "Universal DI skill controller."
     dependencies = {
-        "controller_svc": Provide(lambda: _CustomService("litestar-ctrl"), sync_to_thread=False),
+        "controller_svc": make_provider(
+            lambda: _CustomService("litestar-ctrl"),
+            key="controller_svc",
+            scope="handler",
+            sync_to_thread=False,
+        ),
     }
 
     @tool(
         description="Use Litestar Provide and Dependency markers.",
-        dependencies={"tool_svc": Provide(lambda: _CustomService("litestar-tool"), sync_to_thread=False)},
+        dependencies={
+            "tool_svc": make_provider(
+                lambda: _CustomService("litestar-tool"),
+                key="tool_svc",
+                scope="handler",
+                sync_to_thread=False,
+            )
+        },
     )
     def with_litestar_di(
         self,
         item: str,
         controller_svc: _CustomService,
         tool_svc: _CustomService,
-        explicit_dep: Annotated[str, Dependency(skip_validation=True)] = "default-dep",
+        explicit_dep: NamedDependency[SkipValidation[str]] = "default-dep",
     ) -> dict[str, str]:
         """Run tool with Litestar native DI."""
         return {
@@ -277,7 +294,14 @@ async def test_universal_di_litestar_provide_and_direct_execute() -> None:
     config = MCPConfig(skill_controllers=[UniversalDISkillController])
     app = Litestar(
         plugins=[LitestarMCP(config=config)],
-        dependencies={"explicit_dep": Provide(lambda: "from-app-di", sync_to_thread=False)},
+        dependencies={
+            "explicit_dep": make_provider(
+                lambda: "from-app-di",
+                key="explicit_dep",
+                scope="handler",
+                sync_to_thread=False,
+            )
+        },
     )
     with TestClient(app=app) as client:
         call_res = mcp_post(

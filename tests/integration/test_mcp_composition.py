@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 import httpx2
 import pytest
 from litestar import Litestar, get
+from litestar.di import NamedDependency
+from litestar.params import FromQuery
 from litestar.testing import AsyncTestClient, TestClient
 
 from litestar_mcp import (
@@ -14,9 +16,9 @@ from litestar_mcp import (
     Elicit,
     LitestarMCP,
     MCPConfig,
+    MCPRequestContext,
     MCPRequestStateConfig,
     Resolve,
-    get_mcp_request_context,
     mcp_tool,
 )
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS
@@ -39,11 +41,10 @@ from litestar_mcp.mcp.routes import (
 )
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 from litestar_mcp.mcp.transforms import BaseTransform, ToolTransform, VersionFilter, Visibility
+from tests.conftest import NO_LOGGING_KWARGS
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
-
-    from litestar_mcp.mcp.service import MCPRequestContext
 
 _PLACEHOLDER_TOKEN = "test-token-placeholder"
 
@@ -156,17 +157,17 @@ def test_request_meta_frozen_across_rpc_methods(method: "str", use_progress: "bo
     server.add_transform(observer)
 
     @server.tool("inspect_tool")
-    def inspect_tool() -> "dict[str, str]":
-        label = _assert_frozen_meta_payload(get_mcp_request_context().meta)
+    def inspect_tool(mcp_context: MCPRequestContext) -> "dict[str, str]":
+        label = _assert_frozen_meta_payload(mcp_context.meta)
         return {"label": label}
 
     @server.resource("inspect://meta", name="inspect_res")
-    def inspect_res() -> "str":
-        return _assert_frozen_meta_payload(get_mcp_request_context().meta)
+    def inspect_res(mcp_context: NamedDependency[MCPRequestContext]) -> "str":
+        return _assert_frozen_meta_payload(mcp_context.meta)
 
     @server.prompt("inspect_prompt")
-    def inspect_prompt() -> "str":
-        return _assert_frozen_meta_payload(get_mcp_request_context().meta)
+    def inspect_prompt(mcp_context: MCPRequestContext) -> "str":
+        return _assert_frozen_meta_payload(mcp_context.meta)
 
     meta_payload: dict[str, Any] = {"example.org/payload": {"items": [{"label": f"tag-{method}"}]}}
     if use_progress:
@@ -213,8 +214,8 @@ async def test_request_meta_absent_empty_and_invalid_across_rpcs(method: "str", 
     """Verify absent `_meta` stays `None`, empty `{}` freezes to empty proxy, and `None` fails with `INVALID_PARAMS`."""
     server = MCP("meta-edge-cases", logging_config=None)
 
-    def _describe_meta() -> "str":
-        meta = get_mcp_request_context().meta
+    def _describe_meta(mcp_context: MCPRequestContext) -> "str":
+        meta = mcp_context.meta
         if meta is None:
             return "NONE"
         assert isinstance(meta, MappingProxyType)
@@ -223,16 +224,16 @@ async def test_request_meta_absent_empty_and_invalid_across_rpcs(method: "str", 
         return f"DICT:{len(meta)}"
 
     @server.tool("check_tool")
-    def check_tool() -> "str":
-        return _describe_meta()
+    def check_tool(mcp_context: MCPRequestContext) -> "str":
+        return _describe_meta(mcp_context)
 
     @server.resource("check://meta", name="check_res")
-    def check_res() -> "str":
-        return _describe_meta()
+    def check_res(mcp_context: NamedDependency[MCPRequestContext]) -> "str":
+        return _describe_meta(mcp_context)
 
     @server.prompt("check_prompt")
-    def check_prompt() -> "str":
-        return _describe_meta()
+    def check_prompt(mcp_context: MCPRequestContext) -> "str":
+        return _describe_meta(mcp_context)
 
     base_params: dict[str, dict[str, Any]] = {
         "tools/call": {"name": "check_tool", "arguments": {}},
@@ -307,7 +308,7 @@ def test_param_header_validation_skipped_when_transforms_active() -> "None":
         },
     )
     @get("/vault", tags=["secret"], sync_to_thread=False)
-    def vault_read(key: "str") -> "dict[str, str]":
+    def vault_read(key: FromQuery[str]) -> "dict[str, str]":
         return {"secret": key}
 
     @mcp_tool(
@@ -319,10 +320,10 @@ def test_param_header_validation_skipped_when_transforms_active() -> "None":
         },
     )
     @get("/lookup", tags=["public"], sync_to_thread=False)
-    def raw_lookup(raw_id: "str") -> "dict[str, str]":
+    def raw_lookup(raw_id: FromQuery[str]) -> "dict[str, str]":
         return {"found": raw_id}
 
-    plain_app = Litestar(route_handlers=[vault_read, raw_lookup], plugins=[LitestarMCP()], logging_config=None)
+    plain_app = Litestar(route_handlers=[vault_read, raw_lookup], plugins=[LitestarMCP()], **NO_LOGGING_KWARGS)
     with TestClient(app=plain_app) as plain_client:
         mismatch_resp = _post_modern(
             plain_client,
@@ -341,7 +342,7 @@ def test_param_header_validation_skipped_when_transforms_active() -> "None":
     transformed_app = Litestar(
         route_handlers=[vault_read, raw_lookup],
         plugins=[LitestarMCP(transformed_config)],
-        logging_config=None,
+        **NO_LOGGING_KWARGS,
     )
     with TestClient(app=transformed_app) as transformed_client:
         hidden_resp = _post_modern(
@@ -378,7 +379,7 @@ def test_param_header_validation_enforced_with_non_reshaping_transforms(transfor
         },
     )
     @get("/item-lookup", tags=["public"], sync_to_thread=False)
-    def item_lookup(item_id: "str") -> "dict[str, str]":
+    def item_lookup(item_id: FromQuery[str]) -> "dict[str, str]":
         return {"found": item_id}
 
     transforms_by_kind: dict[str, list[Any]] = {
@@ -389,7 +390,7 @@ def test_param_header_validation_enforced_with_non_reshaping_transforms(transfor
     app = Litestar(
         route_handlers=[item_lookup],
         plugins=[LitestarMCP(MCPConfig(transforms=transforms_by_kind[transform_kind]))],
-        logging_config=None,
+        **NO_LOGGING_KWARGS,
     )
     with TestClient(app=app) as client:
         mismatch_resp = _post_modern(
@@ -851,8 +852,8 @@ async def test_as_proxy_end_to_end_over_streamable_http() -> "None":
     upstream = MCP("upstream-srv", logging_config=None)
 
     @upstream.tool("inspect_caller")
-    def inspect_caller(query: "str") -> "dict[str, Any]":
-        req = get_mcp_request_context().request
+    def inspect_caller(query: "str", mcp_context: MCPRequestContext) -> "dict[str, Any]":
+        req = mcp_context.request
         assert req is not None
         return {
             "query": query,

@@ -305,11 +305,11 @@ def test_mcp_endpoint_still_serves_with_skills_field(tmp_path: Path) -> "None":
     """Test MCP endpoint works with skills field (regression guard for msgspec)."""
     del tmp_path
     app = Litestar(plugins=[LitestarMCP(MCPConfig())])
-    client = TestClient(app=app)
-    response = mcp_post(client, "server/discover")
-    assert response.status_code == 200
-    body = response.json()
-    assert "result" in body
+    with TestClient(app=app) as client:
+        response = mcp_post(client, "server/discover")
+        assert response.status_code == 200
+        body = response.json()
+        assert "result" in body
 
 
 def test_root_exports_skills_config() -> "None":

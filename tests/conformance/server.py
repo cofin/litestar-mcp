@@ -5,16 +5,17 @@ import os
 from typing import Annotated, Any
 
 from litestar import Litestar, get
-from litestar.params import Parameter
+from litestar.di import NamedDependency
+from litestar.params import FromPath, FromQuery, QueryParameter
 from litestar.response import Response
 
 from litestar_mcp import (
     LitestarMCP,
     MCPConfig,
     MCPInputRequiredResult,
+    MCPRequestContext,
     MCPTaskConfig,
     MCPToolResult,
-    get_mcp_request_context,
     mcp_prompt,
     mcp_tool,
 )
@@ -51,7 +52,7 @@ _JSON_SCHEMA_2020_12 = {
 
 
 @get("/conformance/greet", mcp_tool="greet", sync_to_thread=False)
-def greet(name: str) -> str:
+def greet(name: FromQuery[str]) -> str:
     return f"Hello, {name}!"
 
 
@@ -124,7 +125,7 @@ def missing_capability() -> str:
     include_in_schema=False,
     sync_to_thread=False,
 )
-def custom_header(value: Annotated[str, Parameter(schema_extra={"x-mcp-header": "Value"})]) -> str:
+def custom_header(value: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "Value"})]) -> str:
     return value
 
 
@@ -140,7 +141,7 @@ def json_schema_tool() -> str:
 
 @get("/conformance/slow")
 @mcp_tool(name="slow_compute", task_support="optional")
-async def slow_compute(seconds: float = 0, label: str = "") -> str:
+async def slow_compute(seconds: FromQuery[float] = 0, label: FromQuery[str] = "") -> str:
     await asyncio.sleep(seconds)
     return label
 
@@ -160,9 +161,11 @@ async def protocol_error_job() -> None:
 
 @get("/conformance/confirm")
 @mcp_tool(name="confirm_delete", task_support="optional")
-async def confirm_delete(filename: str) -> MCPInputRequiredResult | str:
-    context = get_mcp_request_context()
-    if not context.input_responses:
+async def confirm_delete(
+    filename: FromQuery[str],
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | str:
+    if not mcp_context.input_responses:
         return MCPInputRequiredResult(
             input_requests={
                 "confirmation": {
@@ -179,9 +182,8 @@ async def confirm_delete(filename: str) -> MCPInputRequiredResult | str:
 
 @get("/conformance/multi-input")
 @mcp_tool(name="multi_input", task_support="required")
-async def multi_input() -> MCPInputRequiredResult | str:
-    context = get_mcp_request_context()
-    if not context.input_responses:
+async def multi_input(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | str:
+    if not mcp_context.input_responses:
         return MCPInputRequiredResult(
             input_requests={
                 "first": {
@@ -204,9 +206,8 @@ async def multi_input() -> MCPInputRequiredResult | str:
 
 
 @get("/conformance/mrtr", mcp_tool="test_input_required_result_elicitation", sync_to_thread=False)
-def input_required_elicitation() -> MCPInputRequiredResult | str:
-    context = get_mcp_request_context()
-    if context.input_responses:
+def input_required_elicitation(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | str:
+    if mcp_context.input_responses:
         return "Hello from the completed elicitation."
     return MCPInputRequiredResult(
         input_requests={
@@ -226,10 +227,11 @@ def input_required_elicitation() -> MCPInputRequiredResult | str:
 
 
 @get("/conformance/mrtr/sampling", mcp_tool="test_input_required_result_sampling", sync_to_thread=False)
-def input_required_sampling() -> MCPInputRequiredResult | dict[str, Any]:
-    context = get_mcp_request_context()
-    if context.input_responses:
-        return {"sampling": context.input_responses["capital_question"]}
+def input_required_sampling(
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, Any]:
+    if mcp_context.input_responses:
+        return {"sampling": mcp_context.input_responses["capital_question"]}
     return MCPInputRequiredResult(
         input_requests={
             "capital_question": {
@@ -249,21 +251,23 @@ def input_required_sampling() -> MCPInputRequiredResult | dict[str, Any]:
 
 
 @get("/conformance/mrtr/roots", mcp_tool="test_input_required_result_list_roots", sync_to_thread=False)
-def input_required_roots() -> MCPInputRequiredResult | dict[str, Any]:
-    context = get_mcp_request_context()
-    if context.input_responses:
-        return {"roots": context.input_responses["client_roots"]}
+def input_required_roots(
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, Any]:
+    if mcp_context.input_responses:
+        return {"roots": mcp_context.input_responses["client_roots"]}
     return MCPInputRequiredResult(input_requests={"client_roots": {"method": "roots/list", "params": {}}})
 
 
 @get("/conformance/mrtr/state", mcp_tool="test_input_required_result_request_state", sync_to_thread=False)
-def input_required_state() -> MCPInputRequiredResult | dict[str, Any]:
-    context = get_mcp_request_context()
+def input_required_state(
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, Any]:
     state = "conformance-state-ok"
-    if context.input_responses:
-        if context.request_state != state:
+    if mcp_context.input_responses:
+        if mcp_context.request_state != state:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Invalid requestState"))
-        return {"message": "state-ok", "input": context.input_responses["confirm"]}
+        return {"message": "state-ok", "input": mcp_context.input_responses["confirm"]}
     return MCPInputRequiredResult(
         input_requests={
             "confirm": {
@@ -283,13 +287,14 @@ def input_required_state() -> MCPInputRequiredResult | dict[str, Any]:
 
 
 @get("/conformance/mrtr/multiple", mcp_tool="test_input_required_result_multiple_inputs", sync_to_thread=False)
-def input_required_multiple() -> MCPInputRequiredResult | dict[str, Any]:
-    context = get_mcp_request_context()
+def input_required_multiple(
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, Any]:
     state = "conformance-multiple-input-state"
-    if context.input_responses:
-        if context.request_state != state:
+    if mcp_context.input_responses:
+        if mcp_context.request_state != state:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Invalid requestState"))
-        return {"inputs": context.input_responses}
+        return {"inputs": mcp_context.input_responses}
     return MCPInputRequiredResult(
         input_requests={
             "user_name": {
@@ -322,11 +327,12 @@ def input_required_multiple() -> MCPInputRequiredResult | dict[str, Any]:
 
 
 @get("/conformance/mrtr/multi-round", mcp_tool="test_input_required_result_multi_round", sync_to_thread=False)
-def input_required_multi_round() -> MCPInputRequiredResult | dict[str, Any]:
-    context = get_mcp_request_context()
-    if context.request_state == "conformance-round-2":
-        return {"message": "multi-round complete", "input": context.input_responses}
-    if context.request_state == "conformance-round-1":
+def input_required_multi_round(
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, Any]:
+    if mcp_context.request_state == "conformance-round-2":
+        return {"message": "multi-round complete", "input": mcp_context.input_responses}
+    if mcp_context.request_state == "conformance-round-1":
         return MCPInputRequiredResult(
             input_requests={
                 "step2": {
@@ -362,11 +368,12 @@ def input_required_multi_round() -> MCPInputRequiredResult | dict[str, Any]:
 
 
 @get("/conformance/mrtr/tampered", mcp_tool="test_input_required_result_tampered_state", sync_to_thread=False)
-def input_required_tampered_state() -> MCPInputRequiredResult | dict[str, Any]:
-    context = get_mcp_request_context()
+def input_required_tampered_state(
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, Any]:
     state = "signed-conformance-state"
-    if context.input_responses:
-        if context.request_state != state:
+    if mcp_context.input_responses:
+        if mcp_context.request_state != state:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="requestState integrity failure"))
         return {"message": "state accepted"}
     return MCPInputRequiredResult(
@@ -384,11 +391,12 @@ def input_required_tampered_state() -> MCPInputRequiredResult | dict[str, Any]:
 
 
 @get("/conformance/mrtr/capabilities", mcp_tool="test_input_required_result_capabilities", sync_to_thread=False)
-def input_required_capabilities() -> MCPInputRequiredResult | dict[str, Any]:
-    context = get_mcp_request_context()
-    if context.input_responses:
-        return {"inputs": context.input_responses}
-    capabilities = context.client_capabilities or {}
+def input_required_capabilities(
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, Any]:
+    if mcp_context.input_responses:
+        return {"inputs": mcp_context.input_responses}
+    capabilities = mcp_context.client_capabilities or {}
     requests: dict[str, dict[str, Any]] = {}
     if "sampling" in capabilities:
         requests["sample"] = {
@@ -437,23 +445,24 @@ class _Money:
 
 
 @get("/conformance/logging", mcp_tool="test_logging_tool")
-async def logging_tool() -> str:
+async def logging_tool(mcp_context: NamedDependency[MCPRequestContext]) -> str:
     """Emit info and error MCP log notifications for logging conformance."""
-    ctx = get_mcp_request_context()
-    await ctx.log("info", "Conformance info log", logger="conformance")
-    await ctx.log("error", "Conformance error log", logger="conformance")
+    await mcp_context.log("info", "Conformance info log", logger="conformance")
+    await mcp_context.log("error", "Conformance error log", logger="conformance")
     return "Emitted info and error log notifications."
 
 
 @get("/conformance/interop-task")
 @mcp_tool(name="interop_task_job", task_support="optional")
-async def interop_task_job(label: str = "done") -> dict[str, str]:
+async def interop_task_job(
+    mcp_context: NamedDependency[MCPRequestContext],
+    label: FromQuery[str] = "done",
+) -> dict[str, str]:
     """Run an optional-task tool emitting progress and info logs."""
-    ctx = get_mcp_request_context()
-    if ctx.progress_token is not None:
-        await ctx.report_progress(1, total=2, message="Interop step 1")
-        await ctx.report_progress(2, total=2, message="Interop step 2")
-    await ctx.log("info", f"Interop task finished: {label}", logger="conformance.task")
+    if mcp_context.progress_token is not None:
+        await mcp_context.report_progress(1, total=2, message="Interop step 1")
+        await mcp_context.report_progress(2, total=2, message="Interop step 2")
+    await mcp_context.log("info", f"Interop task finished: {label}", logger="conformance.task")
     return {"status": "ok", "label": label}
 
 
@@ -469,7 +478,7 @@ async def interop_task_job(label: str = "done") -> dict[str, str]:
     output_schema=True,
     meta={"ui": {"resourceUri": "ui://conformance/widget.html"}},
 )
-def structured_quote(cents: int = 1250) -> dict[str, Any]:
+def structured_quote(cents: FromQuery[int] = 1250) -> dict[str, Any]:
     """Return a structured quote payload encoded with ``_Money``."""
     return {"amount": _Money(cents), "currency": "USD"}
 
@@ -504,9 +513,10 @@ async def trigger_prompt_change() -> str:
 
 @get("/conformance/task-with-input")
 @mcp_tool(name="test_tool_with_task", task_support="required", task_input_before_start=True)
-async def task_with_input() -> MCPInputRequiredResult | dict[str, Any]:
-    context = get_mcp_request_context()
-    if not context.input_responses:
+async def task_with_input(
+    mcp_context: NamedDependency[MCPRequestContext],
+) -> MCPInputRequiredResult | dict[str, Any]:
+    if not mcp_context.input_responses:
         return MCPInputRequiredResult(
             input_requests={
                 "user_name": {
@@ -518,7 +528,7 @@ async def task_with_input() -> MCPInputRequiredResult | dict[str, Any]:
                 }
             }
         )
-    return {"message": "Task completed with gathered input.", "user_name": context.input_responses["user_name"]}
+    return {"message": "Task completed with gathered input.", "user_name": mcp_context.input_responses["user_name"]}
 
 
 @get(
@@ -550,7 +560,7 @@ def static_binary() -> Response[bytes]:
     mcp_resource_mime_type="application/json",
     sync_to_thread=False,
 )
-def template_resource(id: str) -> dict[str, Any]:  # noqa: A002
+def template_resource(id: FromPath[str]) -> dict[str, Any]:  # noqa: A002
     return {"id": id, "templateTest": True, "data": f"Data for ID: {id}"}
 
 
@@ -569,8 +579,7 @@ def prompt_with_arguments(arg1: str, arg2: str) -> str:
 
 
 @mcp_prompt(name="test_input_required_result_prompt", description="A prompt requiring client context.")
-def input_required_prompt() -> MCPInputRequiredResult | str:
-    context = get_mcp_request_context()
+def input_required_prompt(context: MCPRequestContext) -> MCPInputRequiredResult | str:
     if context.input_responses:
         return "Prompt completed with client context."
     return MCPInputRequiredResult(

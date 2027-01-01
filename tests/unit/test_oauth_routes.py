@@ -185,6 +185,8 @@ def test_protected_resource_metadata_router_respects_advertising_flags_and_handl
     for route in app.routes:
         if isinstance(route, HTTPRoute) and route.path.startswith("/.well-known/oauth-protected-resource"):
             for handler in route.route_handlers:
+                if "GET" not in handler.http_methods:
+                    continue
                 assert handler.opt.get("exclude_from_auth") is True
                 assert handler.include_in_schema is False
 
@@ -638,7 +640,7 @@ def test_authenticate_mcp_http_request_populates_scope_identity(
             content={
                 "subject": auth_obj.subject,
                 "user": user_obj,
-                "owner_id": request.scope.get("litestar_mcp.owner_id"),
+                "owner_id": request.scope.get("state", {}).get("litestar_mcp.owner_id"),
             },
             status_code=200,
             media_type=MediaType.JSON,
@@ -667,7 +669,7 @@ def test_authenticate_mcp_http_request_preserves_existing_scope_user() -> None:
         assert auth_err is None
         return {
             "user": request.scope["user"],
-            "owner_id": cast("dict[str, Any]", request.scope)["litestar_mcp.owner_id"],
+            "owner_id": cast("dict[str, Any]", request.scope)["state"]["litestar_mcp.owner_id"],
             "subject": request.scope["auth"].subject,
         }
 
@@ -711,7 +713,7 @@ def test_mcp_oauth_middleware_runs_before_guards_and_stays_router_scoped() -> No
             "payload": payload,
             "subject": request.scope["auth"].subject,
             "user_sub": request.scope["user"]["sub"],
-            "owner_id": cast("dict[str, Any]", request.scope)["litestar_mcp.owner_id"],
+            "owner_id": cast("dict[str, Any]", request.scope)["state"]["litestar_mcp.owner_id"],
         }
 
     @get("/public")

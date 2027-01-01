@@ -13,10 +13,10 @@ from litestar import Litestar, Request, get, post
 from litestar.events import listener
 from litestar.params import JSONBody  # noqa: TC002
 
-from litestar_mcp import LitestarMCP, get_mcp_request_context, tool
+from litestar_mcp import LitestarMCP, MCPRequestContext, tool
 from litestar_mcp.mcp.bridge import run_stdio_streamable_http_bridge
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport, _app_lifespan, run_stdio_async
-from tests.conftest import BridgeBytesSink, BridgeQueuedBytesSource
+from tests.conftest import NO_LOGGING_KWARGS, BridgeBytesSink, BridgeQueuedBytesSource
 
 
 def _rpc_line(method: str, params: "dict[str, Any] | None" = None, *, msg_id: int = 1) -> bytes:
@@ -98,7 +98,7 @@ async def test_stdio_body_cancellation_finishes_native_lifespan(cancellation: st
         await asyncio.sleep(0)
         shutdown_finished.set()
 
-    app = Litestar(lifespan=[resource], on_shutdown=[shutdown], logging_config=None)
+    app = Litestar(lifespan=[resource], on_shutdown=[shutdown], **NO_LOGGING_KWARGS)
 
     async def run() -> None:
         with scope:
@@ -151,7 +151,7 @@ async def test_stdio_preserves_body_exception_when_shutdown_fails(
             raise RuntimeError(msg)
         await asyncio.Event().wait()
 
-    app = Litestar(lifespan=[resource], on_shutdown=[shutdown], logging_config=None)
+    app = Litestar(lifespan=[resource], on_shutdown=[shutdown], **NO_LOGGING_KWARGS)
     with pytest.raises(ValueError) as caught, anyio.fail_after(2):
         async with _app_lifespan(app, shutdown_timeout=0.02):
             await bridge()
@@ -185,7 +185,7 @@ async def test_stdio_preserves_body_cancellation_when_shutdown_times_out(caplog:
             shutdown_cancelled.set()
 
     with pytest.raises(asyncio.CancelledError) as caught, anyio.fail_after(2):
-        async with _app_lifespan(Litestar(on_shutdown=[shutdown], logging_config=None), shutdown_timeout=0.02):
+        async with _app_lifespan(Litestar(on_shutdown=[shutdown], **NO_LOGGING_KWARGS), shutdown_timeout=0.02):
             await bridge()
 
     assert caught.value is original
@@ -204,7 +204,7 @@ async def test_stdio_shutdown_timeout_is_logged_and_releases_caller(caplog: pyte
             shutdown_cancelled.set()
 
     with anyio.fail_after(2):
-        async with _app_lifespan(Litestar(on_shutdown=[shutdown], logging_config=None), shutdown_timeout=0.02):
+        async with _app_lifespan(Litestar(on_shutdown=[shutdown], **NO_LOGGING_KWARGS), shutdown_timeout=0.02):
             pass
 
     assert shutdown_cancelled.is_set()
@@ -588,8 +588,7 @@ async def test_stdio_typed_tool_json_and_request_meta() -> None:
     plugin = LitestarMCP()
 
     @tool
-    async def whoami(values: list[dict[str, int]]) -> "dict[str, Any]":
-        context = get_mcp_request_context()
+    async def whoami(values: list[dict[str, int]], context: MCPRequestContext) -> "dict[str, Any]":
         assert context.meta is not None
         entries = context.meta["example.org/entries"]
         assert isinstance(entries, tuple)
@@ -637,7 +636,7 @@ async def test_stdio_body_exception_keeps_its_cause_chain() -> None:
         except ValueError as exc:
             raise RuntimeError(msg) from exc
 
-    app = Litestar(logging_config=None)
+    app = Litestar(**NO_LOGGING_KWARGS)
     with pytest.raises(RuntimeError) as caught, anyio.fail_after(2):
         async with _app_lifespan(app, shutdown_timeout=0.5):
             await bridge()
@@ -652,7 +651,7 @@ async def test_stdio_body_exception_without_cause_gains_no_lifespan_context(capl
     async def bridge() -> None:
         raise original
 
-    app = Litestar(logging_config=None)
+    app = Litestar(**NO_LOGGING_KWARGS)
     with pytest.raises(RuntimeError) as caught, anyio.fail_after(2):
         async with _app_lifespan(app, shutdown_timeout=0.5):
             await bridge()
@@ -677,7 +676,7 @@ async def test_stdio_logs_hook_failure_raised_after_the_cleanup_deadline(caplog:
         except BaseException as exc:
             raise RuntimeError(msg) from exc
 
-    app = Litestar(on_shutdown=[shutdown], logging_config=None)
+    app = Litestar(on_shutdown=[shutdown], **NO_LOGGING_KWARGS)
     with pytest.raises(ValueError) as caught, anyio.fail_after(2):
         async with _app_lifespan(app, shutdown_timeout=0.02):
             await bridge()

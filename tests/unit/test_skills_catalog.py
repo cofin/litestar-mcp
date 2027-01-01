@@ -12,11 +12,12 @@ from unittest.mock import MagicMock
 import pytest
 from litestar import Litestar, Request, get
 from litestar.datastructures import State
-from litestar.di import Provide
+from litestar.di import NamedDependency
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.testing import TestClient
 
 from litestar_mcp import FilesystemSkillSource, LitestarMCP
+from litestar_mcp._compat import make_provider
 from litestar_mcp.mcp.config import MCPConfig, MCPSkillsConfig
 from litestar_mcp.mcp.skills import (
     Skill,
@@ -630,7 +631,7 @@ def test_app_di_injects_skill_catalog_with_app_state() -> "None":
     source = _RecordingSkillSource([Skill.build("alpha", "Alpha")])
 
     @get("/skills")
-    async def list_app_skills(skill_catalog: SkillCatalog) -> "dict[str, list[str]]":
+    async def list_app_skills(skill_catalog: NamedDependency[SkillCatalog]) -> "dict[str, list[str]]":
         skills = await skill_catalog.list_skills()
         return {"names": [skill.name for skill in skills]}
 
@@ -649,7 +650,7 @@ def test_app_di_skills_none_injects_none() -> "None":
     """When MCPConfig(skills=None), Litestar DI supplies None for SkillCatalog | None."""
 
     @get("/maybe-skills")
-    async def check_catalog(skill_catalog: "SkillCatalog | None") -> "dict[str, bool]":
+    async def check_catalog(skill_catalog: "NamedDependency[SkillCatalog | None]") -> "dict[str, bool]":
         return {"is_none": skill_catalog is None}
 
     app = Litestar(
@@ -671,13 +672,17 @@ def test_app_di_setdefault_preserves_user_override() -> "None":
         return custom_catalog
 
     @get("/skills")
-    async def list_app_skills(skill_catalog: SkillCatalog) -> "dict[str, list[str]]":
+    async def list_app_skills(skill_catalog: NamedDependency[SkillCatalog]) -> "dict[str, list[str]]":
         skills = await skill_catalog.list_skills()
         return {"names": [skill.name for skill in skills]}
 
     app = Litestar(
         route_handlers=[list_app_skills],
-        dependencies={"skill_catalog": Provide(provide_custom_catalog, sync_to_thread=False)},
+        dependencies={
+            "skill_catalog": make_provider(
+                provide_custom_catalog, key="skill_catalog", scope="handler", sync_to_thread=False
+            )
+        },
         plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[plugin_source])))],
     )
     with TestClient(app=app) as client:

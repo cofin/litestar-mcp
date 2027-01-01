@@ -9,11 +9,12 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from litestar import Controller, Litestar, Router, get
-from litestar.di import Provide
+from litestar.di import NamedDependency  # noqa: TC002
 from litestar.exceptions import NotAuthorizedException, PermissionDeniedException
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP
+from litestar_mcp._compat import make_provider
 from tests.unit.conftest import mcp_post
 
 if TYPE_CHECKING:
@@ -212,11 +213,11 @@ def test_guard_runs_before_dependency_resolution() -> "None":
     @get(
         "/x",
         guards=[guard],
-        dependencies={"value": Provide(broken_dep, sync_to_thread=False)},
+        dependencies={"value": make_provider(broken_dep, key="value", scope="handler", sync_to_thread=False)},
         opt={"mcp_tool": "x"},
         sync_to_thread=False,
     )
-    def tool(value: "str") -> "dict[str, str]":
+    def tool(value: "NamedDependency[str]") -> "dict[str, str]":
         return {"value": value}
 
     app = Litestar(route_handlers=[tool], plugins=[LitestarMCP()])

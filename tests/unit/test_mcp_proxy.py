@@ -27,7 +27,7 @@ from litestar_mcp.mcp.proxy import (
     create_proxy,
     resolve_forwarded_headers,
 )
-from litestar_mcp.mcp.service import MCPRequestContext, get_mcp_request_context
+from litestar_mcp.mcp.service import MCPRequestContext
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
 from litestar_mcp.mcp.transforms import ToolTransform
 
@@ -123,11 +123,11 @@ def _build_remote_mcp_server(*, delay_seconds: float = 0.0) -> MCP:
         )
 
     @server.tool("echo_headers", output_schema=True)
-    async def echo_headers(tag: str = "") -> dict[str, Any]:
+    async def echo_headers(mcp_context: MCPRequestContext, tag: str = "") -> dict[str, Any]:
         """Echo selected incoming HTTP headers back to the caller."""
         if delay_seconds > 0:
             await asyncio.sleep(delay_seconds)
-        req = get_mcp_request_context().request
+        req = mcp_context.request
         headers = req.headers if req is not None else {}
         return {
             "tag": tag,
@@ -332,6 +332,9 @@ async def test_create_proxy_legacy_2025_session_mode_initializes_and_terminates_
         async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
             observed_methods.append(request.method)
             return await inner_transport.handle_async_request(request)
+
+        async def aclose(self) -> None:
+            await inner_transport.aclose()
 
     proxy = create_proxy(
         "https://remote.test/mcp",

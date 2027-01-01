@@ -2,14 +2,15 @@
 
 import ast
 from pathlib import Path
-from typing import Annotated, Any, cast
+from typing import Any, cast
 
 import pytest
 from litestar import Litestar, Request, get
 from litestar.connection import ASGIConnection
-from litestar.di import Dependency, Provide
+from litestar.di import NamedDependency
 from litestar.testing import RequestFactory
 
+from litestar_mcp._compat import make_provider
 from litestar_mcp.mcp.completions import (
     MAX_COMPLETION_VALUES,
     CompletionArgument,
@@ -305,7 +306,7 @@ def _make_async_completion_handler(captured: dict[str, Any]) -> Any:
         context_arguments: dict[str, str],
         ctx: MCPRequestContext,
         request: Any,
-        languages: Annotated[list[str], Dependency()],
+        languages: NamedDependency[list[str]],
     ) -> list[str]:
         captured.update(
             {
@@ -334,7 +335,7 @@ def _make_sync_completion_handler(captured: dict[str, Any]) -> Any:
         context_arguments: dict[str, str],
         ctx: MCPRequestContext,
         request: Any,
-        languages: Annotated[list[str], Dependency()],
+        languages: NamedDependency[list[str]],
     ) -> list[str]:
         captured.update(
             {
@@ -364,13 +365,15 @@ async def test_completion_registry_invoke_injection_and_di(handler_factory: Any)
     def provide_override() -> list[str]:
         return ["go", "zig"]
 
-    @get("/ping")
+    @get("/ping", sync_to_thread=False)
     def ping() -> str:
         return "pong"
 
     app = Litestar(
         route_handlers=[ping],
-        dependencies={"languages": Provide(provide_languages, sync_to_thread=False)},
+        dependencies={
+            "languages": make_provider(provide_languages, key="languages", scope="handler", sync_to_thread=False)
+        },
     )
     request = RequestFactory(app=app).get("/mcp")
     mcp_ctx = MCPRequestContext(client_id="client-1", owner_id="user-1", request=request)
@@ -409,7 +412,9 @@ async def test_completion_registry_invoke_injection_and_di(handler_factory: Any)
         handler,
         prompt="code_review",
         argument="language",
-        dependencies={"languages": Provide(provide_override, sync_to_thread=False)},
+        dependencies={
+            "languages": make_provider(provide_override, key="languages", scope="handler", sync_to_thread=False)
+        },
     )
     override_result = await registry.invoke(
         override_reg,
@@ -428,7 +433,11 @@ async def test_completion_registry_invoke_named_mcp_context_and_app_di_without_r
     def provide_env() -> list[str]:
         return ["staging", "production"]
 
-    app = Litestar(dependencies={"environments": Provide(provide_env, sync_to_thread=False)})
+    app = Litestar(
+        dependencies={
+            "environments": make_provider(provide_env, key="environments", scope="handler", sync_to_thread=False)
+        }
+    )
     mcp_ctx = MCPRequestContext(client_id="stdio-client", owner_id=None, request=None)
 
     def complete_env(value: str, mcp_context: Any, environments: list[str]) -> list[str]:
@@ -487,7 +496,7 @@ def test_completions_module_import_isolation() -> None:
 async def test_completion_registry_injects_generic_request_and_connection_annotations(annotation_kind: str) -> None:
     """CompletionRegistry.invoke injects Request/ASGIConnection for generic runtime and stringified annotations."""
 
-    @get("/ping")
+    @get("/ping", sync_to_thread=False)
     def ping() -> str:
         return "pong"
 

@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import anyio
 import httpx2
+from litestar import Litestar
 
 from litestar_mcp.__metadata__ import __version__
 from litestar_mcp.mcp.bridge import (
@@ -25,7 +26,6 @@ if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable
 
     from anyio.abc import ByteReceiveStream, ByteSendStream
-    from litestar import Litestar
     from litestar.types import ASGIApp
 
 __all__ = ("ASGIStreamingTransport", "MCPStdioContext", "run_stdio", "run_stdio_async")
@@ -199,9 +199,64 @@ class ASGIStreamingTransport(httpx2.AsyncBaseTransport):
         self._client = client
         self._root_path = root_path
         self._shutdown_timeout = shutdown_timeout
+        self._lifespan_task: asyncio.Task[None] | None = None
+        self._lifespan_stop: asyncio.Event | None = None
+        self._lifespan_lock: asyncio.Lock | None = None
+
+    async def _ensure_lifespan(self) -> "None":
+        """Start a Litestar 3 application's lifespan in a dedicated owner task on first request."""
+        if (
+            not isinstance(self._app, Litestar)
+            or getattr(self._app, "dependency_registry", None) is None
+            or getattr(self._app, "dependency_context", None) is not None
+            or self._lifespan_task is not None
+        ):
+            return
+        if self._lifespan_lock is None:
+            self._lifespan_lock = asyncio.Lock()
+        async with self._lifespan_lock:
+            if getattr(self._app, "dependency_context", None) is not None or self._lifespan_task is not None:
+                return
+            app = self._app
+            ready = asyncio.Event()
+            stop = asyncio.Event()
+            startup_error: list[BaseException] = []
+
+            async def _run_lifespan() -> None:
+                try:
+                    async with app.lifespan():
+                        ready.set()
+                        await stop.wait()
+                except BaseException as exc:
+                    if not ready.is_set():
+                        startup_error.append(exc)
+                        ready.set()
+                    else:
+                        raise
+
+            task = asyncio.create_task(_run_lifespan())
+            await ready.wait()
+            if startup_error:
+                with contextlib.suppress(BaseException):
+                    await task
+                raise startup_error[0]
+            self._lifespan_stop = stop
+            self._lifespan_task = task
+
+    async def aclose(self) -> "None":
+        """Tear down any Litestar 3 application lifespan started by this transport."""
+        task = self._lifespan_task
+        stop = self._lifespan_stop
+        self._lifespan_task = None
+        self._lifespan_stop = None
+        if stop is not None:
+            stop.set()
+        if task is not None:
+            await task
 
     async def handle_async_request(self, request: "httpx2.Request") -> "httpx2.Response":
         """Dispatch ``request`` to the application and return a streaming response."""
+        await self._ensure_lifespan()
         request_stream = cast("httpx2.AsyncByteStream", request.stream)
         scope = _build_scope(request, self._client, self._root_path)
         state = _ASGIResponseState()
@@ -280,9 +335,11 @@ def _seed_stdio_identity(app: "ASGIApp", context: "MCPStdioContext") -> "ASGIApp
             scope["user"] = dict(context.user) if isinstance(context.user, Mapping) else context.user
             scope["auth"] = dict(context.auth) if isinstance(context.auth, Mapping) else context.auth
             scope["session"] = dict(context.session or {})
-            scope["state"] = dict(context.state or {})
+            scope_state = scope.setdefault("state", {})
+            if context.state:
+                scope_state.update(context.state)
             if context.owner_id is not None:
-                scope[MCP_OWNER_ID_SCOPE_KEY] = context.owner_id
+                scope_state[MCP_OWNER_ID_SCOPE_KEY] = context.owner_id
         await app(scope, receive, send)
 
     return asgi

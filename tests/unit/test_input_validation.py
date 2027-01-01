@@ -13,16 +13,18 @@ from typing import Annotated, Any
 import msgspec
 import pytest
 from litestar import Litestar, get, post
-from litestar.di import NamedDependency, Provide
+from litestar.di import NamedDependency  # noqa: TC002
 from litestar.params import (
     FromQuery,
+    JSONBody,
     PathParameter,
     QueryParameter,
     SkipValidation,
 )
 from litestar.testing import TestClient
 
-from litestar_mcp import LitestarMCP, MCPConfig
+from litestar_mcp import LitestarMCP, MCPConfig, _compat
+from litestar_mcp._compat import make_provider
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION
 from litestar_mcp.mcp.service import _validate_tool_arguments
 from tests.unit.conftest import get_handler_from_app, mcp_post
@@ -35,7 +37,7 @@ def test_malformed_json_returns_parse_error_without_tool_invocation(constant: st
     calls: list[float] = []
 
     @get("/number", mcp_tool="number", sync_to_thread=False)
-    def number(value: float) -> dict[str, bool]:
+    def number(value: FromQuery[float]) -> dict[str, bool]:
         calls.append(value)
         return {"called": True}
 
@@ -128,7 +130,7 @@ class _DishkaTaskService:
 class TestInputValidation:
     def test_valid_args_pass_through(self) -> "None":
         @get("/greet", opt={"mcp_tool": "greet"}, sync_to_thread=False)
-        def greet(name: "str") -> "dict[str, str]":
+        def greet(name: "FromQuery[str]") -> "dict[str, str]":
             return {"hello": name}
 
         app = Litestar(route_handlers=[greet], plugins=[LitestarMCP(MCPConfig())])
@@ -140,7 +142,7 @@ class TestInputValidation:
 
     def test_missing_required_yields_invalid_params(self) -> "None":
         @get("/greet", opt={"mcp_tool": "greet"}, sync_to_thread=False)
-        def greet(name: "str") -> "dict[str, str]":
+        def greet(name: "FromQuery[str]") -> "dict[str, str]":
             return {"hello": name}
 
         app = Litestar(route_handlers=[greet], plugins=[LitestarMCP(MCPConfig())])
@@ -153,7 +155,7 @@ class TestInputValidation:
 
     def test_wrong_type_yields_invalid_params_with_path(self) -> "None":
         @get("/add", opt={"mcp_tool": "add"}, sync_to_thread=False)
-        def add(count: "int") -> "dict[str, int]":
+        def add(count: "FromQuery[int]") -> "dict[str, int]":
             return {"count": count}
 
         app = Litestar(route_handlers=[add], plugins=[LitestarMCP(MCPConfig())])
@@ -164,7 +166,7 @@ class TestInputValidation:
 
     def test_unexpected_argument_yields_invalid_params(self) -> "None":
         @get("/greet", opt={"mcp_tool": "greet"}, sync_to_thread=False)
-        def greet(name: "str") -> "dict[str, str]":
+        def greet(name: "FromQuery[str]") -> "dict[str, str]":
             return {"hello": name}
 
         app = Litestar(route_handlers=[greet], plugins=[LitestarMCP(MCPConfig())])
@@ -191,7 +193,7 @@ class TestInputValidation:
 
     def test_msgspec_meta_constraint_enforced(self) -> "None":
         @get("/bounded", opt={"mcp_tool": "bounded"}, sync_to_thread=False)
-        def bounded(age: "Annotated[int, msgspec.Meta(ge=0, le=120)]") -> "dict[str, int]":
+        def bounded(age: "FromQuery[Annotated[int, msgspec.Meta(ge=0, le=120)]]") -> "dict[str, int]":
             return {"age": age}
 
         app = Litestar(route_handlers=[bounded], plugins=[LitestarMCP(MCPConfig())])
@@ -202,7 +204,7 @@ class TestInputValidation:
 
     def test_nested_struct_path_is_json_pointer(self) -> "None":
         @get("/place", opt={"mcp_tool": "place"}, sync_to_thread=False)
-        def place(point: "Point") -> "dict[str, Any]":
+        def place(point: "FromQuery[Point]") -> "dict[str, Any]":
             return {"x": point.x, "y": point.y}
 
         app = Litestar(route_handlers=[place], plugins=[LitestarMCP(MCPConfig())])
@@ -214,7 +216,7 @@ class TestInputValidation:
 
     def test_empty_data_wrapper_validates_required_struct_fields(self) -> "None":
         @post("/payload", opt={"mcp_tool": "create_payload"}, sync_to_thread=False)
-        def create_payload(data: "Payload") -> "dict[str, str]":
+        def create_payload(data: "JSONBody[Payload]") -> "dict[str, str]":
             return {"title": data.title}
 
         app = Litestar(route_handlers=[create_payload], plugins=[LitestarMCP(MCPConfig())])
@@ -231,10 +233,10 @@ class TestInputValidation:
         @get(
             "/di",
             opt={"mcp_tool": "di_tool"},
-            dependencies={"secret": Provide(provide_secret)},
+            dependencies={"secret": make_provider(provide_secret, key="secret", scope="handler")},
             sync_to_thread=False,
         )
-        def di_tool(name: "str", secret: "str") -> "dict[str, str]":
+        def di_tool(name: "FromQuery[str]", secret: "NamedDependency[str]") -> "dict[str, str]":
             return {"name": name, "secret": secret}
 
         app = Litestar(route_handlers=[di_tool], plugins=[LitestarMCP(MCPConfig())])
@@ -247,7 +249,7 @@ class TestInputValidation:
 
     def test_optional_param_with_default_is_not_required(self) -> "None":
         @get("/opt", opt={"mcp_tool": "opt_tool"}, sync_to_thread=False)
-        def opt_tool(name: "str" = "world") -> "dict[str, str]":
+        def opt_tool(name: "FromQuery[str]" = "world") -> "dict[str, str]":
             return {"hello": name}
 
         app = Litestar(route_handlers=[opt_tool], plugins=[LitestarMCP(MCPConfig())])
@@ -266,21 +268,18 @@ class TestInputValidation:
         walk time, so stringified annotations resolve to real types --
         ``msgspec.convert`` would otherwise see ``'int'`` strings and bail.
         """
-        from litestar.params import Dependency
 
-        from litestar_mcp.mcp.service import _validate_tool_arguments
-
-        async def provide_pagination(limit: "int" = 20, offset: "int" = 0) -> "dict[str, int]":
+        async def provide_pagination(limit: "FromQuery[int]" = 20, offset: "FromQuery[int]" = 0) -> "dict[str, int]":
             return {"limit": limit, "offset": offset}
 
         @get(
             "/pp",
             opt={"mcp_tool": "pp_tool"},
-            dependencies={"pagination": Provide(provide_pagination)},
+            dependencies={"pagination": make_provider(provide_pagination, key="pagination", scope="handler")},
             sync_to_thread=False,
         )
         def pp_tool(
-            pagination: "Annotated[dict[str, int], Dependency(skip_validation=True)]",
+            pagination: "NamedDependency[SkipValidation[dict[str, int]]]",
         ) -> "dict[str, int]":
             return pagination
 
@@ -310,6 +309,8 @@ class TestInputValidation:
             assert json.loads(ok["result"]["content"][0]["text"]) == {"limit": 7, "offset": 3}
 
     def test_dishka_resolved_provider_param_is_not_required(self) -> "None":
+        if not _compat.HAS_OWNERSHIP_LAYERS:
+            pytest.skip("Litestar 3 Provider requires explicit Litestar DI markers on provider parameters")
         from dishka import Provider, Scope, make_async_container, provide
         from dishka.integrations.litestar import LitestarProvider, setup_dishka
 
@@ -332,7 +333,7 @@ class TestInputValidation:
 
         app = Litestar(
             route_handlers=[hello],
-            dependencies={"task_service": Provide(provide_task_service)},
+            dependencies={"task_service": make_provider(provide_task_service, key="task_service", scope="handler")},
             plugins=[LitestarMCP(MCPConfig())],
         )
         container = make_async_container(LitestarProvider(), DishkaProvider())
@@ -370,12 +371,16 @@ class TestInputValidation:
             return category_name_in
 
         @get("/items", opt={"mcp_tool": "list_items"}, sync_to_thread=False)
-        def list_items(category_filter: "list[str] | None") -> "dict[str, Any]":
+        def list_items(category_filter: "NamedDependency[list[str] | None]") -> "dict[str, Any]":
             return {"filter": category_filter}
 
         app = Litestar(
             route_handlers=[list_items],
-            dependencies={"category_filter": Provide(provide_category_filter, sync_to_thread=False)},
+            dependencies={
+                "category_filter": make_provider(
+                    provide_category_filter, key="category_filter", scope="handler", sync_to_thread=False
+                )
+            },
             plugins=[LitestarMCP(MCPConfig())],
         )
         with TestClient(app=app) as client:
