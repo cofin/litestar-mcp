@@ -15,6 +15,7 @@ import pytest
 from litestar.testing import TestClient
 from tools.prepare_release import PRInfo, ReleaseInfo, RepoUser, _write_changelog_entry, build_changelog_entry
 
+from litestar_mcp.__metadata__ import __version__
 from tests.unit.conftest import mcp_post
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -522,7 +523,7 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
             ("mcp dev", "mcp inspect", "mcp install", "mcp validate", "MockModelClient"),
             (),
         ),
-        (DOCS_DIR / "reference/index.md", ("v0.26.0", "plugin-and-config.md", "cli.md"), ("v0.25.1",)),
+        (DOCS_DIR / "reference/index.md", (f"v{__version__}", "plugin-and-config.md", "cli.md"), ("v0.25.1",)),
         (
             DOCS_DIR / "reference/completions-elicitation-and-cli.md",
             (

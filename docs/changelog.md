@@ -8,6 +8,40 @@ All notable `litestar-mcp` changes are summarized here. Entries are grouped by r
 
 ---
 
+## v0.27.0 (2027-01-01)
+
+### Features
+
+- **Support Litestar 3 alongside Litestar 2.** `litestar-mcp` now runs on both Litestar 2 (`>=2.25.0`) and Litestar 3 from one codebase. Version checks live in `litestar_mcp._compat`, and Litestar 2 helpers load lazily from `litestar_mcp._v2`. Plugins move to `InitPlugin` and `app_config.lifespan`, bind `app` during `Litestar.__init__`, support `Provider.fn` and `TypeDependency` in schemas, and subclass `litestar.di.Dependency` for `Elicit` and `Resolve` on Litestar 3. ([#190](https://github.com/cofin/litestar-mcp/pull/190))
+- **Support opt-in `httpx2` alongside `httpx`.** Outbound HTTP defaults to `httpx>=0.29,<1` with an in-repo SSE parser in `litestar_mcp.core.sse_client`. Install the optional `httpx2` extra (excluded from `all`) and set `LITESTAR_MCP_HTTP_BACKEND=httpx2`, or pass an `httpx2` client, transport, or auth instance directly, to use `httpx2` instead.
+
+### Breaking Changes
+
+- **Require Python 3.11 and raise minimum dependency floors.** Dropped Python 3.10 support (`requires-python = ">=3.11"`), raised minimums for `litestar>=2.25.0`, `anyio>=4.10`, and `litestar-queues>=0.21.0`, and moved the `litestar mcp` and `litestar acp` command groups behind the optional `cli = ["click"]` extra with plain-text output when `rich` is absent. ([#190](https://github.com/cofin/litestar-mcp/pull/190))
+- **Switch default outbound HTTP from `httpx2` back to `httpx`.** Outbound MCP transports, proxies, OpenAPI imports, OAuth helpers, and streaming model providers now use `httpx` by default. Because `httpx` uses the `certifi` CA bundle instead of OS trust stores, set `SSL_CERT_FILE` when connecting to private endpoints signed by an internal certificate authority.
+- **Remove implicit `ContextVar` request helpers.** Removed `get_mcp_request_context` and `current_tool_context`. Accept `MCPRequestContext` or `ToolContext` through dependency injection, or call `MCPRequestContext.from_request(request)` and `confirm_tool_call(..., context=mcp_context)` instead. ([#190](https://github.com/cofin/litestar-mcp/pull/190))
+- **Keep runtime dynamic tool registration inside the plugin registry.** `LitestarMCP.register_dynamic_handler` and post-startup `register_tool` register handlers in the plugin registry without calling `app.register()` after app initialization. ([#190](https://github.com/cofin/litestar-mcp/pull/190))
+- **Require an explicit `QueueService` in `QueuedTurnManager.enqueue_turn`.** Removed the silent `Task.enqueue()` fallback when `queue_service` is `None`; `enqueue_turn` now raises `ImproperlyConfiguredException`.
+- **Remove unused exports and legacy workflow dependency parameters.** Removed `NotCallableInCLIContextError`, the `execute_handler` alias (use `execute_tool`), `UIAction`, `WorkflowNode.dependencies`, `DynamicWorkflow.get_ready_nodes`, `DynamicWorkflow.add_node(..., dependencies=...)` (use `Edge` or `add_edge`), `QUEUES_INSTALLED`, `get_queues_module`, `run_agent_turn_task`, `litestar_mcp.utils.expand_template`, `litestar_mcp.utils.handler_signature.parameter_aliases`, and `DEFAULT_TYPE_ENCODERS` / `TypeEncodersMap` from `litestar_mcp.core.serialization.__all__`.
+
+### Changed
+
+- **Use `BoundedInMemoryTaskStore` by default in `acp_to_a2a`.** The ACP-to-A2A bridge now applies `A2AConfig.max_tasks` and `A2AConfig.task_ttl_seconds` by default, matching `agent_to_a2a`.
+- **Declare `DELETE /acp` as `204 No Content` in OpenAPI.** `ACPHTTPController.handle_delete` now declares `status_code=204` (`Response[None]`) instead of `200`.
+- **Share outbound URL checks across OAuth discovery and MCP transports.** `litestar_mcp.mcp.auth.security.validate_outbound_url` and `resolve_and_validate_url` now delegate to `litestar_mcp.mcp._network` and raise `URLPolicyError` (a `ValueError` subclass).
+- **Modernize packaging, tooling, and CI actions.** Switched `pyproject.toml` to PEP 639 license metadata with `hatchling>=1.27`, replaced `pyright` with `zuban` alongside `mypy`, and bumped `codecov/codecov-action` from `7.1.1` to `7.2.0` ([#178](https://github.com/cofin/litestar-mcp/pull/178)) and `amannn/action-semantic-pull-request` from `6.1.4` to `6.1.5` ([#189](https://github.com/cofin/litestar-mcp/pull/189)).
+
+### Bug Fixes
+
+- **Fix custom request classes, DTO input schemas, and status-code exception handlers on tool calls.** Internal tool execution now instantiates the handler's `request_class`, honors status-code exception handlers, filters DTO-excluded, read-only, private, renamed, and partial fields from generated tool schemas, caps fallback `MemoryStore` instances, and manages `app.lifespan()` in a dedicated task inside `ASGIStreamingTransport` on Litestar 3. ([#190](https://github.com/cofin/litestar-mcp/pull/190))
+- **Validate `call_next` arity in transform invocation pipelines.** Misconfigured transforms calling `call_next` with the wrong argument count now raise `TypeError` instead of binding shifted arguments.
+
+### Documentation
+
+- **Simplify `README.md` and refresh installation guides.** Streamlined the landing README quickstart and extras table, and documented `httpx`, opt-in `httpx2`, `SSL_CERT_FILE`, and the `cli` extra across the installation docs.
+
+---
+
 ## v0.26.0 (2026-12-22)
 
 ### Features

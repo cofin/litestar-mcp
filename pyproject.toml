@@ -134,6 +134,11 @@ filename = "pyproject.toml"
 replace = 'version = "{new_version}"'
 search = 'version = "{current_version}"'
 
+[[tool.bumpversion.files]]
+filename = "docs/reference/index.md"
+replace = "through `v{new_version}`."
+search = "through `v{current_version}`."
+
 # Ruff configuration
 [tool.ruff]
 line-length = 120
