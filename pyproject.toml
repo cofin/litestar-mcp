@@ -25,7 +25,7 @@ classifiers = [
     "Topic :: Software Development :: Libraries :: Application Frameworks",
     "Typing :: Typed",
 ]
-dependencies = ["litestar>=2.25.0", "typing-extensions>=4.0.0", "httpx>=0.29,<1", "anyio>=4.10", "pyyaml>=6.0"]
+dependencies = ["litestar>=2.25.0", "typing-extensions>=4.0.0", "httpx>=0.29,<1", "anyio>=4.1", "pyyaml>=6.0"]
 description = "Turn Litestar routes into Model Context Protocol (MCP) tools, resources, and prompts for AI agents. Auth, guards, validation, and dependency injection keep working."
 keywords = ["a2a", "acp", "agent-client-protocol", "agent2agent", "agents", "ai-agents", "asgi", "litestar", "litestar-plugin", "llm", "mcp", "mcp-client", "mcp-server", "mcp-tools", "model-context-protocol", "oauth2", "openapi"]
 license = "MIT"
@@ -78,6 +78,7 @@ doc = [
 ]
 lint = ["mypy>=1.13.0", "pre-commit>=3.5.0", "ruff>=0.17.8", "slotscheck>=0.16.5", "zuban>=0.11.0"]
 test = [
+    "anyio>=4.10",
     "litestar[standard,jwt]",
     "pytest>=8.4",
     "pytest-cov",

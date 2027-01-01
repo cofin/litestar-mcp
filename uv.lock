@@ -1554,6 +1554,7 @@ build = [
 dev = [
     { name = "advanced-alchemy" },
     { name = "aiosqlite" },
+    { name = "anyio" },
     { name = "attrs" },
     { name = "bump-my-version" },
     { name = "cattrs" },
@@ -1599,6 +1600,7 @@ lint = [
 test = [
     { name = "advanced-alchemy" },
     { name = "aiosqlite" },
+    { name = "anyio" },
     { name = "attrs" },
     { name = "cattrs" },
     { name = "coverage" },
@@ -1623,7 +1625,7 @@ test = [
 requires-dist = [
     { name = "a2a-sdk", marker = "extra == 'a2a'", specifier = ">=1.4.1" },
     { name = "a2a-sdk", marker = "extra == 'all'", specifier = ">=1.4.1" },
-    { name = "anyio", specifier = ">=4.10" },
+    { name = "anyio", specifier = ">=4.1" },
     { name = "click", marker = "extra == 'all'" },
     { name = "click", marker = "extra == 'cli'" },
     { name = "google-genai", marker = "extra == 'all'", specifier = ">=2.29.0" },
@@ -1651,6 +1653,7 @@ build = [{ name = "bump-my-version" }]
 dev = [
     { name = "advanced-alchemy" },
     { name = "aiosqlite" },
+    { name = "anyio", specifier = ">=4.10" },
     { name = "attrs" },
     { name = "bump-my-version" },
     { name = "cattrs" },
@@ -1696,6 +1699,7 @@ lint = [
 test = [
     { name = "advanced-alchemy" },
     { name = "aiosqlite" },
+    { name = "anyio", specifier = ">=4.10" },
     { name = "attrs" },
     { name = "cattrs" },
     { name = "coverage" },
