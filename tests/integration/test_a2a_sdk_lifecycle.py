@@ -10,6 +10,9 @@ from uuid import uuid4
 import anyio
 import httpx
 import pytest
+
+pytest.importorskip("a2a")
+
 from a2a.client.transports.jsonrpc import JsonRpcTransport
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.context import ServerCallContext

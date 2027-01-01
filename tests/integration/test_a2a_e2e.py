@@ -9,6 +9,9 @@ from typing import Any, cast
 import anyio
 import anyio.lowlevel
 import pytest
+
+pytest.importorskip("a2a")
+
 from a2a.client.transports.jsonrpc import JsonRpcTransport
 from a2a.client.transports.rest import RestTransport
 from a2a.server.context import ServerCallContext

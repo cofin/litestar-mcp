@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock
 import anyio
 import httpx
 import pytest
+
+pytest.importorskip("a2a")
+
 from a2a.auth.user import User
 from a2a.client import (
     A2ACardResolver,

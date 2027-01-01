@@ -121,7 +121,14 @@ jobs:
           for module in walk_packages(litestar_mcp.__path__, "litestar_mcp."):
               if any(part.startswith("_") for part in module.name.split(".")):
                   continue
-              package = next((pkg for prefix, pkg in OPTIONAL_MODULES.items() if module.name.startswith(prefix)), None)
+              package = next(
+                  (
+                      pkg
+                      for prefix, pkg in OPTIONAL_MODULES.items()
+                      if module.name == prefix or module.name.startswith(f"{prefix}.")
+                  ),
+                  None,
+              )
               if package is not None and not with_extras:
                   try:
                       importlib.import_module(module.name)
