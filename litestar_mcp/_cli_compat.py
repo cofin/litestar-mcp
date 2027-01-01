@@ -185,14 +185,7 @@ class PlainConsole:
         self._stderr = stderr
         self._file = file
 
-    def print(
-        self,
-        *objects: Any,
-        sep: str = " ",
-        end: str = "\n",
-        markup: bool = True,
-        **kwargs: Any,
-    ) -> None:
+    def print(self, *objects: Any, sep: str = " ", end: str = "\n", markup: bool = True, **kwargs: Any) -> None:
         """Write rendered values after optionally stripping Rich markup tags."""
         del kwargs
         rendered = [strip_rich_markup(obj) if markup and isinstance(obj, str) else str(obj) for obj in objects]
@@ -301,9 +294,7 @@ def load_litestar_cli_primitives() -> LitestarCLIPrimitives:
         _collect_attrs(module, resolved, ("LitestarGroup", "LitestarEnv", "console"))
         if "LitestarGroup" in resolved and "LitestarEnv" in resolved:
             return LitestarCLIPrimitives(
-                group=resolved["LitestarGroup"],
-                env=resolved["LitestarEnv"],
-                console=resolved.get("console"),
+                group=resolved["LitestarGroup"], env=resolved["LitestarEnv"], console=resolved.get("console")
             )
 
     package = _missing_package_name(last_error)
@@ -333,13 +324,7 @@ def echo(message: Any = "", *, err: bool = False) -> None:
     stream.flush()
 
 
-def echo_json(
-    data: Any,
-    *,
-    indent: int = 2,
-    pretty: bool = False,
-    console: Any | None = None,
-) -> None:
+def echo_json(data: Any, *, indent: int = 2, pretty: bool = False, console: Any | None = None) -> None:
     """Write JSON output to stdout, using Rich formatting only for interactive ``pretty=True`` output.
 
     Args:

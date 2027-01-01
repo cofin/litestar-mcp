@@ -172,54 +172,37 @@ class RuntimeHook(Protocol):
         return None
 
     def before_model(
-        self,
-        ctx: "HookContext",
-        request: "ModelHookRequest",
+        self, ctx: "HookContext", request: "ModelHookRequest"
     ) -> "Awaitable[ModelHookRequest | None] | ModelHookRequest | None":
         """Inspect or replace the `ModelHookRequest` before invoking the model client."""
         return None
 
     def after_model(
-        self,
-        ctx: "HookContext",
-        messages: "list[AgentMessage]",
-        tool_calls: "list[ToolCall]",
-        text: "str",
+        self, ctx: "HookContext", messages: "list[AgentMessage]", tool_calls: "list[ToolCall]", text: "str"
     ) -> "Awaitable[str | None] | str | None":
         """Inspect model output or return replacement assistant text for the step."""
         return None
 
     def on_model_error(
-        self,
-        ctx: "HookContext",
-        error: "BaseException",
+        self, ctx: "HookContext", error: "BaseException"
     ) -> "Awaitable[BaseException | None] | BaseException | None":
         """Inspect or transform an exception raised during model streaming."""
         return None
 
     def before_tool(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        tool: "Tool | None",
+        self, ctx: "HookContext", call: "ToolCall", tool: "Tool | None"
     ) -> "Awaitable[ToolCall | ToolResult | None] | ToolCall | ToolResult | None":
         """Inspect, rewrite, or short-circuit a tool call before execution."""
         return None
 
     def after_tool(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        result: "ToolResult",
+        self, ctx: "HookContext", call: "ToolCall", result: "ToolResult"
     ) -> "Awaitable[ToolResult | None] | ToolResult | None":
         """Inspect or replace a tool execution result before emission and persistence."""
         return None
 
     def on_tool_error(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        error: "BaseException",
+        self, ctx: "HookContext", call: "ToolCall", error: "BaseException"
     ) -> "Awaitable[ToolResult | None] | ToolResult | None":
         """Recover from an uncaught tool execution exception by returning a `ToolResult`."""
         return None
@@ -229,18 +212,13 @@ class RuntimeHook(Protocol):
         return None
 
     def on_event(
-        self,
-        ctx: "HookContext",
-        frame: "AgentStreamFrame",
+        self, ctx: "HookContext", frame: "AgentStreamFrame"
     ) -> "Awaitable[Sequence[AgentStreamFrame] | AgentStreamFrame | HookSuppress | None] | Sequence[AgentStreamFrame] | AgentStreamFrame | HookSuppress | None":
         """Inspect, transform, expand, or suppress a streamed `AgentStreamFrame`."""
         return None
 
 
-async def _next_before(
-    iterator: "AsyncIterator[ModelDelta]",
-    deadline: "float",
-) -> "ModelDelta | None":
+async def _next_before(iterator: "AsyncIterator[ModelDelta]", deadline: "float") -> "ModelDelta | None":
     """Await one model delta under the turn deadline without spanning a yield."""
     with anyio.fail_after(max(deadline - anyio.current_time(), 0.0)):
         return await anext(iterator, None)
@@ -250,9 +228,7 @@ _T = TypeVar("_T")
 
 
 async def _await_or_cancel(
-    factory: "Callable[[], Awaitable[_T]]",
-    cancel_event: "anyio.Event | None",
-    message: "str",
+    factory: "Callable[[], Awaitable[_T]]", cancel_event: "anyio.Event | None", message: "str"
 ) -> "_T":
     """Run ``factory()`` while aborting promptly with ``TurnCancelledError`` if ``cancel_event`` fires.
 
@@ -312,19 +288,9 @@ def _process_delta(
     """Process an incremental model delta and update turn state."""
     if delta.event_type == "delta" and delta.text:
         turn_text.append(delta.text)
-        return AgentStreamFrame(
-            turn_id=turn_id,
-            event_type="delta",
-            text=delta.text,
-            agent_name=active_agent.name,
-        )
+        return AgentStreamFrame(turn_id=turn_id, event_type="delta", text=delta.text, agent_name=active_agent.name)
     if delta.event_type == "thought" and delta.text:
-        return AgentStreamFrame(
-            turn_id=turn_id,
-            event_type="thought",
-            text=delta.text,
-            agent_name=active_agent.name,
-        )
+        return AgentStreamFrame(turn_id=turn_id, event_type="thought", text=delta.text, agent_name=active_agent.name)
     if delta.event_type == "tool_call" and delta.tool_name:
         call = ToolCall(
             name=delta.tool_name,
@@ -369,19 +335,12 @@ async def _invoke_hook(hook: "RuntimeHook", method_name: "str", ctx: "HookContex
     return result
 
 
-def _resolve_generation_options(
-    active_agent: "Agent",
-    turn: "TurnRequest",
-) -> "GenerationOptions | None":
+def _resolve_generation_options(active_agent: "Agent", turn: "TurnRequest") -> "GenerationOptions | None":
     """Resolve effective generation options with turn overrides taking precedence over agent defaults."""
     return turn.generation_options if turn.generation_options is not None else active_agent.generation_options
 
 
-def _validate_streaming_options(
-    options: "GenerationOptions | None",
-    *,
-    is_streaming: "bool",
-) -> "None":
+def _validate_streaming_options(options: "GenerationOptions | None", *, is_streaming: "bool") -> "None":
     """Reject deferred service-tier options when streaming is active."""
     if is_streaming and options is not None and options.service_tier == "deferred" and options.stream is not False:
         msg = "service_tier='deferred' cannot be combined with streaming; use run_turn() or set stream=False"
@@ -389,8 +348,7 @@ def _validate_streaming_options(
 
 
 def _seal_cancelled_tool_calls(
-    tool_calls: "list[ToolCall]",
-    partial_results: "dict[int, ToolResult]",
+    tool_calls: "list[ToolCall]", partial_results: "dict[int, ToolResult]"
 ) -> "list[ToolResult]":
     """Build ordered tool results keeping completed entries and sealing unresolved calls."""
     sealed: list[ToolResult] = []
@@ -409,20 +367,12 @@ def _seal_cancelled_tool_calls(
         if call.call_id:
             seen_call_ids.add(call.call_id)
         sealed.append(
-            ToolResult(
-                call_id=call.call_id,
-                name=call.name,
-                content={"error": "Tool call cancelled"},
-                is_error=True,
-            )
+            ToolResult(call_id=call.call_id, name=call.name, content={"error": "Tool call cancelled"}, is_error=True)
         )
     return sealed
 
 
-def _extract_finish_task_output(
-    tool_calls: "list[ToolCall]",
-    tool_results: "list[ToolResult]",
-) -> "str | None":
+def _extract_finish_task_output(tool_calls: "list[ToolCall]", tool_results: "list[ToolResult]") -> "str | None":
     """Return formatted output from a successful `finish_task` call, or None if unfinished."""
     for call, result in zip(tool_calls, tool_results, strict=False):
         if result.name != FINISH_TASK_TOOL_NAME or result.is_error:
@@ -513,11 +463,7 @@ class AgentRuntime(InitPlugin):
             The updated application configuration.
         """
         register_provider(
-            app_config,
-            name="runtime",
-            factory=self._provide_runtime,
-            dep_type=AgentRuntime,
-            sync_to_thread=False,
+            app_config, name="runtime", factory=self._provide_runtime, dep_type=AgentRuntime, sync_to_thread=False
         )
         app_config.signature_namespace.setdefault("AgentRuntime", AgentRuntime)
         return app_config
@@ -565,11 +511,7 @@ class AgentRuntime(InitPlugin):
         tid = turn.turn_id or uuid4().hex
         return store_owner, sid, tid
 
-    async def get_history(
-        self,
-        context: "ToolContext | None",
-        session_id: "str",
-    ) -> "list[AgentMessage] | None":
+    async def get_history(self, context: "ToolContext | None", session_id: "str") -> "list[AgentMessage] | None":
         """Return conversation history scoped to connection owner."""
         owner = context.owner_key() if context is not None else None
         store_owner = owner if owner is not None else ANONYMOUS_OWNER
@@ -640,9 +582,7 @@ class AgentRuntime(InitPlugin):
                 continue
 
             decision: str = await _await_or_cancel(
-                partial(approval_handler, tool_obj, current_call),
-                cancel_event,
-                "Turn cancelled during tool approval",
+                partial(approval_handler, tool_obj, current_call), cancel_event, "Turn cancelled during tool approval"
             )
             if cancel_event is not None and cancel_event.is_set():
                 msg = "Turn cancelled during tool approval"
@@ -683,11 +623,7 @@ class AgentRuntime(InitPlugin):
             return
 
         tool_spans = [
-            self.span_manager.start_tool_span(
-                tool_name=call.name,
-                call_id=call.call_id,
-            )
-            for call in executable_calls
+            self.span_manager.start_tool_span(tool_name=call.name, call_id=call.call_id) for call in executable_calls
         ]
 
         async def _run_one(idx: "int", call: "ToolCall") -> "None":
@@ -718,11 +654,7 @@ class AgentRuntime(InitPlugin):
                     tg.start_soon(_run_one, idx, call)
 
         try:
-            await _await_or_cancel(
-                _run_batch,
-                cancel_event,
-                "Turn cancelled during tool execution",
-            )
+            await _await_or_cancel(_run_batch, cancel_event, "Turn cancelled during tool execution")
         finally:
             for s in tool_spans:
                 self.span_manager.end_span(s)
@@ -789,12 +721,7 @@ class AgentRuntime(InitPlugin):
                 tool_name=res.name,
                 call_id=res.call_id,
                 agent_name=active_agent.name,
-                payload={
-                    "call_id": res.call_id,
-                    "name": res.name,
-                    "content": res.content,
-                    "is_error": res.is_error,
-                },
+                payload={"call_id": res.call_id, "name": res.name, "content": res.content, "is_error": res.is_error},
             )
             for res in raw_results
         ]
@@ -823,14 +750,7 @@ class AgentRuntime(InitPlugin):
             if isinstance(result, Sequence) and not isinstance(result, (str, bytes)):
                 for item in result:
                     if isinstance(item, AgentStreamFrame):
-                        await AgentRuntime._emit_through_hooks(
-                            send,
-                            hooks,
-                            hook_ctx,
-                            item,
-                            seq_state,
-                            idx + 1,
-                        )
+                        await AgentRuntime._emit_through_hooks(send, hooks, hook_ctx, item, seq_state, idx + 1)
                 return
         seq_state[0] += 1
         stamped = msgspec.structs.replace(current, seq=seq_state[0])
@@ -869,18 +789,12 @@ class AgentRuntime(InitPlugin):
                 payload={"output": response.output, "token_usage": token_usage},
             )
         )
-        self.span_manager.set_usage(
-            span,
-            token_usage.get("prompt_tokens", 0),
-            token_usage.get("completion_tokens", 0),
-        )
+        self.span_manager.set_usage(span, token_usage.get("prompt_tokens", 0), token_usage.get("completion_tokens", 0))
         self.span_manager.end_span(span)
         return response
 
     async def produce(
-        self,
-        turn: "TurnRequest",
-        send: "MemoryObjectSendStream[AgentStreamFrame] | None" = None,
+        self, turn: "TurnRequest", send: "MemoryObjectSendStream[AgentStreamFrame] | None" = None
     ) -> "TurnResponse":
         """Execute turn loop as a producer coroutine emitting frames to ``send`` when provided.
 
@@ -916,10 +830,7 @@ class AgentRuntime(InitPlugin):
 
         group_name = self.target.coordinator.name if isinstance(self.target, AgentGroup) else None
         span = self.span_manager.start_agent_span(
-            agent_name=active_agent.name,
-            agent_group=group_name,
-            session_id=sid,
-            turn_id=tid,
+            agent_name=active_agent.name, agent_group=group_name, session_id=sid, turn_id=tid
         )
         span_ended = False
 
@@ -1071,20 +982,13 @@ class AgentRuntime(InitPlugin):
         if send is None:
             return
         err_frame = AgentStreamFrame(
-            event_type="error",
-            turn_id=turn_id,
-            seq=seq,
-            agent_name=agent_name,
-            payload={"error": message},
+            event_type="error", turn_id=turn_id, seq=seq, agent_name=agent_name, payload={"error": message}
         )
         with suppress(anyio.WouldBlock, anyio.BrokenResourceError, anyio.ClosedResourceError):
             send.send_nowait(err_frame)
 
     @asynccontextmanager
-    async def open_stream(
-        self,
-        turn: "TurnRequest",
-    ) -> "AsyncIterator[MemoryObjectReceiveStream[AgentStreamFrame]]":
+    async def open_stream(self, turn: "TurnRequest") -> "AsyncIterator[MemoryObjectReceiveStream[AgentStreamFrame]]":
         """Open a background task group streaming frames to an in-memory receive stream."""
         starting_agent = self._resolve_starting_agent(turn.agent_name)
         self._validate_extra_tools(turn.extra_tools)
@@ -1106,10 +1010,7 @@ class AgentRuntime(InitPlugin):
             finally:
                 tg.cancel_scope.cancel()
 
-    async def stream(
-        self,
-        turn: "TurnRequest",
-    ) -> "AsyncIterator[AgentStreamFrame]":
+    async def stream(self, turn: "TurnRequest") -> "AsyncIterator[AgentStreamFrame]":
         """Yield stream frames sequentially from open_stream."""
         async with self.open_stream(turn) as stream_ctx:
             async for frame in stream_ctx:
@@ -1261,14 +1162,7 @@ class AgentRuntime(InitPlugin):
         """Run `after_model` hooks sequentially and return updated assistant text."""
         current_text = text
         for hook in hooks:
-            updated_text = await _invoke_hook(
-                hook,
-                "after_model",
-                hook_ctx,
-                messages,
-                tool_calls,
-                current_text,
-            )
+            updated_text = await _invoke_hook(hook, "after_model", hook_ctx, messages, tool_calls, current_text)
             if updated_text is not None:
                 current_text = updated_text
         return current_text
@@ -1306,12 +1200,7 @@ class AgentRuntime(InitPlugin):
         except TurnCancelledError:
             sealed_results = _seal_cancelled_tool_calls(tool_calls, partial_results)
             messages.append(
-                AgentMessage(
-                    role="tool",
-                    content="",
-                    tool_results=sealed_results,
-                    agent_name=active_agent.name,
-                )
+                AgentMessage(role="tool", content="", tool_results=sealed_results, agent_name=active_agent.name)
             )
             with anyio.CancelScope(shield=True):
                 await self.sessions.save(store_owner, sid, messages)
@@ -1329,10 +1218,7 @@ class AgentRuntime(InitPlugin):
         """Record an assistant step without tool calls and return whether the turn is complete."""
         messages.append(
             AgentMessage(
-                role="assistant",
-                content=complete_turn_text,
-                agent_name=active_agent.name,
-                provider_replay=turn_replay,
+                role="assistant", content=complete_turn_text, agent_name=active_agent.name, provider_replay=turn_replay
             )
         )
         if active_agent.mode != "task":
@@ -1377,14 +1263,7 @@ class AgentRuntime(InitPlugin):
             hook_ctx.agent = active_agent
             tools_map = self._build_tools_map(active_agent, turn.extra_tools)
             model_request = await self._prepare_model_request(
-                active_agent,
-                messages,
-                tools_map,
-                turn,
-                deadline,
-                hook_ctx,
-                hooks,
-                is_streaming=is_streaming,
+                active_agent, messages, tools_map, turn, deadline, hook_ctx, hooks, is_streaming=is_streaming
             )
 
             turn_text: list[str] = []
@@ -1410,11 +1289,7 @@ class AgentRuntime(InitPlugin):
 
             original_text = "".join(turn_text)
             complete_turn_text = await self._apply_after_model_hooks(
-                hooks,
-                hook_ctx,
-                messages,
-                tool_calls,
-                original_text,
+                hooks, hook_ctx, messages, tool_calls, original_text
             )
             if complete_turn_text != original_text:
                 turn_replay = None
@@ -1452,28 +1327,13 @@ class AgentRuntime(InitPlugin):
             )
 
             tool_results, result_frames = await self._execute_and_seal_tools(
-                tool_calls,
-                tools_map,
-                turn,
-                tid,
-                active_agent,
-                messages,
-                store_owner,
-                sid,
-                deadline,
-                hook_ctx,
-                hooks,
+                tool_calls, tools_map, turn, tid, active_agent, messages, store_owner, sid, deadline, hook_ctx, hooks
             )
             for f in result_frames:
                 await emit(f)
 
             messages.append(
-                AgentMessage(
-                    role="tool",
-                    content="",
-                    tool_results=tool_results,
-                    agent_name=active_agent.name,
-                )
+                AgentMessage(role="tool", content="", tool_results=tool_results, agent_name=active_agent.name)
             )
 
             if active_agent.mode == "task":
@@ -1529,11 +1389,7 @@ class AgentRuntime(InitPlugin):
             return turn_replay
 
         try:
-            return await _await_or_cancel(
-                _drain_loop,
-                cancel_event,
-                "Turn cancelled during model stream",
-            )
+            return await _await_or_cancel(_drain_loop, cancel_event, "Turn cancelled during model stream")
         finally:
             if hasattr(stream_iter, "aclose"):
                 aclose_fn = cast("Any", stream_iter).aclose

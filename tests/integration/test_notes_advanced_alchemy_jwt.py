@@ -20,10 +20,7 @@ if TYPE_CHECKING:
 JWT_TEST_SECRET = "jwt-notes-example-integration-secret-32bytes!"
 
 
-VARIANTS = [
-    pytest.param(False, id="dishka-off"),
-    pytest.param(True, id="dishka-on"),
-]
+VARIANTS = [pytest.param(False, id="dishka-off"), pytest.param(True, id="dishka-on")]
 
 
 def _load_create_app(*, dishka: "bool") -> "Any":
@@ -40,17 +37,10 @@ def _load_create_app(*, dishka: "bool") -> "Any":
 def test_notes_jwt_rejects_unauthenticated(tmp_path: "Path", dishka: "bool") -> "None":
     """Unauthenticated MCP calls should be rejected with 401."""
     create_app = _load_create_app(dishka=dishka)
-    app = create_app(
-        database_path=str(tmp_path / f"notes-jwt-{dishka}.sqlite"),
-        token_secret=JWT_TEST_SECRET,
-    )
+    app = create_app(database_path=str(tmp_path / f"notes-jwt-{dishka}.sqlite"), token_secret=JWT_TEST_SECRET)
 
     with TestClient(app=app) as client:
-        response = rpc_response(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-        )
+        response = rpc_response(client, "tools/call", {"name": "list_notes", "arguments": {}})
         assert response.status_code == 401
 
 
@@ -58,10 +48,7 @@ def test_notes_jwt_rejects_unauthenticated(tmp_path: "Path", dishka: "bool") -> 
 def test_notes_jwt_scopes_notes_by_sub(tmp_path: "Path", dishka: "bool") -> "None":
     """A valid token with a ``sub`` should be able to create and list its own notes."""
     create_app = _load_create_app(dishka=dishka)
-    app = create_app(
-        database_path=str(tmp_path / f"notes-jwt-scoped-{dishka}.sqlite"),
-        token_secret=JWT_TEST_SECRET,
-    )
+    app = create_app(database_path=str(tmp_path / f"notes-jwt-scoped-{dishka}.sqlite"), token_secret=JWT_TEST_SECRET)
 
     token_alice = mint_hs256_token("alice", secret=JWT_TEST_SECRET)
     headers_alice = {"Authorization": f"Bearer {token_alice}"}
@@ -76,12 +63,7 @@ def test_notes_jwt_scopes_notes_by_sub(tmp_path: "Path", dishka: "bool") -> "Non
         payload = parse_tool_payload(created)
         note_id = payload["id"]
 
-        listed = rpc(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-            headers=headers_alice,
-        )
+        listed = rpc(client, "tools/call", {"name": "list_notes", "arguments": {}}, headers=headers_alice)
         items = parse_tool_payload(listed)["items"]
         assert any(item["id"] == note_id for item in items)
 
@@ -90,10 +72,7 @@ def test_notes_jwt_scopes_notes_by_sub(tmp_path: "Path", dishka: "bool") -> "Non
 def test_notes_jwt_isolates_notes_across_subs(tmp_path: "Path", dishka: "bool") -> "None":
     """A different principal must not see or delete another principal's notes."""
     create_app = _load_create_app(dishka=dishka)
-    app = create_app(
-        database_path=str(tmp_path / f"notes-jwt-isolated-{dishka}.sqlite"),
-        token_secret=JWT_TEST_SECRET,
-    )
+    app = create_app(database_path=str(tmp_path / f"notes-jwt-isolated-{dishka}.sqlite"), token_secret=JWT_TEST_SECRET)
 
     token_alice = mint_hs256_token("alice", secret=JWT_TEST_SECRET)
     token_bob = mint_hs256_token("bob", secret=JWT_TEST_SECRET)

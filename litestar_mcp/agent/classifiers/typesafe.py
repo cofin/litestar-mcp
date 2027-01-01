@@ -10,16 +10,13 @@ from litestar_mcp.agent.classifiers._types import (
     _encode_question,
     validate_questions,
 )
-from litestar_mcp.agent.providers._http import (
-    ProviderStreamError,
-    ProviderTransport,
-)
+from litestar_mcp.agent.providers._http import ProviderStreamError, ProviderTransport
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from typing import Self
 
     import httpx2
-    from typing_extensions import Self
 
 __all__ = ("TypesafeDecisionsClassifier",)
 
@@ -74,10 +71,7 @@ class TypesafeDecisionsClassifier:
             },
         }
         raw = await self._transport.post_json(
-            self.url,
-            headers=headers,
-            payload=payload,
-            error_message="Typesafe Decisions API returned invalid JSON",
+            self.url, headers=headers, payload=payload, error_message="Typesafe Decisions API returned invalid JSON"
         )
         return _decode_decisions_response(
             raw,

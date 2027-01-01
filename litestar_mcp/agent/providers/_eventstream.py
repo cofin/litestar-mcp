@@ -10,16 +10,7 @@ __all__ = ("EventStreamDecoder", "EventStreamFrameError", "EventStreamMessage")
 _PRELUDE_LEN = 12
 _MIN_MESSAGE_LEN = 16
 _HEADER_TYPE_STRING = 7
-_FIXED_HEADER_LENGTHS: "dict[int, int]" = {
-    0: 0,
-    1: 0,
-    2: 1,
-    3: 2,
-    4: 4,
-    5: 8,
-    8: 8,
-    9: 16,
-}
+_FIXED_HEADER_LENGTHS: "dict[int, int]" = {0: 0, 1: 0, 2: 1, 3: 2, 4: 4, 5: 8, 8: 8, 9: 16}
 _VARIABLE_HEADER_TYPES: "frozenset[int]" = frozenset({6, 7})
 
 
@@ -162,8 +153,5 @@ def _parse_message(frame: "memoryview", headers_len: "int") -> "EventStreamMessa
         message_type, event_type, exception_type = _parse_headers(headers)
 
     return EventStreamMessage(
-        message_type=message_type,
-        event_type=event_type,
-        exception_type=exception_type,
-        payload=payload,
+        message_type=message_type, event_type=event_type, exception_type=exception_type, payload=payload
     )

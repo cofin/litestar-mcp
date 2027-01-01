@@ -613,13 +613,11 @@ async def test_prefetch_disconnect_wins_ready_first_event(
                 finalized.set()
 
     app = Litestar(plugins=[LitestarA2A(make_card(), Handler())], **NO_LOGGING_KWARGS)
-    messages: Iterator[dict[str, Any]] = iter(
-        [
-            {"type": "http.request", "body": json.dumps(send_payload("SendStreamingMessage")).encode()},
-            {"type": "http.request", "body": b"", "more_body": False},
-            terminal_message,
-        ]
-    )
+    messages: Iterator[dict[str, Any]] = iter([
+        {"type": "http.request", "body": json.dumps(send_payload("SendStreamingMessage")).encode()},
+        {"type": "http.request", "body": b"", "more_body": False},
+        terminal_message,
+    ])
     sent: list[dict[str, Any]] = []
 
     async def receive() -> dict[str, Any]:
@@ -862,8 +860,7 @@ async def test_rest_transport_full_task_push_and_tenant_lifecycle() -> None:
         extended = await transport.get_extended_agent_card(GetExtendedAgentCardRequest(tenant="acme"))
 
         get_sub_resp = await http_client.get(
-            f"/a2a/acme/tasks/{sent.task.id}:subscribe",
-            headers={"A2A-Version": "1.0"},
+            f"/a2a/acme/tasks/{sent.task.id}:subscribe", headers={"A2A-Version": "1.0"}
         )
         header_tenant_resp = await http_client.post(
             "/a2a/message:send",

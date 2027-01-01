@@ -58,11 +58,7 @@ def test_google_oauth_provider_defaults_and_overrides() -> None:
     assert default_provider.extra_authorize_params == {"access_type": "offline", "prompt": "consent"}
     assert default_provider.allow_insecure_http is False
 
-    custom_provider = google_oauth_provider(
-        scopes=["openid", "email", "openid"],
-        access_type="online",
-        prompt=None,
-    )
+    custom_provider = google_oauth_provider(scopes=["openid", "email", "openid"], access_type="online", prompt=None)
     assert custom_provider.scopes_supported == ("openid", "email")
     assert custom_provider.extra_authorize_params == {"access_type": "online"}
 
@@ -143,13 +139,7 @@ def test_oidc_provider_rejects_unsafe_or_invalid_defaults(overrides: dict[str, A
 
 
 @pytest.mark.parametrize(
-    "base_url",
-    [
-        "http://127.0.0.1:8080",
-        "http://localhost:8080",
-        "http://[::1]:8080",
-        "http://idp.local.example",
-    ],
+    "base_url", ["http://127.0.0.1:8080", "http://localhost:8080", "http://[::1]:8080", "http://idp.local.example"]
 )
 def test_oidc_provider_accepts_insecure_http_when_enabled(base_url: str) -> None:
     provider = oidc_provider(
@@ -285,12 +275,7 @@ async def test_discover_oidc_provider_parses_valid_configuration(
         return httpx2.Response(200, content=encode_json(doc), headers={"content-type": "application/json"})
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
-        config = await discover_oidc_provider(
-            issuer,
-            name="custom-oidc",
-            scopes=explicit_scopes,
-            http_client=client,
-        )
+        config = await discover_oidc_provider(issuer, name="custom-oidc", scopes=explicit_scopes, http_client=client)
 
     assert len(seen_requests) == 1
     assert seen_requests[0].method == "GET"
@@ -318,10 +303,7 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
     def handler(request: httpx2.Request) -> httpx2.Response:
         nonlocal request_count
         request_count += 1
-        return httpx2.Response(
-            302,
-            headers={"location": "https://evil.example.com/.well-known/openid-configuration"},
-        )
+        return httpx2.Response(302, headers={"location": "https://evil.example.com/.well-known/openid-configuration"})
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True) as client:
         with pytest.raises(ValueError, match="HTTP status 302"):
@@ -334,49 +316,19 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
 @pytest.mark.parametrize(
     ("issuer", "resolved_ip", "status_code", "body", "expect_network_call", "error_pattern"),
     [
-        (
-            "https://idp.example.com",
-            "93.184.216.34",
-            404,
-            b'{"error": "not_found"}',
-            True,
-            "HTTP status 404",
-        ),
-        (
-            "https://idp.example.com",
-            "93.184.216.34",
-            500,
-            b"internal error",
-            True,
-            "HTTP status 500",
-        ),
+        ("https://idp.example.com", "93.184.216.34", 404, b'{"error": "not_found"}', True, "HTTP status 404"),
+        ("https://idp.example.com", "93.184.216.34", 500, b"internal error", True, "HTTP status 500"),
+        ("https://idp.example.com", "93.184.216.34", 200, b"not-json", True, "valid JSON"),
+        ("https://idp.example.com", "93.184.216.34", 200, b"[]", True, "JSON object"),
         (
             "https://idp.example.com",
             "93.184.216.34",
             200,
-            b"not-json",
-            True,
-            "valid JSON",
-        ),
-        (
-            "https://idp.example.com",
-            "93.184.216.34",
-            200,
-            b"[]",
-            True,
-            "JSON object",
-        ),
-        (
-            "https://idp.example.com",
-            "93.184.216.34",
-            200,
-            encode_json(
-                {
-                    "issuer": "https://other.example.com",
-                    "authorization_endpoint": "https://idp.example.com/auth",
-                    "token_endpoint": "https://idp.example.com/token",
-                }
-            ),
+            encode_json({
+                "issuer": "https://other.example.com",
+                "authorization_endpoint": "https://idp.example.com/auth",
+                "token_endpoint": "https://idp.example.com/token",
+            }),
             True,
             "issuer mismatch",
         ),
@@ -384,12 +336,7 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
             "https://idp.example.com",
             "93.184.216.34",
             200,
-            encode_json(
-                {
-                    "issuer": "https://idp.example.com",
-                    "token_endpoint": "https://idp.example.com/token",
-                }
-            ),
+            encode_json({"issuer": "https://idp.example.com", "token_endpoint": "https://idp.example.com/token"}),
             True,
             "authorization_endpoint",
         ),
@@ -397,12 +344,10 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
             "https://idp.example.com",
             "93.184.216.34",
             200,
-            encode_json(
-                {
-                    "issuer": "https://idp.example.com",
-                    "authorization_endpoint": "https://idp.example.com/auth",
-                }
-            ),
+            encode_json({
+                "issuer": "https://idp.example.com",
+                "authorization_endpoint": "https://idp.example.com/auth",
+            }),
             True,
             "token_endpoint",
         ),
@@ -410,13 +355,11 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
             "https://idp.example.com",
             "93.184.216.34",
             200,
-            encode_json(
-                {
-                    "issuer": "https://idp.example.com",
-                    "authorization_endpoint": "http://idp.example.com/auth",
-                    "token_endpoint": "https://idp.example.com/token",
-                }
-            ),
+            encode_json({
+                "issuer": "https://idp.example.com",
+                "authorization_endpoint": "http://idp.example.com/auth",
+                "token_endpoint": "https://idp.example.com/token",
+            }),
             True,
             "https scheme",
         ),
@@ -424,96 +367,24 @@ async def test_discover_oidc_provider_disables_redirects_even_with_caller_client
             "https://idp.example.com",
             "93.184.216.34",
             200,
-            encode_json(
-                {
-                    "issuer": "https://idp.example.com",
-                    "authorization_endpoint": "https://idp.example.com/auth",
-                    "token_endpoint": "https://169.254.169.254/token",
-                }
-            ),
+            encode_json({
+                "issuer": "https://idp.example.com",
+                "authorization_endpoint": "https://idp.example.com/auth",
+                "token_endpoint": "https://169.254.169.254/token",
+            }),
             True,
             "disallowed IP",
         ),
-        (
-            "https://169.254.169.254",
-            "93.184.216.34",
-            200,
-            b"{}",
-            False,
-            "disallowed IP",
-        ),
-        (
-            "https://127.0.0.1",
-            "93.184.216.34",
-            200,
-            b"{}",
-            False,
-            "disallowed IP",
-        ),
-        (
-            "https://localhost",
-            "93.184.216.34",
-            200,
-            b"{}",
-            False,
-            "loopback",
-        ),
-        (
-            "http://idp.example.com",
-            "93.184.216.34",
-            200,
-            b"{}",
-            False,
-            "https scheme",
-        ),
-        (
-            "https://idp.example.com?foo=bar",
-            "93.184.216.34",
-            200,
-            b"{}",
-            False,
-            "query",
-        ),
-        (
-            "https://rebind.example.com",
-            "10.0.0.1",
-            200,
-            b"{}",
-            False,
-            "disallowed IP",
-        ),
-        (
-            "https://rebind.example.com",
-            "64:ff9b::127.0.0.1",
-            200,
-            b"{}",
-            False,
-            "disallowed IP",
-        ),
-        (
-            "https://rebind.example.com",
-            "64:ff9b:1::10.0.0.1",
-            200,
-            b"{}",
-            False,
-            "disallowed IP",
-        ),
-        (
-            "https://idp.example.com%2e",
-            "93.184.216.34",
-            200,
-            b"{}",
-            False,
-            "netloc",
-        ),
-        (
-            "https://idp.example.com\\evil",
-            "93.184.216.34",
-            200,
-            b"{}",
-            False,
-            "netloc",
-        ),
+        ("https://169.254.169.254", "93.184.216.34", 200, b"{}", False, "disallowed IP"),
+        ("https://127.0.0.1", "93.184.216.34", 200, b"{}", False, "disallowed IP"),
+        ("https://localhost", "93.184.216.34", 200, b"{}", False, "loopback"),
+        ("http://idp.example.com", "93.184.216.34", 200, b"{}", False, "https scheme"),
+        ("https://idp.example.com?foo=bar", "93.184.216.34", 200, b"{}", False, "query"),
+        ("https://rebind.example.com", "10.0.0.1", 200, b"{}", False, "disallowed IP"),
+        ("https://rebind.example.com", "64:ff9b::127.0.0.1", 200, b"{}", False, "disallowed IP"),
+        ("https://rebind.example.com", "64:ff9b:1::10.0.0.1", 200, b"{}", False, "disallowed IP"),
+        ("https://idp.example.com%2e", "93.184.216.34", 200, b"{}", False, "netloc"),
+        ("https://idp.example.com\\evil", "93.184.216.34", 200, b"{}", False, "netloc"),
     ],
 )
 async def test_discover_oidc_provider_failure_cases(
@@ -557,18 +428,12 @@ async def test_discover_oidc_provider_local_dev_and_private_network_controls() -
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
         with pytest.raises(ValueError, match="disallowed IP"):
             await discover_oidc_provider(
-                "http://127.0.0.1:8080",
-                allow_insecure_http=True,
-                allow_private_networks=False,
-                http_client=client,
+                "http://127.0.0.1:8080", allow_insecure_http=True, allow_private_networks=False, http_client=client
             )
         assert calls == 0
 
         config = await discover_oidc_provider(
-            "http://127.0.0.1:8080",
-            allow_insecure_http=True,
-            allow_private_networks=True,
-            http_client=client,
+            "http://127.0.0.1:8080", allow_insecure_http=True, allow_private_networks=True, http_client=client
         )
 
     assert calls == 1
@@ -580,9 +445,7 @@ async def test_discover_oidc_provider_local_dev_and_private_network_controls() -
 
 
 @pytest.mark.anyio
-async def test_discover_oidc_provider_manages_owned_async_client(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_discover_oidc_provider_manages_owned_async_client(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_public_dns(monkeypatch)
     seen_client_kwargs: list[dict[str, Any]] = []
     real_async_client = httpx2.AsyncClient

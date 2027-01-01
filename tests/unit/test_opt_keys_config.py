@@ -55,29 +55,18 @@ def test_renamed_tool_and_resource_opt_keys_drive_discovery() -> "None":
 
 
 def test_renamed_description_opt_keys_render_through_endpoints() -> "None":
-    opt_keys = MCPOptKeys(
-        tool="x_tool",
-        description="x_description",
-        when_to_use="x_when_to_use",
-    )
+    opt_keys = MCPOptKeys(tool="x_tool", description="x_description", when_to_use="x_when_to_use")
 
     @get(
         "/users",
-        opt={
-            "x_tool": "list_users",
-            "x_description": "LLM prose for users.",
-            "x_when_to_use": "Asked for users.",
-        },
+        opt={"x_tool": "list_users", "x_description": "LLM prose for users.", "x_when_to_use": "Asked for users."},
         sync_to_thread=False,
     )
     def list_users() -> "list[dict[str, Any]]":
         """ignored-docstring."""
         return []
 
-    app = Litestar(
-        route_handlers=[list_users],
-        plugins=[LitestarMCP(MCPConfig(opt_keys=opt_keys))],
-    )
+    app = Litestar(route_handlers=[list_users], plugins=[LitestarMCP(MCPConfig(opt_keys=opt_keys))])
 
     with TestClient(app=app) as client:
         tools = _rpc(client, "tools/list")["result"]["tools"]
@@ -120,11 +109,7 @@ def test_modern_tool_policy_opt_keys_can_be_renamed() -> "None":
 
 
 def test_renamed_annotations_and_read_only_opt_keys_render_through_endpoints() -> "None":
-    opt_keys = MCPOptKeys(
-        tool="x_tool",
-        annotations="x_annotations",
-        read_only="x_read_only",
-    )
+    opt_keys = MCPOptKeys(tool="x_tool", annotations="x_annotations", read_only="x_read_only")
 
     @post(
         "/search",
@@ -139,19 +124,12 @@ def test_renamed_annotations_and_read_only_opt_keys_render_through_endpoints() -
         """Search items."""
         return []
 
-    app = Litestar(
-        route_handlers=[search_items],
-        plugins=[LitestarMCP(MCPConfig(opt_keys=opt_keys))],
-    )
+    app = Litestar(route_handlers=[search_items], plugins=[LitestarMCP(MCPConfig(opt_keys=opt_keys))])
 
     with TestClient(app=app) as client:
         tools = _rpc(client, "tools/list")["result"]["tools"]
         tool_entry = next(t for t in tools if t["name"] == "search_items")
-        assert tool_entry["annotations"] == {
-            "readOnlyHint": True,
-            "idempotentHint": True,
-            "title": "Search Items",
-        }
+        assert tool_entry["annotations"] == {"readOnlyHint": True, "idempotentHint": True, "title": "Search Items"}
 
 
 def test_output_schema_opt_key_and_auto_output_schema_config_defaults() -> None:
@@ -224,10 +202,7 @@ def test_ui_constants_and_descriptor_opt_key_defaults() -> None:
     ],
 )
 def test_for_field_resolves_role_specific_descriptor_keys(
-    field_name: str,
-    kind: Literal["tool", "resource", "prompt"],
-    default_key: str,
-    custom_key: str,
+    field_name: str, kind: Literal["tool", "resource", "prompt"], default_key: str, custom_key: str
 ) -> None:
     renamed = MCPOptKeys(
         description="x_t_desc",
@@ -261,8 +236,7 @@ def test_for_field_resolves_role_specific_descriptor_keys(
     ids=["none", "empty_tuple", "empty_list", "deduped_and_stripped"],
 )
 def test_mcp_config_normalizes_valid_ui_mime_types(
-    raw: list[str] | tuple[str, ...] | None,
-    expected: tuple[str, ...] | None,
+    raw: list[str] | tuple[str, ...] | None, expected: tuple[str, ...] | None
 ) -> None:
     assert MCPConfig(ui_mime_types=raw).ui_mime_types == expected
 
@@ -326,20 +300,14 @@ def test_renamed_descriptor_opt_keys_render_end_to_end() -> None:
 
     @get(
         "/panel-prompt",
-        opt={
-            "x_p": "guide_panel",
-            "x_pt": "Guide Panel",
-            "x_pi": icon_list,
-            "x_pm": {"tier": "pro"},
-        },
+        opt={"x_p": "guide_panel", "x_pt": "Guide Panel", "x_pi": icon_list, "x_pm": {"tier": "pro"}},
         sync_to_thread=False,
     )
     def guide_panel() -> dict[str, Any]:
         return {"messages": [{"role": "user", "content": {"type": "text", "text": "Help"}}]}
 
     app = Litestar(
-        route_handlers=[open_panel, panel_ui, guide_panel],
-        plugins=[LitestarMCP(MCPConfig(opt_keys=opt_keys))],
+        route_handlers=[open_panel, panel_ui, guide_panel], plugins=[LitestarMCP(MCPConfig(opt_keys=opt_keys))]
     )
     with TestClient(app=app) as client:
         discover = _rpc(client, "server/discover")["result"]

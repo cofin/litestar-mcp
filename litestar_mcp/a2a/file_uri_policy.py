@@ -9,12 +9,7 @@ import msgspec
 
 from litestar_mcp.core.exceptions import LitestarMCPError
 
-__all__ = (
-    "FileUriPolicy",
-    "FileUriPolicyError",
-    "validate_file_uri",
-    "validate_message_file_uris",
-)
+__all__ = ("FileUriPolicy", "FileUriPolicyError", "validate_file_uri", "validate_message_file_uris")
 
 _MIN_PORT = 1
 _MAX_PORT = 65535
@@ -24,13 +19,7 @@ _C1_CONTROL_MAX = 0x9F
 _CGNAT_NETWORK = ipaddress.IPv4Network("100.64.0.0/10")
 _NAT64_WELL_KNOWN_NETWORK = ipaddress.IPv6Network("64:ff9b::/96")
 _NAT64_LOCAL_NETWORK = ipaddress.IPv6Network("64:ff9b:1::/48")
-_NETWORK_DEFAULT_PORTS: dict[str, int] = {
-    "http": 80,
-    "ws": 80,
-    "https": 443,
-    "wss": 443,
-    "ftp": 21,
-}
+_NETWORK_DEFAULT_PORTS: dict[str, int] = {"http": 80, "ws": 80, "https": 443, "wss": 443, "ftp": 21}
 
 
 class FileUriPolicyError(LitestarMCPError, ValueError):
@@ -140,9 +129,7 @@ def _normalize_allowed_hosts(entries: "tuple[str, ...]") -> "set[str]":
 
 
 def _host_allowlist_candidates(
-    hostname: "str",
-    effective_port: "int | None",
-    ip_literal: "ipaddress.IPv4Address | ipaddress.IPv6Address | None",
+    hostname: "str", effective_port: "int | None", ip_literal: "ipaddress.IPv4Address | ipaddress.IPv6Address | None"
 ) -> "set[str]":
     """Return normalized lowercase host and `host:port` candidates for allowlist matching."""
     if isinstance(ip_literal, ipaddress.IPv6Address):
@@ -237,11 +224,7 @@ def _validate_path_and_prefixes(parsed: "urllib.parse.SplitResult", allowed_path
         raise FileUriPolicyError(msg)
 
 
-def _validate_network_host(
-    parsed: "urllib.parse.SplitResult",
-    scheme: "str",
-    policy: "FileUriPolicy",
-) -> "None":
+def _validate_network_host(parsed: "urllib.parse.SplitResult", scheme: "str", policy: "FileUriPolicy") -> "None":
     """Validate host allowlist and SSRF IP constraints for network URI schemes."""
     if not parsed.netloc or not parsed.hostname:
         msg = "File URI must include a valid host"

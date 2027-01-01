@@ -32,8 +32,7 @@ async def start_metrics_pipeline(workflow_engine: NamedDependency[DurableWorkflo
 
 
 app = Litestar(
-    route_handlers=[start_metrics_pipeline],
-    plugins=[QueuePlugin(), DurableWorkflowEngine([metrics_pipeline])],
+    route_handlers=[start_metrics_pipeline], plugins=[QueuePlugin(), DurableWorkflowEngine([metrics_pipeline])]
 )
 # --8<-- [end:example]
 
@@ -41,6 +40,5 @@ app = Litestar(
 def build() -> Litestar:
     """Build a Litestar application configured for durable workflows."""
     return Litestar(
-        route_handlers=[start_metrics_pipeline],
-        plugins=[QueuePlugin(), DurableWorkflowEngine([metrics_pipeline])],
+        route_handlers=[start_metrics_pipeline], plugins=[QueuePlugin(), DurableWorkflowEngine([metrics_pipeline])]
     )

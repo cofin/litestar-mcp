@@ -73,10 +73,7 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.providers import Provider
     from litestar_mcp.mcp.transforms import Transform
 
-__all__ = (
-    "TASK_STORE_NAME",
-    "LitestarMCP",
-)
+__all__ = ("TASK_STORE_NAME", "LitestarMCP")
 
 
 class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
@@ -217,11 +214,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             Tuple of created `CompletionRegistration` entries.
         """
         return self._registry.register_completion(
-            handler,
-            prompt=prompt,
-            resource_template=resource_template,
-            argument=argument,
-            dependencies=dependencies,
+            handler, prompt=prompt, resource_template=resource_template, argument=argument, dependencies=dependencies
         )
 
     def mount(
@@ -324,18 +317,11 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
                     validate_mcp_header_schema(_tool_header_validation_schema(prepared_handler))
 
     def register_tool(
-        self,
-        tool: "Tool",
-        *,
-        guards: "Sequence[Guard] | None" = None,
-        dependencies: "dict[str, Any] | None" = None,
+        self, tool: "Tool", *, guards: "Sequence[Guard] | None" = None, dependencies: "dict[str, Any] | None" = None
     ) -> "None":
         """Register a Tool instance with the MCP plugin."""
         route_handler = build_tool_route_handler(
-            tool,
-            base_path=self._config.base_path,
-            guards=guards,
-            dependencies=dependencies,
+            tool, base_path=self._config.base_path, guards=guards, dependencies=dependencies
         )
         opt_keys = self._config.opt_keys
         output_policy = tool.output_schema_policy
@@ -455,25 +441,13 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             sync_to_thread=False,
         )
         register_typed_provider(
-            app_config,
-            dep_type=MCPConfig,
-            factory=provide_mcp_config,
-            scope=app_scope,
-            sync_to_thread=False,
+            app_config, dep_type=MCPConfig, factory=provide_mcp_config, scope=app_scope, sync_to_thread=False
         )
         register_typed_provider(
-            app_config,
-            dep_type=Registry,
-            factory=provide_registry,
-            scope=app_scope,
-            sync_to_thread=False,
+            app_config, dep_type=Registry, factory=provide_registry, scope=app_scope, sync_to_thread=False
         )
         register_typed_provider(
-            app_config,
-            dep_type=MCPTaskStore,
-            factory=provide_task_store,
-            scope=app_scope,
-            sync_to_thread=False,
+            app_config, dep_type=MCPTaskStore, factory=provide_task_store, scope=app_scope, sync_to_thread=False
         )
         task_store_provider = (
             make_provider(provide_task_store_managed, key="task_store", scope=app_scope)
@@ -545,25 +519,14 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             router_kwargs["middleware"] = [_wrap_oauth_middleware(oauth_middleware)]
             app_config.route_handlers.append(
                 build_protected_resource_metadata_router(
-                    oauth_config,
-                    base_path=mcp_config.base_path,
-                    include_in_schema=mcp_config.include_in_schema,
+                    oauth_config, base_path=mcp_config.base_path, include_in_schema=mcp_config.include_in_schema
                 )
             )
             if oauth_config.proxy is not None:
-                proxy_store = oauth_config.proxy.store or resolve_app_store(
-                    app_config,
-                    OAUTH_PROXY_STORE_NAME,
-                )
-                self._oauth_proxy_service = OAuthProxyService(
-                    oauth_config.proxy,
-                    store=proxy_store,
-                )
+                proxy_store = oauth_config.proxy.store or resolve_app_store(app_config, OAUTH_PROXY_STORE_NAME)
+                self._oauth_proxy_service = OAuthProxyService(oauth_config.proxy, store=proxy_store)
                 app_config.route_handlers.append(
-                    build_oauth_proxy_router(
-                        self._oauth_proxy_service,
-                        include_in_schema=mcp_config.include_in_schema,
-                    )
+                    build_oauth_proxy_router(self._oauth_proxy_service, include_in_schema=mcp_config.include_in_schema)
                 )
         router_opt: dict[str, Any] = dict(self._config.route_opt) if self._config.route_opt is not None else {}
         if self._config.auth is not None:
@@ -621,11 +584,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
                 task_store=self._task_store,
                 skill_catalog=self._skill_catalog,
             )
-            runtime = MCPTaskRuntime(
-                app=app,
-                task_store=self._task_store,
-                run_attempt=service.run_task_attempt,
-            )
+            runtime = MCPTaskRuntime(app=app, task_store=self._task_store, run_attempt=service.run_task_attempt)
             executor.bind(runtime)
 
         invalidators: list[Any] = [mw for mw in self._config.middleware if callable(getattr(mw, "invalidate", None))]
@@ -685,9 +644,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         """Build a per-app ``MCPController`` subclass carrying opt-in AsyncAPI SSE metadata."""
         if not self._config.include_in_schema or _typing.ASYNCAPI_OPT_KEY in router_opt:
             return MCPController
-        asyncapi_by_handler: dict[str, Any] = {
-            "mcp_jsonrpc": build_mcp_sse_metadata("subscription"),
-        }
+        asyncapi_by_handler: dict[str, Any] = {"mcp_jsonrpc": build_mcp_sse_metadata("subscription")}
         if self._config.enable_get_sse:
             asyncapi_by_handler["mcp_get"] = build_mcp_sse_metadata("session")
         overrides: dict[str, Any] = {}
@@ -764,18 +721,14 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             if user_status_callback is not None:
                 await user_status_callback(record)
             await self._registry.publish_notification(
-                "notifications/tasks",
-                record.to_dict(),
-                owner_id=record.owner_id,
-                strict_owner=True,
+                "notifications/tasks", record.to_dict(), owner_id=record.owner_id, strict_owner=True
             )
 
         self._task_store.set_status_callback(publish_task_status)
 
     @staticmethod
     def _coerce_controller_class(
-        entry: "Any",
-        expected_base: "type[PromptController]" = PromptController,
+        entry: "Any", expected_base: "type[PromptController]" = PromptController
     ) -> "type[PromptController]":
         """Validate ``entry`` against ``expected_base`` and return a mountable controller class."""
         if isinstance(entry, type) and issubclass(entry, expected_base):
@@ -800,8 +753,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         raise ImproperlyConfiguredException(msg)
 
     def _unwrap_prompt_callable(
-        self,
-        fn: "Callable[..., Any] | BaseRouteHandler",
+        self, fn: "Callable[..., Any] | BaseRouteHandler"
     ) -> "tuple[Callable[..., Any], dict[str, Any]]":
         """Extract the underlying callable and prompt metadata from `fn`."""
         callable_fn = get_handler_function(fn) if isinstance(fn, BaseRouteHandler) else fn
@@ -933,11 +885,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         return cast("type[Controller]", type(controller_cls.__name__, (controller_cls,), overrides))
 
     def _discover_mcp_routes(
-        self,
-        route_handlers: "Sequence[Any]",
-        *,
-        register_primitives: "bool" = True,
-        mutate_handlers: "bool" = False,
+        self, route_handlers: "Sequence[Any]", *, register_primitives: "bool" = True, mutate_handlers: "bool" = False
     ) -> "None":
         """Discover routes marked for MCP exposure via opt attribute or decorators."""
         for handler in route_handlers:
@@ -979,25 +927,17 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             children = [child for child in iter_child_handlers(handler) if child is not handler]
             if children:
                 self._discover_mcp_routes(
-                    children,
-                    register_primitives=register_primitives,
-                    mutate_handlers=mutate_handlers,
+                    children, register_primitives=register_primitives, mutate_handlers=mutate_handlers
                 )
 
-    def _is_tool_handler(
-        self,
-        handler: "BaseRouteHandler",
-        metadata_entries: "Sequence[Mapping[str, Any]]",
-    ) -> "bool":
+    def _is_tool_handler(self, handler: "BaseRouteHandler", metadata_entries: "Sequence[Mapping[str, Any]]") -> "bool":
         """Return whether `handler` is exposed as an MCP tool via metadata or `handler.opt`."""
         if any(entry.get("type") == "tool" for entry in metadata_entries):
             return True
         return bool(handler.opt) and self._opt_name(handler, self._config.opt_keys.tool) is not None
 
     def _propagate_skill_tool_descriptors(
-        self,
-        handler: BaseRouteHandler,
-        metadata_entries: list[dict[str, Any]],
+        self, handler: BaseRouteHandler, metadata_entries: list[dict[str, Any]]
     ) -> None:
         """Copy non-empty SkillController Tool descriptors onto a synthesized tool handler's opt."""
         fn = get_handler_function(handler)
@@ -1057,26 +997,14 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
                 if isinstance(opt_template, str)
                 else (dec_template if isinstance(dec_template, str) else None)
             )
-            _, template_uri = classify_resource_uri(
-                uri=effective_uri,
-                uri_template=effective_template,
-            )
+            _, template_uri = classify_resource_uri(uri=effective_uri, uri_template=effective_template)
             version = _resolve_handler_version(handler, "resource", opt_keys, metadata)
             if template_uri is not None:
                 title, icons, meta = resolve_descriptor_fields(
-                    handler,
-                    kind="resource",
-                    opt_keys=opt_keys,
-                    metadata=metadata,
+                    handler, kind="resource", opt_keys=opt_keys, metadata=metadata
                 )
                 self._registry.register_resource_template(
-                    metadata["name"],
-                    handler,
-                    template_uri,
-                    title=title,
-                    icons=icons,
-                    meta=meta,
-                    version=version,
+                    metadata["name"], handler, template_uri, title=title, icons=icons, meta=meta, version=version
                 )
             else:
                 self._registry.register_resource(metadata["name"], handler, version=version)
@@ -1092,12 +1020,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             else:
                 prompt_name = metadata["name"]
                 instructions = None
-            title, icons, meta = resolve_descriptor_fields(
-                handler,
-                kind="prompt",
-                opt_keys=opt_keys,
-                metadata=metadata,
-            )
+            title, icons, meta = resolve_descriptor_fields(handler, kind="prompt", opt_keys=opt_keys, metadata=metadata)
             version = _resolve_handler_version(handler, "prompt", opt_keys, metadata)
             self._registry.register_prompt_handler(
                 prompt_name,
@@ -1137,21 +1060,12 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             if effective_uri is not None and effective_template is not None:
                 msg = f"Resource '{resource_name}' cannot specify both '{uri_key}' and '{template_key}'"
                 raise ValueError(msg)
-            _, template_uri = classify_resource_uri(
-                uri=effective_uri,
-                uri_template=effective_template,
-            )
+            _, template_uri = classify_resource_uri(uri=effective_uri, uri_template=effective_template)
             resource_version = _resolve_handler_version(handler, "resource", opt_keys, dec_meta)
             if template_uri is not None:
                 title, icons, meta = resolve_descriptor_fields(handler, kind="resource", opt_keys=opt_keys)
                 self._registry.register_resource_template(
-                    resource_name,
-                    handler,
-                    template_uri,
-                    title=title,
-                    icons=icons,
-                    meta=meta,
-                    version=resource_version,
+                    resource_name, handler, template_uri, title=title, icons=icons, meta=meta, version=resource_version
                 )
             else:
                 self._registry.register_resource(resource_name, handler, version=resource_version)
@@ -1301,10 +1215,7 @@ def _wrap_oauth_middleware(middleware: "Any") -> "Callable[[ASGIApp], ASGIApp]":
 def _wrap_oauth_guard(guard: "Guard") -> "Guard":
     """Wrap an MCP route guard so `OPTIONS` preflight requests skip guard enforcement."""
 
-    async def _guard(
-        connection: "ASGIConnection[Any, Any, Any, Any]",
-        route_handler: "BaseRouteHandler",
-    ) -> "None":
+    async def _guard(connection: "ASGIConnection[Any, Any, Any, Any]", route_handler: "BaseRouteHandler") -> "None":
         if getattr(connection, "method", None) == "OPTIONS":
             return
         result = guard(connection, route_handler)

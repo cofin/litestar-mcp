@@ -14,11 +14,7 @@ from litestar_mcp.core.jsonrpc import METHOD_NOT_FOUND
 from litestar_mcp.mcp.client import MCPClientError
 from litestar_mcp.mcp.providers import RemoteMCPClient
 from litestar_mcp.mcp.transports.base import BaseMCPClientTransport, MCPClientTransport
-from litestar_mcp.mcp.transports.stdio import (
-    StdioClientTransport,
-    StdioServerCommandPolicy,
-    validate_stdio_command,
-)
+from litestar_mcp.mcp.transports.stdio import StdioClientTransport, StdioServerCommandPolicy, validate_stdio_command
 
 _STUB_SERVER_SCRIPT = """
 import json
@@ -354,10 +350,7 @@ def test_stdio_policy_rejects_invalid_values(kwargs: dict[str, Any]) -> None:
     ],
 )
 def test_validate_stdio_command_rejects_unsafe_inputs(
-    command: str,
-    args: Any,
-    policy: StdioServerCommandPolicy | None,
-    expected_exc: type[Exception],
+    command: str, args: Any, policy: StdioServerCommandPolicy | None, expected_exc: type[Exception]
 ) -> None:
     """`validate_stdio_command` fails closed on missing allowlist, spoofed paths, traversal, and control breaks."""
     with pytest.raises(expected_exc):
@@ -373,9 +366,7 @@ def test_validate_stdio_command_rejects_unsafe_inputs(
     ],
 )
 def test_validate_stdio_command_accepts_allowlisted_inputs(
-    command: str,
-    args: tuple[str, ...],
-    policy: StdioServerCommandPolicy,
+    command: str, args: tuple[str, ...], policy: StdioServerCommandPolicy
 ) -> None:
     """`validate_stdio_command` accepts allowlisted exact paths, bare executable names, and opt-out policies."""
     validated_cmd, validated_args = validate_stdio_command(command, args, policy=policy)
@@ -401,8 +392,7 @@ def test_validate_stdio_command_accepts_allowlisted_inputs(
     ],
 )
 def test_stdio_transport_init_rejects_invalid_options(
-    init_kwargs: dict[str, Any],
-    expected_exc: type[Exception],
+    init_kwargs: dict[str, Any], expected_exc: type[Exception]
 ) -> None:
     """`StdioClientTransport` validates `cwd`, `env`, `protocol_version`, and `notification_handler` fail-closed."""
     policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,))
@@ -537,10 +527,7 @@ async def test_stdio_transport_reentrant_and_failing_notification_handlers(tmp_p
 
     policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,), request_timeout=5.0)
     transport = StdioClientTransport(
-        sys.executable,
-        ("-u", str(script_path)),
-        policy=policy,
-        notification_handler=handler,
+        sys.executable, ("-u", str(script_path)), policy=policy, notification_handler=handler
     )
     async with transport:
         await transport.initialize()
@@ -553,10 +540,7 @@ async def test_stdio_transport_reentrant_and_failing_notification_handlers(tmp_p
 
 
 @pytest.mark.asyncio
-async def test_stdio_transport_environment_isolation(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_stdio_transport_environment_isolation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Ambient host secret env vars are stripped while explicitly supplied `env` values reach the child."""
     script_path = _write_stub_script(tmp_path)
     monkeypatch.setenv("LITESTAR_MCP_HOST_SECRET", "test-token-placeholder")
@@ -567,10 +551,7 @@ async def test_stdio_transport_environment_isolation(
         allowed_env_keys=("PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "LITESTAR_MCP_ALLOWED_HOST"),
     )
     transport = StdioClientTransport(
-        sys.executable,
-        ("-u", str(script_path)),
-        env={"EXPLICIT_TOKEN": "test-token-placeholder"},
-        policy=policy,
+        sys.executable, ("-u", str(script_path)), env={"EXPLICIT_TOKEN": "test-token-placeholder"}, policy=policy
     )
     async with transport:
         await transport.initialize()
@@ -601,17 +582,11 @@ async def test_stdio_transport_drains_noisy_stderr_with_bounded_tail(tmp_path: P
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", ["oversized_line", "oversized_unterminated"])
-async def test_stdio_transport_rejects_oversized_frames_and_terminates_child(
-    tmp_path: Path,
-    tool_name: str,
-) -> None:
+async def test_stdio_transport_rejects_oversized_frames_and_terminates_child(tmp_path: Path, tool_name: str) -> None:
     """Single lines or unterminated buffers exceeding `max_frame_bytes=256` raise `BridgeMessageTooLargeError` and reap child."""
     script_path = _write_stub_script(tmp_path)
     policy = StdioServerCommandPolicy(
-        allowed_commands=(sys.executable,),
-        max_frame_bytes=256,
-        request_timeout=5.0,
-        shutdown_timeout=0.5,
+        allowed_commands=(sys.executable,), max_frame_bytes=256, request_timeout=5.0, shutdown_timeout=0.5
     )
     transport = StdioClientTransport(sys.executable, ("-u", str(script_path)), policy=policy)
     async with transport:
@@ -626,16 +601,11 @@ async def test_stdio_transport_rejects_oversized_frames_and_terminates_child(
 async def test_stdio_transport_handles_coalesced_frames_and_out_of_order_multiplexing(tmp_path: Path) -> None:
     """Multiple valid frames coalesced in one chunk exceeding `max_frame_bytes` collectively succeed out of order."""
     script_path = _write_stub_script(tmp_path)
-    policy = StdioServerCommandPolicy(
-        allowed_commands=(sys.executable,),
-        max_frame_bytes=256,
-        request_timeout=5.0,
-    )
+    policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,), max_frame_bytes=256, request_timeout=5.0)
     transport = StdioClientTransport(sys.executable, ("-u", str(script_path)), policy=policy)
     async with transport:
         first_res, second_res = await asyncio.gather(
-            transport.call_tool("coalesced_pair"),
-            transport.call_tool("coalesced_pair"),
+            transport.call_tool("coalesced_pair"), transport.call_tool("coalesced_pair")
         )
         assert first_res == {"pad": "1" * 100}
         assert second_res == {"pad": "2" * 100}
@@ -645,11 +615,7 @@ async def test_stdio_transport_handles_coalesced_frames_and_out_of_order_multipl
 async def test_stdio_transport_fails_promptly_on_crash_with_stderr_tail(tmp_path: Path) -> None:
     """Early subprocess crash fails pending calls promptly with `MCPClientError`, exit code, and stderr tail."""
     script_path = _write_stub_script(tmp_path)
-    policy = StdioServerCommandPolicy(
-        allowed_commands=(sys.executable,),
-        request_timeout=5.0,
-        shutdown_timeout=0.5,
-    )
+    policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,), request_timeout=5.0, shutdown_timeout=0.5)
     transport = StdioClientTransport(sys.executable, ("-u", str(script_path)), policy=policy)
     async with transport:
         proc = transport._process
@@ -666,16 +632,8 @@ async def test_stdio_transport_fails_promptly_on_crash_with_stderr_tail(tmp_path
 async def test_stdio_transport_timeout_and_force_kill_clean_teardown(tmp_path: Path) -> None:
     """Hung requests time out promptly with `MCPClientError` and stubborn SIGTERM-ignoring children are force-killed."""
     script_path = _write_stub_script(tmp_path)
-    policy = StdioServerCommandPolicy(
-        allowed_commands=(sys.executable,),
-        request_timeout=0.15,
-        shutdown_timeout=0.1,
-    )
-    transport = StdioClientTransport(
-        sys.executable,
-        ("-u", str(script_path), "ignore_sigterm"),
-        policy=policy,
-    )
+    policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,), request_timeout=0.15, shutdown_timeout=0.1)
+    transport = StdioClientTransport(sys.executable, ("-u", str(script_path), "ignore_sigterm"), policy=policy)
     async with transport:
         proc = transport._process
         assert proc is not None
@@ -711,10 +669,7 @@ async def test_stdio_transport_sync_notification_handler_and_lazy_open(tmp_path:
 
     policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,))
     transport = StdioClientTransport(
-        sys.executable,
-        ("-u", str(script_path)),
-        policy=policy,
-        notification_handler=sync_handler,
+        sys.executable, ("-u", str(script_path)), policy=policy, notification_handler=sync_handler
     )
     proc_initially_none = transport._process is None
     assert proc_initially_none
@@ -735,11 +690,7 @@ async def test_stdio_transport_sync_notification_handler_and_lazy_open(tmp_path:
 async def test_stdio_transport_close_and_cancel_fail_inflight_and_reap_process(tmp_path: Path) -> None:
     """Explicit `close()` fails in-flight requests with `MCPClientError` and task cancellation still reaps the child."""
     script_path = _write_stub_script(tmp_path)
-    policy = StdioServerCommandPolicy(
-        allowed_commands=(sys.executable,),
-        request_timeout=10.0,
-        shutdown_timeout=0.2,
-    )
+    policy = StdioServerCommandPolicy(allowed_commands=(sys.executable,), request_timeout=10.0, shutdown_timeout=0.2)
     transport = StdioClientTransport(sys.executable, ("-u", str(script_path)), policy=policy)
     await transport.__aenter__()
     proc = transport._process
@@ -814,8 +765,7 @@ def test_stdio_transport_blocks_dangerous_explicit_env_keys(env_key: str) -> Non
 
 @pytest.mark.asyncio
 async def test_stdio_transport_resolves_bare_command_from_host_path(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Bare commands resolve via host `PATH` before `allowed_env_keys` strips `PATH` from the child env."""
     script_path = _write_stub_script(tmp_path)
@@ -851,8 +801,7 @@ async def test_stdio_transport_server_request_does_not_deadlock_when_write_lock_
 
 @pytest.mark.asyncio
 async def test_stdio_transport_concurrent_close_during_start_aborts_and_reaps(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`close()` called concurrently while `create_subprocess_exec` is in flight terminates the new child."""
     script_path = _write_stub_script(tmp_path)

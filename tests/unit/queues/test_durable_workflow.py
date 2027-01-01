@@ -1,6 +1,6 @@
 """Unit tests for WorkflowStore, durable run models, and DurableWorkflowEngine."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any, cast
 
 import anyio
@@ -29,18 +29,8 @@ from litestar_mcp.agent.workflow import (
     WorkflowNode,
 )
 from litestar_mcp.queues.dependencies import TaskDependencyChain
-from litestar_mcp.queues.workflow import (
-    DurableWorkflowEngine,
-    WorkflowRegistry,
-    execute_workflow_node,
-    watch_workflow,
-)
-from litestar_mcp.queues.workflow_store import (
-    NodeRecord,
-    WorkflowInterrupt,
-    WorkflowRun,
-    WorkflowStore,
-)
+from litestar_mcp.queues.workflow import DurableWorkflowEngine, WorkflowRegistry, execute_workflow_node, watch_workflow
+from litestar_mcp.queues.workflow_store import NodeRecord, WorkflowInterrupt, WorkflowRun, WorkflowStore
 
 
 class RecordingStore(MemoryStore):
@@ -51,12 +41,7 @@ class RecordingStore(MemoryStore):
         super().__init__()
         self.set_calls: list[tuple[str, int | timedelta | None]] = []
 
-    async def set(
-        self,
-        key: str,
-        value: str | bytes,
-        expires_in: int | timedelta | None = None,
-    ) -> None:
+    async def set(self, key: str, value: str | bytes, expires_in: int | timedelta | None = None) -> None:
         """Record key and expires_in before delegating to superclass."""
         self.set_calls.append((key, expires_in))
         await super().set(key, value, expires_in=expires_in)
@@ -79,7 +64,7 @@ def _make_engine_and_app(
     plugin = QueuePlugin(
         QueueConfig(
             queue_backend="memory", execution_backend=execution_backend, worker=WorkerConfig(placement="external")
-        ),
+        )
     )
     app = Litestar(plugins=[plugin, engine])
     return app, engine, plugin
@@ -118,11 +103,7 @@ async def test_workflow_store_round_trip() -> None:
     store = MemoryStore()
     wf_store = WorkflowStore(store=store, ttl_seconds=3600)
 
-    run = WorkflowRun(
-        run_id="run-1",
-        workflow="etl",
-        state={"raw_input": 123},
-    )
+    run = WorkflowRun(run_id="run-1", workflow="etl", state={"raw_input": 123})
     await wf_store.create_run(run)
 
     loaded_run = await wf_store.get_run("run-1")
@@ -229,11 +210,7 @@ def test_to_context_matches_in_process_contract() -> None:
     """to_context constructs WorkflowContext matching WorkflowEngine expectations."""
     wf_store = WorkflowStore(store=MemoryStore())
 
-    run = WorkflowRun(
-        run_id="run-ctx",
-        workflow="pipeline",
-        state={"initial": 42},
-    )
+    run = WorkflowRun(run_id="run-ctx", workflow="pipeline", state={"initial": 42})
     nodes = {
         "step_ok": NodeRecord(node="step_ok", status="completed", output="val1"),
         "step_skip": NodeRecord(node="step_skip", status="skipped", output=None),
@@ -377,10 +354,7 @@ async def test_condition_false_skips() -> None:
     wf.add_node("root", handler=lambda _c: "start")
     wf.add_node(
         WorkflowNode(
-            name="optional",
-            handler=lambda _c: "not executed",
-            depends_on=["root"],
-            condition=lambda _c: False,
+            name="optional", handler=lambda _c: "not executed", depends_on=["root"], condition=lambda _c: False
         )
     )
     wf.add_node("final", handler=lambda _c: "end", depends_on=["optional"])
@@ -617,7 +591,7 @@ async def test_watchdog_schedules_next_tick() -> None:
         tick1_task = await backend.get_task_by_key(f"wf-watchdog:{run_id}:1")
         assert tick1_task is not None
         assert tick1_task.scheduled_at is not None
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         diff1 = abs((tick1_task.scheduled_at - (now + timedelta(seconds=60))).total_seconds())
         assert diff1 < 5.0
 
@@ -685,20 +659,12 @@ async def test_watchdog_immediate_backend_behavior() -> None:
     wf = DynamicWorkflow(name="imm_wf")
     wf.add_node("step1", handler=lambda _c: "done")
 
-    app_rejected, engine_rejected, _ = _make_engine_and_app(
-        [wf],
-        watchdog_interval=30.0,
-        execution_backend="immediate",
-    )
+    app_rejected, engine_rejected, _ = _make_engine_and_app([wf], watchdog_interval=30.0, execution_backend="immediate")
     async with AsyncTestClient(app_rejected):
         with pytest.raises(ImproperlyConfiguredException, match="watchdog requires a non-immediate execution backend"):
             await engine_rejected.start("imm_wf")
 
-    app_allowed, engine_allowed, _ = _make_engine_and_app(
-        [wf],
-        watchdog_interval=None,
-        execution_backend="immediate",
-    )
+    app_allowed, engine_allowed, _ = _make_engine_and_app([wf], watchdog_interval=None, execution_backend="immediate")
     async with AsyncTestClient(app_allowed):
         run_id = await engine_allowed.start("imm_wf")
         assert run_id is not None
@@ -825,10 +791,7 @@ async def test_workflow_store_interrupts_attempts_and_monotonic_cancelled() -> N
     await wf_store.put_node("run-hitl", NodeRecord(node="flaky", status="retrying", attempt=2, next_retry_at=100.0))
     await wf_store.put_node("run-hitl", NodeRecord(node="done", status="completed", output="ok"))
     paused_run = await wf_store.set_run_status(
-        "run-hitl",
-        "paused",
-        pending_interrupts=["intr-1"],
-        resume_inputs={"intr-0": "prev"},
+        "run-hitl", "paused", pending_interrupts=["intr-1"], resume_inputs={"intr-0": "prev"}
     )
     assert paused_run.status == "paused"
     assert paused_run.pending_interrupts == ["intr-1"]
@@ -875,10 +838,7 @@ async def test_durable_workflow_request_input_pause_and_resume(rerun_on_resume: 
         calls["gate"] += 1
         if "gate-1" not in c.resume_inputs:
             exc = RequestInput(
-                "Approve deployment?",
-                interrupt_id="gate-1",
-                payload={"step": "gate"},
-                rerun_on_resume=rerun_on_resume,
+                "Approve deployment?", interrupt_id="gate-1", payload={"step": "gate"}, rerun_on_resume=rerun_on_resume
             )
             raise exc
         return f"rerun:{c.resume_inputs['gate-1']}"
@@ -996,13 +956,7 @@ async def test_durable_workflow_attempt_scoped_node_retries(fail_count: int, exp
         return f"{c.node_outputs['flaky']}+{c.node_outputs['healthy']}"
 
     wf = DynamicWorkflow(name="retry_wf")
-    wf.add_node(
-        WorkflowNode(
-            name="flaky",
-            handler=_flaky,
-            retry=RetryConfig(max_attempts=3, initial_delay=0.0),
-        )
-    )
+    wf.add_node(WorkflowNode(name="flaky", handler=_flaky, retry=RetryConfig(max_attempts=3, initial_delay=0.0)))
     wf.add_node("healthy", handler=_healthy)
     wf.add_node("after", handler=_after, depends_on=["flaky", "healthy"])
 
@@ -1075,10 +1029,7 @@ async def test_durable_workflow_routed_decision_and_response_schema_resume(persi
         gate_calls["count"] += 1
         if "schema-1" not in c.resume_inputs:
             exc = RequestInput(
-                "Need approval",
-                interrupt_id="schema-1",
-                response_schema=ApprovalInput,
-                rerun_on_resume=True,
+                "Need approval", interrupt_id="schema-1", response_schema=ApprovalInput, rerun_on_resume=True
             )
             raise exc
         val = c.resume_inputs["schema-1"]

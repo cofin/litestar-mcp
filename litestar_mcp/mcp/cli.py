@@ -183,12 +183,7 @@ class ToolExecutor(click.MultiCommand):  # type: ignore[valid-type,misc,unused-i
                 ctx.exit(1)
 
         fn_doc = render_description(
-            handler,
-            fn,
-            kind=kind,
-            fallback_name=cmd_name,
-            structured=False,
-            opt_keys=plugin.config.opt_keys,
+            handler, fn, kind=kind, fallback_name=cmd_name, structured=False, opt_keys=plugin.config.opt_keys
         )
 
         return click.Command(
@@ -224,12 +219,7 @@ def _already_receives_click_context(callback: "Any") -> "bool":
 class _LazyMCPGroup(LitestarGroup):
     """LitestarGroup subclass that resolves CLI subcommands on demand."""
 
-    def __init__(
-        self,
-        name: "str | None" = None,
-        commands: "Any" = None,
-        **attrs: "Any",
-    ) -> "None":
+    def __init__(self, name: "str | None" = None, commands: "Any" = None, **attrs: "Any") -> "None":
         self._lazy_subcommands: dict[str, tuple[str, str]] = {}
         self._loading_lazy: bool = False
         self._commands: MutableMapping[str, Any] = {}
@@ -256,13 +246,7 @@ class _LazyMCPGroup(LitestarGroup):
         cmd = getattr(module, attr_name)
         self.add_command(cmd, name=cmd_name)
 
-    def add_command(
-        self,
-        cmd: "Any",
-        name: "str | None" = None,
-        aliases: "Any" = None,
-        panel: "Any" = None,
-    ) -> "None":
+    def add_command(self, cmd: "Any", name: "str | None" = None, aliases: "Any" = None, panel: "Any" = None) -> "None":
         del aliases, panel
         resolved_name = name or cmd.name
         if resolved_name:
@@ -311,12 +295,7 @@ def list_tools(app: "Litestar") -> "None":
         handler = tools[name]
         fn = get_handler_function(handler)
         description = render_description(
-            handler,
-            fn,
-            kind="tool",
-            fallback_name=name,
-            structured=False,
-            opt_keys=plugin.config.opt_keys,
+            handler, fn, kind="tool", fallback_name=name, structured=False, opt_keys=plugin.config.opt_keys
         )
         first_line = description.split("\n")[0].strip()
         console.print(f"- [bold]{name}[/bold]: {first_line}")
@@ -342,12 +321,7 @@ def list_resources(app: "Litestar") -> "None":
         handler, template_uri = combined[name]
         fn = get_handler_function(handler)
         description = render_description(
-            handler,
-            fn,
-            kind="resource",
-            fallback_name=name,
-            structured=False,
-            opt_keys=plugin.config.opt_keys,
+            handler, fn, kind="resource", fallback_name=name, structured=False, opt_keys=plugin.config.opt_keys
         )
         first_line = description.split("\n")[0].strip()
         suffix = f" ({template_uri})" if template_uri is not None else ""
@@ -357,11 +331,7 @@ def list_resources(app: "Litestar") -> "None":
 @mcp_group.command(name="list-skills")  # type: ignore[untyped-decorator]
 @click.option("--tag", "tags", multiple=True, help="Filter skills by tag.")
 @click.option("--query", default=None, help="Filter skills by substring query.")
-def list_skills(
-    ctx: "click.Context",
-    tags: "tuple[str, ...]",
-    query: "str | None",
-) -> "None":
+def list_skills(ctx: "click.Context", tags: "tuple[str, ...]", query: "str | None") -> "None":
     """List all available MCP skills."""
     plugin = _get_ctx_plugin(ctx)
     console = create_console()
@@ -394,24 +364,13 @@ mcp_group.add_command(ToolExecutor(name="run", help="Run a discovered MCP tool b
     default=None,
     help="Write the exported tool specification JSON to this file instead of stdout.",
 )
-@click.option(
-    "--indent",
-    type=int,
-    default=2,
-    show_default=True,
-    help="Number of spaces for JSON indentation.",
-)
+@click.option("--indent", type=int, default=2, show_default=True, help="Number of spaces for JSON indentation.")
 @click.option(
     "--strict-bounds/--no-strict-bounds",
     default=False,
     help="Validate tool, parameter, and output field description lengths against bounds.",
 )
-def export_tool_spec(
-    ctx: "click.Context",
-    output_path: "str | None",
-    indent: "int",
-    strict_bounds: "bool",
-) -> "None":
+def export_tool_spec(ctx: "click.Context", output_path: "str | None", indent: "int", strict_bounds: "bool") -> "None":
     """Export the MCP tools/list specification as formatted JSON."""
     app = _get_ctx_app(ctx)
     plugin = _get_ctx_plugin(ctx)
@@ -480,16 +439,8 @@ def export_tool_spec(
     show_default=True,
     help="Export output format (auto infers zip when --output ends with .zip).",
 )
-@click.option(
-    "--app-name",
-    default=None,
-    help="Optional display name override for metadata.json and package.json.",
-)
-@click.option(
-    "--description",
-    default=None,
-    help="Optional description override for metadata.json and README.md.",
-)
+@click.option("--app-name", default=None, help="Optional display name override for metadata.json and package.json.")
+@click.option("--description", default=None, help="Optional description override for metadata.json and README.md.")
 @click.option(
     "--overwrite/--no-overwrite",
     default=False,
@@ -528,24 +479,10 @@ def export_aistudio(
 
 
 @mcp_group.command(name="validate")  # type: ignore[untyped-decorator]
+@click.option("--json", "as_json", is_flag=True, default=False, help="Emit the readiness report as formatted JSON.")
+@click.option("--strict", is_flag=True, default=False, help="Treat readiness warnings as errors and exit non-zero.")
 @click.option(
-    "--json",
-    "as_json",
-    is_flag=True,
-    default=False,
-    help="Emit the readiness report as formatted JSON.",
-)
-@click.option(
-    "--strict",
-    is_flag=True,
-    default=False,
-    help="Treat readiness warnings as errors and exit non-zero.",
-)
-@click.option(
-    "--require-oauth",
-    is_flag=True,
-    default=False,
-    help="Fail validation when MCPConfig.oauth is not configured.",
+    "--require-oauth", is_flag=True, default=False, help="Fail validation when MCPConfig.oauth is not configured."
 )
 @click.option(
     "--require-annotations",
@@ -634,8 +571,7 @@ def _render_readiness_summary(report: "ReadinessReport") -> "None":
 
 @mcp_group.command(name="bridge")  # type: ignore[untyped-decorator]
 @click.option(
-    "--endpoint",
-    help="Full MCP Streamable HTTP endpoint URL. Overrides --base-url and the app's MCPConfig.base_path.",
+    "--endpoint", help="Full MCP Streamable HTTP endpoint URL. Overrides --base-url and the app's MCPConfig.base_path."
 )
 @click.option(
     "--base-url",
@@ -683,10 +619,7 @@ def _bridge_command(
     """Proxy local stdio JSON-RPC to this Litestar app's MCP endpoint."""
     plugin = _get_ctx_plugin(ctx)
     resolved_endpoint = _resolve_bridge_endpoint(
-        plugin=plugin,
-        env=_get_ctx_env(ctx),
-        endpoint=endpoint,
-        base_url=base_url,
+        plugin=plugin, env=_get_ctx_env(ctx), endpoint=endpoint, base_url=base_url
     )
     _run_bridge_from_options(
         endpoint=resolved_endpoint,
@@ -775,18 +708,13 @@ def _get_ctx_app(ctx: "click.Context") -> "Litestar":
 
 
 def _filter_entries(
-    entries: "Mapping[str, _EntryT]",
-    plugin: "LitestarMCP",
-    *,
-    get_handler: "Callable[[_EntryT], Any] | None" = None,
+    entries: "Mapping[str, _EntryT]", plugin: "LitestarMCP", *, get_handler: "Callable[[_EntryT], Any] | None" = None
 ) -> "dict[str, _EntryT]":
     return {
         name: entry
         for name, entry in entries.items()
         if should_include_handler(
-            name,
-            handler_tags(get_handler(entry) if get_handler is not None else entry),
-            plugin.config,
+            name, handler_tags(get_handler(entry) if get_handler is not None else entry), plugin.config
         )
     }
 
@@ -854,12 +782,7 @@ def _build_cli_options(
 
 
 def _append_cli_option(
-    params: "list[click.Option]",
-    seen: "set[str]",
-    name: "str",
-    param: "inspect.Parameter",
-    *,
-    typed: "bool" = False,
+    params: "list[click.Option]", seen: "set[str]", name: "str", param: "inspect.Parameter", *, typed: "bool" = False
 ) -> "None":
     """Append a ``click.Option`` derived from a handler/provider parameter."""
     if name in seen:
@@ -874,10 +797,7 @@ def _append_cli_option(
     help_text = f"Type: {getattr(annotation, '__name__', str(annotation))}"
     if is_json:
         help_text += ". Pass as JSON string if complex type."
-    option_kwargs: dict[str, Any] = {
-        "help": help_text,
-        "required": param.default is inspect.Parameter.empty,
-    }
+    option_kwargs: dict[str, Any] = {"help": help_text, "required": param.default is inspect.Parameter.empty}
     if not typed and annotation is bool and param.default is not inspect.Parameter.empty:
         option_kwargs["is_flag"] = True
         option_kwargs["default"] = param.default
@@ -889,8 +809,7 @@ def _append_cli_option(
 
 
 def _parse_cli_kwargs(
-    kwargs: "dict[str, Any]",
-    typed_parameters: "tuple[AdvertisedHandlerParameter, ...] | None" = None,
+    kwargs: "dict[str, Any]", typed_parameters: "tuple[AdvertisedHandlerParameter, ...] | None" = None
 ) -> "dict[str, Any]":  # pragma: no cover
     if typed_parameters is not None:
         kwargs = dict(kwargs)
@@ -952,11 +871,7 @@ def _join_base_url_and_path(base_url: "str", path: "str") -> "str":
 
 
 def _resolve_bridge_endpoint(
-    *,
-    plugin: "LitestarMCP",
-    env: "LitestarEnv | None",
-    endpoint: "str | None",
-    base_url: "str | None",
+    *, plugin: "LitestarMCP", env: "LitestarEnv | None", endpoint: "str | None", base_url: "str | None"
 ) -> "str":
     if endpoint:
         return endpoint
@@ -1002,11 +917,7 @@ def _token_provider_from_cmd(command: str) -> Callable[[], str]:
 
     def provide_token() -> str:
         completed = subprocess.run(  # noqa: S603
-            args,
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=_BEARER_CMD_TIMEOUT_SECONDS,
+            args, check=True, capture_output=True, text=True, timeout=_BEARER_CMD_TIMEOUT_SECONDS
         )
         cleaned = completed.stdout.strip()
         if "\r" in cleaned or "\n" in cleaned:

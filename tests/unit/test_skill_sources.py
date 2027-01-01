@@ -158,8 +158,7 @@ def test_skill_build_rejects_reserved_metadata_keys() -> "None":
 def test_skill_from_content_applies_filesystem_frontmatter_rules() -> "None":
     """Skill.from_content parses SKILL.md frontmatter and raises ValueError on invalid frontmatter."""
     skill = Skill.from_content(
-        "---\nname: runbook\ndescription: Runbook skill\ncustom: 42\n---\n\n# Steps\n",
-        files={"notes.txt": b"note"},
+        "---\nname: runbook\ndescription: Runbook skill\ncustom: 42\n---\n\n# Steps\n", files={"notes.txt": b"note"}
     )
     assert skill.name == "runbook"
     assert skill.description == "Runbook skill"
@@ -185,8 +184,7 @@ def test_skill_from_content_accepts_lazy_skill_files() -> "None":
         content=None,
     )
     skill = Skill.from_content(
-        "---\nname: runbook\ndescription: Runbook skill\n---\n\n# Body\n",
-        files={"docs/manual.txt": lazy_file},
+        "---\nname: runbook\ndescription: Runbook skill\n---\n\n# Body\n", files={"docs/manual.txt": lazy_file}
     )
     found = skill.get_file("docs/manual.txt")
     assert found == lazy_file
@@ -194,10 +192,7 @@ def test_skill_from_content_accepts_lazy_skill_files() -> "None":
     assert found.content is None
 
 
-@pytest.mark.parametrize(
-    "bad_name",
-    ["", ".", "..", "a/b", "a\\b"],
-)
+@pytest.mark.parametrize("bad_name", ["", ".", "..", "a/b", "a\\b"])
 def test_skill_rejects_unsafe_names(bad_name: "str") -> "None":
     """Skill rejects empty or path-traversing names."""
     with pytest.raises(ValueError):
@@ -299,11 +294,7 @@ def test_skill_rejects_inconsistent_identity() -> "None":
 
 def test_skill_sorts_files_and_lists_directories() -> "None":
     """Skill sorts files by relative_path and lists root and nested directories."""
-    skill = Skill.build(
-        "demo",
-        "Demo skill",
-        files={"z.txt": "z", "a/b.txt": "b", "a/a.txt": "a"},
-    )
+    skill = Skill.build("demo", "Demo skill", files={"z.txt": "z", "a/b.txt": "b", "a/a.txt": "a"})
     assert [f.relative_path for f in skill.files] == ["SKILL.md", "a/a.txt", "a/b.txt", "z.txt"]
     root_listing = skill.list_directory("")
     assert root_listing is not None
@@ -345,9 +336,7 @@ async def test_catalog_lists_skills_sorted_by_name_across_sources() -> "None":
 
 
 @pytest.mark.anyio
-async def test_catalog_first_source_wins_and_logs_shadowed_skill(
-    caplog: "pytest.LogCaptureFixture",
-) -> "None":
+async def test_catalog_first_source_wins_and_logs_shadowed_skill(caplog: "pytest.LogCaptureFixture") -> "None":
     """When two sources return the same skill name, the earlier source wins and a WARNING is logged."""
     s1 = _InMemorySource([Skill.build("shared", "First source")])
     s2 = _InMemorySource([Skill.build("shared", "Second source")])
@@ -443,10 +432,7 @@ async def test_catalog_reads_lazy_files_from_the_owning_source() -> "None":
         digest=compute_digest(payload),
         content=None,
     )
-    skill = Skill.from_content(
-        "---\nname: lazy\ndescription: Lazy skill\n---\n",
-        files={"doc.txt": lazy_file},
-    )
+    skill = Skill.from_content("---\nname: lazy\ndescription: Lazy skill\n---\n", files={"doc.txt": lazy_file})
     source = _InMemorySource([skill], lazy_bytes={("lazy", "doc.txt"): payload})
     catalog = SkillCatalog([source])
     req = _request_with_user()
@@ -470,10 +456,7 @@ async def test_catalog_rejects_lazy_bytes_that_do_not_match_manifest() -> "None"
         digest=compute_digest(expected),
         content=None,
     )
-    skill = Skill.from_content(
-        "---\nname: lazy\ndescription: Lazy skill\n---\n",
-        files={"doc.txt": lazy_file},
-    )
+    skill = Skill.from_content("---\nname: lazy\ndescription: Lazy skill\n---\n", files={"doc.txt": lazy_file})
     source = _InMemorySource([skill], lazy_bytes={("lazy", "doc.txt"): b"drifted bytes!"})
     catalog = SkillCatalog([source])
     req = _request_with_user()
@@ -512,17 +495,9 @@ def test_hidden_skill_reads_like_an_unknown_uri() -> "None":
     source = _InMemorySource([secret], acl={"secret": {"alice"}})
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[source])))])
     with TestClient(app=app) as client:
-        hidden_resp = mcp_post(
-            client,
-            "resources/read",
-            {"uri": "skill://secret/info.txt"},
-            headers={"X-User": "bob"},
-        )
+        hidden_resp = mcp_post(client, "resources/read", {"uri": "skill://secret/info.txt"}, headers={"X-User": "bob"})
         unknown_resp = mcp_post(
-            client,
-            "resources/read",
-            {"uri": "skill://nonexistent/info.txt"},
-            headers={"X-User": "bob"},
+            client, "resources/read", {"uri": "skill://nonexistent/info.txt"}, headers={"X-User": "bob"}
         )
     hidden_err = hidden_resp.json()["error"]
     unknown_err = unknown_resp.json()["error"]
@@ -544,8 +519,7 @@ def test_source_lookup_error_on_read_is_resource_not_found() -> "None":
         content=None,
     )
     skill = Skill.from_content(
-        "---\nname: ephemeral\ndescription: Ephemeral skill\n---\n",
-        files={"gone.txt": lazy_file},
+        "---\nname: ephemeral\ndescription: Ephemeral skill\n---\n", files={"gone.txt": lazy_file}
     )
     source = _InMemorySource([skill], read_error=LookupError("row deleted"))
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[source])))])
@@ -648,8 +622,7 @@ def _write_skill_dir(root: "Path", name: "str", description: "str", body: "str" 
     skill_dir = root / name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: {description}\n---\n\n{body}",
-        encoding="utf-8",
+        f"---\nname: {name}\ndescription: {description}\n---\n\n{body}", encoding="utf-8"
     )
     return skill_dir
 
@@ -668,9 +641,7 @@ def _write_skill_dir(root: "Path", name: "str", description: "str", body: "str" 
     ],
 )
 def test_filesystem_skill_source_rejects_invalid_exclude_skills(
-    tmp_path: "Path",
-    bad_exclude: "Any",
-    exc_type: "type[Exception]",
+    tmp_path: "Path", bad_exclude: "Any", exc_type: "type[Exception]"
 ) -> "None":
     """FilesystemSkillSource validates exclude_skills container and entries."""
     with pytest.raises(exc_type):
@@ -718,13 +689,7 @@ def test_mcp_skills_config_exclude_skills_end_to_end(tmp_path: "Path") -> "None"
     _write_skill_dir(tmp_path, "internal", "Internal skill")
 
     app = Litestar(
-        plugins=[
-            LitestarMCP(
-                MCPConfig(
-                    skills=MCPSkillsConfig(paths=[tmp_path], exclude_skills=["internal"]),
-                )
-            )
-        ]
+        plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(paths=[tmp_path], exclude_skills=["internal"])))]
     )
     with TestClient(app=app) as client:
         listed = mcp_post(client, "skills/list").json()["result"]["skills"]

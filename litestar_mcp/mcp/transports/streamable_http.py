@@ -8,25 +8,15 @@ from typing import TYPE_CHECKING, Any
 import anyio
 import httpx2
 
-from litestar_mcp.mcp._network import (
-    OutboundURLPolicy,
-    URLPolicyError,
-    resolve_and_validate_url,
-    validate_outbound_url,
-)
-from litestar_mcp.mcp.bridge import (
-    BEARER_TOKEN_PREFIX,
-    DEFAULT_AUTH_HEADER_NAME,
-    _TokenProviderAuth,
-)
+from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME, _TokenProviderAuth
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
 from litestar_mcp.mcp.transports.base import BaseMCPClientTransport
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
-
-    from typing_extensions import Self
+    from typing import Self
 
     from litestar_mcp.mcp.bridge import TokenProvider
 
@@ -121,9 +111,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
             if auth is not None
             else (
                 _TokenProviderAuth(
-                    token_provider,
-                    header_name=DEFAULT_AUTH_HEADER_NAME,
-                    token_prefix=BEARER_TOKEN_PREFIX,
+                    token_provider, header_name=DEFAULT_AUTH_HEADER_NAME, token_prefix=BEARER_TOKEN_PREFIX
                 )
                 if token_provider is not None
                 else None

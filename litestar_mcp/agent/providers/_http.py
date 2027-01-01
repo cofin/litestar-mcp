@@ -48,14 +48,7 @@ _HTTP_OK_MAX = 300
 _HTTP_OVERLOADED = 529
 _SCHEMA_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
-ProviderDialect = Literal[
-    "openai_chat",
-    "responses",
-    "anthropic",
-    "google",
-    "ollama_ndjson",
-    "bedrock_eventstream",
-]
+ProviderDialect = Literal["openai_chat", "responses", "anthropic", "google", "ollama_ndjson", "bedrock_eventstream"]
 
 
 class ProviderHTTPError(LitestarMCPError):
@@ -67,11 +60,7 @@ class ProviderHTTPError(LitestarMCPError):
     """Optional retry delay in seconds parsed from provider response headers."""
 
     def __init__(
-        self,
-        status_code: "int",
-        message: "str | None" = None,
-        *,
-        retry_after: "float | None" = None,
+        self, status_code: "int", message: "str | None" = None, *, retry_after: "float | None" = None
     ) -> "None":
         """Initialize the error with the provider HTTP status code and optional retry hint."""
         self.status_code = status_code
@@ -206,11 +195,7 @@ class ProviderTransport:
         request_headers = self._prepare_headers(url, headers, body, dialect, aws_sigv4)
 
         async with client.stream(
-            "POST",
-            url,
-            headers=request_headers,
-            content=body,
-            follow_redirects=False,
+            "POST", url, headers=request_headers, content=body, follow_redirects=False
         ) as response:
             if response.status_code < _HTTP_OK_MIN or response.status_code >= _HTTP_OK_MAX:
                 await self._raise_http_error(response, state)
@@ -236,10 +221,7 @@ class ProviderTransport:
             raise _incomplete_stream_error(incomplete_message, summary.finish_reason)
         for call in summary.tool_calls:
             yield ModelDelta(
-                event_type="tool_call",
-                call_id=call.call_id,
-                tool_name=call.name,
-                arguments=call.arguments,
+                event_type="tool_call", call_id=call.call_id, tool_name=call.name, arguments=call.arguments
             )
 
     async def post_json(
@@ -263,19 +245,11 @@ class ProviderTransport:
         return decode_json_object(response.content, error_message)
 
     async def get_json(
-        self,
-        url: "str",
-        *,
-        headers: "Mapping[str, str]",
-        error_message: "str" = "Model provider returned invalid JSON",
+        self, url: "str", *, headers: "Mapping[str, str]", error_message: "str" = "Model provider returned invalid JSON"
     ) -> "dict[str, Any]":
         """GET a JSON endpoint over ``httpx2.AsyncClient`` and decode a JSON object response."""
         client = self._ensure_client()
-        response = await client.get(
-            url,
-            headers={"Accept": "application/json", **headers},
-            follow_redirects=False,
-        )
+        response = await client.get(url, headers={"Accept": "application/json", **headers}, follow_redirects=False)
         if response.status_code < _HTTP_OK_MIN or response.status_code >= _HTTP_OK_MAX:
             raise ProviderHTTPError(response.status_code, retry_after=_parse_retry_after(response.headers))
         return decode_json_object(response.content, error_message)
@@ -333,11 +307,7 @@ class ProviderTransport:
             raise ProviderHTTPError(resolved_status, msg, retry_after=retry_after)
         raise ProviderHTTPError(resolved_status, retry_after=retry_after)
 
-    async def _consume_sse(
-        self,
-        response: "httpx2.Response",
-        state: "DialectState",
-    ) -> "AsyncIterator[ModelDelta]":
+    async def _consume_sse(self, response: "httpx2.Response", state: "DialectState") -> "AsyncIterator[ModelDelta]":
         event_source = httpx2.EventSource(response, max_event_size=self._max_frame_bytes)
         out: list[ModelDelta] = []
         try:
@@ -356,11 +326,7 @@ class ProviderTransport:
             msg = "Model provider SSE stream framing is invalid or exceeds the size limit"
             raise ProviderStreamError(msg) from exc
 
-    async def _consume_ndjson(
-        self,
-        response: "httpx2.Response",
-        state: "DialectState",
-    ) -> "AsyncIterator[ModelDelta]":
+    async def _consume_ndjson(self, response: "httpx2.Response", state: "DialectState") -> "AsyncIterator[ModelDelta]":
         buffer = bytearray()
         out: list[ModelDelta] = []
         max_bytes = self._max_frame_bytes
@@ -406,9 +372,7 @@ class ProviderTransport:
                 out.clear()
 
     async def _consume_eventstream(
-        self,
-        response: "httpx2.Response",
-        state: "DialectState",
+        self, response: "httpx2.Response", state: "DialectState"
     ) -> "AsyncIterator[ModelDelta]":
         decoder = EventStreamDecoder(self._max_frame_bytes)
         out: list[ModelDelta] = []
@@ -453,11 +417,7 @@ def non_negative_int(value: "Any") -> "int | None":
     return None
 
 
-def validate_service_tier(
-    tier: "ServiceTier | None",
-    supported: "Collection[str]",
-    provider: "str",
-) -> "str | None":
+def validate_service_tier(tier: "ServiceTier | None", supported: "Collection[str]", provider: "str") -> "str | None":
     """Validate an optional service tier against a provider's supported tier set."""
     if tier is None:
         return None

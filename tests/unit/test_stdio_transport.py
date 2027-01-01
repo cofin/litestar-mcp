@@ -710,10 +710,7 @@ async def test_stdio_bridge_handles_2025_initialize_and_notifications_without_st
     stdout = BridgeBytesSink()
 
     exit_code = await run_stdio_streamable_http_bridge(
-        "http://mcp-stdio/mcp",
-        transport=ASGIStreamingTransport(app),
-        stdin=stdin,
-        stdout=stdout,
+        "http://mcp-stdio/mcp", transport=ASGIStreamingTransport(app), stdin=stdin, stdout=stdout
     )
 
     assert exit_code == 0

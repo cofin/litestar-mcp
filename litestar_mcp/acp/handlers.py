@@ -15,9 +15,9 @@ import msgspec
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from typing import Self
 
     from anyio.abc import Process
-    from typing_extensions import Self
 
 __all__ = (
     "FilesystemHandler",
@@ -353,10 +353,7 @@ class SubprocessTerminalHandler:
         return self
 
     async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: object,
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: object
     ) -> None:
         """Exit the async context manager and release all active terminals."""
         await self.aclose()

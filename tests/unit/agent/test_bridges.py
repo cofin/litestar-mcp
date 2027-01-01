@@ -231,10 +231,7 @@ def test_agent_to_a2a_forwards_options_and_advertises_bindings() -> None:
     ],
 )
 def test_default_owner_resolver_supports_litestar_user_and_mapping(
-    user_kind: str,
-    user_ident: str | None,
-    tenant: str,
-    expected: str,
+    user_kind: str, user_ident: str | None, tenant: str, expected: str
 ) -> None:
     """_default_owner_resolver resolves _LitestarUser and Mapping principals."""
     ctx = ServerCallContext(tenant=tenant)
@@ -253,9 +250,7 @@ def test_default_owner_resolver_supports_litestar_user_and_mapping(
     ],
 )
 def test_default_owner_resolver_mapping_auth_and_whitespace(
-    user_mapping: dict[str, Any],
-    tenant: str,
-    expected: str,
+    user_mapping: dict[str, Any], tenant: str, expected: str
 ) -> None:
     """_default_owner_resolver honors is_authenticated and trims blank fields on mappings."""
     ctx = ServerCallContext(tenant=tenant)
@@ -276,11 +271,7 @@ def test_default_owner_resolver_mapping_auth_and_whitespace(
     ],
 )
 async def test_bridge_agent_executor_tool_context_owner_alignment(
-    user_kind: str,
-    user_ident: str | None,
-    tenant: str,
-    expected_owner_key: str | None,
-    expected_tenant_id: str | None,
+    user_kind: str, user_ident: str | None, tenant: str, expected_owner_key: str | None, expected_tenant_id: str | None
 ) -> None:
     """_BridgeAgentExecutor.execute decomposes owner_key without double-prefixing ToolContext."""
     captured_contexts: list[ToolContext | None] = []
@@ -297,9 +288,7 @@ async def test_bridge_agent_executor_tool_context_owner_alignment(
 
     agent = Agent(name="bridge_agent", description="Bridge A2A agent.")
     plugin = agent_to_a2a(
-        agent,
-        base_url="http://testserver",
-        runtime=RecordingRuntime(target=agent, default_model=MockModelClient([])),
+        agent, base_url="http://testserver", runtime=RecordingRuntime(target=agent, default_model=MockModelClient([]))
     )
     assert isinstance(plugin.request_handler, DefaultRequestHandler)
     executor = cast("Any", plugin.request_handler).agent_executor
@@ -371,10 +360,7 @@ async def test_mcp_to_tools_includes_pre_init_dynamic_handlers() -> None:
     ],
 )
 async def test_mcp_to_tools_remote_visibility_and_descriptor_preservation(
-    shape: str,
-    meta: dict[str, Any] | None,
-    include_app_only: bool,
-    expect_included: bool,
+    shape: str, meta: dict[str, Any] | None, include_app_only: bool, expect_included: bool
 ) -> None:
     input_schema = {"type": "object", "properties": {"query_text": {"type": "string"}}}
     wrapped_output_schema = {
@@ -430,9 +416,7 @@ async def test_mcp_to_tools_remote_visibility_and_descriptor_preservation(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("include_app_only", [False, True])
-async def test_discover_mcp_tools_enforces_visibility_and_preserves_metadata(
-    include_app_only: bool,
-) -> None:
+async def test_discover_mcp_tools_enforces_visibility_and_preserves_metadata(include_app_only: bool) -> None:
     icons = [{"src": "https://example.com/visible.svg"}]
 
     @mcp_tool(
@@ -447,12 +431,7 @@ async def test_discover_mcp_tools_enforces_visibility_and_preserves_metadata(
     def visible_tool() -> _BridgeItem:
         return _BridgeItem(item_id="v-1")
 
-    @mcp_tool(
-        "app_refresh",
-        title="App Refresh",
-        output_schema=True,
-        meta={"ui": {"visibility": ["app"]}},
-    )
+    @mcp_tool("app_refresh", title="App Refresh", output_schema=True, meta={"ui": {"visibility": ["app"]}})
     @post("/refresh", sync_to_thread=False)
     def app_refresh() -> _BridgeItem:
         return _BridgeItem(item_id="r-1")
@@ -509,9 +488,7 @@ class _BridgeSkills(SkillController):
 
 
 @pytest.mark.parametrize("include_app_only", [False, True])
-def test_mcp_to_tools_filters_non_tools_visibility_and_inherited_router_tags(
-    include_app_only: bool,
-) -> None:
+def test_mcp_to_tools_filters_non_tools_visibility_and_inherited_router_tags(include_app_only: bool) -> None:
     @get("/secret", mcp_tool="secret_admin", sync_to_thread=False)
     def secret_admin() -> dict[str, str]:
         return {"secret": "1"}
@@ -562,10 +539,7 @@ def test_mcp_to_tools_filters_non_tools_visibility_and_inherited_router_tags(
         ),
         prompts=[fn_prompt],
     )
-    Litestar(
-        route_handlers=[admin_router, blocked_tool, cfg_res, route_prompt, public_tool, ui_poll],
-        plugins=[plugin],
-    )
+    Litestar(route_handlers=[admin_router, blocked_tool, cfg_res, route_prompt, public_tool, ui_poll], plugins=[plugin])
 
     names = {t.name for t in mcp_to_tools(plugin, include_app_only=include_app_only)}
     expected = (
@@ -575,9 +549,7 @@ def test_mcp_to_tools_filters_non_tools_visibility_and_inherited_router_tags(
 
 
 @pytest.mark.parametrize("include_app_only", [False, True])
-def test_mcp_to_tools_standalone_and_pre_init_exclude_prompts_and_resources(
-    include_app_only: bool,
-) -> None:
+def test_mcp_to_tools_standalone_and_pre_init_exclude_prompts_and_resources(include_app_only: bool) -> None:
     mcp_srv = MCP(name="bridge-standalone")
 
     @mcp_srv.tool(name="s_vis", title="Standalone Vis", sync_to_thread=False)
@@ -633,11 +605,7 @@ def test_mcp_to_tools_preserves_local_annotations_output_schema_and_renamed_opt_
     Litestar(route_handlers=[read_item, write_item, scoped_item], plugins=[plugin])
     by_name = {t.name: t for t in mcp_to_tools(plugin)}
 
-    assert by_name["read_item"].annotations == {
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-    }
+    assert by_name["read_item"].annotations == {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
     assert by_name["read_item"].output_schema is not None
     assert "itemId" in by_name["read_item"].output_schema["properties"]
 
@@ -654,12 +622,7 @@ def test_mcp_to_tools_preserves_local_annotations_output_schema_and_renamed_opt_
     assert by_name["scoped_item"].annotations["scopes"] == ["items:read"]
 
     opt_keys = MCPOptKeys(
-        tool="x_t",
-        tool_title="x_tt",
-        tool_meta="x_tm",
-        annotations="x_ann",
-        read_only="x_ro",
-        output_schema="x_os",
+        tool="x_t", tool_title="x_tt", tool_meta="x_tm", annotations="x_ann", read_only="x_ro", output_schema="x_os"
     )
 
     @post(
@@ -765,8 +728,7 @@ async def test_mcp_to_tools_local_route_executes_dishka_request_scope_per_call()
 
         first = await dishka_tool.execute({"label": "a"}, context=ToolContext())
         second = await dishka_tool.execute(
-            {"label": "b"},
-            context=ToolContext(dishka_container=container, tenant_id="t1"),
+            {"label": "b"}, context=ToolContext(dishka_container=container, tenant_id="t1")
         )
     finally:
         await container.close()
@@ -809,19 +771,12 @@ async def test_mcp_to_tools_local_route_executes_dishka_request_scope_per_call()
         ),
         (
             MCPToolResult(content="done", structured_content={"n": 1}),
-            {
-                "content": [{"type": "text", "text": "done"}],
-                "structuredContent": {"n": 1},
-                "isError": False,
-            },
+            {"content": [{"type": "text", "text": "done"}], "structuredContent": {"n": 1}, "isError": False},
         ),
     ],
     ids=["input_required", "blob_resource", "resource_link", "content_list", "tool_result"],
 )
-async def test_mcp_to_tools_local_call_normalizes_mcp_content_helpers(
-    return_value: Any,
-    expected: Any,
-) -> None:
+async def test_mcp_to_tools_local_call_normalizes_mcp_content_helpers(return_value: Any, expected: Any) -> None:
     @get("/emit", mcp_tool="emit_content", sync_to_thread=False)
     def emit_content() -> Any:
         return return_value
@@ -899,11 +854,7 @@ async def test_mcp_to_tools_preserves_roles_and_scopes_in_execution_request() ->
 
     @get("/inspect-auth", mcp_tool="inspect_auth", sync_to_thread=False)
     def inspect_auth(request: Request[Any, Any, Any]) -> dict[str, Any]:
-        return {
-            "user": request.user,
-            "roles": list(request.state.roles),
-            "scopes": list(request.state.scopes),
-        }
+        return {"user": request.user, "roles": list(request.state.roles), "scopes": list(request.state.scopes)}
 
     plugin = LitestarMCP()
     Litestar(route_handlers=[inspect_auth], plugins=[plugin])
@@ -1039,12 +990,7 @@ def test_agent_to_mcp_tool_mode_executes_agent_and_group(target_kind: str) -> No
         expected_text = '{"summary":"done","score":7}'
     elif target_kind == "agent":
         model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="agent-reply")]])
-        target = Agent(
-            name="plain_agent",
-            description="Plain agent",
-            tools=[helper_lookup],
-            model=model,
-        )
+        target = Agent(name="plain_agent", description="Plain agent", tools=[helper_lookup], model=model)
         expected_tool_name = "plain_agent"
         expected_text = "agent-reply"
     else:
@@ -1064,10 +1010,7 @@ def test_agent_to_mcp_tool_mode_executes_agent_and_group(target_kind: str) -> No
     app = Litestar(plugins=[plugin])
 
     with TestClient(app=app) as client:
-        listed = client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}},
-        ).json()
+        listed = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).json()
         tools_list = listed["result"]["tools"]
         assert [item["name"] for item in tools_list] == [expected_tool_name]
         assert set(tools_list[0]["inputSchema"]["properties"]) == {"prompt", "session_id"}
@@ -1219,11 +1162,7 @@ async def test_workflow_to_mcp_executes_and_reports_progress() -> None:
     assert final_frame["id"] == "call-wf"
     payload = decode_json(final_frame["result"]["content"][0]["text"])
     assert isinstance(payload["run_id"], str) and payload["run_id"]
-    assert payload["outputs"] == {
-        "step_one": "in:alpha",
-        "step_two": "in:alpha->done",
-        "skipped_step": None,
-    }
+    assert payload["outputs"] == {"step_one": "in:alpha", "step_two": "in:alpha->done", "skipped_step": None}
 
 
 @pytest.mark.anyio
@@ -1257,17 +1196,11 @@ async def test_workflow_to_mcp_structured_io_executes_without_progress_token() -
     ],
 )
 async def test_mcp_to_tools_and_discover_cap_output_schema(
-    include_output_schema: bool,
-    max_output_schema_chars: int,
-    expect_small: bool,
-    expect_large: bool,
+    include_output_schema: bool, max_output_schema_chars: int, expect_small: bool, expect_large: bool
 ) -> None:
     """mcp_to_tools and discover_mcp_tools drop output_schema when disabled or above max_output_schema_chars."""
     small_output = {"type": "object", "properties": {"ok": {"type": "boolean"}}}
-    large_output = {
-        "type": "object",
-        "properties": {"payload": {"type": "string", "description": "x" * 240}},
-    }
+    large_output = {"type": "object", "properties": {"payload": {"type": "string", "description": "x" * 240}}}
     assert len(to_json(small_output)) <= 100
     assert len(to_json(large_output)) > 100
 
@@ -1325,9 +1258,7 @@ async def test_mcp_to_tools_and_discover_cap_output_schema(
     local_tools = {
         t.name: t
         for t in mcp_to_tools(
-            plugin,
-            include_output_schema=include_output_schema,
-            max_output_schema_chars=max_output_schema_chars,
+            plugin, include_output_schema=include_output_schema, max_output_schema_chars=max_output_schema_chars
         )
     }
     assert (local_tools["small_local"].output_schema is not None) is expect_small
@@ -1339,9 +1270,7 @@ async def test_mcp_to_tools_and_discover_cap_output_schema(
         discovered = {
             t.name: t
             for t in await discover_mcp_tools(
-                client,
-                include_output_schema=include_output_schema,
-                max_output_schema_chars=max_output_schema_chars,
+                client, include_output_schema=include_output_schema, max_output_schema_chars=max_output_schema_chars
             )
         }
     assert (discovered["small_local"].output_schema is not None) is expect_small

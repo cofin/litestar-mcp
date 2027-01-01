@@ -13,13 +13,7 @@ import msgspec
 
 from litestar_mcp.mcp.cli import mcp_group
 
-__all__ = [
-    "DEFAULT_OUTPUT",
-    "CliParamDoc",
-    "main",
-    "render_cli_markdown",
-    "write_cli_docs",
-]
+__all__ = ["DEFAULT_OUTPUT", "CliParamDoc", "main", "render_cli_markdown", "write_cli_docs"]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_OUTPUT = REPO_ROOT / "tools" / "docs" / "generated" / "cli-reference.md"

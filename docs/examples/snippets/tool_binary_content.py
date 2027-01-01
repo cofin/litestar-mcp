@@ -11,11 +11,7 @@ async def generate_report() -> MCPToolResult:
     return MCPToolResult(
         content=[
             {"type": "text", "text": "Report generated."},
-            MCPResourceLink(
-                name="report.pdf",
-                uri="litestar://latest_report",
-                mime_type="application/pdf",
-            ),
+            MCPResourceLink(name="report.pdf", uri="litestar://latest_report", mime_type="application/pdf"),
         ],
         structured_content={"reportId": "latest"},
     )
@@ -24,11 +20,7 @@ async def generate_report() -> MCPToolResult:
 @get("/reports/inline", mcp_tool=True)
 async def download_report() -> MCPBlobResource:
     payload = b"...pdf bytes..."
-    return MCPBlobResource(
-        uri="memory://reports/latest.pdf",
-        data=payload,
-        mime_type="application/pdf",
-    )
+    return MCPBlobResource(uri="memory://reports/latest.pdf", data=payload, mime_type="application/pdf")
 
 
 @get("/reports/resource", mcp_resource=True, media_type="application/pdf")

@@ -34,19 +34,11 @@ UpstreamFactory = Callable[[WebSocket[Any, Any, Any]], AbstractAsyncContextManag
 """Async context manager factory yielding an upstream `ACPConnection` for an accepted WebSocket."""
 
 MCPServerInjector = Callable[
-    [WebSocket[Any, Any, Any]],
-    Sequence[Mapping[str, Any]] | Awaitable[Sequence[Mapping[str, Any]]],
+    [WebSocket[Any, Any, Any]], Sequence[Mapping[str, Any]] | Awaitable[Sequence[Mapping[str, Any]]]
 ]
 """Sync or async callable returning tenant-scoped `mcpServers` entries for a WebSocket connection."""
 
-_SESSION_MCP_METHODS: frozenset[str] = frozenset(
-    {
-        "session/new",
-        "session/load",
-        "session/resume",
-        "session/fork",
-    }
-)
+_SESSION_MCP_METHODS: frozenset[str] = frozenset({"session/new", "session/load", "session/resume", "session/fork"})
 _UNTIMED_RELAY_METHODS: frozenset[str] = frozenset({"session/prompt", "session/request_permission"})
 
 
@@ -100,8 +92,7 @@ class ACPProxyConfig:
 
 
 async def _resolve_injected_mcp_servers(
-    socket: WebSocket[Any, Any, Any],
-    injector: MCPServerInjector | None,
+    socket: WebSocket[Any, Any, Any], injector: MCPServerInjector | None
 ) -> list[dict[str, Any]]:
     """Invoke `mcp_server_injector` (sync or async) and normalize entries to plain dicts."""
     if injector is None:
@@ -113,9 +104,7 @@ async def _resolve_injected_mcp_servers(
 
 
 async def _rewrite_session_mcp_servers(
-    socket: WebSocket[Any, Any, Any],
-    params: dict[str, Any],
-    config: ACPProxyConfig,
+    socket: WebSocket[Any, Any, Any], params: dict[str, Any], config: ACPProxyConfig
 ) -> dict[str, Any]:
     """Return a copy of session request params with tenant-scoped `mcpServers` enforced."""
     forwarded = dict(params)
@@ -158,11 +147,7 @@ async def _forward_client_request(
 
     raw_session_id = forwarded_params.get("sessionId")
     session_id = raw_session_id if isinstance(raw_session_id, str) else None
-    span = span_manager.start_agent_span(
-        agent_name=config.agent_name,
-        action="acp.proxy.prompt",
-        session_id=session_id,
-    )
+    span = span_manager.start_agent_span(agent_name=config.agent_name, action="acp.proxy.prompt", session_id=session_id)
     try:
         with span_manager.use(span):
             result = await upstream.send_request(method, forwarded_params, timeout=_relay_timeout(method))
@@ -174,9 +159,7 @@ async def _forward_client_request(
 
 
 async def _relay_proxy_session(
-    socket: WebSocket[Any, Any, Any],
-    config: ACPProxyConfig,
-    span_manager: SpanManager,
+    socket: WebSocket[Any, Any, Any], config: ACPProxyConfig, span_manager: SpanManager
 ) -> None:
     """Run a bidirectional JSON-RPC relay between a client WebSocket and an upstream ACPConnection."""
     relay_scope: anyio.CancelScope | None = None
@@ -185,26 +168,14 @@ async def _relay_proxy_session(
         if relay_scope is not None:
             relay_scope.cancel()
 
-    transport = WebSocketACPTransport(
-        socket,
-        max_message_bytes=config.max_message_bytes,
-        on_disconnect=_cancel_relay,
-    )
+    transport = WebSocketACPTransport(socket, max_message_bytes=config.max_message_bytes, on_disconnect=_cancel_relay)
     try:
         async with config.upstream_factory(socket) as upstream:
 
-            async def _on_client_request(
-                method: str,
-                params: dict[str, Any],
-                _conn: ACPConnection,
-            ) -> Any:
+            async def _on_client_request(method: str, params: dict[str, Any], _conn: ACPConnection) -> Any:
                 return await _forward_client_request(socket, upstream, config, span_manager, method, params)
 
-            async def _on_client_notification(
-                method: str,
-                params: dict[str, Any],
-                _conn: ACPConnection,
-            ) -> None:
+            async def _on_client_notification(method: str, params: dict[str, Any], _conn: ACPConnection) -> None:
                 await upstream.send_notification(method, params)
 
             downstream = ACPConnection(
@@ -214,24 +185,13 @@ async def _relay_proxy_session(
                 max_message_bytes=config.max_message_bytes,
             )
 
-            async def _on_upstream_request(
-                method: str,
-                params: dict[str, Any],
-                _conn: ACPConnection,
-            ) -> Any:
+            async def _on_upstream_request(method: str, params: dict[str, Any], _conn: ACPConnection) -> Any:
                 return await downstream.send_request(method, params, timeout=_relay_timeout(method))
 
-            async def _on_upstream_notification(
-                method: str,
-                params: dict[str, Any],
-                _conn: ACPConnection,
-            ) -> None:
+            async def _on_upstream_notification(method: str, params: dict[str, Any], _conn: ACPConnection) -> None:
                 await downstream.send_notification(method, params)
 
-            upstream.set_handlers(
-                on_request=_on_upstream_request,
-                on_notification=_on_upstream_notification,
-            )
+            upstream.set_handlers(on_request=_on_upstream_request, on_notification=_on_upstream_notification)
 
             try:
                 async with anyio.create_task_group() as task_group:
@@ -282,9 +242,7 @@ class ACPProxyController(Controller):
             raise ImproperlyConfiguredException(msg)
 
         if not _validate_websocket_headers(
-            socket,
-            allowed_hosts=config.allowed_hosts,
-            allowed_origins=config.allowed_origins,
+            socket, allowed_hosts=config.allowed_hosts, allowed_origins=config.allowed_origins
         ):
             await socket.close(code=WS_1008_POLICY_VIOLATION, reason="Disallowed Origin or Host")
             return

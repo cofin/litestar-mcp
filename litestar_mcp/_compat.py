@@ -74,9 +74,17 @@ __all__ = (
     "unwrap_provider_callable",
 )
 
-_FALLBACK_RESERVED_KWARGS: frozenset[str] = frozenset(
-    {"state", "headers", "cookies", "body", "data", "query", "request", "socket", "scope"}
-)
+_FALLBACK_RESERVED_KWARGS: frozenset[str] = frozenset({
+    "state",
+    "headers",
+    "cookies",
+    "body",
+    "data",
+    "query",
+    "request",
+    "socket",
+    "scope",
+})
 
 
 class _SlottedDependencyBase:
@@ -126,9 +134,7 @@ V3_HANDLER_DISPATCH_ATTRS: tuple[str, ...] = (
 
 
 def create_default_memory_store(
-    *,
-    max_size: int = DEFAULT_MEMORY_STORE_MAX_SIZE,
-    max_entries: int = DEFAULT_MEMORY_STORE_MAX_ENTRIES,
+    *, max_size: int = DEFAULT_MEMORY_STORE_MAX_SIZE, max_entries: int = DEFAULT_MEMORY_STORE_MAX_ENTRIES
 ) -> MemoryStore:
     """Create a fallback ``MemoryStore`` with explicit bounds when supported by Litestar.
 
@@ -222,11 +228,7 @@ def register_provider(
     """
     effective_scope = scope if scope is not None else get_app_dependency_scope(app_config)
     named_provider = make_provider(
-        factory,
-        key=name,
-        scope=effective_scope,
-        sync_to_thread=sync_to_thread,
-        use_cache=use_cache,
+        factory, key=name, scope=effective_scope, sync_to_thread=sync_to_thread, use_cache=use_cache
     )
     _setdefault_dependency(app_config, name, named_provider)
 
@@ -267,11 +269,7 @@ def register_typed_provider(
         return False
     effective_scope = scope if scope is not None else get_app_dependency_scope(app_config)
     typed_provider = make_provider(
-        factory,
-        key=dep_type,
-        scope=effective_scope,
-        sync_to_thread=sync_to_thread,
-        use_cache=use_cache,
+        factory, key=dep_type, scope=effective_scope, sync_to_thread=sync_to_thread, use_cache=use_cache
     )
     _setdefault_dependency(app_config, dep_type, typed_provider)
     return True

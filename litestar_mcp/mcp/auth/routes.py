@@ -40,13 +40,7 @@ __all__ = (
 
 _MCP_OWNER_ID_SCOPE_KEY = "litestar_mcp.owner_id"
 _BEARER_PARTS_COUNT = 2
-_REQUIRED_AUTHORIZE_PARAMS = (
-    "client_id",
-    "redirect_uri",
-    "response_type",
-    "code_challenge",
-    "code_challenge_method",
-)
+_REQUIRED_AUTHORIZE_PARAMS = ("client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method")
 _METADATA_CACHE_HEADERS = {"Cache-Control": "public, max-age=300"}
 _NO_STORE_HEADERS = {"Cache-Control": "no-store"}
 _TOKEN_NO_STORE_HEADERS = {"Cache-Control": "no-store", "Pragma": "no-cache"}
@@ -103,19 +97,13 @@ def _oauth_challenge_response(
         error,
         error_description,
         status_code=status_code,
-        headers={
-            "WWW-Authenticate": www_auth,
-            "Cache-Control": "no-store",
-        },
+        headers={"WWW-Authenticate": www_auth, "Cache-Control": "no-store"},
     )
 
 
 def _token_bad_request(description: "str") -> "Response[dict[str, str]]":
     return _oauth_error_response(
-        "invalid_request",
-        description,
-        status_code=HTTP_400_BAD_REQUEST,
-        headers=_TOKEN_NO_STORE_HEADERS,
+        "invalid_request", description, status_code=HTTP_400_BAD_REQUEST, headers=_TOKEN_NO_STORE_HEADERS
     )
 
 
@@ -135,8 +123,7 @@ def _parse_json_token_params(raw_body: "bytes") -> "tuple[dict[str, str] | None,
 
 
 def _parse_token_request_params(
-    raw_body: "bytes",
-    content_type_header: "str",
+    raw_body: "bytes", content_type_header: "str"
 ) -> "tuple[dict[str, str] | None, Response[dict[str, str]] | None]":
     media_type = content_type_header.split(";", 1)[0].strip().lower()
     if media_type == "application/json":
@@ -154,10 +141,7 @@ def _parse_token_request_params(
 
 
 def build_protected_resource_metadata_router(
-    oauth_config: "OAuthAuthConfig",
-    *,
-    base_path: "str" = "/mcp",
-    include_in_schema: "bool" = False,
+    oauth_config: "OAuthAuthConfig", *, base_path: "str" = "/mcp", include_in_schema: "bool" = False
 ) -> "Router":
     """Build a Litestar `Router` serving RFC 9728 Protected Resource Metadata endpoints.
 
@@ -182,10 +166,7 @@ def build_protected_resource_metadata_router(
         )
         def protected_resource_metadata_root() -> "Response[dict[str, Any]]":
             return Response(
-                content=payload,
-                status_code=HTTP_200_OK,
-                media_type=MediaType.JSON,
-                headers=_METADATA_CACHE_HEADERS,
+                content=payload, status_code=HTTP_200_OK, media_type=MediaType.JSON, headers=_METADATA_CACHE_HEADERS
             )
 
         route_handlers.append(protected_resource_metadata_root)
@@ -201,34 +182,20 @@ def build_protected_resource_metadata_router(
         )
         def protected_resource_metadata_scoped() -> "Response[dict[str, Any]]":
             return Response(
-                content=payload,
-                status_code=HTTP_200_OK,
-                media_type=MediaType.JSON,
-                headers=_METADATA_CACHE_HEADERS,
+                content=payload, status_code=HTTP_200_OK, media_type=MediaType.JSON, headers=_METADATA_CACHE_HEADERS
             )
 
         route_handlers.append(protected_resource_metadata_scoped)
 
     return Router(
-        path="/",
-        route_handlers=route_handlers,
-        opt={"exclude_from_auth": True},
-        include_in_schema=include_in_schema,
+        path="/", route_handlers=route_handlers, opt={"exclude_from_auth": True}, include_in_schema=include_in_schema
     )
 
 
 def _build_authorization_server_metadata_handler(
-    proxy_service: "OAuthProxyService",
-    *,
-    path: "str",
-    include_in_schema: "bool",
+    proxy_service: "OAuthProxyService", *, path: "str", include_in_schema: "bool"
 ) -> "Any":
-    @get(
-        path,
-        opt={"exclude_from_auth": True},
-        include_in_schema=include_in_schema,
-        sync_to_thread=False,
-    )
+    @get(path, opt={"exclude_from_auth": True}, include_in_schema=include_in_schema, sync_to_thread=False)
     def authorization_server_metadata() -> "Response[dict[str, Any]]":
         return Response(
             content=proxy_service.authorization_server_metadata(),
@@ -240,11 +207,7 @@ def _build_authorization_server_metadata_handler(
     return authorization_server_metadata
 
 
-def build_oauth_proxy_router(
-    proxy_service: "OAuthProxyService",
-    *,
-    include_in_schema: "bool" = False,
-) -> "Router":
+def build_oauth_proxy_router(proxy_service: "OAuthProxyService", *, include_in_schema: "bool" = False) -> "Router":
     """Build a Litestar `Router` exposing RFC 8414 metadata and OAuth 2.1 proxy endpoints.
 
     Args:
@@ -256,16 +219,10 @@ def build_oauth_proxy_router(
     """
     prefix = proxy_service.config.path_prefix
     authorization_server_metadata = _build_authorization_server_metadata_handler(
-        proxy_service,
-        path="/.well-known/oauth-authorization-server",
-        include_in_schema=include_in_schema,
+        proxy_service, path="/.well-known/oauth-authorization-server", include_in_schema=include_in_schema
     )
 
-    @get(
-        f"{prefix}/authorize",
-        opt={"exclude_from_auth": True},
-        include_in_schema=include_in_schema,
-    )
+    @get(f"{prefix}/authorize", opt={"exclude_from_auth": True}, include_in_schema=include_in_schema)
     async def authorize(request: "Request[Any, Any, Any]") -> "Response[Any]":
         missing = [name for name in _REQUIRED_AUTHORIZE_PARAMS if not request.query_params.get(name)]
         if missing:
@@ -288,18 +245,11 @@ def build_oauth_proxy_router(
             )
         except OAuthProxyError as exc:
             return _oauth_error_response(
-                exc.error,
-                exc.description,
-                status_code=exc.status_code,
-                headers=_NO_STORE_HEADERS,
+                exc.error, exc.description, status_code=exc.status_code, headers=_NO_STORE_HEADERS
             )
         return Redirect(path=upstream_url, status_code=HTTP_302_FOUND)
 
-    @get(
-        f"{prefix}/callback",
-        opt={"exclude_from_auth": True},
-        include_in_schema=include_in_schema,
-    )
+    @get(f"{prefix}/callback", opt={"exclude_from_auth": True}, include_in_schema=include_in_schema)
     async def callback(request: "Request[Any, Any, Any]") -> "Response[Any]":
         state = request.query_params.get("state")
         if not state:
@@ -318,18 +268,11 @@ def build_oauth_proxy_router(
             )
         except OAuthProxyError as exc:
             return _oauth_error_response(
-                exc.error,
-                exc.description,
-                status_code=exc.status_code,
-                headers=_NO_STORE_HEADERS,
+                exc.error, exc.description, status_code=exc.status_code, headers=_NO_STORE_HEADERS
             )
         return Redirect(path=client_redirect_url, status_code=HTTP_302_FOUND)
 
-    @post(
-        f"{prefix}/token",
-        opt={"exclude_from_auth": True},
-        include_in_schema=include_in_schema,
-    )
+    @post(f"{prefix}/token", opt={"exclude_from_auth": True}, include_in_schema=include_in_schema)
     async def token(request: "Request[Any, Any, Any]") -> "Response[dict[str, Any]] | Response[dict[str, str]]":
         raw_body = await request.body()
         params, parse_error = _parse_token_request_params(raw_body, request.headers.get("content-type", ""))
@@ -346,24 +289,13 @@ def build_oauth_proxy_router(
             token_payload = await proxy_service.exchange_token(params)
         except OAuthProxyError as exc:
             return _oauth_error_response(
-                exc.error,
-                exc.description,
-                status_code=exc.status_code,
-                headers=_TOKEN_NO_STORE_HEADERS,
+                exc.error, exc.description, status_code=exc.status_code, headers=_TOKEN_NO_STORE_HEADERS
             )
         return Response(
-            content=token_payload,
-            status_code=HTTP_200_OK,
-            media_type=MediaType.JSON,
-            headers=_TOKEN_NO_STORE_HEADERS,
+            content=token_payload, status_code=HTTP_200_OK, media_type=MediaType.JSON, headers=_TOKEN_NO_STORE_HEADERS
         )
 
-    route_handlers: list[Any] = [
-        authorization_server_metadata,
-        authorize,
-        callback,
-        token,
-    ]
+    route_handlers: list[Any] = [authorization_server_metadata, authorize, callback, token]
 
     base_path_segment = urlsplit(proxy_service.config.base_url).path.strip("/")
     if base_path_segment:
@@ -377,11 +309,7 @@ def build_oauth_proxy_router(
 
     if proxy_service.config.enable_dcr:
 
-        @post(
-            f"{prefix}/register",
-            opt={"exclude_from_auth": True},
-            include_in_schema=include_in_schema,
-        )
+        @post(f"{prefix}/register", opt={"exclude_from_auth": True}, include_in_schema=include_in_schema)
         async def register(request: "Request[Any, Any, Any]") -> "Response[dict[str, Any]] | Response[dict[str, str]]":
             raw_body = await request.body()
             try:
@@ -397,33 +325,21 @@ def build_oauth_proxy_router(
                 registered = await proxy_service.register_client(payload)
             except OAuthProxyError as exc:
                 return _oauth_error_response(
-                    exc.error,
-                    exc.description,
-                    status_code=exc.status_code,
-                    headers=_NO_STORE_HEADERS,
+                    exc.error, exc.description, status_code=exc.status_code, headers=_NO_STORE_HEADERS
                 )
             return Response(
-                content=registered,
-                status_code=HTTP_201_CREATED,
-                media_type=MediaType.JSON,
-                headers=_NO_STORE_HEADERS,
+                content=registered, status_code=HTTP_201_CREATED, media_type=MediaType.JSON, headers=_NO_STORE_HEADERS
             )
 
         route_handlers.append(register)
 
     return Router(
-        path="/",
-        route_handlers=route_handlers,
-        opt={"exclude_from_auth": True},
-        include_in_schema=include_in_schema,
+        path="/", route_handlers=route_handlers, opt={"exclude_from_auth": True}, include_in_schema=include_in_schema
     )
 
 
 async def authenticate_mcp_http_request(
-    request: "Request[Any, Any, Any]",
-    oauth_config: "OAuthAuthConfig",
-    *,
-    base_path: "str" = "/mcp",
+    request: "Request[Any, Any, Any]", oauth_config: "OAuthAuthConfig", *, base_path: "str" = "/mcp"
 ) -> "Response[Any] | None":
     """Verify an inbound HTTP Bearer token against `oauth_config` and populate ASGI scope identity.
 
@@ -525,13 +441,7 @@ class MCPOAuthMiddleware(ASGIMiddleware):
         self._base_path = base_path
         self._header_validator = header_validator
 
-    async def handle(
-        self,
-        scope: "Scope",
-        receive: "Receive",
-        send: "Send",
-        next_app: "ASGIApp",
-    ) -> "None":
+    async def handle(self, scope: "Scope", receive: "Receive", send: "Send", next_app: "ASGIApp") -> "None":
         """Validate Host/Origin headers and OAuth bearer credentials before downstream guards execute."""
         if scope.get("method") == "OPTIONS":
             await next_app(scope, receive, send)
@@ -544,11 +454,7 @@ class MCPOAuthMiddleware(ASGIMiddleware):
                 await response_to_asgi_response(header_error, request)(scope, receive, send)
                 return
 
-        auth_error = await authenticate_mcp_http_request(
-            request,
-            self._oauth_config,
-            base_path=self._base_path,
-        )
+        auth_error = await authenticate_mcp_http_request(request, self._oauth_config, base_path=self._base_path)
         if auth_error is not None:
             await response_to_asgi_response(auth_error, request)(scope, receive, send)
             return

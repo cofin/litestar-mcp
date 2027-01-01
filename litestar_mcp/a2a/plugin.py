@@ -196,10 +196,7 @@ def _header_values(request: "Request[Any, Any, Any]", name: "str") -> "list[str]
 
 def _requested_extensions_for_request(request: "Request[Any, Any, Any]") -> "set[str]":
     """Parse requested A2A extension URIs from both `A2A-Extensions` and `X-A2A-Extensions` headers."""
-    values = [
-        *_header_values(request, HTTP_EXTENSION_HEADER),
-        *_header_values(request, X_A2A_EXTENSION_HEADER),
-    ]
+    values = [*_header_values(request, HTTP_EXTENSION_HEADER), *_header_values(request, X_A2A_EXTENSION_HEADER)]
     return parse_a2a_extension_headers(values)
 
 
@@ -383,9 +380,12 @@ class _V03Compat:
         core_params: Any = None
         try:
             try:
-                call: Any = request_type.model_validate(
-                    {"jsonrpc": "2.0", "id": request_id, "method": method, "params": raw_params}
-                )
+                call: Any = request_type.model_validate({
+                    "jsonrpc": "2.0",
+                    "id": request_id,
+                    "method": method,
+                    "params": raw_params,
+                })
                 if core_method in _SEND_METHODS:
                     call = types_v03.SendMessageRequest(id=call.id, params=call.params)
                     core_params = conversions.to_core_send_message_request(call)
@@ -421,11 +421,7 @@ class _V03Compat:
             return self._rpc.response(request, self._error(request_id, InternalError()), context)
 
     async def handle_rest(
-        self,
-        request: "Request[Any, Any, Any]",
-        rest: "_HttpJsonTransport",
-        method: "str",
-        task_id: "str" = "",
+        self, request: "Request[Any, Any, Any]", rest: "_HttpJsonTransport", method: "str", task_id: "str" = ""
     ) -> "Response[Any]":
         """Run a 0.3 HTTP+JSON operation identified by its 1.0 name."""
         context: ServerCallContext | None = None
@@ -498,17 +494,13 @@ class _V03Compat:
         return conversions.to_compat_agent_card(_with_v03_interfaces(card, self._rpc.config))
 
     def _error(
-        self,
-        request_id: "str | int | float | None",
-        error: "Exception | JSONRPCError | A2AError",
+        self, request_id: "str | int | float | None", error: "Exception | JSONRPCError | A2AError"
     ) -> "dict[str, Any]":
         if not isinstance(error, A2AError):
             return self._rpc.error_payload(request_id, error)
         code = JSON_RPC_ERROR_CODE_MAP.get(type(error), _INTERNAL_ERROR_CODE)
         detail = types_v03.JSONRPCError(
-            code=code if code in _V03_ERROR_CODES else _INTERNAL_ERROR_CODE,
-            message=error.message,
-            data=error.data,
+            code=code if code in _V03_ERROR_CODES else _INTERNAL_ERROR_CODE, message=error.message, data=error.data
         )
         return {"jsonrpc": "2.0", "id": request_id, "error": _dump_v03(detail)}
 
@@ -566,12 +558,7 @@ class _JsonRpcTransport:
         "GetExtendedAgentCard": GetExtendedAgentCardRequest,
     }
 
-    def __init__(
-        self,
-        handler: "RequestHandler",
-        config: "A2AConfig",
-        agent_card: "AgentCard",
-    ) -> "None":
+    def __init__(self, handler: "RequestHandler", config: "A2AConfig", agent_card: "AgentCard") -> "None":
         self.handler = handler
         self.config = config
         self.agent_card = agent_card
@@ -615,11 +602,7 @@ class _JsonRpcTransport:
                 return header_tenant
         return ""
 
-    def extension_headers(
-        self,
-        request: "Request[Any, Any, Any]",
-        context: "ServerCallContext",
-    ) -> "dict[str, str]":
+    def extension_headers(self, request: "Request[Any, Any, Any]", context: "ServerCallContext") -> "dict[str, str]":
         activated = context.state.get("a2a_activated_extensions", set())
         if not isinstance(activated, set) or any(not isinstance(uri, str) for uri in activated):
             msg = "Activated extensions must be a set of URI strings"
@@ -692,10 +675,7 @@ class _JsonRpcTransport:
         return context
 
     def response(
-        self,
-        request: "Request[Any, Any, Any]",
-        payload: "dict[str, Any]",
-        context: "ServerCallContext | None",
+        self, request: "Request[Any, Any, Any]", payload: "dict[str, Any]", context: "ServerCallContext | None"
     ) -> "Response[Any]":
         """Build a JSON-RPC HTTP response preserving valid activated extension headers."""
         try:
@@ -894,10 +874,7 @@ class _HttpJsonTransport:
         return Response(content=payload, media_type=media_type, headers=headers)
 
     def error_response(
-        self,
-        request: "Request[Any, Any, Any]",
-        error: "Any",
-        context: "ServerCallContext | None",
+        self, request: "Request[Any, Any, Any]", error: "Any", context: "ServerCallContext | None"
     ) -> "Response[Any]":
         """Build a JSON HTTP error response preserving any valid activated extension headers."""
         headers: dict[str, str] = {}
@@ -911,12 +888,7 @@ class _HttpJsonTransport:
         return Response(content=payload, status_code=status_code, media_type=MediaType.JSON, headers=headers)
 
     async def _run_unary(
-        self,
-        request: "Request[Any, Any, Any]",
-        method: "str",
-        params: "Any",
-        *,
-        version_validated: "bool" = False,
+        self, request: "Request[Any, Any, Any]", method: "str", params: "Any", *, version_validated: "bool" = False
     ) -> "Response[Any]":
         context: ServerCallContext | None = None
         try:
@@ -934,11 +906,7 @@ class _HttpJsonTransport:
             return self.error_response(request, RestInternalError(), context)
 
     async def _stream(
-        self,
-        request: "Request[Any, Any, Any]",
-        method: "str",
-        params: "Any",
-        context: "ServerCallContext",
+        self, request: "Request[Any, Any, Any]", method: "str", params: "Any", context: "ServerCallContext"
     ) -> "ServerSentEvent":
         return await _sse_response(
             request,
@@ -983,9 +951,7 @@ class _HttpJsonTransport:
             return self.error_response(request, RestInternalError(), context)
 
     async def _handle_task_get(
-        self,
-        request: "Request[Any, Any, Any]",
-        task_segment: "str",
+        self, request: "Request[Any, Any, Any]", task_segment: "str"
     ) -> "Response[Any] | ServerSentEvent":
         context: ServerCallContext | None = None
         try:
@@ -1017,9 +983,7 @@ class _HttpJsonTransport:
         return Response(content={"detail": "Not Found"}, status_code=HTTP_404_NOT_FOUND, media_type=MediaType.JSON)
 
     async def handle_task_segment(  # noqa: PLR0911
-        self,
-        request: "Request[Any, Any, Any]",
-        task_segment: "str",
+        self, request: "Request[Any, Any, Any]", task_segment: "str"
     ) -> "Response[Any] | ServerSentEvent":
         if self._rpc.v03.matches(request):
             return await self._handle_v03_task_segment(request, task_segment)
@@ -1092,10 +1056,7 @@ class _HttpJsonTransport:
         return await self._run_unary(request, "ListTaskPushNotificationConfigs", params, version_validated=True)
 
     async def get_push_config(
-        self,
-        request: "Request[Any, Any, Any]",
-        task_id: "str",
-        push_id: "str",
+        self, request: "Request[Any, Any, Any]", task_id: "str", push_id: "str"
     ) -> "Response[Any]":
         if self._rpc.v03.matches(request):
             return await self._rpc.v03.handle_rest(request, self, "GetTaskPushNotificationConfig", task_id)
@@ -1103,10 +1064,7 @@ class _HttpJsonTransport:
         return await self._run_unary(request, "GetTaskPushNotificationConfig", params)
 
     async def delete_push_config(
-        self,
-        request: "Request[Any, Any, Any]",
-        task_id: "str",
-        push_id: "str",
+        self, request: "Request[Any, Any, Any]", task_id: "str", push_id: "str"
     ) -> "Response[Any]":
         if self._rpc.v03.matches(request):
             return await self._rpc.v03.handle_rest(request, self, "DeleteTaskPushNotificationConfig", task_id)
@@ -1249,8 +1207,7 @@ class LitestarA2A(InitPlugin):
             DefaultRequestHandler(
                 agent_executor=request_handler,
                 task_store=BoundedInMemoryTaskStore(
-                    max_tasks=self.config.max_tasks,
-                    ttl_seconds=self.config.task_ttl_seconds,
+                    max_tasks=self.config.max_tasks, ttl_seconds=self.config.task_ttl_seconds
                 ),
                 agent_card=effective_card,
                 plugins=build_a2a_plugins(self.config.telemetry),
@@ -1270,11 +1227,7 @@ class LitestarA2A(InitPlugin):
             )
         _validate_card(effective_card, self.config.path)
 
-    def _route_opt_with_asyncapi(
-        self,
-        base_opt: "dict[str, Any]",
-        kind: "A2AAsyncAPIKind",
-    ) -> "dict[str, Any]":
+    def _route_opt_with_asyncapi(self, base_opt: "dict[str, Any]", kind: "A2AAsyncAPIKind") -> "dict[str, Any]":
         opt = dict(base_opt)
         if self.config.include_in_schema and _typing.ASYNCAPI_OPT_KEY not in opt:
             metadata = build_a2a_sse_metadata(kind)
@@ -1283,10 +1236,7 @@ class LitestarA2A(InitPlugin):
         return opt
 
     def _build_http_json_handlers(
-        self,
-        rest_transport: "_HttpJsonTransport",
-        base_prefix: "str",
-        route_opt: "dict[str, Any]",
+        self, rest_transport: "_HttpJsonTransport", base_prefix: "str", route_opt: "dict[str, Any]"
     ) -> "list[Any]":
         def _paths(suffix: "str") -> "list[str]":
             return [f"{base_prefix}{suffix}", f"{base_prefix}/{{tenant:str}}{suffix}"]
@@ -1306,20 +1256,11 @@ class LitestarA2A(InitPlugin):
         }
 
         @post(_paths("/message:send"), status_code=200, **common_kwargs)
-        async def a2a_rest_message_send(
-            request: "Request[Any, Any, Any]",
-        ) -> "Response[Any]":
+        async def a2a_rest_message_send(request: "Request[Any, Any, Any]") -> "Response[Any]":
             return await rest_transport.send_message(request)
 
-        @post(
-            _paths("/message:stream"),
-            status_code=200,
-            middleware=[StreamCleanupMiddleware()],
-            **stream_kwargs,
-        )
-        async def a2a_rest_message_stream(
-            request: "Request[Any, Any, Any]",
-        ) -> "ServerSentEvent":
+        @post(_paths("/message:stream"), status_code=200, middleware=[StreamCleanupMiddleware()], **stream_kwargs)
+        async def a2a_rest_message_stream(request: "Request[Any, Any, Any]") -> "ServerSentEvent":
             return cast("ServerSentEvent", await rest_transport.send_message_stream(request))
 
         @route(
@@ -1330,15 +1271,12 @@ class LitestarA2A(InitPlugin):
             **task_segment_kwargs,
         )
         async def a2a_rest_task_segment(
-            request: "Request[Any, Any, Any]",
-            task_segment: "FromPath[str]",
+            request: "Request[Any, Any, Any]", task_segment: "FromPath[str]"
         ) -> "ServerSentEvent":
             return cast("ServerSentEvent", await rest_transport.handle_task_segment(request, task_segment))
 
         @get(_paths("/tasks"), **common_kwargs)
-        async def a2a_rest_list_tasks(
-            request: "Request[Any, Any, Any]",
-        ) -> "Response[Any]":
+        async def a2a_rest_list_tasks(request: "Request[Any, Any, Any]") -> "Response[Any]":
             return await rest_transport.list_tasks(request)
 
         @post(_paths("/tasks/{id:str}/pushNotificationConfigs"), status_code=200, **common_kwargs)
@@ -1363,11 +1301,7 @@ class LitestarA2A(InitPlugin):
         ) -> "Response[Any]":
             return await rest_transport.get_push_config(request, id, push_id)
 
-        @delete(
-            _paths("/tasks/{id:str}/pushNotificationConfigs/{push_id:str}"),
-            status_code=200,
-            **common_kwargs,
-        )
+        @delete(_paths("/tasks/{id:str}/pushNotificationConfigs/{push_id:str}"), status_code=200, **common_kwargs)
         async def a2a_rest_delete_push_config(
             request: "Request[Any, Any, Any]",
             id: "FromPath[str]",  # noqa: A002
@@ -1376,15 +1310,11 @@ class LitestarA2A(InitPlugin):
             return await rest_transport.delete_push_config(request, id, push_id)
 
         @get(_paths("/extendedAgentCard"), **common_kwargs)
-        async def a2a_rest_extended_agent_card(
-            request: "Request[Any, Any, Any]",
-        ) -> "Response[Any]":
+        async def a2a_rest_extended_agent_card(request: "Request[Any, Any, Any]") -> "Response[Any]":
             return await rest_transport.extended_agent_card(request)
 
         @get(f"{base_prefix}/{{tenant:str}}/card", **common_kwargs)
-        async def a2a_rest_v03_extended_agent_card(
-            request: "Request[Any, Any, Any]",
-        ) -> "Response[Any]":
+        async def a2a_rest_v03_extended_agent_card(request: "Request[Any, Any, Any]") -> "Response[Any]":
             return await rest_transport.v03_extended_agent_card(request)
 
         return [
@@ -1434,19 +1364,13 @@ class LitestarA2A(InitPlugin):
             status_code=200,
             include_in_schema=self.config.include_in_schema,
         )
-        async def a2a_endpoint(
-            request: "Request[Any, Any, Any]",
-        ) -> "ServerSentEvent":
+        async def a2a_endpoint(request: "Request[Any, Any, Any]") -> "ServerSentEvent":
             result = await transport.handle(request)
             if isinstance(result, Response):
                 return cast("ServerSentEvent", result)
             return cast("ServerSentEvent", Response(content=result, media_type=MediaType.JSON))
 
-        @get(
-            self.config.agent_card_path,
-            include_in_schema=self.config.include_in_schema,
-            opt=card_opt,
-        )
+        @get(self.config.agent_card_path, include_in_schema=self.config.include_in_schema, opt=card_opt)
         async def agent_card(request: "Request[Any, Any, Any]") -> "Response[bytes]":
             if _etag_matches(request.headers.get("if-none-match", ""), card_etag):
                 return Response(content=b"", status_code=HTTP_304_NOT_MODIFIED, headers=card_headers)

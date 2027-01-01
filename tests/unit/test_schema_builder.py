@@ -137,11 +137,7 @@ StdOutputTypedDict: Any = _make_std_typed_dict(
 )
 PartialStdTypedDict: Any = _make_std_typed_dict(
     "PartialStdTypedDict",
-    {
-        "id": typing_extensions.Required[str],
-        "tag": str,
-        "revision": typing_extensions.ReadOnly[int],
-    },
+    {"id": typing_extensions.Required[str], "tag": str, "revision": typing_extensions.ReadOnly[int]},
     total=False,
 )
 
@@ -873,12 +869,7 @@ class TestMergeParameterMeta:
     def test_string_constraints_map_to_json_schema_keywords(self) -> "None":
         schema: dict[str, Any] = {"type": "string"}
         _merge_meta_fields(schema, QueryParameter(min_length=3, max_length=50, pattern="^[a-z]+$"), "schema_extra")
-        assert schema == {
-            "type": "string",
-            "minLength": 3,
-            "maxLength": 50,
-            "pattern": "^[a-z]+$",
-        }
+        assert schema == {"type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[a-z]+$"}
 
     def test_title_and_examples_merge(self) -> "None":
         schema: dict[str, Any] = {"type": "string"}
@@ -899,10 +890,7 @@ class TestMergeParameterMeta:
 
 class TestTypeToJsonSchemaAnnotated:
     def test_annotated_bool_optional_yields_any_of_with_description(self) -> "None":
-        annotation = Annotated[
-            bool | None,
-            QueryParameter(name="isPaid", description="Whether the order is paid"),
-        ]
+        annotation = Annotated[bool | None, QueryParameter(name="isPaid", description="Whether the order is paid")]
         schema = type_to_json_schema(annotation)
         assert "anyOf" in schema
         types_seen = {member.get("type") for member in schema["anyOf"]}
@@ -912,22 +900,12 @@ class TestTypeToJsonSchemaAnnotated:
     def test_annotated_int_with_constraints(self) -> "None":
         annotation = Annotated[int, QueryParameter(ge=1, le=100, description="qty")]
         schema = type_to_json_schema(annotation)
-        assert schema == {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 100,
-            "description": "qty",
-        }
+        assert schema == {"type": "integer", "minimum": 1, "maximum": 100, "description": "qty"}
 
     def test_annotated_str_pattern_and_length(self) -> "None":
         annotation = Annotated[str, QueryParameter(min_length=3, max_length=50, pattern="^[a-z]+$")]
         schema = type_to_json_schema(annotation)
-        assert schema == {
-            "type": "string",
-            "minLength": 3,
-            "maxLength": 50,
-            "pattern": "^[a-z]+$",
-        }
+        assert schema == {"type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[a-z]+$"}
 
     def test_annotated_without_parameter_metadata_still_unwraps(self) -> "None":
         annotation = Annotated[int, "doc string"]
@@ -948,9 +926,7 @@ class TestGenerateSchemaWireNamesAndDocClobber:
         assert schema["properties"]["isPaid"]["description"] == "paid?"
 
     def test_required_uses_wire_names(self) -> "None":
-        def handler(
-            user_id: "Annotated[str, QueryParameter(name='userId')]",
-        ) -> "dict[str, Any]":
+        def handler(user_id: "Annotated[str, QueryParameter(name='userId')]") -> "dict[str, Any]":
             return {"user_id": user_id}
 
         _, h = create_app_with_handler(handler)
@@ -958,9 +934,7 @@ class TestGenerateSchemaWireNamesAndDocClobber:
         assert schema["required"] == ["userId"]
 
     def test_no_doc_clobber_on_annotated_parameter(self) -> "None":
-        def handler(
-            is_paid: "Annotated[bool | None, QueryParameter(name='isPaid')]" = None,
-        ) -> "dict[str, Any]":
+        def handler(is_paid: "Annotated[bool | None, QueryParameter(name='isPaid')]" = None) -> "dict[str, Any]":
             return {"is_paid": is_paid}
 
         _, h = create_app_with_handler(handler)
@@ -980,8 +954,7 @@ class TestGenerateSchemaWireNamesAndDocClobber:
 
     def test_wire_name_collision_raises(self) -> "None":
         def handler(
-            a: "Annotated[str, QueryParameter(name='same')]" = "",
-            b: "Annotated[str, QueryParameter(name='same')]" = "",
+            a: "Annotated[str, QueryParameter(name='same')]" = "", b: "Annotated[str, QueryParameter(name='same')]" = ""
         ) -> "dict[str, Any]":
             return {"a": a, "b": b}
 
@@ -1015,14 +988,11 @@ class TestDependencyProviderParameters:
         async def provide_pagination(limit: "FromQuery[int]" = 20, offset: "FromQuery[int]" = 0) -> "dict[str, int]":
             return {"limit": limit, "offset": offset}
 
-        async def handler(
-            pagination: "NamedDependency[SkipValidation[dict[str, int]]]",
-        ) -> "dict[str, int]":
+        async def handler(pagination: "NamedDependency[SkipValidation[dict[str, int]]]") -> "dict[str, int]":
             return pagination
 
         h = self._build_handler(
-            handler,
-            {"pagination": _compat.make_provider(provide_pagination, key="pagination", scope="handler")},
+            handler, {"pagination": _compat.make_provider(provide_pagination, key="pagination", scope="handler")}
         )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit", "offset"}
@@ -1040,9 +1010,11 @@ class TestDependencyProviderParameters:
                         create_filter_dependencies as create_aa_filters,
                     )
 
-                    dependencies: dict[str, Any] = create_aa_filters(
-                        {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"}
-                    )
+                    dependencies: dict[str, Any] = create_aa_filters({
+                        "created_at": True,
+                        "updated_at": True,
+                        "pagination_type": "limit_offset",
+                    })
                 else:
                     pytest.importorskip("sqlspec")
                     from sqlspec.extensions.litestar.providers import (
@@ -1053,9 +1025,7 @@ class TestDependencyProviderParameters:
                         cast("Any", {"created_at": True, "updated_at": True, "pagination_type": "limit_offset"})
                     )
 
-            async def handler(
-                filters: "NamedDependency[SkipValidation[list[Any]]]",
-            ) -> "list[Any]":
+            async def handler(filters: "NamedDependency[SkipValidation[list[Any]]]") -> "list[Any]":
                 return filters
 
             with warnings.catch_warnings():
@@ -1078,21 +1048,15 @@ class TestDependencyProviderParameters:
 
     def test_transitive_provider_params_appear_in_schema(self) -> "None":
 
-        async def provide_base(
-            filter_q: "Annotated[str | None, QueryParameter(name='q')]" = None,
-        ) -> "dict[str, Any]":
+        async def provide_base(filter_q: "Annotated[str | None, QueryParameter(name='q')]" = None) -> "dict[str, Any]":
             return {"q": filter_q}
 
         async def provide_pagination(
-            base: "NamedDependency[dict[str, Any]]",
-            limit: "FromQuery[int]" = 20,
-            offset: "FromQuery[int]" = 0,
+            base: "NamedDependency[dict[str, Any]]", limit: "FromQuery[int]" = 20, offset: "FromQuery[int]" = 0
         ) -> "dict[str, Any]":
             return {"limit": limit, "offset": offset, **base}
 
-        async def handler(
-            pagination: "NamedDependency[SkipValidation[dict[str, Any]]]",
-        ) -> "dict[str, Any]":
+        async def handler(pagination: "NamedDependency[SkipValidation[dict[str, Any]]]") -> "dict[str, Any]":
             return pagination
 
         h = self._build_handler(
@@ -1114,15 +1078,10 @@ class TestDependencyProviderParameters:
         ) -> "dict[str, Any]":
             return {"limit": limit}
 
-        async def handler(
-            ctx: "NamedDependency[SkipValidation[dict[str, Any]]]",
-        ) -> "dict[str, Any]":
+        async def handler(ctx: "NamedDependency[SkipValidation[dict[str, Any]]]") -> "dict[str, Any]":
             return ctx
 
-        h = self._build_handler(
-            handler,
-            {"ctx": _compat.make_provider(provide_context, key="ctx", scope="handler")},
-        )
+        h = self._build_handler(handler, {"ctx": _compat.make_provider(provide_context, key="ctx", scope="handler")})
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit"}
 
@@ -1131,15 +1090,10 @@ class TestDependencyProviderParameters:
         async def provide_thing() -> "dict[str, Any]":
             return {}
 
-        async def handler(
-            thing: "NamedDependency[SkipValidation[dict[str, Any]]]",
-        ) -> "dict[str, Any]":
+        async def handler(thing: "NamedDependency[SkipValidation[dict[str, Any]]]") -> "dict[str, Any]":
             return thing
 
-        h = self._build_handler(
-            handler,
-            {"thing": _compat.make_provider(provide_thing, key="thing", scope="handler")},
-        )
+        h = self._build_handler(handler, {"thing": _compat.make_provider(provide_thing, key="thing", scope="handler")})
         schema = generate_schema_for_handler(h)
         assert schema["properties"] == {}
 
@@ -1153,8 +1107,7 @@ class TestDependencyProviderParameters:
             return {"user_id": user_id}
 
         async def handler(
-            user_id: "FromPath[str]",
-            audit: "NamedDependency[SkipValidation[dict[str, str]]]",
+            user_id: "FromPath[str]", audit: "NamedDependency[SkipValidation[dict[str, str]]]"
         ) -> "dict[str, str]":
             return {"user_id": user_id, **audit}
 
@@ -1181,15 +1134,10 @@ class TestDependencyProviderParameters:
         ) -> "dict[str, Any]":
             return {"user_id": user_id}
 
-        async def handler(
-            flt: "NamedDependency[SkipValidation[dict[str, Any]]]",
-        ) -> "dict[str, Any]":
+        async def handler(flt: "NamedDependency[SkipValidation[dict[str, Any]]]") -> "dict[str, Any]":
             return flt
 
-        h = self._build_handler(
-            handler,
-            {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")},
-        )
+        h = self._build_handler(handler, {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")})
         schema = generate_schema_for_handler(h)
         assert "userId" in schema["properties"]
         assert "user_id" not in schema["properties"]
@@ -1204,15 +1152,10 @@ class TestDependencyProviderParameters:
         ) -> "dict[str, Any]":
             return {"category_name_in": category_name_in}
 
-        async def handler(
-            flt: "NamedDependency[SkipValidation[dict[str, Any]]]",
-        ) -> "dict[str, Any]":
+        async def handler(flt: "NamedDependency[SkipValidation[dict[str, Any]]]") -> "dict[str, Any]":
             return flt
 
-        h = self._build_handler(
-            handler,
-            {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")},
-        )
+        h = self._build_handler(handler, {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")})
         schema = generate_schema_for_handler(h)
         assert "categoryNameIn" in schema["properties"]
         assert "category_name_in" not in schema["properties"]
@@ -1230,8 +1173,7 @@ class TestDependencyProviderParameters:
             return limit
 
         async def handler(
-            a: "NamedDependency[SkipValidation[int]]",
-            b: "NamedDependency[SkipValidation[int]]",
+            a: "NamedDependency[SkipValidation[int]]", b: "NamedDependency[SkipValidation[int]]"
         ) -> "dict[str, int]":
             return {"a": a, "b": b}
 
@@ -1254,9 +1196,7 @@ class TestDependencyProviderParameters:
         def provide_pagination(limit: "FromQuery[int]" = 20, offset: "FromQuery[int]" = 0) -> "dict[str, int]":
             return {"limit": limit, "offset": offset}
 
-        async def handler(
-            pagination: "NamedDependency[SkipValidation[dict[str, int]]]",
-        ) -> "dict[str, int]":
+        async def handler(pagination: "NamedDependency[SkipValidation[dict[str, int]]]") -> "dict[str, int]":
             return pagination
 
         h = self._build_handler(
@@ -1276,15 +1216,10 @@ class TestDependencyProviderParameters:
         async def provide_filter(q: "FromQuery[str | None]" = None) -> "SchemaFilterModel":
             return SchemaFilterModel(limit=20, offset=0)
 
-        async def handler(
-            flt: "NamedDependency[SkipValidation[SchemaFilterModel]]",
-        ) -> "dict[str, Any]":
+        async def handler(flt: "NamedDependency[SkipValidation[SchemaFilterModel]]") -> "dict[str, Any]":
             return {"q": flt}
 
-        h = self._build_handler(
-            handler,
-            {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")},
-        )
+        h = self._build_handler(handler, {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")})
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"q"}
 
@@ -1294,9 +1229,7 @@ class TestDependencyProviderParameters:
         async def provide_task_service(driver: "FromQuery[str]") -> "dict[str, str]":
             return {"driver": driver}
 
-        def handler(
-            task_service: "NamedDependency[SkipValidation[dict[str, str]]]",
-        ) -> "dict[str, str]":
+        def handler(task_service: "NamedDependency[SkipValidation[dict[str, str]]]") -> "dict[str, str]":
             return task_service
 
         def fail_dishka_key_lookup(_annotation: "Any") -> "Any":
@@ -1305,8 +1238,7 @@ class TestDependencyProviderParameters:
         monkeypatch.setattr("litestar_mcp.utils.handler_signature._dishka_dependency_key", fail_dishka_key_lookup)
 
         h = self._build_handler(
-            handler,
-            {"task_service": _compat.make_provider(provide_task_service, key="task_service", scope="handler")},
+            handler, {"task_service": _compat.make_provider(provide_task_service, key="task_service", scope="handler")}
         )
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"driver"}
@@ -1325,10 +1257,7 @@ class TestDependencyProviderParameters:
         ) -> "dict[str, Any]":
             return {"user_id": user_id, **(flt or {})}
 
-        h = self._build_handler(
-            handler,
-            {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")},
-        )
+        h = self._build_handler(handler, {"flt": _compat.make_provider(provide_filter, key="flt", scope="handler")})
         with pytest.raises(ValueError, match="Wire-name collision"):
             generate_schema_for_handler(h)
 
@@ -1339,15 +1268,11 @@ class TestDependencyProviderParameters:
             return {"limit": limit}
 
         async def handler(
-            limit: "FromQuery[int]" = 20,
-            audit: "NamedDependency[SkipValidation[dict[str, int] | None]]" = None,
+            limit: "FromQuery[int]" = 20, audit: "NamedDependency[SkipValidation[dict[str, int] | None]]" = None
         ) -> "dict[str, int]":
             return {"limit": limit, **(audit or {})}
 
-        h = self._build_handler(
-            handler,
-            {"audit": _compat.make_provider(provide_audit, key="audit", scope="handler")},
-        )
+        h = self._build_handler(handler, {"audit": _compat.make_provider(provide_audit, key="audit", scope="handler")})
         schema = generate_schema_for_handler(h)
         assert set(schema["properties"]) == {"limit"}
 
@@ -1359,15 +1284,10 @@ class TestDependencyProviderParameters:
         ) -> "dict[str, Any]":
             return {"tenant": tenant}
 
-        async def handler(
-            ctx: "NamedDependency[SkipValidation[dict[str, Any]]]",
-        ) -> "dict[str, Any]":
+        async def handler(ctx: "NamedDependency[SkipValidation[dict[str, Any]]]") -> "dict[str, Any]":
             return ctx
 
-        h = self._build_handler(
-            handler,
-            {"ctx": _compat.make_provider(provide_ctx, key="ctx", scope="handler")},
-        )
+        h = self._build_handler(handler, {"ctx": _compat.make_provider(provide_ctx, key="ctx", scope="handler")})
         schema = generate_schema_for_handler(h)
         # Header param falls back to python name -- not aliased to the header name.
         from litestar_mcp.utils.handler_signature import parameter_aliases as _pa
@@ -1394,8 +1314,7 @@ class TestDependencyProviderParameters:
 
         @get("/hello", opt={"mcp_tool": "hello"}, sync_to_thread=False)
         def hello(
-            name: "FromQuery[str]",
-            task_service: "NamedDependency[SkipValidation[_SchemaTaskService]]",
+            name: "FromQuery[str]", task_service: "NamedDependency[SkipValidation[_SchemaTaskService]]"
         ) -> "dict[str, str]":
             return {"hello": name}
 
@@ -1436,10 +1355,7 @@ class TestDependencyProviderParameters:
             }
 
             @get("/", opt={"mcp_tool": "list_items"}, sync_to_thread=False)
-            def list_items(
-                self,
-                pagination: "NamedDependency[SkipValidation[dict[str, int]]]",
-            ) -> "dict[str, int]":
+            def list_items(self, pagination: "NamedDependency[SkipValidation[dict[str, int]]]") -> "dict[str, int]":
                 return pagination
 
             @get("/{item_id:str}", opt={"mcp_tool": "get_item", "mcp_prompt": "item_prompt"}, sync_to_thread=False)
@@ -1548,9 +1464,7 @@ class TestDependencyProviderParameters:
             return {"limit": limit}
 
         def handler(
-            real: "NamedDependency[SkipValidation[dict[str, int]]]",
-            *args: "Any",
-            **kwargs: "Any",
+            real: "NamedDependency[SkipValidation[dict[str, int]]]", *args: "Any", **kwargs: "Any"
         ) -> "dict[str, Any]":
             return {"real": real, "args": args, "kwargs": kwargs}
 
@@ -1643,12 +1557,7 @@ def test_iter_mcp_header_fields_resolves_hoisted_defs_and_optional_refs() -> "No
         "type": "object",
         "properties": {
             "body": {"$ref": "#/$defs/BodyPayload"},
-            "optional_filter": {
-                "anyOf": [
-                    {"$ref": "#/$defs/FilterPayload"},
-                    {"type": "null"},
-                ]
-            },
+            "optional_filter": {"anyOf": [{"$ref": "#/$defs/FilterPayload"}, {"type": "null"}]},
             "dangling": {"$ref": "#/$defs/Missing"},
         },
         "$defs": {
@@ -1661,17 +1570,12 @@ def test_iter_mcp_header_fields_resolves_hoisted_defs_and_optional_refs() -> "No
             },
             "FilterPayload": {
                 "type": "object",
-                "properties": {
-                    "region": {"type": "string", "x-mcp-header": "X-Region"},
-                },
+                "properties": {"region": {"type": "string", "x-mcp-header": "X-Region"}},
             },
         },
     }
     extracted = [(path, header) for path, header, _ in iter_mcp_header_fields(schema)]
-    assert extracted == [
-        (("body", "workspace_id"), "X-Workspace-Id"),
-        (("optional_filter", "region"), "X-Region"),
-    ]
+    assert extracted == [(("body", "workspace_id"), "X-Workspace-Id"), (("optional_filter", "region"), "X-Region")]
     assert list(iter_mcp_header_fields(schema)) == [
         (("body", "workspace_id"), "X-Workspace-Id", {"type": "string", "x-mcp-header": "X-Workspace-Id"}),
         (("optional_filter", "region"), "X-Region", {"type": "string", "x-mcp-header": "X-Region"}),
@@ -1717,35 +1621,19 @@ def test_iter_mcp_header_fields_resolves_hoisted_defs_and_optional_refs() -> "No
         ),
         (
             PartialStdTypedDict,
-            {
-                "id": {"type": "string"},
-                "tag": {"type": "string"},
-                "revision": {"type": "integer"},
-            },
+            {"id": {"type": "string"}, "tag": {"type": "string"}, "revision": {"type": "integer"}},
             {"id"},
         ),
         (
             PartialExtTypedDict,
-            {
-                "id": {"type": "string", "description": "required id"},
-                "tag": {"type": "string"},
-            },
+            {"id": {"type": "string", "description": "required id"}, "tag": {"type": "string"}},
             {"id"},
         ),
     ],
-    ids=[
-        "typing_class_inheritance",
-        "typing_total",
-        "typing_ext_total",
-        "typing_partial",
-        "typing_ext_partial",
-    ],
+    ids=["typing_class_inheritance", "typing_total", "typing_ext_total", "typing_partial", "typing_ext_partial"],
 )
 def test_typed_dict_required_and_optional_schema_generation(
-    converter: Any,
-    td_type: Any,
-    expected_props: dict[str, Any],
-    expected_required: set[str],
+    converter: Any, td_type: Any, expected_props: dict[str, Any], expected_required: set[str]
 ) -> None:
     schema = converter(td_type)
     assert schema is not None
@@ -1778,12 +1666,7 @@ def test_none_and_none_type_schema_handling() -> None:
             ["firstName"],
             set(),
         ),
-        (
-            Outer,
-            {"inner": {"$ref": "#/$defs/Inner"}},
-            ["inner"],
-            {"Inner"},
-        ),
+        (Outer, {"inner": {"$ref": "#/$defs/Inner"}}, ["inner"], {"Inner"}),
         (
             RecursiveNode,
             {
@@ -1797,10 +1680,7 @@ def test_none_and_none_type_schema_handling() -> None:
     ids=["camel_rename", "nested_struct_prunes_root", "self_recursive_keeps_root"],
 )
 def test_msgspec_struct_root_ref_unwrapping(
-    model_type: Any,
-    expected_props: dict[str, Any],
-    expected_required: list[str],
-    expected_defs: set[str],
+    model_type: Any, expected_props: dict[str, Any], expected_required: list[str], expected_defs: set[str]
 ) -> None:
     schema = type_to_output_schema(model_type)
     assert schema is not None
@@ -1835,10 +1715,7 @@ def test_msgspec_struct_root_ref_unwrapping(
     ],
     ids=["dangling_ref", "cyclic_ref", "non_mapping_target", "outer_title_and_unused_pruned"],
 )
-def test_unwrap_root_object_schema_edge_cases(
-    raw_schema: dict[str, Any],
-    expected_type_present: bool,
-) -> None:
+def test_unwrap_root_object_schema_edge_cases(raw_schema: dict[str, Any], expected_type_present: bool) -> None:
     unwrapped = unwrap_root_object_schema(raw_schema)
     if expected_type_present:
         assert unwrapped["type"] == "object"
@@ -1884,8 +1761,7 @@ def test_generate_output_schema_preserves_annotated_metadata_and_signature_names
         return Outer(inner=Inner(x=1))
 
     def meta_annotated() -> Annotated[
-        Outer,
-        msgspec.Meta(title="CustomOuter", description="meta desc", extra_json_schema={"x-domain": "billing"}),
+        Outer, msgspec.Meta(title="CustomOuter", description="meta desc", extra_json_schema={"x-domain": "billing"})
     ]:
         return Outer(inner=Inner(x=2))
 
@@ -1895,9 +1771,7 @@ def test_generate_output_schema_preserves_annotated_metadata_and_signature_names
     _, mounted_param = create_app_with_handler(param_annotated, "/out-param")
     _, mounted_meta = create_app_with_handler(meta_annotated, "/out-meta")
     _, mounted_fwd = create_app_with_handler(
-        forward_ref_fn,
-        "/out-fwd",
-        signature_namespace={"LocalStruct": LocalStruct},
+        forward_ref_fn, "/out-fwd", signature_namespace={"LocalStruct": LocalStruct}
     )
     unmounted_fwd = post("/out-fwd-raw", signature_namespace={"LocalStruct": LocalStruct}, sync_to_thread=False)(
         forward_ref_fn
@@ -1994,9 +1868,7 @@ def test_type_to_output_schema_rejects_non_object_and_wrapper_returns(annotation
     ids=["bare_dict", "typed_dict_generic", "pydantic_model", "dataclass", "mrtr_union", "annotated_mrtr_union"],
 )
 def test_type_to_output_schema_accepts_objects_and_mrtr_unions(
-    annotation: Any,
-    expected_type: str,
-    expected_desc: str | None,
+    annotation: Any, expected_type: str, expected_desc: str | None
 ) -> None:
     schema = type_to_output_schema(annotation)
     assert schema is not None
@@ -2038,9 +1910,7 @@ class _RecursiveTypedNode(typing_extensions.TypedDict):
     ids=["self_dataclass", "mutual_dataclass", "self_typeddict"],
 )
 def test_recursive_structured_types_emit_ref_and_defs_without_recursion_error(
-    target_type: Any,
-    expected_def_name: str,
-    expected_prop: str,
+    target_type: Any, expected_def_name: str, expected_prop: str
 ) -> None:
     """Verify recursive dataclasses and TypedDicts synthesize cycle-safe `$defs` schemas."""
     schema = type_to_json_schema(target_type)

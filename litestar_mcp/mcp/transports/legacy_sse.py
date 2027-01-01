@@ -16,24 +16,14 @@ from litestar.exceptions import SerializationException
 
 from litestar_mcp.__metadata__ import __version__
 from litestar_mcp.core.serialization import decode_json, encode_json
-from litestar_mcp.mcp._network import (
-    OutboundURLPolicy,
-    URLPolicyError,
-    resolve_and_validate_url,
-    validate_outbound_url,
-)
-from litestar_mcp.mcp.bridge import (
-    BEARER_TOKEN_PREFIX,
-    DEFAULT_AUTH_HEADER_NAME,
-    _TokenProviderAuth,
-)
+from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME, _TokenProviderAuth
 from litestar_mcp.mcp.client import MCPClientError
 from litestar_mcp.mcp.transports.base import BaseMCPClientTransport
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
-
-    from typing_extensions import Self
+    from typing import Self
 
     from litestar_mcp.mcp.bridge import TokenProvider
 
@@ -228,9 +218,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             if auth is not None
             else (
                 _TokenProviderAuth(
-                    token_provider,
-                    header_name=DEFAULT_AUTH_HEADER_NAME,
-                    token_prefix=BEARER_TOKEN_PREFIX,
+                    token_provider, header_name=DEFAULT_AUTH_HEADER_NAME, token_prefix=BEARER_TOKEN_PREFIX
                 )
                 if token_provider is not None
                 else None
@@ -345,11 +333,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending[req_id] = future
         post_headers = _merge_headers(
-            self._headers,
-            {
-                "Accept": "application/json, text/event-stream",
-                "Content-Type": "application/json",
-            },
+            self._headers, {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
         )
         try:
             response = await self._post_message(http_client, post_endpoint, message, post_headers, method=method)
@@ -371,7 +355,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
                 raise self._closed_stream_error()
             try:
                 return await asyncio.wait_for(future, timeout=self._request_timeout)
-            except asyncio.TimeoutError as exc:
+            except TimeoutError as exc:
                 msg = f"Timed out after {self._request_timeout}s waiting for MCP response to {method!r}"
                 raise MCPClientError(msg) from exc
         finally:
@@ -387,11 +371,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         if params is not None:
             message["params"] = dict(params)
         post_headers = _merge_headers(
-            self._headers,
-            {
-                "Accept": "application/json, text/event-stream",
-                "Content-Type": "application/json",
-            },
+            self._headers, {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
         )
         response = await self._post_message(http_client, post_endpoint, message, post_headers, method=method)
         if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
@@ -507,7 +487,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         """Await initial `event: endpoint` readiness or re-raise any immediate startup failure."""
         try:
             await asyncio.wait_for(self._endpoint_ready.wait(), timeout=self._endpoint_timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             msg = f"Timed out after {self._endpoint_timeout}s waiting for legacy SSE endpoint event"
             raise MCPClientError(msg) from exc
         if self._startup_error is not None:
@@ -528,11 +508,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         failure: Exception | None = None
         try:
             async with http_client.stream(
-                "GET",
-                self.sse_url,
-                headers=stream_headers,
-                follow_redirects=False,
-                timeout=stream_timeout,
+                "GET", self.sse_url, headers=stream_headers, follow_redirects=False, timeout=stream_timeout
             ) as response:
                 if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
                     self._raise_for_redirect(response, context="opening legacy SSE stream")
@@ -726,9 +702,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             raw_code = error_payload.get("code")
             code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else None
             return MCPClientError(
-                str(error_payload.get("message", "MCP error")),
-                code=code,
-                data=error_payload.get("data"),
+                str(error_payload.get("message", "MCP error")), code=code, data=error_payload.get("data")
             )
         return MCPClientError(str(error_payload))
 

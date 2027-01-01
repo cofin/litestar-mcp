@@ -40,9 +40,7 @@ async def test_mcp_task_store_lifecycle() -> None:
     assert record.owner_id == "user-1"
 
     paused = await store.require_input(
-        record.task_id,
-        input_requests={"confirm": {"type": "boolean"}},
-        request_state="awaiting_confirmation",
+        record.task_id, input_requests={"confirm": {"type": "boolean"}}, request_state="awaiting_confirmation"
     )
     assert paused.status == "input_required"
     assert paused.request_state == "awaiting_confirmation"
@@ -69,8 +67,7 @@ def test_max_tasks_per_owner_rejects_non_positive_or_bool(bad_max: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "bad_completions",
-    ["bad", b"bad", bytearray(b"bad"), 123, [123], [SimpleNamespace(handler="nope")]],
+    "bad_completions", ["bad", b"bad", bytearray(b"bad"), 123, [123], [SimpleNamespace(handler="nope")]]
 )
 def test_mcp_config_rejects_invalid_completions(bad_completions: Any) -> None:
     """MCPConfig rejects non-sequence, string/bytes, or non-callable completions."""
@@ -212,11 +209,7 @@ async def test_mcp_task_store_cap_eviction_keeps_newest() -> None:
     created = [await store.create("alice") for _ in range(5)]
     listed, cursor = await store.list_tasks("alice", limit=10)
     assert cursor is None
-    assert [t.task_id for t in listed] == [
-        created[4].task_id,
-        created[3].task_id,
-        created[2].task_id,
-    ]
+    assert [t.task_id for t in listed] == [created[4].task_id, created[3].task_id, created[2].task_id]
 
 
 @pytest.mark.parametrize("terminal_status", ["completed", "failed", "cancelled"])

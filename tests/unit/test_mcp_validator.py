@@ -35,11 +35,7 @@ class _StubVerifier:
 
 
 def _valid_annotations() -> dict[str, bool]:
-    return {
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-    }
+    return {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
 
 
 def _valid_tool(name: str = "lookup_item") -> dict[str, Any]:
@@ -48,16 +44,12 @@ def _valid_tool(name: str = "lookup_item") -> dict[str, Any]:
         "description": "Look up an item by identifier.",
         "inputSchema": {
             "type": "object",
-            "properties": {
-                "item_id": {"type": "string", "description": "Unique identifier."},
-            },
+            "properties": {"item_id": {"type": "string", "description": "Unique identifier."}},
             "required": ["item_id"],
         },
         "outputSchema": {
             "type": "object",
-            "properties": {
-                "found": {"type": "boolean", "description": "Whether the item exists."},
-            },
+            "properties": {"found": {"type": "boolean", "description": "Whether the item exists."}},
             "required": ["found"],
         },
         "annotations": _valid_annotations(),
@@ -82,12 +74,7 @@ def test_validate_json_schema_2020_12_valid_and_recursive_refs() -> None:
                 "type": "array",
                 "prefixItems": [{"type": "string"}, {"type": "integer", "minimum": 0, "maximum": 10}],
             },
-            "choice": {
-                "anyOf": [
-                    {"type": ["string", "null"]},
-                    {"type": "number", "multipleOf": 0.5},
-                ]
-            },
+            "choice": {"anyOf": [{"type": ["string", "null"]}, {"type": "number", "multipleOf": 0.5}]},
         },
         "required": ["root"],
         "additionalProperties": False,
@@ -101,24 +88,14 @@ def test_validate_json_schema_2020_12_valid_and_recursive_refs() -> None:
                 },
                 "required": ["name"],
             },
-            "PeerNode": {
-                "type": "object",
-                "properties": {
-                    "back": {"$ref": "#/$defs/TreeNode"},
-                },
-            },
+            "PeerNode": {"type": "object", "properties": {"back": {"$ref": "#/$defs/TreeNode"}}},
         },
     }
     assert validate_json_schema_2020_12(recursive_schema, require_object_root=True) == []
 
     ref_root_schema: dict[str, Any] = {
         "$ref": "#/$defs/Payload",
-        "$defs": {
-            "Payload": {
-                "type": "object",
-                "properties": {"ok": {"type": "boolean"}},
-            }
-        },
+        "$defs": {"Payload": {"type": "object", "properties": {"ok": {"type": "boolean"}}}},
     }
     assert validate_json_schema_2020_12(ref_root_schema, require_object_root=True) == []
 
@@ -144,9 +121,7 @@ def test_validate_json_schema_2020_12_valid_and_recursive_refs() -> None:
     ],
 )
 def test_validate_json_schema_2020_12_catches_invalid_constructs(
-    schema: Any,
-    require_object_root: bool,
-    expected_fragment: str,
+    schema: Any, require_object_root: bool, expected_fragment: str
 ) -> None:
     """Malformed 2020-12 constructs, bad bounds, and dangling $refs return clear errors."""
     errors = validate_json_schema_2020_12(schema, require_object_root=require_object_root)
@@ -175,11 +150,7 @@ def test_validate_tool_catalog_checks_name_length_annotations_and_descriptions()
     assert [(i.code, i.severity) for i in err_issues] == [("tool.annotations_incomplete", "error")]
 
     invalid_hint_tool = _valid_tool("bad_hint")
-    invalid_hint_tool["annotations"] = {
-        "readOnlyHint": "yes",
-        "destructiveHint": False,
-        "idempotentHint": True,
-    }
+    invalid_hint_tool["annotations"] = {"readOnlyHint": "yes", "destructiveHint": False, "idempotentHint": True}
     hint_issues = validate_tool_catalog([invalid_hint_tool])
     assert [(i.code, i.severity) for i in hint_issues] == [("tool.annotations_invalid", "error")]
 
@@ -215,8 +186,7 @@ def test_validate_oauth_readiness_and_full_app_report() -> None:
         oauth=OAuthAuthConfig(
             verifier=_StubVerifier(),
             metadata=OAuthMetadataConfig(
-                resource="http://127.0.0.1:8000/mcp",
-                authorization_servers=["http://localhost:8080"],
+                resource="http://127.0.0.1:8000/mcp", authorization_servers=["http://localhost:8080"]
             ),
             proxy=OAuthProxyConfig(
                 upstream=github_oauth_provider(),
@@ -283,18 +253,12 @@ def test_validate_oauth_readiness_and_full_app_report() -> None:
         oauth=OAuthAuthConfig(
             verifier=_StubVerifier(),
             metadata=OAuthMetadataConfig(
-                resource="https://mcp.example.com/mcp",
-                authorization_servers=["https://auth.example.com"],
+                resource="https://mcp.example.com/mcp", authorization_servers=["https://auth.example.com"]
             ),
         ),
     )
     prod_app = Litestar(route_handlers=[get_status], plugins=[LitestarMCP(prod_config)])
-    report = validate_mcp_readiness(
-        prod_app,
-        strict=True,
-        require_oauth=True,
-        require_annotations=True,
-    )
+    report = validate_mcp_readiness(prod_app, strict=True, require_oauth=True, require_annotations=True)
     assert isinstance(report, ReadinessReport)
     assert report.ok is True
     assert report.tool_count == 1
@@ -334,12 +298,7 @@ def test_validate_mcp_readiness_missing_plugin_and_invalid_output_schema() -> No
         """Check health."""
         return {"ok": True}
 
-    plugin = LitestarMCP(
-        MCPConfig(
-            allowed_hosts=["mcp.example.com"],
-            max_tool_description_length=80,
-        )
-    )
+    plugin = LitestarMCP(MCPConfig(allowed_hosts=["mcp.example.com"], max_tool_description_length=80))
     app = Litestar(route_handlers=[create_item, check_health], plugins=[plugin])
 
     report = validate_mcp_readiness(app, plugin=plugin)
@@ -353,12 +312,7 @@ def test_validate_mcp_readiness_missing_plugin_and_invalid_output_schema() -> No
     assert strict_report.ok is False
     assert len(strict_report.warnings) >= 1
 
-    sample_issue = ValidationIssue(
-        code="tool.name_length",
-        severity="error",
-        target="x",
-        message="too long",
-    )
+    sample_issue = ValidationIssue(code="tool.name_length", severity="error", target="x", message="too long")
     assert sample_issue.to_dict() == {
         "code": "tool.name_length",
         "severity": "error",
@@ -375,23 +329,17 @@ def test_validate_mcp_readiness_missing_plugin_and_invalid_output_schema() -> No
             False,
             {("oauth.static_token_verifier", "warning")},
         ),
-        (
-            _StubVerifier,
-            True,
-            {("oauth.metadata_insecure_dev_flag", "warning")},
-        ),
+        (_StubVerifier, True, {("oauth.metadata_insecure_dev_flag", "warning")}),
         (
             lambda: IntrospectionTokenVerifier(
-                introspection_url="https://auth.example.com/introspect",
-                allow_insecure_http=True,
+                introspection_url="https://auth.example.com/introspect", allow_insecure_http=True
             ),
             False,
             {("oauth.verifier_insecure_dev_flag", "warning")},
         ),
         (
             lambda: IntrospectionTokenVerifier(
-                introspection_url="https://auth.example.com/introspect",
-                allow_private_networks=True,
+                introspection_url="https://auth.example.com/introspect", allow_private_networks=True
             ),
             False,
             {("oauth.verifier_insecure_dev_flag", "warning")},
@@ -409,9 +357,7 @@ def test_validate_mcp_readiness_missing_plugin_and_invalid_output_schema() -> No
     ],
 )
 def test_validate_oauth_readiness_warns_on_static_verifier_and_dev_flags(
-    verifier_factory: Any,
-    allow_metadata_insecure_http: bool,
-    expected_codes: set[tuple[str, str]],
+    verifier_factory: Any, allow_metadata_insecure_http: bool, expected_codes: set[tuple[str, str]]
 ) -> None:
     """validate_oauth_readiness emits warnings for StaticTokenVerifier, metadata.allow_insecure_http, and verifier dev flags."""
     config = MCPConfig(
@@ -443,19 +389,13 @@ def test_validate_mcp_readiness_accounts_for_versioned_tools_and_version_filter(
         """Legacy search."""
         return search_term
 
-    @get(
-        "/search-v2",
-        mcp_tool="search",
-        mcp_tool_version="2.0.0",
-        sync_to_thread=False,
-    )
+    @get("/search-v2", mcp_tool="search", mcp_tool_version="2.0.0", sync_to_thread=False)
     def search_v2(search_term: FromQuery[str]) -> dict[str, str]:
         """Current search."""
         return {"query": search_term}
 
     unfiltered_app = Litestar(
-        route_handlers=[search_v1, search_v2],
-        plugins=[LitestarMCP(MCPConfig(allowed_hosts=["mcp.example.com"]))],
+        route_handlers=[search_v1, search_v2], plugins=[LitestarMCP(MCPConfig(allowed_hosts=["mcp.example.com"]))]
     )
     unfiltered_report = validate_mcp_readiness(unfiltered_app)
     assert unfiltered_report.tool_count == 2
@@ -467,12 +407,7 @@ def test_validate_mcp_readiness_accounts_for_versioned_tools_and_version_filter(
     filtered_app = Litestar(
         route_handlers=[search_v1, search_v2],
         plugins=[
-            LitestarMCP(
-                MCPConfig(
-                    allowed_hosts=["mcp.example.com"],
-                    transforms=[VersionFilter(deduplicate="highest")],
-                )
-            )
+            LitestarMCP(MCPConfig(allowed_hosts=["mcp.example.com"], transforms=[VersionFilter(deduplicate="highest")]))
         ],
     )
     filtered_report = validate_mcp_readiness(filtered_app)
@@ -521,11 +456,7 @@ def test_validate_mcp_readiness_accounts_for_providers_transforms_and_reserved_a
             LocalProvider(name="ext", list_tools=_list_ext_tools),
             LocalProvider(name="broken", list_tools=_failing_list_tools),
         ],
-        transforms=[
-            Visibility.deny(tags=["secret"]),
-            ToolTransform("ping", name="healthcheck"),
-            Namespace("app"),
-        ],
+        transforms=[Visibility.deny(tags=["secret"]), ToolTransform("ping", name="healthcheck"), Namespace("app")],
     )
     app = Litestar(route_handlers=[secret_op, ping], plugins=[LitestarMCP(config)])
     report = validate_mcp_readiness(app)

@@ -91,11 +91,7 @@ __all__ = ("MCP",)
 
 _FULL_TEMPLATE_SEGMENT_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}")
 _SAFE_SEGMENT_CHARS_RE = re.compile(r"[^A-Za-z0-9._-]+")
-_OPTIONAL_V3_ROUTE_KWARG_NAMES = (
-    "handler_class",
-    "plugin_configs",
-    "upload_file_class",
-)
+_OPTIONAL_V3_ROUTE_KWARG_NAMES = ("handler_class", "plugin_configs", "upload_file_class")
 _SUPPORTED_ROUTE_KWARGS = frozenset(inspect.signature(get).parameters)
 _ROUTE_HANDLER_KWARG_NAMES = (
     "after_request",
@@ -263,11 +259,7 @@ def _normalize_resource_path_segment(seg: "str", uri: "str") -> "str":
 
 
 def _standalone_resource_internal_path(
-    base_path: "str",
-    uri: "str",
-    resource_name: "str",
-    *,
-    version: "str | None" = None,
+    base_path: "str", uri: "str", resource_name: "str", *, version: "str | None" = None
 ) -> "str":
     """Build a collision-free internal Litestar route path for a standalone MCP resource."""
     parsed = urllib.parse.urlparse(uri)
@@ -408,8 +400,7 @@ def _merge_type_encoders(app_encoders: "Any", route_encoders: "Any") -> "TypeEnc
 
 
 def _make_type_encoders_resolver(
-    app_encoders: "Any",
-    route_encoders: "Any",
+    app_encoders: "Any", route_encoders: "Any"
 ) -> "tuple[TypeEncodersMap | None, list[Any], Callable[[], TypeEncodersMap | None]]":
     """Build `(fallback_encoders, handler_ref, resolver)` for standalone synthesized routes."""
     fallback_encoders = _merge_type_encoders(app_encoders, route_encoders)
@@ -496,10 +487,7 @@ def _classify_standalone_context_param(pname: "str", ann: "Any", unwrapped_ann: 
 
 
 def _inspect_standalone_tool_signature(
-    fn: "Callable[..., Any]",
-    *,
-    tool_name: "str",
-    dependencies: "Mapping[str, Any] | None",
+    fn: "Callable[..., Any]", *, tool_name: "str", dependencies: "Mapping[str, Any] | None"
 ) -> "_StandaloneToolSpec":
     """Partition a standalone tool signature into Litestar DI, context, and JSON-body parameters."""
     hints = _read_tool_type_hints(fn)
@@ -540,9 +528,7 @@ def _inspect_standalone_tool_signature(
             di_spec := extract_di_parameter(pname, ann, default=param.default, explicit_dependencies=explicit_deps)
         ) is not None:
             _keep_injected(
-                pname,
-                di_spec.default,
-                ensure_named_dependency(ann) if di_spec.source_kind == "litestar" else ann,
+                pname, di_spec.default, ensure_named_dependency(ann) if di_spec.source_kind == "litestar" else ann
             )
         elif (context_bucket := _classify_standalone_context_param(pname, ann, unwrapped_ann)) is not None:
             if context_bucket == "endpoint":
@@ -575,11 +561,7 @@ def _inspect_standalone_tool_signature(
     )
 
 
-def _inject_standalone_context_kwargs(
-    spec: "_StandaloneToolSpec",
-    req: "Any",
-    call_kwargs: "dict[str, Any]",
-) -> "None":
+def _inject_standalone_context_kwargs(spec: "_StandaloneToolSpec", req: "Any", call_kwargs: "dict[str, Any]") -> "None":
     """Populate `Request`, `ToolContext`, `MCPRequestContext`, and elicitation kwargs for a standalone tool."""
     for pname in spec.request_param_names:
         call_kwargs[pname] = req
@@ -596,9 +578,7 @@ def _inject_standalone_context_kwargs(
 
 
 def _inject_standalone_elicitation_kwargs(
-    spec: "_StandaloneToolSpec",
-    req: "Any",
-    call_kwargs: "dict[str, Any]",
+    spec: "_StandaloneToolSpec", req: "Any", call_kwargs: "dict[str, Any]"
 ) -> "None":
     """Populate declarative elicitation kwargs from request scope state or defaults."""
     mcp_ctx = MCPRequestContext.from_request(req)
@@ -614,9 +594,7 @@ def _inject_standalone_elicitation_kwargs(
 
 
 async def _decode_standalone_tool_kwargs(
-    spec: "_StandaloneToolSpec",
-    req: "Any",
-    kwargs: "dict[str, Any]",
+    spec: "_StandaloneToolSpec", req: "Any", kwargs: "dict[str, Any]"
 ) -> "dict[str, Any]":
     """Decode and convert JSON-body arguments alongside injected Litestar parameters."""
     call_kwargs: dict[str, Any] = {name: kwargs.pop(name) for name in spec.injected_endpoint_names if name in kwargs}
@@ -712,11 +690,7 @@ def _wrap_standalone_response(
             return responder(await fn(*args, **kwargs))
 
         return normalize_synthesized_handler_signature(
-            async_wrapped,
-            fn,
-            path=path,
-            dependencies=dependencies,
-            allow_body=allow_body,
+            async_wrapped, fn, path=path, dependencies=dependencies, allow_body=allow_body
         )
 
     @wraps(fn)
@@ -726,11 +700,7 @@ def _wrap_standalone_response(
         return responder(fn(*args, **kwargs))
 
     return normalize_synthesized_handler_signature(
-        sync_wrapped,
-        fn,
-        path=path,
-        dependencies=dependencies,
-        allow_body=allow_body,
+        sync_wrapped, fn, path=path, dependencies=dependencies, allow_body=allow_body
     )
 
 
@@ -837,11 +807,7 @@ class MCP:
             app_kwargs = dict(self._kwargs)
             if not HAS_LOGGING_CONFIG and app_kwargs.get("logging_config") is None:
                 app_kwargs.pop("logging_config", None)
-            self._app = Litestar(
-                route_handlers=self._route_handlers,
-                plugins=self._plugins,
-                **app_kwargs,
-            )
+            self._app = Litestar(route_handlers=self._route_handlers, plugins=self._plugins, **app_kwargs)
         return self._app
 
     def tool(
@@ -914,11 +880,7 @@ class MCP:
             tool_name = name or fn.__name__
             path = (
                 _standalone_internal_path(
-                    self.config.base_path,
-                    "tools",
-                    "v",
-                    _version_path_slug(cleaned_version),
-                    tool_name,
+                    self.config.base_path, "tools", "v", _version_path_slug(cleaned_version), tool_name
                 )
                 if cleaned_version is not None
                 else _standalone_internal_path(self.config.base_path, "tools", tool_name)
@@ -942,8 +904,7 @@ class MCP:
             )
 
             fallback_encoders, handler_ref, _resolve_encoders = _make_type_encoders_resolver(
-                self._kwargs.get("type_encoders"),
-                route_kwargs.get("type_encoders"),
+                self._kwargs.get("type_encoders"), route_kwargs.get("type_encoders")
             )
             merged_deps: dict[str, Any] = {}
             app_deps = self._kwargs.get("dependencies")
@@ -1047,10 +1008,7 @@ class MCP:
         def decorator(fn: "Callable[..., Any]") -> "Callable[..., Any]":
             resource_name = name or fn.__name__
             path = _standalone_resource_internal_path(
-                self.config.base_path,
-                uri,
-                resource_name,
-                version=cleaned_version,
+                self.config.base_path, uri, resource_name, version=cleaned_version
             )
             opt_keys = self.config.opt_keys
             forced_opt: dict[str, Any] = {opt_keys.resource: resource_name}
@@ -1180,11 +1138,7 @@ class MCP:
             prompt_name = name or fn.__name__
             path = (
                 _standalone_internal_path(
-                    self.config.base_path,
-                    "prompts",
-                    "v",
-                    _version_path_slug(cleaned_version),
-                    prompt_name,
+                    self.config.base_path, "prompts", "v", _version_path_slug(cleaned_version), prompt_name
                 )
                 if cleaned_version is not None
                 else _standalone_internal_path(self.config.base_path, "prompts", prompt_name)
@@ -1205,8 +1159,7 @@ class MCP:
                 meta=cleaned_meta,
             )
             fallback_encoders, handler_ref, _resolve_encoders = _make_type_encoders_resolver(
-                self._kwargs.get("type_encoders"),
-                route_kwargs.get("type_encoders"),
+                self._kwargs.get("type_encoders"), route_kwargs.get("type_encoders")
             )
             handler = get(
                 path=path,
@@ -1264,11 +1217,7 @@ class MCP:
                 msg = f"@mcp.completion expected a callable, got {type(raw_fn).__name__}"
                 raise TypeError(msg)
             self.plugin.register_completion(
-                fn,
-                prompt=prompt,
-                resource_template=resource_template,
-                argument=argument,
-                dependencies=dependencies,
+                fn, prompt=prompt, resource_template=resource_template, argument=argument, dependencies=dependencies
             )
             return fn
 
@@ -1443,11 +1392,7 @@ class MCP:
         server.add_provider(provider)
         return server
 
-    def run(
-        self,
-        transport: "Literal['streamable-http', 'stdio']" = "streamable-http",
-        **kwargs: "Any",
-    ) -> "None":
+    def run(self, transport: "Literal['streamable-http', 'stdio']" = "streamable-http", **kwargs: "Any") -> "None":
         """Run the MCP server using the specified transport.
 
         Args:
@@ -1496,12 +1441,7 @@ class MCP:
         env = env_cls.from_env(app_path)
         litestar_group.main(args=args, obj=env)
 
-    def _run_stdio(
-        self,
-        *,
-        stdio_context: "MCPStdioContext | None" = None,
-        **kwargs: "Any",
-    ) -> "None":
+    def _run_stdio(self, *, stdio_context: "MCPStdioContext | None" = None, **kwargs: "Any") -> "None":
         """Run the server over stdio through the in-process transport.
 
         Keyword arguments are forwarded to `litestar_mcp.mcp.stdio.run_stdio`.

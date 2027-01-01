@@ -51,11 +51,7 @@ def _make_prompt_handler(label: "str") -> "Any":
         ("prompt", "mcp_prompt_version", "custom_prompt_ver"),
     ],
 )
-def test_opt_keys_version_fields_and_for_field(
-    kind: "Any",
-    expected_default: "str",
-    expected_custom: "str",
-) -> "None":
+def test_opt_keys_version_fields_and_for_field(kind: "Any", expected_default: "str", expected_custom: "str") -> "None":
     """Verify MCPOptKeys declares shared and role-scoped version keys and maps them in for_field."""
     default_keys = MCPOptKeys()
     assert default_keys.version == "mcp_version"
@@ -83,10 +79,7 @@ def test_opt_keys_version_fields_and_for_field(
     ],
 )
 def test_decorators_store_trimmed_version_metadata(
-    decorator: "Any",
-    kind: "str",
-    raw_version: "str",
-    expected_version: "str",
+    decorator: "Any", kind: "str", raw_version: "str", expected_version: "str"
 ) -> "None":
     """Verify @mcp_tool, @mcp_resource, and @mcp_prompt store trimmed version strings in metadata."""
 
@@ -100,12 +93,7 @@ def test_decorators_store_trimmed_version_metadata(
 
 
 @pytest.mark.parametrize(
-    ("decorator", "kind"),
-    [
-        (mcp_tool, "tool"),
-        (mcp_resource, "resource"),
-        (mcp_prompt, "prompt"),
-    ],
+    ("decorator", "kind"), [(mcp_tool, "tool"), (mcp_resource, "resource"), (mcp_prompt, "prompt")]
 )
 def test_decorators_omit_version_when_none(decorator: "Any", kind: "str") -> "None":
     """Verify @mcp_tool, @mcp_resource, and @mcp_prompt omit version when not provided."""
@@ -122,19 +110,9 @@ def test_decorators_omit_version_when_none(decorator: "Any", kind: "str") -> "No
 @pytest.mark.parametrize("decorator", [mcp_tool, mcp_resource, mcp_prompt])
 @pytest.mark.parametrize(
     ("bad_version", "exc_type"),
-    [
-        ("", ValueError),
-        ("   ", ValueError),
-        ("\t\n", ValueError),
-        (123, TypeError),
-        (True, TypeError),
-    ],
+    [("", ValueError), ("   ", ValueError), ("\t\n", ValueError), (123, TypeError), (True, TypeError)],
 )
-def test_decorators_reject_invalid_version(
-    decorator: "Any",
-    bad_version: "Any",
-    exc_type: "type[Exception]",
-) -> "None":
+def test_decorators_reject_invalid_version(decorator: "Any", bad_version: "Any", exc_type: "type[Exception]") -> "None":
     """Verify decorators reject blank, whitespace-only, and non-string version values."""
     with pytest.raises(exc_type, match="version must be a non-empty string"):
         decorator("bad", version=bad_version)
@@ -170,10 +148,7 @@ def test_stacked_decorators_isolate_version_by_role() -> "None":
     ],
 )
 def test_registry_tool_multi_version_semver_ordering(
-    caplog: "pytest.LogCaptureFixture",
-    first_ver: "str | None",
-    second_ver: "str | None",
-    expected_active: "str",
+    caplog: "pytest.LogCaptureFixture", first_ver: "str | None", second_ver: "str | None", expected_active: "str"
 ) -> "None":
     """Verify multi-version tool registrations keep both entries and point flat view at highest semver."""
     registry = Registry()
@@ -195,14 +170,9 @@ def test_registry_tool_multi_version_semver_ordering(
     assert registry.resolve_versioned_tool("search", version="9.9.9") is None
 
 
-@pytest.mark.parametrize(
-    ("first_ver", "second_ver"),
-    [("1.0.0", "2.0.0"), ("2.0.0", "1.0.0")],
-)
+@pytest.mark.parametrize(("first_ver", "second_ver"), [("1.0.0", "2.0.0"), ("2.0.0", "1.0.0")])
 def test_registry_resource_template_and_prompt_multi_version(
-    caplog: "pytest.LogCaptureFixture",
-    first_ver: "str",
-    second_ver: "str",
+    caplog: "pytest.LogCaptureFixture", first_ver: "str", second_ver: "str"
 ) -> "None":
     """Verify multi-version storage and highest-semver flat selection across resources, templates, and prompts."""
     registry = Registry()
@@ -493,10 +463,7 @@ def test_mcp_config_normalizes_providers_and_transforms() -> "None":
         ({"transforms": [object()]}, "Transform protocol"),
     ],
 )
-def test_mcp_config_rejects_invalid_providers_and_transforms(
-    kwargs: "dict[str, Any]",
-    expected_match: "str",
-) -> "None":
+def test_mcp_config_rejects_invalid_providers_and_transforms(kwargs: "dict[str, Any]", expected_match: "str") -> "None":
     """Verify MCPConfig rejects bare strings/bytes, non-sequences, and non-protocol objects."""
     with pytest.raises(TypeError, match=expected_match):
         MCPConfig(**kwargs)
@@ -513,10 +480,7 @@ def test_mcp_config_with_providers_and_transforms_works_in_litestar_di() -> "Non
 
     @get("/inspect-config", sync_to_thread=False)
     def inspect_config(mcp_config: "NamedDependency[MCPConfig]") -> "dict[str, int]":
-        return {
-            "providers": len(mcp_config.providers),
-            "transforms": len(mcp_config.transforms),
-        }
+        return {"providers": len(mcp_config.providers), "transforms": len(mcp_config.transforms)}
 
     app = Litestar(
         route_handlers=[inspect_config],

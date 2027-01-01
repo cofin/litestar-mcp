@@ -95,8 +95,7 @@ async def invoke_route_handler(
                 dispatch_request.scope["user"] = kwargs[user_dep_key]
             break
     parsed_kwargs = handler.signature_model.parse_values_from_connection_kwargs(
-        connection=dispatch_request,
-        kwargs=kwargs,
+        connection=dispatch_request, kwargs=kwargs
     )
     handler_fn = ensure_async_callable(handler.fn)
     return await handler_fn(**parsed_kwargs)

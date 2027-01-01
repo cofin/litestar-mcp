@@ -127,20 +127,14 @@ async def _post_mcp(
     meta.setdefault("io.modelcontextprotocol/protocolVersion", "2026-07-28")
     meta.setdefault("io.modelcontextprotocol/clientCapabilities", {})
     resolved_params["_meta"] = meta
-    request_headers = {
-        "Accept": "application/json",
-        "MCP-Protocol-Version": "2026-07-28",
-        "Mcp-Method": method,
-    }
+    request_headers = {"Accept": "application/json", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method}
     name_field = MCP_NAME_FIELDS.get(method)
     if name_field is not None and isinstance(resolved_params.get(name_field), str):
         request_headers["Mcp-Name"] = resolved_params[name_field]
     if headers:
         request_headers.update(headers)
     response = await client.post(
-        "/mcp",
-        json={"jsonrpc": "2.0", "id": 1, "method": method, "params": resolved_params},
-        headers=request_headers,
+        "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": resolved_params}, headers=request_headers
     )
     assert response.status_code == 200
     return response.json()["result"]
@@ -165,9 +159,7 @@ async def test_mcp_apps_and_structured_snippet() -> None:
         assert tool["_meta"]["ui"]["resourceUri"] == "ui://reports/view.html"
 
         call_result = await _post_mcp(
-            client,
-            "tools/call",
-            {"name": "report_summary", "arguments": {"report_id": "q4"}},
+            client, "tools/call", {"name": "report_summary", "arguments": {"report_id": "q4"}}
         )
         assert call_result["isError"] is False
         assert call_result["structuredContent"] == {
@@ -214,11 +206,7 @@ async def test_skills_prompts_and_catalog_snippet(tmp_path: Path) -> None:
         assert catalog_response.status_code == 200
         assert catalog_response.json() == {
             "skills": [
-                {
-                    "name": "demo-skill",
-                    "description": "Demo skill for isolated snippet testing.",
-                    "tags": ["demo"],
-                }
+                {"name": "demo-skill", "description": "Demo skill for isolated snippet testing.", "tags": ["demo"]}
             ]
         }
 
@@ -246,18 +234,11 @@ async def test_auth_middleware_snippet_enforces_api_key_and_propagates_user() ->
         missing = await client.post("/mcp", json=payload, headers=unauth_headers)
         assert missing.status_code == 401
 
-        invalid = await client.post(
-            "/mcp",
-            json=payload,
-            headers={**unauth_headers, "X-API-Key": "wrong-key"},
-        )
+        invalid = await client.post("/mcp", json=payload, headers={**unauth_headers, "X-API-Key": "wrong-key"})
         assert invalid.status_code == 401
 
         call_result = await _post_mcp(
-            client,
-            "tools/call",
-            {"name": "whoami", "arguments": {}},
-            headers={"X-API-Key": "let-me-in"},
+            client, "tools/call", {"name": "whoami", "arguments": {}}, headers={"X-API-Key": "let-me-in"}
         )
         assert call_result["isError"] is False
         assert call_result["structuredContent"] == {"user": "demo-user", "roles": ["reader"]}
@@ -285,20 +266,10 @@ async def test_completions_and_elicitation_snippet() -> None:
                 "argument": {"name": "environment", "value": "pr"},
             },
         )
-        assert completion_result["completion"] == {
-            "values": ["production", "preview"],
-            "total": 2,
-            "hasMore": False,
-        }
+        assert completion_result["completion"] == {"values": ["production", "preview"], "total": 2, "hasMore": False}
 
         challenge = await _post_mcp(
-            client,
-            "tools/call",
-            {
-                "name": "deploy_release",
-                "arguments": {"version": "1.2.0"},
-                "_meta": form_meta,
-            },
+            client, "tools/call", {"name": "deploy_release", "arguments": {"version": "1.2.0"}, "_meta": form_meta}
         )
         assert challenge["resultType"] == "input_required"
         assert challenge["inputRequests"]["approval"]["method"] == "elicitation/create"
@@ -317,8 +288,4 @@ async def test_completions_and_elicitation_snippet() -> None:
             },
         )
         assert completed["isError"] is False
-        assert completed["structuredContent"] == {
-            "version": "1.2.0",
-            "approved": True,
-            "note": "ship it",
-        }
+        assert completed["structuredContent"] == {"version": "1.2.0", "approved": True, "note": "ship it"}

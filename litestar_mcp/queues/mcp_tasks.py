@@ -108,10 +108,7 @@ class QueueTaskExecutor:
                 subscription_manager.start()
 
     async def resolve_task_dependencies(
-        self,
-        task: Any,
-        record: Any = None,
-        task_context: Any = None,
+        self, task: Any, record: Any = None, task_context: Any = None
     ) -> Mapping[str, object]:
         """Inject this executor into tool task attempts.
 
@@ -208,16 +205,10 @@ async def run_mcp_tool_task(call: dict[str, Any], mcp_task_executor: QueueTaskEx
         user = await mcp_task_executor.load_principal(tool_call.owner_id)
     except Exception:
         _logger.exception("Failed to load principal for MCP task %s", task_id)
-        await store.fail(
-            task_id,
-            JSONRPCError(code=INTERNAL_ERROR, message="Task principal could not be loaded"),
-        )
+        await store.fail(task_id, JSONRPCError(code=INTERNAL_ERROR, message="Task principal could not be loaded"))
         return {"task_id": task_id, "status": "failed"}
     if mcp_task_executor.has_principal_loader and tool_call.owner_id is not None and user is None:
-        await store.fail(
-            task_id,
-            JSONRPCError(code=INTERNAL_ERROR, message="Task principal could not be loaded"),
-        )
+        await store.fail(task_id, JSONRPCError(code=INTERNAL_ERROR, message="Task principal could not be loaded"))
         return {"task_id": task_id, "status": "failed"}
     context = get_current_task_context()
     async with anyio.create_task_group() as group:

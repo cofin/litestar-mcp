@@ -119,9 +119,7 @@ def test_span_manager_enabled_with_mock_tracer() -> None:
             return MockTracer()
 
     config = TelemetryConfig(
-        enable_spans=True,
-        provider_factory=MockProvider,
-        resource_attributes={"service.name": "litestar-mcp-test"},
+        enable_spans=True, provider_factory=MockProvider, resource_attributes={"service.name": "litestar-mcp-test"}
     )
     manager = SpanManager(config)
     assert manager.is_enabled
@@ -150,10 +148,7 @@ def test_span_manager_enabled_with_mock_tracer() -> None:
     manager.end_span(agent_span)
     assert agent_span.ended
 
-    tool_span = manager.start_tool_span(
-        tool_name="calculator",
-        call_id="call-1",
-    )
+    tool_span = manager.start_tool_span(tool_name="calculator", call_id="call-1")
     assert tool_span is not None
     assert tool_span.name == "execute_tool calculator"
     assert tool_span.attributes[GEN_AI_OPERATION_NAME] == "execute_tool"
@@ -244,16 +239,11 @@ def test_start_mcp_span_noop_when_disabled() -> None:
     ],
 )
 def test_start_mcp_span_populates_mcp_and_jsonrpc_attributes(
-    method: str,
-    kwargs: dict[str, Any],
-    expected_name: str,
-    expected_attrs: dict[str, Any],
+    method: str, kwargs: dict[str, Any], expected_name: str, expected_attrs: dict[str, Any]
 ) -> None:
     """SpanManager.start_mcp_span populates MCP and JSON-RPC semantic attributes."""
     config = TelemetryConfig(
-        enable_spans=True,
-        provider_factory=_MockProvider,
-        resource_attributes={"service.name": "litestar-mcp-test"},
+        enable_spans=True, provider_factory=_MockProvider, resource_attributes={"service.name": "litestar-mcp-test"}
     )
     manager = SpanManager(config)
     span = manager.start_mcp_span(method, **kwargs)

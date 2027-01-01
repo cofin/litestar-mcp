@@ -35,13 +35,7 @@ from litestar_mcp.agent.workflow import (
     should_skip,
 )
 from litestar_mcp.queues.dependencies import TaskDependencyChain
-from litestar_mcp.queues.workflow_store import (
-    NodeRecord,
-    RunStatus,
-    WorkflowInterrupt,
-    WorkflowRun,
-    WorkflowStore,
-)
+from litestar_mcp.queues.workflow_store import NodeRecord, RunStatus, WorkflowInterrupt, WorkflowRun, WorkflowStore
 from litestar_mcp.utils import resolve_app_store
 
 if TYPE_CHECKING:
@@ -81,11 +75,7 @@ def _node_task_key(run_id: str, node: str, attempt: int) -> str:
 
 
 async def _reset_node_attempt_identities(
-    service: "QueueService",
-    run_id: str,
-    node_name: str,
-    node_def: WorkflowNode | None,
-    existing: NodeRecord | None,
+    service: "QueueService", run_id: str, node_name: str, node_def: WorkflowNode | None, existing: NodeRecord | None
 ) -> None:
     """Reset attempt-scoped task reservations for one workflow node."""
     configured_max = node_def.retry.max_attempts if node_def is not None and node_def.retry is not None else 1
@@ -121,10 +111,7 @@ def _resolve_routed_output(record: NodeRecord) -> Any:
 SETTLED_NODE_STATUSES = frozenset(("completed", "skipped", "failed", "cancelled"))
 
 
-def _collect_routing_state(
-    nodes: Mapping[str, NodeRecord],
-    index: "_GraphIndex",
-) -> tuple[set[str], set[str]]:
+def _collect_routing_state(nodes: Mapping[str, NodeRecord], index: "_GraphIndex") -> tuple[set[str], set[str]]:
     """Compute routed-activated and deferred-untaken node sets from settled node records."""
     routed_activated: set[str] = set()
     deferred_untaken: set[str] = set()
@@ -149,10 +136,7 @@ def _collect_routing_state(
 
 
 def _collect_ready_nodes(
-    workflow: DynamicWorkflow,
-    nodes: Mapping[str, NodeRecord],
-    index: "_GraphIndex",
-    routed_activated: set[str],
+    workflow: DynamicWorkflow, nodes: Mapping[str, NodeRecord], index: "_GraphIndex", routed_activated: set[str]
 ) -> list[str]:
     """Identify unscheduled workflow nodes whose routing and upstream dependencies are satisfied."""
     ready_nodes: list[str] = []
@@ -194,12 +178,7 @@ class WorkflowRegistry:
                 raise ImproperlyConfiguredException(msg)
             self._workflows[wf.name] = wf
 
-    def register(
-        self,
-        workflow: DynamicWorkflow,
-        *,
-        response_schemas: Mapping[str, type[Any]] | None = None,
-    ) -> None:
+    def register(self, workflow: DynamicWorkflow, *, response_schemas: Mapping[str, type[Any]] | None = None) -> None:
         """Register or update a workflow definition and optional named response schemas.
 
         Args:
@@ -297,8 +276,7 @@ class DurableWorkflowEngine(InitPlugin):
             resolved_ttl = store_ttl_seconds
         else:
             resolved_ttl = max(
-                86_400,
-                math.ceil(run_timeout_seconds) + max(3600, math.ceil((watchdog_interval or 0) * 4)),
+                86_400, math.ceil(run_timeout_seconds) + max(3600, math.ceil((watchdog_interval or 0) * 4))
             )
 
         self.registry = WorkflowRegistry(workflows)
@@ -314,12 +292,7 @@ class DurableWorkflowEngine(InitPlugin):
         self._app: Litestar | None = None
         self._interrupt_schemas: dict[tuple[str, str], type[Any]] = {}
 
-    def register(
-        self,
-        workflow: DynamicWorkflow,
-        *,
-        response_schemas: Mapping[str, type[Any]] | None = None,
-    ) -> None:
+    def register(self, workflow: DynamicWorkflow, *, response_schemas: Mapping[str, type[Any]] | None = None) -> None:
         """Register a workflow definition and optional named response schemas for resume validation.
 
         Args:
@@ -344,14 +317,11 @@ class DurableWorkflowEngine(InitPlugin):
             The updated application configuration.
         """
         self._queue_plugin = TaskDependencyChain.attach(
-            app_config,
-            self.resolve_task_dependencies,
-            owner="DurableWorkflowEngine",
+            app_config, self.resolve_task_dependencies, owner="DurableWorkflowEngine"
         )
         if self._store is None:
             self._store = WorkflowStore(
-                resolve_app_store(app_config, WORKFLOW_STORE_NAME),
-                ttl_seconds=self.store_ttl_seconds,
+                resolve_app_store(app_config, WORKFLOW_STORE_NAME), ttl_seconds=self.store_ttl_seconds
             )
         register_provider(
             app_config,
@@ -374,10 +344,7 @@ class DurableWorkflowEngine(InitPlugin):
             self._app = None
 
     async def resolve_task_dependencies(
-        self,
-        task: Any,
-        record: Any = None,
-        task_context: Any = None,
+        self, task: Any, record: Any = None, task_context: Any = None
     ) -> Mapping[str, object]:
         """Inject this engine into the workflow tasks.
 
@@ -412,10 +379,7 @@ class DurableWorkflowEngine(InitPlugin):
 
         run_id = uuid4().hex
         run = WorkflowRun(
-            run_id=run_id,
-            workflow=workflow,
-            node_names=tuple(definition.nodes),
-            state=dict(initial_state or {}),
+            run_id=run_id, workflow=workflow, node_names=tuple(definition.nodes), state=dict(initial_state or {})
         )
         await self.store.create_run(run)
         await service.enqueue(advance_workflow, run_id=run_id, queue=self._queue)
@@ -492,10 +456,7 @@ class DurableWorkflowEngine(InitPlugin):
         return run.status
 
     async def _resolve_ready_and_untaken(
-        self,
-        run_id: str,
-        workflow: DynamicWorkflow,
-        nodes: dict[str, NodeRecord],
+        self, run_id: str, workflow: DynamicWorkflow, nodes: dict[str, NodeRecord]
     ) -> list[str]:
         """Mark unreachable untaken routed branches as skipped and return ready node names."""
         index = _build_graph_index(workflow)
@@ -515,11 +476,7 @@ class DurableWorkflowEngine(InitPlugin):
                 return ready_nodes
 
     async def _finalize_settled_run(
-        self,
-        service: "QueueService",
-        run_id: str,
-        workflow: DynamicWorkflow,
-        nodes: Mapping[str, NodeRecord],
+        self, service: "QueueService", run_id: str, workflow: DynamicWorkflow, nodes: Mapping[str, NodeRecord]
     ) -> RunStatus:
         """Finalize run status and release task reservations once all nodes are settled."""
         index = _build_graph_index(workflow)
@@ -565,10 +522,7 @@ class DurableWorkflowEngine(InitPlugin):
             try:
                 with anyio.fail_after(node_def.timeout_seconds):
                     raw_output = await run_workflow_node(
-                        node_def,
-                        ctx,
-                        runtime_factory=self.runtime_factory,
-                        workflow=wf,
+                        node_def, ctx, runtime_factory=self.runtime_factory, workflow=wf
                     )
                 await self._record_node_success(run_id, node, raw_output, node_def, attempt)
             except RequestInput as exc:
@@ -582,12 +536,7 @@ class DurableWorkflowEngine(InitPlugin):
         await service.enqueue(advance_workflow, run_id=run_id, queue=self._queue)
 
     async def _record_node_success(
-        self,
-        run_id: str,
-        node: str,
-        raw_output: Any,
-        node_def: WorkflowNode,
-        attempt: int,
+        self, run_id: str, node: str, raw_output: Any, node_def: WorkflowNode, attempt: int
     ) -> None:
         """Validate and persist a completed node outcome unless the run already terminated."""
         latest_run = await self.store.get_run_record(run_id)
@@ -603,13 +552,7 @@ class DurableWorkflowEngine(InitPlugin):
         try:
             await self.store.put_node(
                 run_id,
-                NodeRecord(
-                    node=node,
-                    status="completed",
-                    output=unwrapped_output,
-                    attempt=attempt,
-                    routes=routes,
-                ),
+                NodeRecord(node=node, status="completed", output=unwrapped_output, attempt=attempt, routes=routes),
             )
         except (TypeError, msgspec.EncodeError, SerializationException):
             await self.store.put_node(
@@ -623,13 +566,7 @@ class DurableWorkflowEngine(InitPlugin):
                 ),
             )
 
-    async def _handle_node_interrupt(
-        self,
-        run_id: str,
-        node: str,
-        exc: RequestInput,
-        attempt: int,
-    ) -> None:
+    async def _handle_node_interrupt(self, run_id: str, node: str, exc: RequestInput, attempt: int) -> None:
         """Publish the pause on the node key without replacing the shared run state."""
         latest_run = await self.store.get_run_record(run_id)
         if latest_run is None or latest_run.status in ("completed", "failed", "cancelled"):
@@ -668,12 +605,7 @@ class DurableWorkflowEngine(InitPlugin):
         )
 
     async def _handle_node_exception(
-        self,
-        run_id: str,
-        node: str,
-        node_def: WorkflowNode,
-        exc: Exception,
-        attempt: int,
+        self, run_id: str, node: str, node_def: WorkflowNode, exc: Exception, attempt: int
     ) -> bool:
         """Schedule an attempt-scoped retry or record terminal failure.
 
@@ -687,14 +619,7 @@ class DurableWorkflowEngine(InitPlugin):
         error_text = f"{type(exc).__name__}: {exc}"
         if node_def.retry is not None and node_def.retry.should_retry(exc, attempt):
             await self.store.put_attempt(
-                run_id,
-                NodeRecord(
-                    node=node,
-                    status="failed",
-                    output=None,
-                    error=error_text,
-                    attempt=attempt,
-                ),
+                run_id, NodeRecord(node=node, status="failed", output=None, error=error_text, attempt=attempt)
             )
             record = NodeRecord(
                 node=node,
@@ -706,14 +631,7 @@ class DurableWorkflowEngine(InitPlugin):
             await self._enqueue_retry(self._queue_service(), run_id, record)
             return True
         await self.store.put_node(
-            run_id,
-            NodeRecord(
-                node=node,
-                status="failed",
-                output=None,
-                error=error_text,
-                attempt=attempt,
-            ),
+            run_id, NodeRecord(node=node, status="failed", output=None, error=error_text, attempt=attempt)
         )
         return False
 
@@ -770,10 +688,7 @@ class DurableWorkflowEngine(InitPlugin):
             await self._apply_resolved_interrupt(service, run_id, wf, intr, unwrapped, routes)
 
         updated_run = await self.store.set_run_status(
-            run_id,
-            "paused" if remaining_ids else "running",
-            pending_interrupts=remaining_ids,
-            resolving_interrupts={},
+            run_id, "paused" if remaining_ids else "running", pending_interrupts=remaining_ids, resolving_interrupts={}
         )
         for intr, *_ in resolved:
             self._interrupt_schemas.pop((run_id, intr.interrupt_id), None)
@@ -844,11 +759,7 @@ class DurableWorkflowEngine(InitPlugin):
         return resolved, remaining_ids
 
     def _validate_interrupt_input(
-        self,
-        run_id: str,
-        intr: WorkflowInterrupt,
-        raw_val: Any,
-        wf_schemas: Mapping[str, type[Any]],
+        self, run_id: str, intr: WorkflowInterrupt, raw_val: Any, wf_schemas: Mapping[str, type[Any]]
     ) -> Any:
         """Validate raw resume input against in-memory or workflow-registered response schema."""
         schema = self._interrupt_schemas.get((run_id, intr.interrupt_id))
@@ -889,23 +800,12 @@ class DurableWorkflowEngine(InitPlugin):
         if intr.rerun_on_resume:
             await self.store.clear_node(run_id, intr.node)
             await _reset_node_attempt_identities(
-                service,
-                run_id,
-                intr.node,
-                workflow.nodes.get(intr.node),
-                existing_node,
+                service, run_id, intr.node, workflow.nodes.get(intr.node), existing_node
             )
             return
         attempt = existing_node.attempt if existing_node is not None else 1
         await self.store.put_node(
-            run_id,
-            NodeRecord(
-                node=intr.node,
-                status="completed",
-                output=unwrapped,
-                attempt=attempt,
-                routes=routes,
-            ),
+            run_id, NodeRecord(node=intr.node, status="completed", output=unwrapped, attempt=attempt, routes=routes)
         )
 
     async def cancel(self, run_id: str, *, reason: str | None = None) -> RunStatus:
@@ -975,11 +875,7 @@ class DurableWorkflowEngine(InitPlugin):
         return current_status
 
     async def _reset_node_identities(
-        self,
-        service: "QueueService",
-        run_id: str,
-        workflow: DynamicWorkflow,
-        nodes: Mapping[str, NodeRecord],
+        self, service: "QueueService", run_id: str, workflow: DynamicWorkflow, nodes: Mapping[str, NodeRecord]
     ) -> None:
         """Reset attempt-scoped task reservations for all nodes in a workflow run."""
         for name, node_def in workflow.nodes.items():
@@ -1029,10 +925,7 @@ async def advance_workflow(run_id: str, workflow_engine: DurableWorkflowEngine) 
 
 @task(EXECUTE_NODE_TASK, queue="workflow", retries=0, unique_until="forever", unique_by="arguments")
 async def execute_workflow_node(
-    run_id: str,
-    node: str,
-    workflow_engine: DurableWorkflowEngine,
-    attempt: int = 1,
+    run_id: str, node: str, workflow_engine: DurableWorkflowEngine, attempt: int = 1
 ) -> None:
     """Execute one node attempt of one durable run.
 

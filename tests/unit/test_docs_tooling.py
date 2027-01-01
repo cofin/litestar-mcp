@@ -63,18 +63,9 @@ FORBIDDEN_AGENT_DIAGRAM_SYMBOLS = (
 @pytest.mark.parametrize(
     ("source_code", "expected_rule"),
     [
-        (
-            'def greet() -> str:\n    """Return greeting."""\n    return \'hi\'\n',
-            "missing-module-docstring",
-        ),
-        (
-            '"""Module doc."""\n\nclass PublicWidget:\n    pass\n',
-            "missing-class-docstring",
-        ),
-        (
-            '"""Module doc."""\n\ndef public_action() -> None:\n    pass\n',
-            "missing-function-docstring",
-        ),
+        ('def greet() -> str:\n    """Return greeting."""\n    return \'hi\'\n', "missing-module-docstring"),
+        ('"""Module doc."""\n\nclass PublicWidget:\n    pass\n', "missing-class-docstring"),
+        ('"""Module doc."""\n\ndef public_action() -> None:\n    pass\n', "missing-function-docstring"),
         (
             '"""Module doc."""\nfrom dataclasses import dataclass\n\n@dataclass\nclass Cfg:\n    """Config."""\n    port: int = 8000\n',
             "missing-field-docstring",
@@ -226,9 +217,7 @@ def test_default_reference_symbols_include_agent_and_core_exports(expected_symbo
     ],
 )
 def test_postbuild_writes_depth_accurate_redirect_stubs(
-    tmp_path: Path,
-    old_slug: str,
-    expected_relative_target: str,
+    tmp_path: Path, old_slug: str, expected_relative_target: str
 ) -> None:
     """Verify `run_postbuild` calculates 1-segment and 2-segment relative redirect paths accurately."""
     site_dir = tmp_path / "site"
@@ -248,18 +237,14 @@ def test_postbuild_writes_depth_accurate_redirect_stubs(
 
 
 @pytest.mark.parametrize("required_symbol", list(REQUIRED_INVENTORY_SYMBOLS))
-def test_postbuild_generates_valid_objects_inv_and_llms_files(
-    tmp_path: Path,
-    required_symbol: str,
-) -> None:
+def test_postbuild_generates_valid_objects_inv_and_llms_files(tmp_path: Path, required_symbol: str) -> None:
     """Verify `run_postbuild` generates valid Sphinx v2 `objects.inv`, `llms.txt`, and `llms-full.txt`."""
     site_dir = tmp_path / "site"
     docs_dir = tmp_path / "docs"
     site_dir.mkdir(parents=True)
     docs_dir.mkdir(parents=True)
     (site_dir / "index.html").write_text(
-        "<html>\n\n  <body>\n    <h1>Litestar MCP</h1>   \n\n  </body>\n</html>\n",
-        encoding="utf-8",
+        "<html>\n\n  <body>\n    <h1>Litestar MCP</h1>   \n\n  </body>\n</html>\n", encoding="utf-8"
     )
     (docs_dir / "index.md").write_text("# Litestar MCP\n\nWelcome.\n", encoding="utf-8")
 
@@ -285,24 +270,16 @@ def test_postbuild_generates_valid_objects_inv_and_llms_files(
 @pytest.mark.parametrize(
     ("bad_html", "expected_rule"),
     [
-        (
-            "<html><body><p>::: litestar_mcp.MCPConfig</p></body></html>",
-            "unrendered-mkdocstrings-directive",
-        ),
+        ("<html><body><p>::: litestar_mcp.MCPConfig</p></body></html>", "unrendered-mkdocstrings-directive"),
         (
             '<html><body><p>--8<-- "docs/examples/snippets/quick_start_plugin.py"</p></body></html>',
             "unrendered-snippet",
         ),
-        (
-            "<html><body><p>See :class:`LitestarMCP` for details.</p></body></html>",
-            "raw-sphinx-role",
-        ),
+        ("<html><body><p>See :class:`LitestarMCP` for details.</p></body></html>", "raw-sphinx-role"),
     ],
 )
 def test_verify_site_detects_unrendered_directives_snippets_and_roles(
-    tmp_path: Path,
-    bad_html: str,
-    expected_rule: str,
+    tmp_path: Path, bad_html: str, expected_rule: str
 ) -> None:
     """Verify `verify_site` detects raw `:::`, `--8<--`, and Sphinx `:class:` leaks in built HTML."""
     site_dir = tmp_path / "site"
@@ -323,18 +300,9 @@ def test_verify_site_detects_unrendered_directives_snippets_and_roles(
 @pytest.mark.parametrize(
     ("bad_html", "expected_rule"),
     [
-        (
-            "<html><body><pre><code>\x23 start-example\nx = 1</code></pre></body></html>",
-            "leaked-snippet-marker",
-        ),
-        (
-            "<html><body><h2>1. Getting Started</h2></body></html>",
-            "heading-format-violation",
-        ),
-        (
-            "<html><body><h3>Using <code>LitestarMCP</code></h3></body></html>",
-            "heading-format-violation",
-        ),
+        ("<html><body><pre><code>\x23 start-example\nx = 1</code></pre></body></html>", "leaked-snippet-marker"),
+        ("<html><body><h2>1. Getting Started</h2></body></html>", "heading-format-violation"),
+        ("<html><body><h3>Using <code>LitestarMCP</code></h3></body></html>", "heading-format-violation"),
         (
             '<html><body><table><tbody><tr class="doc-section-item"><td>x</td></tr></tbody></table></body></html>',
             "missing-table-caption",
@@ -342,9 +310,7 @@ def test_verify_site_detects_unrendered_directives_snippets_and_roles(
     ],
 )
 def test_verify_site_detects_snippet_markers_and_heading_violations(
-    tmp_path: Path,
-    bad_html: str,
-    expected_rule: str,
+    tmp_path: Path, bad_html: str, expected_rule: str
 ) -> None:
     """Verify `verify_site` catches leaked snippet markers, numbered/backticked headings, and uncaptioned tables."""
     site_dir = tmp_path / "site"
@@ -596,8 +562,7 @@ def test_postbuild_indexes_reference_symbol_anchors(postbuilt_objects_inv: str, 
     ],
 )
 def test_reference_api_pages_document_protocol_and_runtime_contracts(
-    rel_path: str,
-    required_directives: tuple[str, ...],
+    rel_path: str, required_directives: tuple[str, ...]
 ) -> None:
     """Verify synchronized reference API pages include required directives and clean headings."""
     content = (REPO_ROOT / rel_path).read_text(encoding="utf-8")
@@ -611,17 +576,9 @@ def test_reference_api_pages_document_protocol_and_runtime_contracts(
 
 
 @pytest.mark.parametrize(
-    ("payload_bytes", "expect_violation"),
-    [
-        (MAX_REFERENCE_HTML_BYTES, False),
-        (MAX_REFERENCE_HTML_BYTES + 1, True),
-    ],
+    ("payload_bytes", "expect_violation"), [(MAX_REFERENCE_HTML_BYTES, False), (MAX_REFERENCE_HTML_BYTES + 1, True)]
 )
-def test_verify_site_enforces_reference_size_budget(
-    tmp_path: Path,
-    payload_bytes: int,
-    expect_violation: bool,
-) -> None:
+def test_verify_site_enforces_reference_size_budget(tmp_path: Path, payload_bytes: int, expect_violation: bool) -> None:
     """Verify `verify_site` allows `MAX_REFERENCE_HTML_BYTES` (240 KiB) and flags larger reference HTML pages."""
     assert MAX_REFERENCE_HTML_BYTES == 240 * 1024
     site_dir = tmp_path / "site"

@@ -308,9 +308,7 @@ def compact_site_html(site_dir: Path = DEFAULT_SITE_DIR) -> int:
 
 
 def build_objects_inv(
-    site_dir: Path = DEFAULT_SITE_DIR,
-    docs_dir: Path = DEFAULT_DOCS_DIR,
-    package_root: Path = PACKAGE_ROOT,
+    site_dir: Path = DEFAULT_SITE_DIR, docs_dir: Path = DEFAULT_DOCS_DIR, package_root: Path = PACKAGE_ROOT
 ) -> Path:
     """Write a Sphinx v2 `objects.inv` file to `site/objects.inv`.
 
@@ -338,9 +336,7 @@ def build_objects_inv(
 
 
 def build_llms_files(
-    site_dir: Path = DEFAULT_SITE_DIR,
-    docs_dir: Path = DEFAULT_DOCS_DIR,
-    site_url: str = SITE_URL,
+    site_dir: Path = DEFAULT_SITE_DIR, docs_dir: Path = DEFAULT_DOCS_DIR, site_url: str = SITE_URL
 ) -> tuple[Path, Path]:
     """Generate `site/llms.txt` and `site/llms-full.txt`.
 
@@ -473,11 +469,7 @@ def _resolve_import_from_module(current_mod: str, is_package_init: bool, node: a
 
 
 def _record_imports_from_statements(
-    stmts: Sequence[ast.stmt],
-    *,
-    mod_name: str,
-    is_package_init: bool,
-    aliases: dict[str, str],
+    stmts: Sequence[ast.stmt], *, mod_name: str, is_package_init: bool, aliases: dict[str, str]
 ) -> None:
     """Record module-level and `TYPE_CHECKING` re-export aliases into `aliases`."""
     for stmt in stmts:
@@ -495,10 +487,7 @@ def _record_imports_from_statements(
                     aliases[local_symbol] = src_symbol
         elif isinstance(stmt, ast.If):
             _record_imports_from_statements(
-                stmt.body,
-                mod_name=mod_name,
-                is_package_init=is_package_init,
-                aliases=aliases,
+                stmt.body, mod_name=mod_name, is_package_init=is_package_init, aliases=aliases
             )
 
 
@@ -519,12 +508,7 @@ def _ast_symbol_info(package_root: Path) -> tuple[dict[str, str], dict[str, str]
         except SyntaxError:
             continue
 
-        _record_imports_from_statements(
-            tree.body,
-            mod_name=mod_name,
-            is_package_init=is_init,
-            aliases=aliases,
-        )
+        _record_imports_from_statements(tree.body, mod_name=mod_name, is_package_init=is_init, aliases=aliases)
 
         for node in tree.body:
             if isinstance(node, ast.ClassDef) and not node.name.startswith("_"):
@@ -623,9 +607,7 @@ def _resolve_symbol_uri(
 
 
 def _collect_inventory_entries(
-    docs_dir: Path,
-    package_root: Path,
-    site_dir: Path | None = None,
+    docs_dir: Path, package_root: Path, site_dir: Path | None = None
 ) -> list[InventoryEntry]:
     """Collect Sphinx inventory entries from default symbols, AST scan, and `docs/reference/*.md` directives."""
     ast_roles, aliases = _ast_symbol_info(package_root)
@@ -666,12 +648,7 @@ def _collect_inventory_entries(
 
     for dotted, role, page_uri in DEFAULT_REFERENCE_SYMBOLS:
         resolved_uri = _resolve_symbol_uri(
-            dotted,
-            page_uri,
-            rendered_uris=rendered_uris,
-            aliases=aliases,
-            roles=ast_roles,
-            page_ids=page_ids,
+            dotted, page_uri, rendered_uris=rendered_uris, aliases=aliases, roles=ast_roles, page_ids=page_ids
         )
         entries[dotted] = InventoryEntry(name=dotted, domain_role=role, priority=1, uri=resolved_uri)
 
@@ -679,35 +656,20 @@ def _collect_inventory_entries(
         if dotted not in entries:
             fallback_page = _default_page_for_symbol(_resolve_alias_target(dotted, aliases, ast_roles))
             resolved_uri = _resolve_symbol_uri(
-                dotted,
-                fallback_page,
-                rendered_uris=rendered_uris,
-                aliases=aliases,
-                roles=ast_roles,
-                page_ids=page_ids,
+                dotted, fallback_page, rendered_uris=rendered_uris, aliases=aliases, roles=ast_roles, page_ids=page_ids
             )
             entries[dotted] = InventoryEntry(name=dotted, domain_role=role, priority=1, uri=resolved_uri)
 
     for dotted, page_uri in directive_pages.items():
         role = ast_roles.get(dotted) or _infer_role_by_name(dotted)
         resolved_uri = _resolve_symbol_uri(
-            dotted,
-            page_uri,
-            rendered_uris=rendered_uris,
-            aliases=aliases,
-            roles=ast_roles,
-            page_ids=page_ids,
+            dotted, page_uri, rendered_uris=rendered_uris, aliases=aliases, roles=ast_roles, page_ids=page_ids
         )
         entries[dotted] = InventoryEntry(name=dotted, domain_role=role, priority=1, uri=resolved_uri)
         short_name = dotted.rsplit(".", 1)[-1]
         if short_name in litestar_mcp.__all__:
             root_dotted = f"litestar_mcp.{short_name}"
-            entries[root_dotted] = InventoryEntry(
-                name=root_dotted,
-                domain_role=role,
-                priority=1,
-                uri=resolved_uri,
-            )
+            entries[root_dotted] = InventoryEntry(name=root_dotted, domain_role=role, priority=1, uri=resolved_uri)
 
     return sorted(entries.values(), key=lambda item: item.name)
 
@@ -741,8 +703,7 @@ def _infer_role_by_name(dotted: str) -> str:
 def _extract_snippet_section(text: str, section: str) -> str:
     """Extract a named `--8<-- [start:section]` or `# start-example` block from a source file."""
     pymdown_re = re.compile(
-        rf"#\s*--8<--\s*\[start:{re.escape(section)}\]\s*\n(.*?)#\s*--8<--\s*\[end:{re.escape(section)}\]",
-        re.DOTALL,
+        rf"#\s*--8<--\s*\[start:{re.escape(section)}\]\s*\n(.*?)#\s*--8<--\s*\[end:{re.escape(section)}\]", re.DOTALL
     )
     match = pymdown_re.search(text)
     if match:

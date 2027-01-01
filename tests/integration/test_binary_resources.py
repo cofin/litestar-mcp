@@ -59,10 +59,7 @@ async def test_tool_resource_link_can_be_read_as_blob_resource() -> "None":
     @get("/generate-report", mcp_tool="generate_report", sync_to_thread=False)
     def generate_report() -> "MCPResourceLink":
         return MCPResourceLink(
-            name="report.pdf",
-            uri="litestar://report",
-            mime_type="application/pdf",
-            size=len(payload),
+            name="report.pdf", uri="litestar://report", mime_type="application/pdf", size=len(payload)
         )
 
     @get("/report", mcp_resource="report", mcp_resource_mime_type="application/pdf", sync_to_thread=False)
@@ -86,11 +83,7 @@ async def test_tool_resource_link_can_be_read_as_blob_resource() -> "None":
         }
     ]
     assert read_resp["result"]["contents"] == [
-        {
-            "uri": "litestar://report",
-            "mimeType": "application/pdf",
-            "blob": base64.b64encode(payload).decode("ascii"),
-        }
+        {"uri": "litestar://report", "mimeType": "application/pdf", "blob": base64.b64encode(payload).decode("ascii")}
     ]
 
 
@@ -112,12 +105,7 @@ async def test_tool_result_preserves_structured_content_and_content_blocks() -> 
 
     assert resp["result"]["content"] == [
         {"type": "text", "text": "generated"},
-        {
-            "type": "resource_link",
-            "name": "report.pdf",
-            "uri": "litestar://report",
-            "mimeType": "application/pdf",
-        },
+        {"type": "resource_link", "name": "report.pdf", "uri": "litestar://report", "mimeType": "application/pdf"},
     ]
     assert resp["result"]["structuredContent"] == {"reportId": "report"}
     assert resp["result"]["_meta"]["trace"] == "abc"
@@ -162,17 +150,8 @@ async def test_resource_mime_type_defaults_to_route_media_type() -> "None":
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("mode", "expected_uri"),
-    [
-        ("opt", "litestar://bin"),
-        ("decorator", "file:///dec.bin"),
-    ],
-)
-async def test_raw_bytes_resource_handlers_honor_explicit_octet_stream_mime(
-    mode: "str",
-    expected_uri: "str",
-) -> "None":
+@pytest.mark.parametrize(("mode", "expected_uri"), [("opt", "litestar://bin"), ("decorator", "file:///dec.bin")])
+async def test_raw_bytes_resource_handlers_honor_explicit_octet_stream_mime(mode: "str", expected_uri: "str") -> "None":
     if mode == "opt":
 
         @get("/bin", mcp_resource="bin", mcp_resource_mime_type="application/octet-stream", sync_to_thread=False)
@@ -196,11 +175,7 @@ async def test_raw_bytes_resource_handlers_honor_explicit_octet_stream_mime(
     entry = next(item for item in listed["result"]["resources"] if item["uri"] == expected_uri)
     assert entry["mimeType"] == "application/octet-stream"
     assert read_resp["result"]["contents"] == [
-        {
-            "uri": expected_uri,
-            "mimeType": "application/octet-stream",
-            "blob": "AAE=",
-        }
+        {"uri": expected_uri, "mimeType": "application/octet-stream", "blob": "AAE="}
     ]
 
 
@@ -213,10 +188,7 @@ async def test_raw_bytes_resource_handlers_honor_explicit_octet_stream_mime(
     ],
 )
 async def test_static_decorator_uri_and_brace_free_opt_template_list_and_read(
-    mode: "str",
-    expected_uri: "str",
-    expected_mime: "str",
-    expected_snippet: "str",
+    mode: "str", expected_uri: "str", expected_mime: "str", expected_snippet: "str"
 ) -> "None":
     if mode == "decorator_html":
 
@@ -257,10 +229,7 @@ async def test_static_decorator_uri_and_brace_free_opt_template_list_and_read(
     ],
 )
 async def test_dynamic_response_media_types_preserved_over_declared_resource_mime(
-    mode: "str",
-    expected_read_mime: "str",
-    expected_key: "str",
-    expected_val: "str",
+    mode: "str", expected_read_mime: "str", expected_key: "str", expected_val: "str"
 ) -> "None":
     if mode == "binary_override":
 

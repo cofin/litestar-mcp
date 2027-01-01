@@ -17,12 +17,7 @@ from litestar.params import FromPath, FromQuery
 from litestar.stores.memory import MemoryStore
 from litestar.testing import AsyncTestClient, TestClient
 
-from litestar_mcp import (
-    LitestarMCP,
-    MCPConfig,
-    MCPInputRequiredResult,
-    MCPTaskConfig,
-)
+from litestar_mcp import LitestarMCP, MCPConfig, MCPInputRequiredResult, MCPTaskConfig
 from litestar_mcp._compat import make_provider
 from litestar_mcp.core.jsonrpc import (
     INTERNAL_ERROR,
@@ -35,32 +30,18 @@ from litestar_mcp.core.serialization import from_json
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.codemode import CodeMode
 from litestar_mcp.mcp.completions import CompletionContext, mcp_completion
-from litestar_mcp.mcp.providers import (
-    PromptDescriptor,
-    ResourceDescriptor,
-    ResourceTemplateDescriptor,
-    ToolDescriptor,
-)
+from litestar_mcp.mcp.providers import PromptDescriptor, ResourceDescriptor, ResourceTemplateDescriptor, ToolDescriptor
 from litestar_mcp.mcp.routes import MCP_OWNER_ID_SCOPE_KEY
 from litestar_mcp.mcp.service import TASKS_EXTENSION, MCPHandlerService, MCPRequestContext
 from litestar_mcp.mcp.stdio import ASGIStreamingTransport
-from litestar_mcp.mcp.tasks import (
-    MCPTaskStore,
-    TaskLookupError,
-    ToolTaskCall,
-    extract_principal_snapshot,
-)
+from litestar_mcp.mcp.tasks import MCPTaskStore, TaskLookupError, ToolTaskCall, extract_principal_snapshot
 from litestar_mcp.mcp.transforms import VersionFilter
 from litestar_mcp.utils import mcp_tool
 from tests.unit.conftest import mcp_envelope, mcp_post
 
 
 def _rpc(
-    client: TestClient[Any],
-    method: str,
-    params: dict[str, Any] | None = None,
-    *,
-    tasks_capable: bool = False,
+    client: TestClient[Any], method: str, params: dict[str, Any] | None = None, *, tasks_capable: bool = False
 ) -> dict[str, Any]:
     request_params = dict(params or {})
     if tasks_capable:
@@ -150,9 +131,7 @@ def test_task_support_is_server_policy_not_tool_wire_metadata() -> None:
     ],
 )
 def test_tools_list_emits_execution_task_support_only_for_2025_11_25_when_enabled(
-    protocol_version: str,
-    tasks_enabled: bool,
-    expected_execution: dict[str, dict[str, str]],
+    protocol_version: str, tasks_enabled: bool, expected_execution: dict[str, dict[str, str]]
 ) -> None:
     """Verify execution.taskSupport appears only for 2025-11-25 when tasks are enabled."""
 
@@ -292,11 +271,7 @@ async def test_tools_list_omits_execution_task_support_without_task_store_or_for
             return []
 
         async def read_resource(
-            self,
-            uri: str,
-            context: MCPRequestContext | None = None,
-            *,
-            version: str | None = None,
+            self, uri: str, context: MCPRequestContext | None = None, *, version: str | None = None
         ) -> dict[str, Any]:
             del uri, context, version
             return {"contents": []}
@@ -346,24 +321,16 @@ async def test_tools_list_omits_execution_task_support_without_task_store_or_for
     )
     assert all("execution" not in entry for entry in service_no_store.build_tool_entries(protocol_version="2025-11-25"))
     listed = await service_no_store.tools_list(
-        {},
-        MCPRequestContext(client_id="c1", owner_id="u1", protocol_version="2025-11-25"),
+        {}, MCPRequestContext(client_id="c1", owner_id="u1", protocol_version="2025-11-25")
     )
     assert all("execution" not in entry for entry in listed["tools"])
 
 
 def test_optional_tool_uses_task_for_capable_client_and_sync_fallback_otherwise() -> None:
     with TestClient(app=_make_task_app()) as client:
-        synchronous = _rpc(
-            client,
-            "tools/call",
-            {"name": "optional_task", "arguments": {"delay": 0}},
-        )["result"]
+        synchronous = _rpc(client, "tools/call", {"name": "optional_task", "arguments": {"delay": 0}})["result"]
         created = _rpc(
-            client,
-            "tools/call",
-            {"name": "optional_task", "arguments": {"delay": 0.01}},
-            tasks_capable=True,
+            client, "tools/call", {"name": "optional_task", "arguments": {"delay": 0.01}}, tasks_capable=True
         )["result"]
         completed = _wait_for_status(client, created["taskId"], "completed")
 
@@ -382,12 +349,7 @@ def test_required_tool_rejects_client_without_extension() -> None:
 
 
 def test_tool_can_require_a_standard_client_capability() -> None:
-    @get(
-        "/sampling",
-        mcp_tool="sampling_tool",
-        mcp_required_client_capabilities={"sampling": {}},
-        sync_to_thread=False,
-    )
+    @get("/sampling", mcp_tool="sampling_tool", mcp_required_client_capabilities={"sampling": {}}, sync_to_thread=False)
     def sampling_tool() -> str:
         return "sampled"
 
@@ -407,12 +369,7 @@ def test_task_methods_reject_requests_without_extension_capability() -> None:
 
 def test_forbidden_tool_remains_synchronous_for_capable_client() -> None:
     with TestClient(app=_make_task_app()) as client:
-        result = _rpc(
-            client,
-            "tools/call",
-            {"name": "forbidden_task", "arguments": {}},
-            tasks_capable=True,
-        )["result"]
+        result = _rpc(client, "tools/call", {"name": "forbidden_task", "arguments": {}}, tasks_capable=True)["result"]
 
     assert result["resultType"] == "complete"
 
@@ -446,12 +403,9 @@ def test_tasks_update_resumes_input_required_task_with_original_request_meta() -
 
 def test_tasks_cancel_is_empty_cooperative_acknowledgement() -> None:
     with TestClient(app=_make_task_app()) as client:
-        created = _rpc(
-            client,
-            "tools/call",
-            {"name": "optional_task", "arguments": {"delay": 1}},
-            tasks_capable=True,
-        )["result"]
+        created = _rpc(client, "tools/call", {"name": "optional_task", "arguments": {"delay": 1}}, tasks_capable=True)[
+            "result"
+        ]
         cancelled = _rpc(client, "tasks/cancel", {"taskId": created["taskId"]}, tasks_capable=True)
         terminal = _wait_for_status(client, created["taskId"], "cancelled")
 
@@ -464,12 +418,9 @@ def test_task_record_is_retrievable_from_injected_store() -> None:
     task_config = MCPTaskConfig(store=store)
     app = _make_task_app(task_config)
     with TestClient(app=app) as client:
-        created = _rpc(
-            client,
-            "tools/call",
-            {"name": "optional_task", "arguments": {"delay": 0}},
-            tasks_capable=True,
-        )["result"]
+        created = _rpc(client, "tools/call", {"name": "optional_task", "arguments": {"delay": 0}}, tasks_capable=True)[
+            "result"
+        ]
         _wait_for_status(client, created["taskId"], "completed")
 
     with TestClient(app=_make_task_app(task_config)) as client:
@@ -531,7 +482,7 @@ async def _wait_threading_event(flag: threading.Event) -> None:
         if flag.is_set():
             return
         await asyncio.sleep(0.005)
-    raise asyncio.TimeoutError
+    raise TimeoutError
 
 
 async def _fetch_task_record(client: AsyncTestClient[Any], task_id: str) -> dict[str, Any]:
@@ -571,10 +522,7 @@ async def test_inprocess_promoted_progress_updates_status_message() -> None:
         await _wait_threading_event(finish_gate)
         return {"ok": True}
 
-    app = Litestar(
-        route_handlers=[progress_status_task],
-        plugins=[LitestarMCP(MCPConfig(tasks=True))],
-    )
+    app = Litestar(route_handlers=[progress_status_task], plugins=[LitestarMCP(MCPConfig(tasks=True))])
     caps_meta = {
         "progressToken": "status-tok",
         "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}},
@@ -583,8 +531,7 @@ async def test_inprocess_promoted_progress_updates_status_message() -> None:
 
     async with AsyncTestClient(app=app) as client:
         call_body, call_headers = mcp_envelope(
-            "tools/call",
-            {"name": "progress_status_task", "arguments": {}, "_meta": caps_meta},
+            "tools/call", {"name": "progress_status_task", "arguments": {}, "_meta": caps_meta}
         )
         call_resp = await client.post("/mcp", json=call_body, headers=call_headers)
         assert call_resp.status_code == 200
@@ -644,11 +591,7 @@ def test_tool_task_call_serialization_roundtrip(progress_token: str | int | None
 
 def test_tool_task_call_legacy_payload_defaults_new_fields_to_none() -> None:
     """Legacy serialized ToolTaskCall payloads missing newer optional fields decode with None defaults."""
-    legacy_payload = {
-        "task_id": "legacy-task",
-        "tool_name": "sample_tool",
-        "arguments": {},
-    }
+    legacy_payload = {"task_id": "legacy-task", "tool_name": "sample_tool", "arguments": {}}
     decoded = msgspec.convert(legacy_payload, ToolTaskCall)
     assert decoded.progress_token is None
     assert decoded.session_id is None
@@ -694,10 +637,7 @@ async def test_inprocess_multi_round_resume_refreshes_log_level() -> None:
         mcp_context: NamedDependency[MCPRequestContext],
     ) -> MCPInputRequiredResult | dict[str, str]:
         if not mcp_context.input_responses:
-            return MCPInputRequiredResult(
-                input_requests={"confirm": {"type": "boolean"}},
-                request_state="round-1",
-            )
+            return MCPInputRequiredResult(input_requests={"confirm": {"type": "boolean"}}, request_state="round-1")
         await mcp_context.log("debug", "drop-on-resume")
         await mcp_context.log("error", "keep-on-resume")
         return {"resumed": "ok"}
@@ -732,7 +672,7 @@ async def test_inprocess_multi_round_resume_refreshes_log_level() -> None:
                     break
                 await asyncio.sleep(0.005)
             else:
-                raise asyncio.TimeoutError
+                raise TimeoutError
 
             task_id = await _start_client_task(session_client, "resume_log_task")
 
@@ -743,10 +683,7 @@ async def test_inprocess_multi_round_resume_refreshes_log_level() -> None:
                 await asyncio.sleep(0.01)
 
             await session_client.set_logging_level("warning")
-            await session_client.request(
-                "tasks/update",
-                {"taskId": task_id, "inputResponses": {"confirm": True}},
-            )
+            await session_client.request("tasks/update", {"taskId": task_id, "inputResponses": {"confirm": True}})
 
             for _ in range(100):
                 current = await session_client.request("tasks/get", {"taskId": task_id})
@@ -816,7 +753,7 @@ async def test_inprocess_task_reflects_mid_execution_set_logging_level() -> None
                     break
                 await asyncio.sleep(0.005)
             else:
-                raise asyncio.TimeoutError
+                raise TimeoutError
 
             task_id = await _start_client_task(session_client, "mid_task_log")
             await asyncio.wait_for(started.wait(), timeout=2.0)
@@ -843,16 +780,10 @@ async def test_inprocess_task_reflects_mid_execution_set_logging_level() -> None
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("creator_owner", "caller_owner"),
-    [
-        ("user:alice", None),
-        (None, "user:alice"),
-        ("user:alice", "user:bob"),
-    ],
+    ("creator_owner", "caller_owner"), [("user:alice", None), (None, "user:alice"), ("user:alice", "user:bob")]
 )
 async def test_task_store_strict_owner_isolation_and_internal_peek(
-    creator_owner: str | None,
-    caller_owner: str | None,
+    creator_owner: str | None, caller_owner: str | None
 ) -> None:
     """Verify MCPTaskStore isolates anonymous and authenticated owners while allowing internal peek."""
     store = MCPTaskStore(store=MemoryStore())
@@ -876,10 +807,7 @@ def test_task_store_discards_local_runners_and_queues_on_terminal_transition() -
     plugin = app.plugins.get(LitestarMCP)
     with TestClient(app=app) as client:
         done_id = _rpc(
-            client,
-            "tools/call",
-            {"name": "optional_task", "arguments": {"delay": 0.01}},
-            tasks_capable=True,
+            client, "tools/call", {"name": "optional_task", "arguments": {"delay": 0.01}}, tasks_capable=True
         )["result"]["taskId"]
         _wait_for_status(client, done_id, "completed")
         time.sleep(0.02)
@@ -911,9 +839,7 @@ async def test_subscriptions_listen_rejects_anonymous_subscription_to_owned_task
         return {"ok": "yes"}
 
     scoped_app = Litestar(
-        route_handlers=[owned_task],
-        middleware=[_OwnerMiddleware()],
-        plugins=[LitestarMCP(MCPConfig(tasks=True))],
+        route_handlers=[owned_task], middleware=[_OwnerMiddleware()], plugins=[LitestarMCP(MCPConfig(tasks=True))]
     )
     async with AsyncTestClient(app=scoped_app) as client:
         body, headers = mcp_envelope(
@@ -928,27 +854,20 @@ async def test_subscriptions_listen_rejects_anonymous_subscription_to_owned_task
         assert create_resp.status_code == 200
         task_id = create_resp.json()["result"]["taskId"]
 
-        sub_body, sub_headers = mcp_envelope(
-            "subscriptions/listen",
-            {"notifications": {"taskIds": [task_id]}},
-        )
+        sub_body, sub_headers = mcp_envelope("subscriptions/listen", {"notifications": {"taskIds": [task_id]}})
         anon_sub = await client.post("/mcp", json=sub_body, headers=sub_headers)
         assert anon_sub.status_code == 400
         assert anon_sub.json()["error"]["code"] == -32602
 
         missing_body, missing_headers = mcp_envelope(
-            "subscriptions/listen",
-            {"notifications": {"taskIds": ["nonexistent-task-id"]}},
+            "subscriptions/listen", {"notifications": {"taskIds": ["nonexistent-task-id"]}}
         )
         missing_sub = await client.post("/mcp", json=missing_body, headers=missing_headers)
         assert missing_sub.status_code == anon_sub.status_code
         assert missing_sub.json()["error"] == anon_sub.json()["error"]
 
 
-@pytest.mark.parametrize(
-    "injected_key",
-    ["__litestar_security__", "__user_type__", "__auth__", "__custom__"],
-)
+@pytest.mark.parametrize("injected_key", ["__litestar_security__", "__user_type__", "__auth__", "__custom__"])
 def test_extract_principal_snapshot_strips_reserved_dunder_keys(injected_key: str) -> None:
     """Verify untrusted dict user claims cannot inject reserved double-underscore snapshot keys."""
     snapshot = extract_principal_snapshot({"id": "user-1", injected_key: {"roles": ["admin"]}})
@@ -971,9 +890,7 @@ class _HeaderOwnerMiddleware(ASGIMiddleware):
 
 
 async def _start_client_task(
-    client: MCPStreamableHTTPClient,
-    name: str,
-    arguments: dict[str, Any] | None = None,
+    client: MCPStreamableHTTPClient, name: str, arguments: dict[str, Any] | None = None
 ) -> str:
     created = await client.request("tools/call", {"name": name, "arguments": arguments or {}, "task": {}})
     return cast("str", created["task"]["taskId"])
@@ -999,11 +916,7 @@ async def test_legacy_2025_tasks_list_pagination_and_owner_isolation() -> None:
         return {"label": label}
 
     plugin = LitestarMCP(MCPConfig(tasks=True, list_page_size=2))
-    app = Litestar(
-        route_handlers=[quick_job],
-        middleware=[_HeaderOwnerMiddleware()],
-        plugins=[plugin],
-    )
+    app = Litestar(route_handlers=[quick_job], middleware=[_HeaderOwnerMiddleware()], plugins=[plugin])
 
     with TestClient(app=app) as sync_client:
         discovered = _rpc(sync_client, "server/discover")["result"]
@@ -1033,11 +946,7 @@ async def test_legacy_2025_tasks_list_pagination_and_owner_isolation() -> None:
         ) as anon_client,
     ):
         init_res = await alice_client.initialize()
-        assert init_res["capabilities"]["tasks"] == {
-            "list": {},
-            "cancel": {},
-            "requests": {"tools": {"call": {}}},
-        }
+        assert init_res["capabilities"]["tasks"] == {"list": {}, "cancel": {}, "requests": {"tools": {"call": {}}}}
         await bob_client.initialize()
         await anon_client.initialize()
 
@@ -1093,9 +1002,7 @@ async def test_legacy_2025_tasks_result_states_and_isolation() -> None:
 
     plugin = LitestarMCP(MCPConfig(tasks=True))
     app = Litestar(
-        route_handlers=[quick_job, slow_job, fail_job],
-        middleware=[_HeaderOwnerMiddleware()],
-        plugins=[plugin],
+        route_handlers=[quick_job, slow_job, fail_job], middleware=[_HeaderOwnerMiddleware()], plugins=[plugin]
     )
 
     async with (
@@ -1166,19 +1073,14 @@ async def test_legacy_2025_task_param_promotes_tool_without_extension_capability
     ):
         await client.initialize()
         task_res = await client.request(
-            "tools/call",
-            {"name": "param_task", "arguments": {"item": "alpha"}, "task": {"ttl": 5000}},
+            "tools/call", {"name": "param_task", "arguments": {"item": "alpha"}, "task": {"ttl": 5000}}
         )
         final = await client.request("tasks/result", {"taskId": task_res["task"]["taskId"]})
         assert final["structuredContent"] == {"item": "alpha"}
 
 
 def _rpc_2025(
-    client: TestClient[Any],
-    method: str,
-    params: dict[str, Any],
-    *,
-    version: str = "2025-11-25",
+    client: TestClient[Any], method: str, params: dict[str, Any], *, version: str = "2025-11-25"
 ) -> dict[str, Any]:
     response = client.post(
         "/mcp",
@@ -1191,11 +1093,9 @@ def _rpc_2025(
 def test_2025_task_payloads_match_the_protocol_schema() -> None:
     """`2025-11-25` nests the created task and returns `Task` fields from every task method."""
     with TestClient(app=_make_task_app()) as client:
-        created = _rpc_2025(
-            client,
-            "tools/call",
-            {"name": "optional_task", "arguments": {"delay": 30}, "task": {}},
-        )["result"]
+        created = _rpc_2025(client, "tools/call", {"name": "optional_task", "arguments": {"delay": 30}, "task": {}})[
+            "result"
+        ]
         task = created["task"]
         assert set(created) == {"resultType", "task", "_meta"}
         assert task == {
@@ -1222,12 +1122,9 @@ def test_2025_task_payloads_match_the_protocol_schema() -> None:
 def test_2026_task_payloads_keep_the_extension_format() -> None:
     """`2026-07-28` keeps flat task fields and acknowledges a repeated cancellation."""
     with TestClient(app=_make_task_app()) as client:
-        created = _rpc(
-            client,
-            "tools/call",
-            {"name": "optional_task", "arguments": {"delay": 30}},
-            tasks_capable=True,
-        )["result"]
+        created = _rpc(client, "tools/call", {"name": "optional_task", "arguments": {"delay": 30}}, tasks_capable=True)[
+            "result"
+        ]
         assert set(created) == {
             "resultType",
             "taskId",
@@ -1275,9 +1172,7 @@ def test_2025_extension_capability_creates_nested_task_without_task_param() -> N
             {
                 "name": "required_task",
                 "arguments": {},
-                "_meta": {
-                    "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}},
-                },
+                "_meta": {"io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}}},
             },
         )["result"]
     assert result["task"]["status"] == "working"
@@ -1294,10 +1189,7 @@ def test_2025_extension_capability_creates_nested_task_without_task_param() -> N
     ],
 )
 def test_2025_task_mode_mismatch_is_method_not_found(
-    version: str,
-    tool_name: str,
-    params: dict[str, Any],
-    message: str,
+    version: str, tool_name: str, params: dict[str, Any], message: str
 ) -> None:
     """Calls that do not match a tool's advertised task support return -32601."""
     with TestClient(app=_make_mounted_task_app()) as client:
@@ -1313,10 +1205,7 @@ def test_older_2025_versions_ignore_task_param_on_forbidden_tool(version: str) -
     """Versions without per-tool task support ignore `task` on a tool that cannot use it."""
     with TestClient(app=_make_task_app()) as client:
         result = _rpc_2025(
-            client,
-            "tools/call",
-            {"name": "forbidden_task", "arguments": {}, "task": {}},
-            version=version,
+            client, "tools/call", {"name": "forbidden_task", "arguments": {}, "task": {}}, version=version
         )["result"]
     assert result["structuredContent"] == {"status": "sync"}
 
@@ -1508,11 +1397,7 @@ async def test_completion_complete_end_to_end_and_capabilities() -> None:
         return {"item": item}
 
     @mcp_completion(prompt="review", argument="language")
-    async def complete_language(
-        value: str,
-        choices: list[str],
-        ctx: MCPRequestContext,
-    ) -> list[str]:
+    async def complete_language(value: str, choices: list[str], ctx: MCPRequestContext) -> list[str]:
         assert ctx.client_id is not None
         return [item for item in choices if item.startswith(value)]
 
@@ -1570,10 +1455,7 @@ async def test_completion_complete_end_to_end_and_capabilities() -> None:
         lang_res = _rpc(
             client,
             "completion/complete",
-            {
-                "ref": {"type": "ref/prompt", "name": "review"},
-                "argument": {"name": "language", "value": "py"},
-            },
+            {"ref": {"type": "ref/prompt", "name": "review"}, "argument": {"name": "language", "value": "py"}},
         )["result"]["completion"]
         assert lang_res == {"values": ["python", "pydantic", "pytest"], "total": 3, "hasMore": False}
 
@@ -1602,10 +1484,7 @@ async def test_completion_complete_end_to_end_and_capabilities() -> None:
         bulk_res = _rpc(
             client,
             "completion/complete",
-            {
-                "ref": {"type": "ref/prompt", "name": "bulk"},
-                "argument": {"name": "idx", "value": "v"},
-            },
+            {"ref": {"type": "ref/prompt", "name": "bulk"}, "argument": {"name": "idx", "value": "v"}},
         )["result"]["completion"]
         assert len(bulk_res["values"]) == 100
         assert bulk_res["total"] == 125
@@ -1614,59 +1493,42 @@ async def test_completion_complete_end_to_end_and_capabilities() -> None:
         hidden_p_res = _rpc(
             client,
             "completion/complete",
-            {
-                "ref": {"type": "ref/prompt", "name": "hidden_prompt"},
-                "argument": {"name": "topic", "value": "x"},
-            },
+            {"ref": {"type": "ref/prompt", "name": "hidden_prompt"}, "argument": {"name": "topic", "value": "x"}},
         )["result"]["completion"]
         assert hidden_p_res == {"values": [], "total": 0, "hasMore": False}
 
         padded_hidden_p_res = _rpc(
             client,
             "completion/complete",
-            {
-                "ref": {"type": "ref/prompt", "name": "  hidden_prompt  "},
-                "argument": {"name": " topic ", "value": "x"},
-            },
+            {"ref": {"type": "ref/prompt", "name": "  hidden_prompt  "}, "argument": {"name": " topic ", "value": "x"}},
         )["result"]["completion"]
         assert padded_hidden_p_res == {"values": [], "total": 0, "hasMore": False}
 
         padded_lang_res = _rpc(
             client,
             "completion/complete",
-            {
-                "ref": {"type": "ref/prompt", "name": " review "},
-                "argument": {"name": " language ", "value": "py"},
-            },
+            {"ref": {"type": "ref/prompt", "name": " review "}, "argument": {"name": " language ", "value": "py"}},
         )["result"]["completion"]
         assert padded_lang_res == {"values": ["python", "pydantic", "pytest"], "total": 3, "hasMore": False}
 
         hidden_r_res = _rpc(
             client,
             "completion/complete",
-            {
-                "ref": {"type": "ref/resource", "uri": "secret://{item}"},
-                "argument": {"name": "item", "value": "x"},
-            },
+            {"ref": {"type": "ref/resource", "uri": "secret://{item}"}, "argument": {"name": "item", "value": "x"}},
         )["result"]["completion"]
         assert hidden_r_res == {"values": [], "total": 0, "hasMore": False}
 
         unmatched_res = _rpc(
             client,
             "completion/complete",
-            {
-                "ref": {"type": "ref/prompt", "name": "unknown_prompt"},
-                "argument": {"name": "arg", "value": "x"},
-            },
+            {"ref": {"type": "ref/prompt", "name": "unknown_prompt"}, "argument": {"name": "arg", "value": "x"}},
         )["result"]["completion"]
         assert unmatched_res == {"values": [], "total": 0, "hasMore": False}
 
     async with (
         app.lifespan(),
         MCPStreamableHTTPClient(
-            "http://testserver.local/mcp",
-            transport=ASGIStreamingTransport(app),
-            protocol_version="2025-11-25",
+            "http://testserver.local/mcp", transport=ASGIStreamingTransport(app), protocol_version="2025-11-25"
         ) as legacy_client,
     ):
         init_res = await legacy_client.initialize()
@@ -1686,10 +1548,7 @@ def test_completion_complete_maps_unexpected_error_to_internal_error() -> None:
         broken_res = _rpc(
             client,
             "completion/complete",
-            {
-                "ref": {"type": "ref/prompt", "name": "broken"},
-                "argument": {"name": "x", "value": "a"},
-            },
+            {"ref": {"type": "ref/prompt", "name": "broken"}, "argument": {"name": "x", "value": "a"}},
         )
         assert broken_res["error"]["code"] == INTERNAL_ERROR
 
@@ -1705,11 +1564,7 @@ def test_completion_complete_maps_unexpected_error_to_internal_error() -> None:
         {"ref": {"type": "ref/resource", "uri": "  "}, "argument": {"name": "a", "value": ""}},
         {"ref": {"type": "ref/prompt", "name": "x"}, "argument": {"name": "", "value": ""}},
         {"ref": {"type": "ref/prompt", "name": "x"}, "argument": {"name": "a", "value": 123}},
-        {
-            "ref": {"type": "ref/prompt", "name": "x"},
-            "argument": {"name": "a", "value": ""},
-            "context": "invalid",
-        },
+        {"ref": {"type": "ref/prompt", "name": "x"}, "argument": {"name": "a", "value": ""}, "context": "invalid"},
         {
             "ref": {"type": "ref/prompt", "name": "x"},
             "argument": {"name": "a", "value": ""},

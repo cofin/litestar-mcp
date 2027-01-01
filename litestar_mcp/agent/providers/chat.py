@@ -25,9 +25,9 @@ from litestar_mcp.core.serialization import encode_json, to_json
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Mapping, Sequence
+    from typing import Self
 
     import httpx2
-    from typing_extensions import Self
 
     from litestar_mcp.agent.spec import AgentMessage
     from litestar_mcp.core.tools import Tool, ToolResult
@@ -38,9 +38,16 @@ ChatProfile = Literal["openai", "groq", "deepseek", "mistral", "xai", "vllm", "o
 
 _STREAM_ERROR = "Chat Completions returned a stream error"
 _MISTRAL_CALL_ID_LEN = 9
-_REQUEST_FIELDS: "frozenset[str]" = frozenset(
-    {"model", "messages", "stream", "n", "tools", "functions", "function_call", "provider"}
-)
+_REQUEST_FIELDS: "frozenset[str]" = frozenset({
+    "model",
+    "messages",
+    "stream",
+    "n",
+    "tools",
+    "functions",
+    "function_call",
+    "provider",
+})
 _OPENROUTER_ROUTING_FIELDS: "tuple[str, ...]" = (
     "models",
     "plugins",
@@ -64,11 +71,7 @@ _PROFILES: "dict[ChatProfile, _Profile]" = {
     "openai": _Profile("https://api.openai.com/v1", "OPENAI_API_KEY", True, default_model="gpt-6.2-sol"),
     "groq": _Profile("https://api.groq.com/openai/v1", "GROQ_API_KEY", default_model="openai/gpt-oss-120b"),
     "deepseek": _Profile(
-        "https://api.deepseek.com",
-        "DEEPSEEK_API_KEY",
-        True,
-        "reasoning_content",
-        default_model="deepseek-flash",
+        "https://api.deepseek.com", "DEEPSEEK_API_KEY", True, "reasoning_content", default_model="deepseek-flash"
     ),
     "mistral": _Profile("https://api.mistral.ai/v1", "MISTRAL_API_KEY", default_model="mistral-large-latest"),
     "xai": _Profile("https://api.x.ai/v1", "XAI_API_KEY", default_model="grok-4.7"),
@@ -150,11 +153,7 @@ class OpenAICompatibleProvider:
         await self.aclose()
 
     async def stream_turn(
-        self,
-        *,
-        system_instruction: "str | None",
-        messages: "Sequence[AgentMessage]",
-        tools: "Sequence[Tool]",
+        self, *, system_instruction: "str | None", messages: "Sequence[AgentMessage]", tools: "Sequence[Tool]"
     ) -> "AsyncIterator[ModelDelta]":
         """Stream visible text output and release tool calls after complete accounting."""
         history = self._history(messages, system_instruction)
@@ -197,11 +196,7 @@ class OpenAICompatibleProvider:
             history.extend(fragment(message, variant, build))
         return history
 
-    def _wire_messages(
-        self,
-        message: "AgentMessage",
-        aliases: "Mapping[str, str]",
-    ) -> "list[dict[str, Any]]":
+    def _wire_messages(self, message: "AgentMessage", aliases: "Mapping[str, str]") -> "list[dict[str, Any]]":
         if message.role == "tool":
             return [
                 {
@@ -339,11 +334,7 @@ class _CallAccumulator:
             joined = "".join(self.fragments)
             arguments = decode_json_object(joined, "Chat Completions tool arguments must be a JSON object")
             wire_arguments = joined
-        wire = {
-            "id": self.id,
-            "type": "function",
-            "function": {"name": self.name, "arguments": wire_arguments},
-        }
+        wire = {"id": self.id, "type": "function", "function": {"name": self.name, "arguments": wire_arguments}}
         return ProviderToolCall(call_id=self.id, name=self.name, arguments=arguments), wire
 
     def _append_function(self, raw_fn: "dict[str, Any]", *, native: "bool") -> "None":

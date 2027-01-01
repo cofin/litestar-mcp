@@ -13,16 +13,10 @@ if TYPE_CHECKING:
     from litestar_mcp.agent.classifiers._types import RefusalAnswer as RefusalAnswer
     from litestar_mcp.agent.classifiers._types import Score as Score
     from litestar_mcp.agent.classifiers._types import ScoreAnswer as ScoreAnswer
-    from litestar_mcp.agent.classifiers.gemini import (
-        GeminiDecisionsClassifier as GeminiDecisionsClassifier,
-    )
+    from litestar_mcp.agent.classifiers.gemini import GeminiDecisionsClassifier as GeminiDecisionsClassifier
     from litestar_mcp.agent.classifiers.llm import LlmClassifier as LlmClassifier
-    from litestar_mcp.agent.classifiers.openai import (
-        OpenAIDecisionsClassifier as OpenAIDecisionsClassifier,
-    )
-    from litestar_mcp.agent.classifiers.typesafe import (
-        TypesafeDecisionsClassifier as TypesafeDecisionsClassifier,
-    )
+    from litestar_mcp.agent.classifiers.openai import OpenAIDecisionsClassifier as OpenAIDecisionsClassifier
+    from litestar_mcp.agent.classifiers.typesafe import TypesafeDecisionsClassifier as TypesafeDecisionsClassifier
 
 __all__ = (
     "Binary",

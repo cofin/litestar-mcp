@@ -48,8 +48,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
             InitializeParams(
                 protocol_version=1,
                 client_capabilities=ClientCapabilities(
-                    fs=FileSystemCapabilities(read_text_file=True, write_text_file=False),
-                    terminal=True,
+                    fs=FileSystemCapabilities(read_text_file=True, write_text_file=False), terminal=True
                 ),
                 client_info=ImplementationInfo(name="zed", version="0.180.0", title="Zed"),
             ),
@@ -74,8 +73,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
             SessionNewResult(
                 session_id="sess-1",
                 modes=SessionModeState(
-                    current_mode_id="coordinator",
-                    available_modes=[SessionMode(id="coordinator", name="Coordinator")],
+                    current_mode_id="coordinator", available_modes=[SessionMode(id="coordinator", name="Coordinator")]
                 ),
                 config_options=[
                     SessionConfigOption(
@@ -83,7 +81,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
                         name="Model",
                         current_value="gemini-4-hydrogen",
                         options=[{"value": "gemini-4-hydrogen", "label": "Hydrogen"}],
-                    ),
+                    )
                 ],
             ),
             SessionNewResult,
@@ -100,11 +98,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
             SessionPromptParams,
             ("sessionId", "prompt"),
         ),
-        (
-            SessionPromptResult(stop_reason="end_turn"),
-            SessionPromptResult,
-            ("stopReason",),
-        ),
+        (SessionPromptResult(stop_reason="end_turn"), SessionPromptResult, ("stopReason",)),
         (
             RequestPermissionParams(
                 session_id="sess-1",
@@ -115,9 +109,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
             ("sessionId", "toolCall", "options"),
         ),
         (
-            RequestPermissionResult(
-                outcome=RequestPermissionOutcome(outcome="selected", option_id="allow_once"),
-            ),
+            RequestPermissionResult(outcome=RequestPermissionOutcome(outcome="selected", option_id="allow_once")),
             RequestPermissionResult,
             ("outcome",),
         ),
@@ -134,11 +126,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
             MCPServerSpec,
             ("name", "type", "url"),
         ),
-        (
-            AvailableCommand(name="review", description="Run review"),
-            AvailableCommand,
-            ("name", "description"),
-        ),
+        (AvailableCommand(name="review", description="Run review"), AvailableCommand, ("name", "description")),
         (
             SessionUpdateNotification(session_id="sess-1", update={"sessionUpdate": "agent_message_chunk"}),
             SessionUpdateNotification,
@@ -147,9 +135,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
     ],
 )
 def test_acp_models_camel_case_round_trip(
-    instance: Any,
-    target_type: type[Any],
-    expected_keys: tuple[str, ...],
+    instance: Any, target_type: type[Any], expected_keys: tuple[str, ...]
 ) -> None:
     encoded = encode_json(instance)
     raw = decode_json(encoded)
@@ -193,11 +179,7 @@ def test_acp_error_constants_and_to_dict() -> None:
     assert str(err_plain) == "Session not found"
 
     err_with_data = ACPError(ACP_AUTH_REQUIRED, "Auth required", data={"method": "bearer"})
-    assert err_with_data.to_dict() == {
-        "code": -32000,
-        "message": "Auth required",
-        "data": {"method": "bearer"},
-    }
+    assert err_with_data.to_dict() == {"code": -32000, "message": "Auth required", "data": {"method": "bearer"}}
 
 
 def test_acp_config_and_policy_fail_closed_defaults() -> None:

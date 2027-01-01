@@ -13,14 +13,7 @@ from litestar_mcp.core.serialization import decode_json, encode_json
 if TYPE_CHECKING:
     from litestar.stores.base import Store
 
-__all__ = (
-    "NodeRecord",
-    "NodeStatus",
-    "RunStatus",
-    "WorkflowInterrupt",
-    "WorkflowRun",
-    "WorkflowStore",
-)
+__all__ = ("NodeRecord", "NodeStatus", "RunStatus", "WorkflowInterrupt", "WorkflowRun", "WorkflowStore")
 
 RunStatus = Literal["running", "paused", "completed", "failed", "cancelled"]
 NodeStatus = StepStatus | Literal["retrying"]
@@ -98,13 +91,7 @@ class NodeRecord(msgspec.Struct, kw_only=True):
 class WorkflowStore:
     """Store-backed run and node records with single-writer keys."""
 
-    def __init__(
-        self,
-        store: "Store",
-        *,
-        ttl_seconds: int = 86_400,
-        key_prefix: str = "litestar_mcp:workflow",
-    ) -> None:
+    def __init__(self, store: "Store", *, ttl_seconds: int = 86_400, key_prefix: str = "litestar_mcp:workflow") -> None:
         """Initialize WorkflowStore with backing Store and configuration."""
         self.store = store
         self.ttl_seconds = ttl_seconds
@@ -310,11 +297,7 @@ class WorkflowStore:
             interrupt: WorkflowInterrupt record to store.
         """
         payload = encode_json(interrupt)
-        await self.store.set(
-            self._interrupt_key(run_id, interrupt.interrupt_id),
-            payload,
-            expires_in=self.ttl_seconds,
-        )
+        await self.store.set(self._interrupt_key(run_id, interrupt.interrupt_id), payload, expires_in=self.ttl_seconds)
 
     async def get_interrupt(self, run_id: str, interrupt_id: str) -> WorkflowInterrupt | None:
         """Retrieve a WorkflowInterrupt record by run_id and interrupt_id.
@@ -375,9 +358,7 @@ class WorkflowStore:
         """
         payload = encode_json(record)
         await self.store.set(
-            self._attempt_key(run_id, record.node, record.attempt),
-            payload,
-            expires_in=self.ttl_seconds,
+            self._attempt_key(run_id, record.node, record.attempt), payload, expires_in=self.ttl_seconds
         )
 
     async def get_attempt(self, run_id: str, node: str, attempt: int) -> NodeRecord | None:
@@ -396,11 +377,7 @@ class WorkflowStore:
             return None
         return decode_json(data, target_type=NodeRecord)
 
-    def to_context(
-        self,
-        run: WorkflowRun,
-        nodes: Mapping[str, NodeRecord],
-    ) -> WorkflowContext:
+    def to_context(self, run: WorkflowRun, nodes: Mapping[str, NodeRecord]) -> WorkflowContext:
         """Reconstruct an in-process WorkflowContext from durable run and node records.
 
         Omits non-terminal `retrying` records from `step_results` so downstream
@@ -420,10 +397,7 @@ class WorkflowStore:
             if record.status == "retrying":
                 continue
             step_results[name] = StepResult(
-                node_name=name,
-                status=record.status,
-                output=record.output,
-                error=record.error,
+                node_name=name, status=record.status, output=record.output, error=record.error
             )
             visit_counts[name] = record.visit_count
             if record.status == "completed":

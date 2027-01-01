@@ -51,11 +51,7 @@ def _is_loopback_host(hostname: "str") -> "bool":
 
 
 def _validate_metadata_url(
-    value: "object",
-    *,
-    field_name: "str",
-    allow_insecure_http: "bool",
-    allow_fragment: "bool" = False,
+    value: "object", *, field_name: "str", allow_insecure_http: "bool", allow_fragment: "bool" = False
 ) -> "str":
     if not isinstance(value, str) or not value.strip():
         msg = f"{field_name} must be a non-empty URL string"
@@ -246,10 +242,7 @@ class OAuthMetadataConfig:
 
     def __post_init__(self) -> "None":
         normalized_resource = _validate_metadata_url(
-            self.resource,
-            field_name="resource",
-            allow_insecure_http=self.allow_insecure_http,
-            allow_fragment=False,
+            self.resource, field_name="resource", allow_insecure_http=self.allow_insecure_http, allow_fragment=False
         )
         raw_servers = _normalize_string_sequence(self.authorization_servers, field_name="authorization_servers")
         if not raw_servers:
@@ -266,17 +259,10 @@ class OAuthMetadataConfig:
                 for server in raw_servers
             )
         )
-        normalized_scopes_supported = _normalize_string_sequence(
-            self.scopes_supported,
-            field_name="scopes_supported",
-        )
-        normalized_required_scopes = _normalize_string_sequence(
-            self.required_scopes,
-            field_name="required_scopes",
-        )
+        normalized_scopes_supported = _normalize_string_sequence(self.scopes_supported, field_name="scopes_supported")
+        normalized_required_scopes = _normalize_string_sequence(self.required_scopes, field_name="required_scopes")
         normalized_bearer_methods = _normalize_string_sequence(
-            self.bearer_methods_supported,
-            field_name="bearer_methods_supported",
+            self.bearer_methods_supported, field_name="bearer_methods_supported"
         )
         if not normalized_bearer_methods:
             msg = "bearer_methods_supported must contain at least one bearer transport method"
@@ -304,10 +290,7 @@ class OAuthMetadataConfig:
         normalized_jwks: str | None = None
         if self.jwks_uri is not None:
             normalized_jwks = _validate_metadata_url(
-                self.jwks_uri,
-                field_name="jwks_uri",
-                allow_insecure_http=self.allow_insecure_http,
-                allow_fragment=False,
+                self.jwks_uri, field_name="jwks_uri", allow_insecure_http=self.allow_insecure_http, allow_fragment=False
             )
 
         object.__setattr__(self, "resource", normalized_resource)

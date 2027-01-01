@@ -32,15 +32,9 @@ from threading import RLock
 from typing import TYPE_CHECKING, Any, Literal, TypeAlias, TypeVar, cast, overload
 
 import msgspec
-from litestar.serialization import (
-    decode_json as _litestar_decode_json,
-)
-from litestar.serialization import (
-    encode_json as _litestar_encode_json,
-)
-from litestar.serialization import (
-    get_serializer,
-)
+from litestar.serialization import decode_json as _litestar_decode_json
+from litestar.serialization import encode_json as _litestar_encode_json
+from litestar.serialization import get_serializer
 from litestar.serialization.msgspec_hooks import DEFAULT_TYPE_ENCODERS
 from litestar.types import Empty, EmptyType, TypeDecodersSequence, TypeEncodersMap
 
@@ -73,10 +67,7 @@ _MAX_SERIALIZER_CACHE_SIZE = 1024
 _SCHEMA_SERIALIZERS: "dict[_SerializerKey, SchemaSerializer]" = {}
 
 
-def encode_json(
-    value: "Any",
-    serializer: "Callable[[Any], Any] | None" = None,
-) -> "bytes":
+def encode_json(value: "Any", serializer: "Callable[[Any], Any] | None" = None) -> "bytes":
     """Encode a Python value into UTF-8 JSON bytes using Litestar's native serializer.
 
     Args:
@@ -125,16 +116,9 @@ def decode_json(
         Decoded Python value or typed instance.
     """
     if target_type is Empty:
-        return _litestar_decode_json(
-            value,
-            type_decoders=type_decoders,
-            strict=strict,
-        )
+        return _litestar_decode_json(value, type_decoders=type_decoders, strict=strict)
     return _litestar_decode_json(
-        value,
-        target_type=cast("type[Any]", target_type),
-        type_decoders=type_decoders,
-        strict=strict,
+        value, target_type=cast("type[Any]", target_type), type_decoders=type_decoders, strict=strict
     )
 
 
@@ -173,38 +157,20 @@ def from_json(
     Returns:
         Decoded Python value or typed instance.
     """
-    return decode_json(
-        value,
-        target_type=cast("Any", target_type),
-        type_decoders=type_decoders,
-        strict=strict,
-    )
+    return decode_json(value, target_type=cast("Any", target_type), type_decoders=type_decoders, strict=strict)
 
 
 @overload
 def to_json(
-    data: "Any",
-    *,
-    as_bytes: "Literal[False]" = ...,
-    type_encoders: "TypeEncodersMap | None" = ...,
+    data: "Any", *, as_bytes: "Literal[False]" = ..., type_encoders: "TypeEncodersMap | None" = ...
 ) -> "str": ...
 
 
 @overload
-def to_json(
-    data: "Any",
-    *,
-    as_bytes: "Literal[True]",
-    type_encoders: "TypeEncodersMap | None" = ...,
-) -> "bytes": ...
+def to_json(data: "Any", *, as_bytes: "Literal[True]", type_encoders: "TypeEncodersMap | None" = ...) -> "bytes": ...
 
 
-def to_json(
-    data: "Any",
-    *,
-    as_bytes: "bool" = False,
-    type_encoders: "TypeEncodersMap | None" = None,
-) -> "str | bytes":
+def to_json(data: "Any", *, as_bytes: "bool" = False, type_encoders: "TypeEncodersMap | None" = None) -> "str | bytes":
     """Encode data using Litestar's native JSON serializer with optional type encoders.
 
     Args:
@@ -223,12 +189,7 @@ def to_json(
     return encoded if as_bytes else encoded.decode("utf-8")
 
 
-def format_json(
-    data: "Any",
-    *,
-    indent: "int" = 2,
-    type_encoders: "TypeEncodersMap | None" = None,
-) -> "str":
+def format_json(data: "Any", *, indent: "int" = 2, type_encoders: "TypeEncodersMap | None" = None) -> "str":
     """Format data as pretty-printed JSON using Litestar's native serializer and msgspec."""
     serializer = get_serializer(type_encoders) if type_encoders else None
     encoded = encode_json(data, serializer=serializer)
@@ -236,10 +197,7 @@ def format_json(
 
 
 def schema_dump(
-    data: "Any",
-    *,
-    exclude_unset: "bool" = True,
-    type_encoders: "Mapping[Any, Callable[[Any], Any]] | None" = None,
+    data: "Any", *, exclude_unset: "bool" = True, type_encoders: "Mapping[Any, Callable[[Any], Any]] | None" = None
 ) -> "Any":
     """Dump ``data`` to a JSON-friendly form via the cached native-encoder pipeline.
 
@@ -266,11 +224,7 @@ def schema_dump(
         return data
     if isinstance(data, _PRIMITIVE_TYPES):
         return data
-    return get_collection_serializer(
-        data,
-        exclude_unset=exclude_unset,
-        type_encoders=type_encoders,
-    ).dump_one(data)
+    return get_collection_serializer(data, exclude_unset=exclude_unset, type_encoders=type_encoders).dump_one(data)
 
 
 def serialize_collection(
@@ -319,10 +273,7 @@ def serialize_collection(
 
 
 def get_collection_serializer(
-    sample: "Any",
-    *,
-    exclude_unset: "bool" = True,
-    type_encoders: "Mapping[Any, Callable[[Any], Any]] | None" = None,
+    sample: "Any", *, exclude_unset: "bool" = True, type_encoders: "Mapping[Any, Callable[[Any], Any]] | None" = None
 ) -> "SchemaSerializer":
     """Return (and cache) a `SchemaSerializer` for ``sample``'s type.
 
@@ -353,11 +304,7 @@ class SchemaSerializer:
 
     __slots__ = ("_dump", "_key")
 
-    def __init__(
-        self,
-        key: "_SerializerKey | None",
-        dump: "Callable[[Any], Any]",
-    ) -> "None":
+    def __init__(self, key: "_SerializerKey | None", dump: "Callable[[Any], Any]") -> "None":
         """Initialize the wrapper.
 
         Args:
@@ -431,9 +378,7 @@ def _get_or_create_serializer(
 
 
 def _make_serializer_key(
-    sample: "Any",
-    exclude_unset: "bool",
-    type_encoders: "Mapping[Any, Callable[[Any], Any]] | None",
+    sample: "Any", exclude_unset: "bool", type_encoders: "Mapping[Any, Callable[[Any], Any]] | None"
 ) -> "_SerializerKey | None":
     """Return the cache key, or ``None`` when the encoder map is not hashable."""
     encoders_key = _hash_type_encoders(type_encoders)
@@ -444,9 +389,7 @@ def _make_serializer_key(
 
 
 def _build_dump_function(
-    sample: "Any",
-    exclude_unset: "bool",
-    type_encoders: "Mapping[Any, Callable[[Any], Any]] | None",
+    sample: "Any", exclude_unset: "bool", type_encoders: "Mapping[Any, Callable[[Any], Any]] | None"
 ) -> "Callable[[Any], Any]":
     """Pick the dumper for ``sample``'s type, frozen at cache time."""
     if sample is None or isinstance(sample, dict):

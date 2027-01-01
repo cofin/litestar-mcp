@@ -67,16 +67,11 @@ ToolCallNext = Callable[[str, dict[str, Any], "MCPRequestContext | None"], Await
 ResourceReadNext = Callable[[str, "MCPRequestContext | None"], Awaitable[dict[str, Any]]]
 PromptGetNext = Callable[[str, dict[str, str], "MCPRequestContext | None"], Awaitable[dict[str, Any]]]
 ToolCallTerminal = Callable[
-    [str, dict[str, Any], "MCPRequestContext | None", "str | None", bool],
-    Awaitable[dict[str, Any]],
+    [str, dict[str, Any], "MCPRequestContext | None", "str | None", bool], Awaitable[dict[str, Any]]
 ]
-ResourceReadTerminal = Callable[
-    [str, "MCPRequestContext | None", "str | None", bool],
-    Awaitable[dict[str, Any]],
-]
+ResourceReadTerminal = Callable[[str, "MCPRequestContext | None", "str | None", bool], Awaitable[dict[str, Any]]]
 PromptGetTerminal = Callable[
-    [str, dict[str, str], "MCPRequestContext | None", "str | None", bool],
-    Awaitable[dict[str, Any]],
+    [str, dict[str, str], "MCPRequestContext | None", "str | None", bool], Awaitable[dict[str, Any]]
 ]
 VersionKey = tuple[int, int, int, int, tuple[tuple[int, int, str], ...]]
 _TDesc = TypeVar("_TDesc", ToolDescriptor, ResourceDescriptor, ResourceTemplateDescriptor, PromptDescriptor)
@@ -187,10 +182,7 @@ def _descriptor_names(descriptor: "Any") -> "tuple[str, ...]":
 
 
 def _extract_requested_version(
-    context: "MCPRequestContext | None",
-    catalog: "PipelineCatalog | None",
-    *,
-    validate_semver: "bool",
+    context: "MCPRequestContext | None", catalog: "PipelineCatalog | None", *, validate_semver: "bool"
 ) -> "tuple[str | None, bool]":
     """Read an explicit requested version from `catalog` or `context.meta`."""
     if catalog is not None and catalog.has_selected_version:
@@ -211,8 +203,7 @@ def _extract_requested_version(
         if not isinstance(raw_version, str) or not raw_version.strip():
             raise JSONRPCErrorException(
                 JSONRPCError(
-                    code=INVALID_PARAMS,
-                    message=f"Invalid {VERSION_META_KEY!r} metadata: expected a non-empty string",
+                    code=INVALID_PARAMS, message=f"Invalid {VERSION_META_KEY!r} metadata: expected a non-empty string"
                 )
             )
         if validate_semver:
@@ -221,8 +212,7 @@ def _extract_requested_version(
             except ValueError as exc:
                 raise JSONRPCErrorException(
                     JSONRPCError(
-                        code=INVALID_PARAMS,
-                        message=f"Invalid {VERSION_META_KEY!r} semver value: {raw_version!r}",
+                        code=INVALID_PARAMS, message=f"Invalid {VERSION_META_KEY!r} semver value: {raw_version!r}"
                     )
                 ) from exc
         return raw_version, True
@@ -549,11 +539,7 @@ class _LayerCache:
         return list(computed)
 
     def build_catalog(
-        self,
-        layer_index: "int",
-        *,
-        selected_version: "str | None",
-        has_selected_version: "bool",
+        self, layer_index: "int", *, selected_version: "str | None", has_selected_version: "bool"
     ) -> "PipelineCatalog":
         """Construct a fresh per-call `PipelineCatalog` bound to `layer_index`."""
 
@@ -580,9 +566,7 @@ class _LayerCache:
 
 
 async def apply_tool_transforms(
-    transforms: "Sequence[Transform]",
-    tools: "Sequence[ToolDescriptor]",
-    context: "MCPRequestContext | None",
+    transforms: "Sequence[Transform]", tools: "Sequence[ToolDescriptor]", context: "MCPRequestContext | None"
 ) -> "list[ToolDescriptor]":
     """Apply `transforms` in inner-to-outer order across `tools`."""
     current = list(tools)
@@ -592,9 +576,7 @@ async def apply_tool_transforms(
 
 
 async def apply_resource_transforms(
-    transforms: "Sequence[Transform]",
-    resources: "Sequence[ResourceDescriptor]",
-    context: "MCPRequestContext | None",
+    transforms: "Sequence[Transform]", resources: "Sequence[ResourceDescriptor]", context: "MCPRequestContext | None"
 ) -> "list[ResourceDescriptor]":
     """Apply `transforms` in inner-to-outer order across `resources`."""
     current = list(resources)
@@ -616,9 +598,7 @@ async def apply_template_transforms(
 
 
 async def apply_prompt_transforms(
-    transforms: "Sequence[Transform]",
-    prompts: "Sequence[PromptDescriptor]",
-    context: "MCPRequestContext | None",
+    transforms: "Sequence[Transform]", prompts: "Sequence[PromptDescriptor]", context: "MCPRequestContext | None"
 ) -> "list[PromptDescriptor]":
     """Apply `transforms` in inner-to-outer order across `prompts`."""
     current = list(prompts)
@@ -651,15 +631,11 @@ async def run_tool_call_pipeline(
         if idx < 0:
             return await terminal(cur_name, cur_args, cur_ctx, selected_version, has_selected_version)
         layer_catalog = cache.build_catalog(
-            idx,
-            selected_version=selected_version,
-            has_selected_version=has_selected_version,
+            idx, selected_version=selected_version, has_selected_version=has_selected_version
         )
 
         async def _call_next(
-            next_name: "str",
-            next_args: "dict[str, Any]",
-            next_ctx: "MCPRequestContext | None",
+            next_name: "str", next_args: "dict[str, Any]", next_ctx: "MCPRequestContext | None"
         ) -> "dict[str, Any]":
             return await _invoke(
                 idx - 1,
@@ -670,13 +646,7 @@ async def run_tool_call_pipeline(
                 layer_catalog.has_selected_version,
             )
 
-        return await ordered[idx].transform_tool_call(
-            cur_name,
-            cur_args,
-            cur_ctx,
-            _call_next,
-            catalog=layer_catalog,
-        )
+        return await ordered[idx].transform_tool_call(cur_name, cur_args, cur_ctx, _call_next, catalog=layer_catalog)
 
     return await _invoke(len(ordered) - 1, name, dict(arguments), context, None, False)
 
@@ -693,10 +663,7 @@ async def run_resource_read_pipeline(
     """Execute `transforms` in outer-to-inner order for a `resources/read` invocation."""
     ordered = tuple(transforms)
     cache = _LayerCache(
-        ordered,
-        context,
-        list_resources=list_resources,
-        list_resource_templates=list_resource_templates,
+        ordered, context, list_resources=list_resources, list_resource_templates=list_resource_templates
     )
 
     async def _invoke(
@@ -709,29 +676,15 @@ async def run_resource_read_pipeline(
         if idx < 0:
             return await terminal(cur_uri, cur_ctx, selected_version, has_selected_version)
         layer_catalog = cache.build_catalog(
-            idx,
-            selected_version=selected_version,
-            has_selected_version=has_selected_version,
+            idx, selected_version=selected_version, has_selected_version=has_selected_version
         )
 
-        async def _call_next(
-            next_uri: "str",
-            next_ctx: "MCPRequestContext | None",
-        ) -> "dict[str, Any]":
+        async def _call_next(next_uri: "str", next_ctx: "MCPRequestContext | None") -> "dict[str, Any]":
             return await _invoke(
-                idx - 1,
-                next_uri,
-                next_ctx,
-                layer_catalog.selected_version,
-                layer_catalog.has_selected_version,
+                idx - 1, next_uri, next_ctx, layer_catalog.selected_version, layer_catalog.has_selected_version
             )
 
-        return await ordered[idx].transform_resource_read(
-            cur_uri,
-            cur_ctx,
-            _call_next,
-            catalog=layer_catalog,
-        )
+        return await ordered[idx].transform_resource_read(cur_uri, cur_ctx, _call_next, catalog=layer_catalog)
 
     return await _invoke(len(ordered) - 1, uri, context, None, False)
 
@@ -760,15 +713,11 @@ async def run_prompt_get_pipeline(
         if idx < 0:
             return await terminal(cur_name, cur_args, cur_ctx, selected_version, has_selected_version)
         layer_catalog = cache.build_catalog(
-            idx,
-            selected_version=selected_version,
-            has_selected_version=has_selected_version,
+            idx, selected_version=selected_version, has_selected_version=has_selected_version
         )
 
         async def _call_next(
-            next_name: "str",
-            next_args: "dict[str, str]",
-            next_ctx: "MCPRequestContext | None",
+            next_name: "str", next_args: "dict[str, str]", next_ctx: "MCPRequestContext | None"
         ) -> "dict[str, Any]":
             return await _invoke(
                 idx - 1,
@@ -779,13 +728,7 @@ async def run_prompt_get_pipeline(
                 layer_catalog.has_selected_version,
             )
 
-        return await ordered[idx].transform_prompt_get(
-            cur_name,
-            cur_args,
-            cur_ctx,
-            _call_next,
-            catalog=layer_catalog,
-        )
+        return await ordered[idx].transform_prompt_get(cur_name, cur_args, cur_ctx, _call_next, catalog=layer_catalog)
 
     return await _invoke(len(ordered) - 1, name, dict(arguments), context, None, False)
 
@@ -796,11 +739,7 @@ class Namespace(BaseTransform):
     __slots__ = ("_name_prefix", "_prefix", "_resource_mode", "_separator")
 
     def __init__(
-        self,
-        prefix: "str",
-        *,
-        separator: "str" = "_",
-        resource_mode: "Literal['path', 'scheme']" = "path",
+        self, prefix: "str", *, separator: "str" = "_", resource_mode: "Literal['path', 'scheme']" = "path"
     ) -> "None":
         """Initialize a `Namespace` transform with validated prefix, separator, and URI mode."""
         if not isinstance(prefix, str) or _NAMESPACE_PREFIX_RE.match(prefix) is None:
@@ -1167,8 +1106,7 @@ class ToolTransform(BaseTransform):
             if key in self._hidden_args:
                 raise JSONRPCErrorException(
                     JSONRPCError(
-                        code=INVALID_PARAMS,
-                        message=f"Argument {key!r} is hidden and cannot be supplied by the caller",
+                        code=INVALID_PARAMS, message=f"Argument {key!r} is hidden and cannot be supplied by the caller"
                     )
                 )
             if key in self._stale_arg_names:
@@ -1279,12 +1217,7 @@ class Visibility(BaseTransform):
             include_prompts=include_prompts,
         )
 
-    async def _evaluate(
-        self,
-        kind: "PrimitiveKind",
-        descriptor: "Any",
-        context: "MCPRequestContext | None",
-    ) -> "bool":
+    async def _evaluate(self, kind: "PrimitiveKind", descriptor: "Any", context: "MCPRequestContext | None") -> "bool":
         """Evaluate the visibility predicate fail-closed, logging a warning and returning `False` on error."""
         try:
             outcome = self._predicate(kind, descriptor, context)
@@ -1535,11 +1468,7 @@ class VersionFilter(BaseTransform):
             return False
         return key not in self._exclude_keys
 
-    def _filter_descriptors(
-        self,
-        descriptors: "Sequence[_TDesc]",
-        key_fn: "Callable[[_TDesc], str]",
-    ) -> "list[_TDesc]":
+    def _filter_descriptors(self, descriptors: "Sequence[_TDesc]", key_fn: "Callable[[_TDesc], str]") -> "list[_TDesc]":
         """Filter descriptors by version bounds and optionally collapse to highest per key."""
         surviving = [desc for desc in descriptors if self._matches_version(desc.version)]
         if self._deduplicate == "all":
@@ -1584,8 +1513,7 @@ class VersionFilter(BaseTransform):
                     return candidate.version
             raise JSONRPCErrorException(
                 JSONRPCError(
-                    code=INVALID_PARAMS,
-                    message=f"{kind_label} {identifier!r} version {requested!r} is not available",
+                    code=INVALID_PARAMS, message=f"{kind_label} {identifier!r} version {requested!r} is not available"
                 )
             )
         return _pick_highest_candidate(candidates).version
@@ -1612,11 +1540,7 @@ class VersionFilter(BaseTransform):
         tools = await catalog.list_tools()
         surviving = [desc for desc in tools if desc.name == name and self._matches_version(desc.version)]
         chosen = self._select_candidate_version(
-            surviving,
-            kind_label="Tool",
-            identifier=name,
-            requested=requested,
-            has_requested=has_requested,
+            surviving, kind_label="Tool", identifier=name, requested=requested, has_requested=has_requested
         )
         catalog.select_version(chosen)
         return await call_next(name, arguments, context)
@@ -1724,11 +1648,7 @@ class VersionFilter(BaseTransform):
         prompts = await catalog.list_prompts()
         surviving = [desc for desc in prompts if desc.name == name and self._matches_version(desc.version)]
         chosen = self._select_candidate_version(
-            surviving,
-            kind_label="Prompt",
-            identifier=name,
-            requested=requested,
-            has_requested=has_requested,
+            surviving, kind_label="Prompt", identifier=name, requested=requested, has_requested=has_requested
         )
         catalog.select_version(chosen)
         return await call_next(name, arguments, context)

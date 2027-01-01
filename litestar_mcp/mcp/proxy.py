@@ -12,12 +12,7 @@ import anyio.to_thread
 import httpx2
 import msgspec
 
-from litestar_mcp.mcp._network import (
-    OutboundURLPolicy,
-    URLPolicyError,
-    resolve_and_validate_url,
-    validate_outbound_url,
-)
+from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.mcp.providers import ProxyProvider, RemoteMCPClient, ScopedProvider
@@ -44,27 +39,25 @@ __all__ = (
 _DEFAULT_TIMEOUT = 30.0
 _HTTP_REDIRECT_MIN = 300
 _HTTP_ERROR_MIN = 400
-_FORBIDDEN_HEADERS: frozenset[str] = frozenset(
-    {
-        "host",
-        "content-length",
-        "transfer-encoding",
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailers",
-        "upgrade",
-        "cookie",
-        "accept",
-        "content-type",
-        "mcp-session-id",
-        "mcp-method",
-        "mcp-name",
-        "mcp-protocol-version",
-    }
-)
+_FORBIDDEN_HEADERS: frozenset[str] = frozenset({
+    "host",
+    "content-length",
+    "transfer-encoding",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "te",
+    "trailers",
+    "upgrade",
+    "cookie",
+    "accept",
+    "content-type",
+    "mcp-session-id",
+    "mcp-method",
+    "mcp-name",
+    "mcp-protocol-version",
+})
 
 
 def _is_forbidden_header(lower_name: "str") -> "bool":
@@ -186,12 +179,7 @@ def _validate_header_policy(policy: "HeaderForwardingPolicy") -> "frozenset[str]
     return frozenset(allowed_names)
 
 
-def _set_header_ci(
-    resolved: "dict[str, str]",
-    key_by_lower: "dict[str, str]",
-    name: "str",
-    value: "str",
-) -> "None":
+def _set_header_ci(resolved: "dict[str, str]", key_by_lower: "dict[str, str]", name: "str", value: "str") -> "None":
     """Insert or replace a header case-insensitively without leaving duplicate-case keys."""
     lower = name.lower()
     previous = key_by_lower.get(lower)
@@ -214,10 +202,7 @@ def _extract_connection_tokens(raw_headers: "Mapping[Any, Any]") -> "set[str]":
 
 
 def _collect_incoming_headers(
-    raw_headers: "Mapping[Any, Any]",
-    *,
-    allowed_names: "frozenset[str]",
-    forward_authorization: "bool",
+    raw_headers: "Mapping[Any, Any]", *, allowed_names: "frozenset[str]", forward_authorization: "bool"
 ) -> "dict[str, str]":
     """Extract and validate permitted incoming HTTP headers while stripping hop-by-hop fields."""
     blocked = _FORBIDDEN_HEADERS | _extract_connection_tokens(raw_headers)
@@ -305,9 +290,7 @@ async def resolve_forwarded_headers(
     raw_headers: Any = getattr(request_obj, "headers", None) if request_obj is not None else None
     if isinstance(raw_headers, Mapping):
         incoming = _collect_incoming_headers(
-            raw_headers,
-            allowed_names=allowed_names,
-            forward_authorization=policy.forward_authorization,
+            raw_headers, allowed_names=allowed_names, forward_authorization=policy.forward_authorization
         )
         for header_name, header_val in incoming.items():
             _set_header_ci(resolved, key_by_lower, header_name, header_val)
@@ -356,10 +339,7 @@ def _build_url_proxy_provider(
                 follow_redirects=False,
                 timeout=proxy_config.timeout,
                 transport=transport,
-                event_hooks={
-                    "request": [_strip_shared_cookie],
-                    "response": [_on_response],
-                },
+                event_hooks={"request": [_strip_shared_cookie], "response": [_on_response]},
             )
             shared_http_client = created
         return shared_http_client
@@ -369,19 +349,12 @@ def _build_url_proxy_provider(
         if closed:
             msg = f"ProxyProvider {resolved_name!r} is closed"
             raise RuntimeError(msg)
-        forwarded = await resolve_forwarded_headers(
-            proxy_config.header_policy,
-            context,
-            token_provider=token_provider,
-        )
+        forwarded = await resolve_forwarded_headers(proxy_config.header_policy, context, token_provider=token_provider)
         if transport is None:
             await resolve_and_validate_url(proxy_config.endpoint, policy=proxy_config.url_policy)
         http_client: httpx2.AsyncClient = _get_shared_client()
         async with MCPStreamableHTTPClient(
-            proxy_config.endpoint,
-            client=http_client,
-            headers=forwarded,
-            protocol_version=proxy_config.protocol_version,
+            proxy_config.endpoint, client=http_client, headers=forwarded, protocol_version=proxy_config.protocol_version
         ) as req_client:
             if proxy_config.protocol_version != MCP_PROTOCOL_VERSION:
                 await req_client.initialize()
@@ -418,10 +391,7 @@ def _normalize_allowed_hosts_arg(allowed_hosts: "Sequence[str] | None") -> "tupl
     return tuple(normalized)
 
 
-def _resolve_proxy_transforms(
-    transforms: "Sequence[Transform] | None",
-    namespace: "str | None",
-) -> "list[Transform]":
+def _resolve_proxy_transforms(transforms: "Sequence[Transform] | None", namespace: "str | None") -> "list[Transform]":
     """Validate optional proxy `transforms` and append `Namespace(namespace)` when configured."""
     raw_transforms: Any = transforms
     composed_transforms: list[Transform] = []
@@ -543,10 +513,7 @@ def create_proxy(
         )
         resolved_name = cleaned_name or namespace or urllib.parse.urlsplit(raw_target).hostname or "proxy"
         proxy = _build_url_proxy_provider(
-            proxy_config,
-            resolved_name=resolved_name,
-            token_provider=token_provider,
-            transport=transport,
+            proxy_config, resolved_name=resolved_name, token_provider=token_provider, transport=transport
         )
     elif isinstance(raw_target, RemoteMCPClient):
         resolved_name = cleaned_name or namespace or "proxy"

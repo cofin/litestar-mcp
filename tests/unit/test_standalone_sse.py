@@ -24,10 +24,7 @@ def test_resolve_litestar_app_env_success() -> "None":
 @patch("litestar.cli._utils.LitestarEnv.from_env")
 @pytest.mark.parametrize("use_default", [False, True])
 def test_standalone_streamable_http_success(
-    mock_from_env: "MagicMock",
-    mock_main: "MagicMock",
-    mock_resolve: "MagicMock",
-    use_default: bool,
+    mock_from_env: "MagicMock", mock_main: "MagicMock", mock_resolve: "MagicMock", use_default: bool
 ) -> "None":
     mock_resolve.return_value = "test_module:app"
     mock_env = MagicMock(spec=LitestarEnv)
@@ -41,16 +38,11 @@ def test_standalone_streamable_http_success(
 
     mock_resolve.assert_called_once_with(mcp.app)
     mock_from_env.assert_called_once_with("test_module:app")
-    mock_main.assert_called_once_with(
-        args=["run", "--reload", "--port", "8888"],
-        obj=mock_env,
-    )
+    mock_main.assert_called_once_with(args=["run", "--reload", "--port", "8888"], obj=mock_env)
 
 
 @patch("litestar_mcp.mcp.app._resolve_litestar_app_env")
-def test_standalone_streamable_http_resolve_failure_raises(
-    mock_resolve: "MagicMock",
-) -> "None":
+def test_standalone_streamable_http_resolve_failure_raises(mock_resolve: "MagicMock") -> "None":
     mock_resolve.return_value = None
 
     mcp = MCP("test-mcp")

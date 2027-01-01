@@ -63,8 +63,7 @@ async def delete_item(item_id: FromPath[str]) -> dict[str, str]:
 
 config = MCPConfig(infer_http_method_annotations=True)
 app = Litestar(
-    route_handlers=[list_items, search_items, replace_item, inspect_item, delete_item],
-    plugins=[LitestarMCP(config)],
+    route_handlers=[list_items, search_items, replace_item, inspect_item, delete_item], plugins=[LitestarMCP(config)]
 )
 # --8<-- [end:example]
 

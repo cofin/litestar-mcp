@@ -20,12 +20,7 @@ if TYPE_CHECKING:
     from litestar_mcp.acp.config import ACPConfig
     from litestar_mcp.acp.service import ACPService
 
-__all__ = (
-    "ACPStdioContext",
-    "StdioACPTransport",
-    "run_acp_stdio",
-    "run_acp_stdio_async",
-)
+__all__ = ("ACPStdioContext", "StdioACPTransport", "run_acp_stdio", "run_acp_stdio_async")
 
 _DEFAULT_READ_CHUNK_BYTES = 65536
 
@@ -214,9 +209,7 @@ def _build_stdio_state(context: "ACPStdioContext | None") -> "ACPConnectionState
     if context is None:
         return ACPConnectionState(owner=ANONYMOUS_OWNER)
     tool_ctx = ToolContext(
-        user=context.user,
-        auth=context.auth,
-        state=dict(context.state) if context.state is not None else {},
+        user=context.user, auth=context.auth, state=dict(context.state) if context.state is not None else {}
     )
     owner = context.owner_id or tool_ctx.owner_key() or ANONYMOUS_OWNER
     return ACPConnectionState(owner=owner, context=tool_ctx)
@@ -243,11 +236,7 @@ async def run_acp_stdio_async(
     inbound = receive_stream if receive_stream is not None else create_stdin_stream()
     outbound = send_stream if send_stream is not None else create_stdout_stream()
     state = _build_stdio_state(context)
-    transport = StdioACPTransport(
-        inbound,
-        outbound,
-        max_message_bytes=effective_config.max_message_bytes,
-    )
+    transport = StdioACPTransport(inbound, outbound, max_message_bytes=effective_config.max_message_bytes)
 
     async def _on_request(method: "str", params: "dict[str, Any]", conn: "ACPConnection") -> "Any":
         return await service.handle_request(method, params, conn, state)
@@ -271,10 +260,7 @@ async def run_acp_stdio_async(
 
 
 def run_acp_stdio(
-    service: "ACPService",
-    *,
-    config: "ACPConfig | None" = None,
-    context: "ACPStdioContext | None" = None,
+    service: "ACPService", *, config: "ACPConfig | None" = None, context: "ACPStdioContext | None" = None
 ) -> "None":
     """Synchronously run `run_acp_stdio_async` while redirecting stray stdout writes to stderr.
 
@@ -291,13 +277,7 @@ def run_acp_stdio(
     outbound = create_stdout_stream()
 
     async def _serve() -> "None":
-        await run_acp_stdio_async(
-            service,
-            config=config,
-            receive_stream=inbound,
-            send_stream=outbound,
-            context=context,
-        )
+        await run_acp_stdio_async(service, config=config, receive_stream=inbound, send_stream=outbound, context=context)
 
     with contextlib.redirect_stdout(sys.stderr), contextlib.suppress(KeyboardInterrupt):
         anyio.run(_serve)

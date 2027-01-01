@@ -36,11 +36,7 @@ def dummy_app() -> "Litestar":
 @pytest.fixture
 def request_context() -> "MCPRequestContext":
     """Mock MCPRequestContext."""
-    return MCPRequestContext(
-        client_id="test-client-id",
-        owner_id="test-owner-id",
-        request=None,
-    )
+    return MCPRequestContext(client_id="test-client-id", owner_id="test-owner-id", request=None)
 
 
 @pytest.fixture
@@ -364,7 +360,7 @@ async def test_server_discover_advertises_skills_directory_read(
     )
     enabled_result = await enabled_service.server_discover({}, request_context)
     assert enabled_result["capabilities"]["extensions"] == {
-        SKILLS_EXTENSION: {"directoryRead": True, "listChanged": True},
+        SKILLS_EXTENSION: {"directoryRead": True, "listChanged": True}
     }
 
     disabled_service = MCPHandlerService(
@@ -378,7 +374,7 @@ async def test_server_discover_advertises_skills_directory_read(
     )
     disabled_result = await disabled_service.server_discover({}, request_context)
     assert disabled_result["capabilities"]["extensions"] == {
-        SKILLS_EXTENSION: {"directoryRead": False, "listChanged": True},
+        SKILLS_EXTENSION: {"directoryRead": False, "listChanged": True}
     }
 
     catalog_only_service = MCPHandlerService(
@@ -392,7 +388,7 @@ async def test_server_discover_advertises_skills_directory_read(
     )
     catalog_only_result = await catalog_only_service.server_discover({}, request_context)
     assert catalog_only_result["capabilities"]["extensions"] == {
-        SKILLS_EXTENSION: {"directoryRead": True, "listChanged": True},
+        SKILLS_EXTENSION: {"directoryRead": True, "listChanged": True}
     }
 
 
@@ -516,12 +512,7 @@ async def test_resources_list_and_read_resolve_decorator_uri_and_brace_free_opt_
             True,
             {"fromOpt": {"type": "string"}},
         ),
-        (
-            False,
-            {"type": "object", "properties": {"fromMeta": {"type": "string"}}},
-            True,
-            None,
-        ),
+        (False, {"type": "object", "properties": {"fromMeta": {"type": "string"}}}, True, None),
         (
             None,
             {"type": "object", "properties": {"fromMeta": {"type": "string"}}},
@@ -529,12 +520,7 @@ async def test_resources_list_and_read_resolve_decorator_uri_and_brace_free_opt_
             {"fromMeta": {"type": "string"}},
         ),
         (None, False, True, None),
-        (
-            None,
-            None,
-            True,
-            {"itemId": {"type": "string"}, "childTags": {"type": "array", "items": {"type": "string"}}},
-        ),
+        (None, None, True, {"itemId": {"type": "string"}, "childTags": {"type": "array", "items": {"type": "string"}}}),
         (None, None, False, None),
     ],
     ids=[
@@ -599,10 +585,7 @@ async def test_service_resolve_output_schema_precedence_and_cache_isolation(
     ids=["str", "int", "list", "string_schema", "empty_dict", "dangling_ref"],
 )
 async def test_service_invalid_opt_output_schema_raises_internal_error_without_executing(
-    request_context: MCPRequestContext,
-    basic_config: MCPConfig,
-    bad_opt: Any,
-    expected_fragment: str,
+    request_context: MCPRequestContext, basic_config: MCPConfig, bad_opt: Any, expected_fragment: str
 ) -> None:
     calls: list[str] = []
 
@@ -652,10 +635,7 @@ async def test_service_invalid_opt_output_schema_raises_internal_error_without_e
             },
         ),
         (
-            MCPInputRequiredResult(
-                input_requests={"confirm": {"prompt": "Continue?"}},
-                request_state="tok-1",
-            ),
+            MCPInputRequiredResult(input_requests={"confirm": {"prompt": "Continue?"}}, request_state="tok-1"),
             {
                 "resultType": "input_required",
                 "inputRequests": {"confirm": {"prompt": "Continue?"}},
@@ -666,9 +646,7 @@ async def test_service_invalid_opt_output_schema_raises_internal_error_without_e
     ids=["unset_structured_content", "explicit_dict_structured_content", "input_required_mid_mrtr"],
 )
 async def test_service_explicit_mcp_helpers_with_declared_object_output_schema(
-    request_context: MCPRequestContext,
-    return_payload: Any,
-    expected_wire: dict[str, Any],
+    request_context: MCPRequestContext, return_payload: Any, expected_wire: dict[str, Any]
 ) -> None:
     @get(
         "/explicit",

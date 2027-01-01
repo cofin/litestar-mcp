@@ -38,8 +38,7 @@ def _patch_public_dns(monkeypatch: pytest.MonkeyPatch, ip: str = "93.184.216.34"
 def _generate_rsa_keypair() -> tuple[rsa.RSAPrivateKey, bytes, dict[str, Any]]:
     private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     public_pem = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        encoding=serialization.Encoding.PEM, format=serialization.PublicFormat.SubjectPublicKeyInfo
     )
     jwk_dict: dict[str, Any] = json.loads(RSAAlgorithm.to_jwk(private_key.public_key()))
     return private_key, public_pem, jwk_dict
@@ -48,8 +47,7 @@ def _generate_rsa_keypair() -> tuple[rsa.RSAPrivateKey, bytes, dict[str, Any]]:
 def _generate_ec_keypair() -> tuple[ec.EllipticCurvePrivateKey, bytes, dict[str, Any]]:
     private_key = ec.generate_private_key(ec.SECP256R1())
     public_pem = private_key.public_key().public_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+        encoding=serialization.Encoding.PEM, format=serialization.PublicFormat.SubjectPublicKeyInfo
     )
     jwk_dict: dict[str, Any] = json.loads(ECAlgorithm.to_jwk(private_key.public_key()))
     return private_key, public_pem, jwk_dict
@@ -96,31 +94,26 @@ def test_jwt_verifier_raises_missing_dependency_when_pyjwt_absent(monkeypatch: p
 @pytest.mark.anyio
 async def test_static_token_verifier_valid_expired_unknown_and_dict_normalization() -> None:
     now = int(time.time())
-    verifier = StaticTokenVerifier(
-        {
-            "test-token-placeholder": VerifiedToken(
-                subject="alice",
-                client_id="cli-1",
-                scopes=("mcp:read", "mcp:write"),
-                issuer="https://auth.example.com",
-                audience=("https://api.example.com/mcp",),
-                expires_at=now + 3600,
-            ),
-            "dict-token-placeholder": {
-                "sub": "bob",
-                "scope": "mcp:read mcp:admin",
-                "scp": ["mcp:admin", "mcp:tools"],
-                "iss": "https://auth.example.com",
-                "aud": "https://api.example.com/mcp",
-                "exp": now + 1800,
-                "tenant": "acme",
-            },
-            "expired-token-placeholder": VerifiedToken(
-                subject="carol",
-                expires_at=now - 60,
-            ),
-        }
-    )
+    verifier = StaticTokenVerifier({
+        "test-token-placeholder": VerifiedToken(
+            subject="alice",
+            client_id="cli-1",
+            scopes=("mcp:read", "mcp:write"),
+            issuer="https://auth.example.com",
+            audience=("https://api.example.com/mcp",),
+            expires_at=now + 3600,
+        ),
+        "dict-token-placeholder": {
+            "sub": "bob",
+            "scope": "mcp:read mcp:admin",
+            "scp": ["mcp:admin", "mcp:tools"],
+            "iss": "https://auth.example.com",
+            "aud": "https://api.example.com/mcp",
+            "exp": now + 1800,
+            "tenant": "acme",
+        },
+        "expired-token-placeholder": VerifiedToken(subject="carol", expires_at=now - 60),
+    })
 
     assert isinstance(verifier, TokenVerifier)
 
@@ -173,18 +166,16 @@ async def test_introspection_verifier_active_token_basic_auth_and_subject_fallba
         seen_requests.append(request)
         return httpx2.Response(
             200,
-            content=encode_json(
-                {
-                    "active": True,
-                    "sub": "user-123",
-                    "client_id": "mcp-client",
-                    "scope": "mcp:read mcp:write",
-                    "scp": ["mcp:write", "mcp:tools"],
-                    "iss": "https://auth.example.com",
-                    "aud": ["https://api.example.com/mcp", "https://other.example.com"],
-                    "exp": future_exp,
-                }
-            ),
+            content=encode_json({
+                "active": True,
+                "sub": "user-123",
+                "client_id": "mcp-client",
+                "scope": "mcp:read mcp:write",
+                "scp": ["mcp:write", "mcp:tools"],
+                "iss": "https://auth.example.com",
+                "aud": ["https://api.example.com/mcp", "https://other.example.com"],
+                "exp": future_exp,
+            }),
         )
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
@@ -224,9 +215,7 @@ async def test_introspection_verifier_active_token_basic_auth_and_subject_fallba
     ],
 )
 async def test_introspection_verifier_subject_fallbacks(
-    monkeypatch: pytest.MonkeyPatch,
-    payload: dict[str, Any],
-    expected_subject: str,
+    monkeypatch: pytest.MonkeyPatch, payload: dict[str, Any], expected_subject: str
 ) -> None:
     _patch_public_dns(monkeypatch)
 
@@ -260,34 +249,28 @@ async def test_introspection_verifier_subject_fallbacks(
         (200, encode_json({"active": True, "sub": "alice", "exp": 1_000_000_000})),
         (
             200,
-            encode_json(
-                {
-                    "active": True,
-                    "sub": "alice",
-                    "iss": "https://wrong.example.com",
-                    "aud": "https://api.example.com/mcp",
-                }
-            ),
+            encode_json({
+                "active": True,
+                "sub": "alice",
+                "iss": "https://wrong.example.com",
+                "aud": "https://api.example.com/mcp",
+            }),
         ),
         (
             200,
-            encode_json(
-                {
-                    "active": True,
-                    "sub": "alice",
-                    "iss": "https://auth.example.com",
-                    "aud": "https://wrong-aud.example.com",
-                }
-            ),
+            encode_json({
+                "active": True,
+                "sub": "alice",
+                "iss": "https://auth.example.com",
+                "aud": "https://wrong-aud.example.com",
+            }),
         ),
         (200, encode_json({"active": True, "sub": "alice", "iss": "https://auth.example.com", "aud": 12345})),
         (200, encode_json({"active": True, "iss": "https://auth.example.com", "aud": "https://api.example.com/mcp"})),
     ],
 )
 async def test_introspection_verifier_rejects_invalid_responses(
-    monkeypatch: pytest.MonkeyPatch,
-    status_code: int,
-    raw_body: bytes,
+    monkeypatch: pytest.MonkeyPatch, status_code: int, raw_body: bytes
 ) -> None:
     _patch_public_dns(monkeypatch)
 
@@ -295,10 +278,7 @@ async def test_introspection_verifier_rejects_invalid_responses(
         headers = {"location": "https://evil.example.com/introspect"} if status_code == 302 else {}
         return httpx2.Response(status_code, content=raw_body, headers=headers)
 
-    async with httpx2.AsyncClient(
-        transport=httpx2.MockTransport(handler),
-        follow_redirects=True,
-    ) as client:
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), follow_redirects=True) as client:
         verifier = IntrospectionTokenVerifier(
             introspection_url="https://auth.example.com/oauth/introspect",
             expected_issuer="https://auth.example.com",
@@ -311,9 +291,7 @@ async def test_introspection_verifier_rejects_invalid_responses(
 
 
 @pytest.mark.anyio
-async def test_introspection_verifier_handles_network_error_and_ssrf_dns_guard(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_introspection_verifier_handles_network_error_and_ssrf_dns_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_public_dns(monkeypatch)
 
     def failing_handler(request: httpx2.Request) -> httpx2.Response:
@@ -322,8 +300,7 @@ async def test_introspection_verifier_handles_network_error_and_ssrf_dns_guard(
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(failing_handler)) as client:
         verifier = IntrospectionTokenVerifier(
-            introspection_url="https://auth.example.com/oauth/introspect",
-            http_client=client,
+            introspection_url="https://auth.example.com/oauth/introspect", http_client=client
         )
         assert await verifier.verify_token("test-token-placeholder") is None
         assert await verifier.verify_token("   ") is None
@@ -338,8 +315,7 @@ async def test_introspection_verifier_handles_network_error_and_ssrf_dns_guard(
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(should_not_send)) as client:
         ssrf_verifier = IntrospectionTokenVerifier(
-            introspection_url="https://auth.example.com/oauth/introspect",
-            http_client=client,
+            introspection_url="https://auth.example.com/oauth/introspect", http_client=client
         )
         with pytest.raises(ValueError, match="disallowed IP"):
             await ssrf_verifier.verify_token("test-token-placeholder")
@@ -356,8 +332,7 @@ def test_introspection_verifier_validates_constructor_args() -> None:
         IntrospectionTokenVerifier(introspection_url="https://auth.example.com/introspect", timeout=0)
     with pytest.raises(ValueError, match="client_id"):
         IntrospectionTokenVerifier(
-            introspection_url="https://auth.example.com/introspect",
-            client_secret="test-secret-placeholder",
+            introspection_url="https://auth.example.com/introspect", client_secret="test-secret-placeholder"
         )
 
 
@@ -380,9 +355,7 @@ async def test_jwt_verifier_static_pem_and_jwk_mapping() -> None:
     )
 
     pem_verifier = JWTVerifier(
-        issuer="https://auth.example.com",
-        audience="https://api.example.com/mcp",
-        public_key=public_pem,
+        issuer="https://auth.example.com", audience="https://api.example.com/mcp", public_key=public_pem
     )
     assert isinstance(pem_verifier, TokenVerifier)
     verified_pem = await pem_verifier.verify_token(token)
@@ -395,9 +368,7 @@ async def test_jwt_verifier_static_pem_and_jwk_mapping() -> None:
     assert verified_pem.expires_at == exp
 
     jwk_verifier = JWTVerifier(
-        issuer="https://auth.example.com",
-        audience=["https://api.example.com/mcp"],
-        public_key=jwk_dict,
+        issuer="https://auth.example.com", audience=["https://api.example.com/mcp"], public_key=jwk_dict
     )
     verified_jwk = await jwk_verifier.verify_token(token)
     assert verified_jwk is not None
@@ -405,11 +376,7 @@ async def test_jwt_verifier_static_pem_and_jwk_mapping() -> None:
 
 
 def _make_rsa_jwt(
-    private_key: rsa.RSAPrivateKey,
-    *,
-    sub: str = "alice",
-    kid: str | None = None,
-    scope: str | None = None,
+    private_key: rsa.RSAPrivateKey, *, sub: str = "alice", kid: str | None = None, scope: str | None = None
 ) -> str:
     claims: dict[str, Any] = {
         "sub": sub,
@@ -424,9 +391,7 @@ def _make_rsa_jwt(
 
 
 @pytest.mark.anyio
-async def test_jwt_verifier_jwks_fetch_cache_hit_and_kid_rotation(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_jwt_verifier_jwks_fetch_cache_hit_and_kid_rotation(monkeypatch: pytest.MonkeyPatch) -> None:
     _patch_public_dns(monkeypatch)
     key1, _, jwk1 = _generate_rsa_keypair()
     key2, _, jwk2 = _generate_ec_keypair()
@@ -461,12 +426,7 @@ async def test_jwt_verifier_jwks_fetch_cache_hit_and_kid_rotation(
         headers={"kid": "key-2"},
     )
     token_unknown_kid = jwt.encode(
-        {
-            "sub": "dave",
-            "iss": "https://auth.example.com",
-            "aud": "https://api.example.com/mcp",
-            "exp": exp,
-        },
+        {"sub": "dave", "iss": "https://auth.example.com", "aud": "https://api.example.com/mcp", "exp": exp},
         key2,
         algorithm="ES256",
         headers={"kid": "unknown-kid"},
@@ -643,10 +603,7 @@ async def test_jwt_verifier_rejection_matrix(case: str) -> None:
     ],
 )
 def test_jwt_verifier_rejects_unsafe_constructor_arguments(kwargs: dict[str, Any]) -> None:
-    params: dict[str, Any] = {
-        "issuer": "https://auth.example.com",
-        "audience": "https://api.example.com/mcp",
-    }
+    params: dict[str, Any] = {"issuer": "https://auth.example.com", "audience": "https://api.example.com/mcp"}
     params.update(kwargs)
     with pytest.raises(ValueError):
         JWTVerifier(**params)

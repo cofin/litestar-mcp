@@ -47,10 +47,7 @@ from litestar_mcp.utils import match_uri
 
 
 def _ctx(
-    *,
-    client_id: str = "client-1",
-    owner_id: str | None = "owner-1",
-    meta: dict[str, Any] | None = None,
+    *, client_id: str = "client-1", owner_id: str | None = "owner-1", meta: dict[str, Any] | None = None
 ) -> MCPRequestContext:
     """Create a test `MCPRequestContext` with optional frozen metadata."""
     frozen = MappingProxyType(meta) if meta is not None else None
@@ -239,11 +236,7 @@ async def test_pipeline_isolates_selected_version_across_repeated_call_next() ->
 
     assert list_calls == 1
     assert outcome["listed_count"] == 3
-    assert recorded == [
-        ("alpha", "2.0.0", True),
-        ("beta", "1.0.0", True),
-        ("gamma", None, True),
-    ]
+    assert recorded == [("alpha", "2.0.0", True), ("beta", "1.0.0", True), ("gamma", None, True)]
 
 
 @pytest.mark.parametrize(
@@ -405,10 +398,7 @@ async def test_namespace_round_trips_all_primitives(
     ],
 )
 @pytest.mark.asyncio
-async def test_namespace_denies_mismatched_calls(
-    resource_mode: Literal["path", "scheme"],
-    bad_uri: str,
-) -> None:
+async def test_namespace_denies_mismatched_calls(resource_mode: Literal["path", "scheme"], bad_uri: str) -> None:
     """`Namespace` denies tool, prompt, and resource invocations lacking its exact prefix."""
     ns = Namespace("billing", resource_mode=resource_mode)
 
@@ -541,10 +531,7 @@ async def test_tool_transform_routes_arguments_and_rejects_stale_or_hidden_keys(
     """`ToolTransform` routes renamed args, deep-copies hidden args, and rejects old tool/arg names."""
     hidden_payload = {"org": "acme", "scopes": ["write"]}
     transform = ToolTransform(
-        "create",
-        name="create_item",
-        arg_renames={"id": "item_id"},
-        hidden_args={"tenant_id": hidden_payload},
+        "create", name="create_item", arg_renames={"id": "item_id"}, hidden_args={"tenant_id": hidden_payload}
     )
     hidden_payload["org"] = "mutated_outside"
 
@@ -903,10 +890,7 @@ async def test_visibility_fail_closed_exceptions_selective_flags_and_isolated_ca
         "args": {},
     }
     assert await allow_stub.transform_resource_read("app://a", None, next_res, catalog=None) == {"uri": "app://a"}
-    assert await allow_stub.transform_prompt_get("p", {}, None, next_prompt, catalog=None) == {
-        "name": "p",
-        "args": {},
-    }
+    assert await allow_stub.transform_prompt_get("p", {}, None, next_prompt, catalog=None) == {"name": "p", "args": {}}
     with pytest.raises(JSONRPCErrorException):
         await allow_stub.transform_tool_call("blocked", {}, None, next_tool, catalog=None)
     with pytest.raises(JSONRPCErrorException):
@@ -1021,10 +1005,7 @@ async def test_version_filter_list_filtering_and_deduplication(
         ToolDescriptor(name="search", version="2.0.0"),
     ]
     vf = VersionFilter(
-        min_version=min_v,
-        max_version=max_v,
-        include_unversioned=include_unversioned,
-        deduplicate=deduplicate,
+        min_version=min_v, max_version=max_v, include_unversioned=include_unversioned, deduplicate=deduplicate
     )
     listed = await apply_tool_transforms([vf], raw_tools, _ctx())
     assert [t.version for t in listed] == expected_versions
@@ -1046,10 +1027,7 @@ async def test_stateless_version_filter_calls_across_tools_resources_templates_a
         ResourceTemplateDescriptor(uri_template="users://{id}", name="users", version="1.0.0"),
         ResourceTemplateDescriptor(uri_template="users://{id}", name="users", version="2.0.0"),
     ]
-    prompts = [
-        PromptDescriptor(name="greet", version="1.0.0"),
-        PromptDescriptor(name="greet", version="2.0.0"),
-    ]
+    prompts = [PromptDescriptor(name="greet", version="1.0.0"), PromptDescriptor(name="greet", version="2.0.0")]
 
     async def tool_term(
         name: str, args: dict[str, Any], _c: MCPRequestContext | None, ver: str | None, exact: bool
@@ -1108,12 +1086,7 @@ async def test_stateless_version_filter_calls_across_tools_resources_templates_a
         list_resource_templates=_async_const(templates),
     ) == {"uri": "users://55", "version": "1.0.0", "exact": True}
     assert await run_prompt_get_pipeline(
-        [all_vf],
-        "greet",
-        {},
-        _ctx(meta={VERSION_META_KEY: "1.0.0"}),
-        prompt_term,
-        list_prompts=_async_const(prompts),
+        [all_vf], "greet", {}, _ctx(meta={VERSION_META_KEY: "1.0.0"}), prompt_term, list_prompts=_async_const(prompts)
     ) == {"name": "greet", "version": "1.0.0", "exact": True}
     assert await run_prompt_get_pipeline(
         [all_vf], "greet", {}, _ctx(), prompt_term, list_prompts=_async_const(prompts)
@@ -1351,8 +1324,7 @@ def test_transforms_lazy_codemode_exports_and_import_hygiene(monkeypatch: pytest
     ],
 )
 async def test_visibility_handles_opaque_non_semver_versions(
-    versions: list[tuple[str | None, tuple[str, ...]]],
-    expected_selected: str | None,
+    versions: list[tuple[str | None, tuple[str, ...]]], expected_selected: str | None
 ) -> None:
     """`Visibility` ranks `None < opaque str < valid SemVer` without crashing on opaque versions."""
     tools = [ToolDescriptor(name="search", version=ver, tags=tags) for ver, tags in versions]
@@ -1363,11 +1335,6 @@ async def test_visibility_handles_opaque_non_semver_versions(
         return {"name": name, "version": ver, "exact": exact}
 
     out = await run_tool_call_pipeline(
-        [Visibility.deny(tags=["secret"])],
-        "search",
-        {},
-        _ctx(),
-        terminal,
-        list_tools=_async_const(tools),
+        [Visibility.deny(tags=["secret"])], "search", {}, _ctx(), terminal, list_tools=_async_const(tools)
     )
     assert out == {"name": "search", "version": expected_selected, "exact": True}

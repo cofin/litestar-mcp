@@ -4,102 +4,40 @@ import importlib
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from litestar_mcp.mcp.auth.models import (
-        OAuthAuthConfig as OAuthAuthConfig,
-    )
-    from litestar_mcp.mcp.auth.models import (
-        OAuthMetadataConfig as OAuthMetadataConfig,
-    )
-    from litestar_mcp.mcp.auth.models import (
-        ProtectedResourceMetadata as ProtectedResourceMetadata,
-    )
-    from litestar_mcp.mcp.auth.models import (
-        TokenVerificationError as TokenVerificationError,
-    )
-    from litestar_mcp.mcp.auth.models import (
-        VerifiedToken as VerifiedToken,
-    )
-    from litestar_mcp.mcp.auth.models import (
-        build_www_authenticate_header as build_www_authenticate_header,
-    )
-    from litestar_mcp.mcp.auth.providers import (
-        UpstreamOAuthProviderConfig as UpstreamOAuthProviderConfig,
-    )
-    from litestar_mcp.mcp.auth.providers import (
-        discover_oidc_provider as discover_oidc_provider,
-    )
-    from litestar_mcp.mcp.auth.providers import (
-        github_oauth_provider as github_oauth_provider,
-    )
-    from litestar_mcp.mcp.auth.providers import (
-        google_oauth_provider as google_oauth_provider,
-    )
-    from litestar_mcp.mcp.auth.providers import (
-        oidc_provider as oidc_provider,
-    )
-    from litestar_mcp.mcp.auth.proxy import (
-        OAUTH_PROXY_STORE_NAME as OAUTH_PROXY_STORE_NAME,
-    )
-    from litestar_mcp.mcp.auth.proxy import (
-        OAuthProxyConfig as OAuthProxyConfig,
-    )
-    from litestar_mcp.mcp.auth.proxy import (
-        OAuthProxyError as OAuthProxyError,
-    )
-    from litestar_mcp.mcp.auth.proxy import (
-        OAuthProxyService as OAuthProxyService,
-    )
-    from litestar_mcp.mcp.auth.proxy import (
-        PendingAuthorization as PendingAuthorization,
-    )
-    from litestar_mcp.mcp.auth.proxy import (
-        ProxyAuthCode as ProxyAuthCode,
-    )
-    from litestar_mcp.mcp.auth.proxy import (
-        RegisteredClient as RegisteredClient,
-    )
-    from litestar_mcp.mcp.auth.routes import (
-        MCPOAuthMiddleware as MCPOAuthMiddleware,
-    )
-    from litestar_mcp.mcp.auth.routes import (
-        authenticate_mcp_http_request as authenticate_mcp_http_request,
-    )
-    from litestar_mcp.mcp.auth.routes import (
-        build_oauth_proxy_router as build_oauth_proxy_router,
-    )
+    from litestar_mcp.mcp.auth.models import OAuthAuthConfig as OAuthAuthConfig
+    from litestar_mcp.mcp.auth.models import OAuthMetadataConfig as OAuthMetadataConfig
+    from litestar_mcp.mcp.auth.models import ProtectedResourceMetadata as ProtectedResourceMetadata
+    from litestar_mcp.mcp.auth.models import TokenVerificationError as TokenVerificationError
+    from litestar_mcp.mcp.auth.models import VerifiedToken as VerifiedToken
+    from litestar_mcp.mcp.auth.models import build_www_authenticate_header as build_www_authenticate_header
+    from litestar_mcp.mcp.auth.providers import UpstreamOAuthProviderConfig as UpstreamOAuthProviderConfig
+    from litestar_mcp.mcp.auth.providers import discover_oidc_provider as discover_oidc_provider
+    from litestar_mcp.mcp.auth.providers import github_oauth_provider as github_oauth_provider
+    from litestar_mcp.mcp.auth.providers import google_oauth_provider as google_oauth_provider
+    from litestar_mcp.mcp.auth.providers import oidc_provider as oidc_provider
+    from litestar_mcp.mcp.auth.proxy import OAUTH_PROXY_STORE_NAME as OAUTH_PROXY_STORE_NAME
+    from litestar_mcp.mcp.auth.proxy import OAuthProxyConfig as OAuthProxyConfig
+    from litestar_mcp.mcp.auth.proxy import OAuthProxyError as OAuthProxyError
+    from litestar_mcp.mcp.auth.proxy import OAuthProxyService as OAuthProxyService
+    from litestar_mcp.mcp.auth.proxy import PendingAuthorization as PendingAuthorization
+    from litestar_mcp.mcp.auth.proxy import ProxyAuthCode as ProxyAuthCode
+    from litestar_mcp.mcp.auth.proxy import RegisteredClient as RegisteredClient
+    from litestar_mcp.mcp.auth.routes import MCPOAuthMiddleware as MCPOAuthMiddleware
+    from litestar_mcp.mcp.auth.routes import authenticate_mcp_http_request as authenticate_mcp_http_request
+    from litestar_mcp.mcp.auth.routes import build_oauth_proxy_router as build_oauth_proxy_router
     from litestar_mcp.mcp.auth.routes import (
         build_protected_resource_metadata_router as build_protected_resource_metadata_router,
     )
-    from litestar_mcp.mcp.auth.security import (
-        generate_pkce_pair as generate_pkce_pair,
-    )
-    from litestar_mcp.mcp.auth.security import (
-        resolve_and_validate_url as resolve_and_validate_url,
-    )
-    from litestar_mcp.mcp.auth.security import (
-        validate_outbound_url as validate_outbound_url,
-    )
-    from litestar_mcp.mcp.auth.security import (
-        validate_redirect_uri as validate_redirect_uri,
-    )
-    from litestar_mcp.mcp.auth.security import (
-        verify_pkce_s256 as verify_pkce_s256,
-    )
-    from litestar_mcp.mcp.auth.verifiers import (
-        IntrospectionTokenVerifier as IntrospectionTokenVerifier,
-    )
-    from litestar_mcp.mcp.auth.verifiers import (
-        JWTVerifier as JWTVerifier,
-    )
-    from litestar_mcp.mcp.auth.verifiers import (
-        StaticTokenVerifier as StaticTokenVerifier,
-    )
-    from litestar_mcp.mcp.auth.verifiers import (
-        TokenInfoVerifier as TokenInfoVerifier,
-    )
-    from litestar_mcp.mcp.auth.verifiers import (
-        TokenVerifier as TokenVerifier,
-    )
+    from litestar_mcp.mcp.auth.security import generate_pkce_pair as generate_pkce_pair
+    from litestar_mcp.mcp.auth.security import resolve_and_validate_url as resolve_and_validate_url
+    from litestar_mcp.mcp.auth.security import validate_outbound_url as validate_outbound_url
+    from litestar_mcp.mcp.auth.security import validate_redirect_uri as validate_redirect_uri
+    from litestar_mcp.mcp.auth.security import verify_pkce_s256 as verify_pkce_s256
+    from litestar_mcp.mcp.auth.verifiers import IntrospectionTokenVerifier as IntrospectionTokenVerifier
+    from litestar_mcp.mcp.auth.verifiers import JWTVerifier as JWTVerifier
+    from litestar_mcp.mcp.auth.verifiers import StaticTokenVerifier as StaticTokenVerifier
+    from litestar_mcp.mcp.auth.verifiers import TokenInfoVerifier as TokenInfoVerifier
+    from litestar_mcp.mcp.auth.verifiers import TokenVerifier as TokenVerifier
 
 __all__ = (
     "OAUTH_PROXY_STORE_NAME",

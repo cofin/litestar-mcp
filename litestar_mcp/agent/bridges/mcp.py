@@ -63,13 +63,7 @@ if TYPE_CHECKING:
 
 DEFAULT_MAX_OUTPUT_SCHEMA_CHARS = 16_384
 
-__all__ = (
-    "DEFAULT_MAX_OUTPUT_SCHEMA_CHARS",
-    "agent_to_mcp",
-    "discover_mcp_tools",
-    "mcp_to_tools",
-    "workflow_to_mcp",
-)
+__all__ = ("DEFAULT_MAX_OUTPUT_SCHEMA_CHARS", "agent_to_mcp", "discover_mcp_tools", "mcp_to_tools", "workflow_to_mcp")
 
 
 def _validate_max_output_schema_chars(max_output_schema_chars: int) -> int:
@@ -81,10 +75,7 @@ def _validate_max_output_schema_chars(max_output_schema_chars: int) -> int:
 
 
 def _filter_output_schema(
-    output_schema: dict[str, Any] | None,
-    *,
-    include_output_schema: bool,
-    max_output_schema_chars: int,
+    output_schema: dict[str, Any] | None, *, include_output_schema: bool, max_output_schema_chars: int
 ) -> dict[str, Any] | None:
     """Return `output_schema` when enabled and within `max_output_schema_chars`, else `None`."""
     if not include_output_schema or output_schema is None:
@@ -104,10 +95,7 @@ def _resolve_bridge_output_schema(raw_output_schema: Any) -> dict[str, Any] | No
 
 
 def _tool_with_filtered_output_schema(
-    tool_obj: Tool,
-    *,
-    include_output_schema: bool,
-    max_output_schema_chars: int,
+    tool_obj: Tool, *, include_output_schema: bool, max_output_schema_chars: int
 ) -> Tool:
     """Return `tool_obj` or a copy with `output_schema` cleared when excluded or oversized."""
     if tool_obj.output_schema is None:
@@ -171,17 +159,10 @@ def _build_agent_tool_plugin(
     output_schema = _resolve_bridge_output_schema(root_agent.output_schema)
 
     async def _invoke_agent_tool(
-        prompt: str,
-        session_id: str | None = None,
-        *,
-        _tool_context: ToolContext | None = None,
+        prompt: str, session_id: str | None = None, *, _tool_context: ToolContext | None = None
     ) -> Any:
         turn_res = await effective_runtime.run_turn(
-            TurnRequest(
-                user_message=prompt,
-                session_id=session_id,
-                context=_tool_context,
-            )
+            TurnRequest(user_message=prompt, session_id=session_id, context=_tool_context)
         )
         if output_schema is not None and isinstance(turn_res.output, str):
             try:
@@ -239,13 +220,7 @@ def agent_to_mcp(
         raise ValueError(msg)
 
     if mode == "tool":
-        return _build_agent_tool_plugin(
-            agent_or_group,
-            path,
-            runtime=runtime,
-            name=name,
-            description=description,
-        )
+        return _build_agent_tool_plugin(agent_or_group, path, runtime=runtime, name=name, description=description)
 
     agents: list[Agent] = (
         [agent_or_group]
@@ -385,10 +360,7 @@ def workflow_to_mcp(
     output_schema = _resolve_bridge_output_schema(raw_output_schema)
 
     async def _invoke_workflow_tool(
-        *,
-        _tool_context: ToolContext | None = None,
-        _mcp_context: MCPRequestContext | None = None,
-        **kwargs: Any,
+        *, _tool_context: ToolContext | None = None, _mcp_context: MCPRequestContext | None = None, **kwargs: Any
     ) -> dict[str, Any]:
         if raw_input_schema is not None:
             initial_state = dict(kwargs)
@@ -824,10 +796,7 @@ def _normalize_local_tool_result(result: Any, *, max_blob_bytes: int | None) -> 
 
 
 def _make_local_call(
-    handler: BaseRouteHandler,
-    app: Litestar,
-    client: LitestarMCP,
-    tool_name: str,
+    handler: BaseRouteHandler, app: Litestar, client: LitestarMCP, tool_name: str
 ) -> Callable[..., Any]:
     """Build an async delegate executing an app-bound route tool through `execute_tool`."""
 
@@ -869,9 +838,7 @@ def _convert_local_handler(
     if isinstance(handler, Tool):
         return (
             _tool_with_filtered_output_schema(
-                handler,
-                include_output_schema=include_output_schema,
-                max_output_schema_chars=max_output_schema_chars,
+                handler, include_output_schema=include_output_schema, max_output_schema_chars=max_output_schema_chars
             )
             if is_model_visible_tool_meta(handler.meta, include_app_only=include_app_only)
             else None
@@ -885,11 +852,7 @@ def _convert_local_handler(
     raw_opt_tool = (getattr(handler, "opt", None) or {}).get("_mcp_tool_instance")
     fallback_tool = skill_tools_by_name.get(tool_name) or (raw_opt_tool if isinstance(raw_opt_tool, Tool) else None)
     title, icons, meta = resolve_descriptor_fields(
-        handler,
-        kind="tool",
-        opt_keys=opt_keys,
-        metadata=metadata,
-        fallback_source=fallback_tool,
+        handler, kind="tool", opt_keys=opt_keys, metadata=metadata, fallback_source=fallback_tool
     )
     if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
         return None
@@ -922,9 +885,7 @@ def _convert_local_handler(
 
     return (
         _tool_with_filtered_output_schema(
-            fallback_tool,
-            include_output_schema=include_output_schema,
-            max_output_schema_chars=max_output_schema_chars,
+            fallback_tool, include_output_schema=include_output_schema, max_output_schema_chars=max_output_schema_chars
         )
         if fallback_tool is not None
         else Tool(

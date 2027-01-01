@@ -19,13 +19,7 @@ if TYPE_CHECKING:
 else:
     click = load_click_module()
 
-__all__ = (
-    "DevServerPlan",
-    "build_dev_plan",
-    "dev_command",
-    "resolve_asgi_server",
-    "run_dev_server",
-)
+__all__ = ("DevServerPlan", "build_dev_plan", "dev_command", "resolve_asgi_server", "run_dev_server")
 
 _MAX_TCP_PORT = 65535
 _PROCESS_SHUTDOWN_TIMEOUT_SECONDS = 5.0

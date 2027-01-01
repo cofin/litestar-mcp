@@ -41,10 +41,7 @@ def test_mcp_run_cli_execution(tmp_path: "Path") -> "None":
 
     # 2. Run the subprocess with sys.executable to preserve environment
     process = subprocess.Popen(  # noqa: S603
-        [sys.executable, str(app_file)],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
+        [sys.executable, str(app_file)], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
     )
 
     try:

@@ -40,7 +40,7 @@ class Struct(msgspec.Struct):
 
 def test_to_json_normalises_common_python_types() -> None:
     payload = {
-        "when": dt.datetime(2026, 8, 29, 12, 0, tzinfo=dt.timezone.utc),
+        "when": dt.datetime(2026, 8, 29, 12, 0, tzinfo=dt.UTC),
         "day": dt.date(2026, 8, 29),
         "id": uuid.UUID("12345678-1234-5678-1234-567812345678"),
         "amount": Decimal("1.5"),
@@ -89,11 +89,7 @@ def test_to_json_preserves_struct_tags_and_wire_names() -> None:
         event_name: str
         source_id: str = msgspec.field(name="source")
 
-    assert from_json(to_json(Tagged("created", "one"))) == {
-        "type": "event",
-        "eventName": "created",
-        "source": "one",
-    }
+    assert from_json(to_json(Tagged("created", "one"))) == {"type": "event", "eventName": "created", "source": "one"}
 
 
 def test_to_json_encodes_attrs_models() -> None:

@@ -18,10 +18,7 @@ def required(*mechanisms: str) -> dict[str, tuple[str, ...]]:
     return {"required_mechanisms": mechanisms}
 
 
-def require_notes_read_scope(
-    connection: "ASGIConnection[Any, Any, Any, Any]",
-    handler: "BaseRouteHandler",
-) -> None:
+def require_notes_read_scope(connection: "ASGIConnection[Any, Any, Any, Any]", handler: "BaseRouteHandler") -> None:
     """Enforce that the caller's SecurityContext or auth claims include notes:read."""
     _ = handler
     security_context = connection.scope.get("litestar_security") or connection.scope.get("auth")
@@ -47,21 +44,12 @@ async def audit_notes(request: Request[Any, Any, Any]) -> dict[str, Any]:
     raw_scopes = getattr(authorization, "scopes", ())
     if not raw_scopes and isinstance(authorization, dict):
         raw_scopes = authorization.get("scopes", ())
-    return {
-        "subject": subject,
-        "scopes": sorted(str(scope) for scope in raw_scopes),
-    }
+    return {"subject": subject, "scopes": sorted(str(scope) for scope in raw_scopes)}
 
 
-config = MCPConfig(
-    auth=required("api-key", "bearer-jwt"),
-    guards=[require_notes_read_scope],
-)
+config = MCPConfig(auth=required("api-key", "bearer-jwt"), guards=[require_notes_read_scope])
 
-app = Litestar(
-    route_handlers=[audit_notes],
-    plugins=[LitestarMCP(config)],
-)
+app = Litestar(route_handlers=[audit_notes], plugins=[LitestarMCP(config)])
 # --8<-- [end:example]
 
 

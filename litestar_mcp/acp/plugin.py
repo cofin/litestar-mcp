@@ -78,12 +78,7 @@ class LitestarACP(InitPlugin, CLIPlugin):
         self._runtime: AgentRuntime = (
             target
             if isinstance(target, AgentRuntime)
-            else AgentRuntime(
-                target,
-                default_model=default_model,
-                budget=budget,
-                sessions=sessions,
-            )
+            else AgentRuntime(target, default_model=default_model, budget=budget, sessions=sessions)
         )
         self._explicit_session_index: ACPSessionIndex | None = session_index
         self._explicit_skill_catalog: SkillCatalog | None = skill_catalog
@@ -183,19 +178,14 @@ class LitestarACP(InitPlugin, CLIPlugin):
         app_config.route_handlers.append(create_acp_websocket_handler(self._service, self._config))
         if self._config.enable_http_transport:
             self._http_connection_manager = ACPHTTPConnectionManager(
-                max_pending_rpc=self._config.max_pending_requests,
-                rpc_timeout_seconds=self._config.client_rpc_timeout,
+                max_pending_rpc=self._config.max_pending_requests, rpc_timeout_seconds=self._config.client_rpc_timeout
             )
             app_config.route_handlers.append(
                 create_acp_http_controller(self._service, self._config, self._http_connection_manager)
             )
             app_config.lifespan.append(self._http_lifespan)
         register_provider(
-            app_config,
-            name="acp_service",
-            factory=self._provide_service,
-            dep_type=ACPService,
-            sync_to_thread=False,
+            app_config, name="acp_service", factory=self._provide_service, dep_type=ACPService, sync_to_thread=False
         )
         app_config.signature_namespace.setdefault("ACPService", ACPService)
         return app_config

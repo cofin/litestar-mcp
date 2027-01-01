@@ -23,9 +23,9 @@ from litestar_mcp.agent.providers.chat import _scoped_replay, _tool_result_conte
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
+    from typing import Self
 
     import httpx2
-    from typing_extensions import Self
 
     from litestar_mcp.agent.models import GenerationOptions, ServiceTier
     from litestar_mcp.agent.spec import AgentMessage
@@ -76,11 +76,7 @@ class OllamaProvider:
     def capabilities(self) -> "ModelCapabilities":
         """Return model capabilities advertised by ``OllamaProvider``."""
         return ModelCapabilities(
-            structured_output=True,
-            prompt_caching=False,
-            multimodal=True,
-            thinking=True,
-            service_tiers=("standard",),
+            structured_output=True, prompt_caching=False, multimodal=True, thinking=True, service_tiers=("standard",)
         )
 
     async def __aenter__(self) -> "Self":
@@ -159,11 +155,7 @@ class OllamaProvider:
             if message.role == "tool":
                 resolved_names = self._resolve_tool_names(message, tool_names)
                 history.extend(
-                    fragment(
-                        message,
-                        (model, resolved_names),
-                        partial(self._wire_messages, tool_names=resolved_names),
-                    )
+                    fragment(message, (model, resolved_names), partial(self._wire_messages, tool_names=resolved_names))
                 )
                 continue
             if message.role == "assistant":
@@ -183,18 +175,12 @@ class OllamaProvider:
         return tuple(resolved)
 
     def _wire_messages(
-        self,
-        message: "AgentMessage",
-        tool_names: "tuple[str, ...] | None" = None,
+        self, message: "AgentMessage", tool_names: "tuple[str, ...] | None" = None
     ) -> "list[dict[str, Any]]":
         if message.role == "tool":
             names = tool_names or ()
             return [
-                {
-                    "role": "tool",
-                    "tool_name": name,
-                    "content": _tool_result_content(result),
-                }
+                {"role": "tool", "tool_name": name, "content": _tool_result_content(result)}
                 for result, name in zip(message.tool_results, names, strict=True)
             ]
         if not message.parts:
@@ -301,9 +287,7 @@ class _OllamaDialectState:
             raw_cached = non_negative_int(frame.get("prompt_eval_cached_count")) or 0
             cached = raw_cached if raw_cached <= input_tokens else 0
             self._usage = ProviderUsage(
-                input_tokens=input_tokens,
-                output_tokens=output_tokens,
-                cached_input_tokens=cached or None,
+                input_tokens=input_tokens, output_tokens=output_tokens, cached_input_tokens=cached or None
             )
         return True
 

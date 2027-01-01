@@ -6,12 +6,7 @@ from typing import cast
 import anyio
 import pytest
 
-from litestar_mcp.agent.environment import (
-    AgentEnvironment,
-    EnvironmentAccessError,
-    EnvironmentScope,
-    LocalEnvironment,
-)
+from litestar_mcp.agent.environment import AgentEnvironment, EnvironmentAccessError, EnvironmentScope, LocalEnvironment
 from litestar_mcp.core.context import ToolContext
 
 
@@ -121,17 +116,7 @@ async def test_local_environment_pre_init_access_raises(tmp_path: Path) -> None:
         await env.list_files()
 
 
-@pytest.mark.parametrize(
-    "bad_path",
-    [
-        "",
-        "../outside",
-        "nested/../../outside",
-        "/abs/path",
-        "bad\\path",
-        "x\x00y",
-    ],
-)
+@pytest.mark.parametrize("bad_path", ["", "../outside", "nested/../../outside", "/abs/path", "bad\\path", "x\x00y"])
 @pytest.mark.anyio
 async def test_local_environment_rejects_traversal_and_malformed_paths(tmp_path: Path, bad_path: str) -> None:
     """resolve_path and file operations reject traversal, absolute, backslash, empty, and NUL paths."""
@@ -189,19 +174,10 @@ async def test_local_environment_rejects_symlinks_and_oversized_io(tmp_path: Pat
         await env.read_bytes("preexisting_large.bin")
 
 
-@pytest.mark.parametrize(
-    ("user_id", "session_id"),
-    [
-        ("../../admin", "../other"),
-        ("..", ".."),
-        (".", "."),
-    ],
-)
+@pytest.mark.parametrize(("user_id", "session_id"), [("../../admin", "../other"), ("..", ".."), (".", ".")])
 @pytest.mark.anyio
 async def test_local_environment_percent_encodes_untrusted_session_and_owner_ids(
-    tmp_path: Path,
-    user_id: str,
-    session_id: str,
+    tmp_path: Path, user_id: str, session_id: str
 ) -> None:
     """Untrusted and dot-only owner/session identifiers stay strictly nested beneath users/ and sessions/<owner>/."""
     ctx = ToolContext(user={"id": user_id}, session_id=session_id)

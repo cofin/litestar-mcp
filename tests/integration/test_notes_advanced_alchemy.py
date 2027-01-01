@@ -28,23 +28,13 @@ def test_notes_advanced_alchemy_example_round_trip(tmp_path: "Path") -> "None":
         assert any(resource["name"] == "notes_schema" for resource in resources)
         assert any(resource["name"] == "app_info" for resource in resources)
 
-        schema_resource = rpc(
-            client,
-            "resources/read",
-            {"uri": "litestar://notes_schema"},
-            headers=headers,
-        )
+        schema_resource = rpc(client, "resources/read", {"uri": "litestar://notes_schema"}, headers=headers)
         schema_payload = json.loads(schema_resource["result"]["contents"][0]["text"])
 
         assert schema_payload["entity"] == "Note"
         assert schema_payload["tools"] == ["list_notes", "create_note", "delete_note"]
 
-        app_info_resource = rpc(
-            client,
-            "resources/read",
-            {"uri": "litestar://app_info"},
-            headers=headers,
-        )
+        app_info_resource = rpc(client, "resources/read", {"uri": "litestar://app_info"}, headers=headers)
         app_info_payload = json.loads(app_info_resource["result"]["contents"][0]["text"])
 
         assert app_info_payload["backend"] == "advanced_alchemy"
@@ -67,12 +57,7 @@ def test_notes_advanced_alchemy_example_round_trip(tmp_path: "Path") -> "None":
 
         assert any(item["id"] == note_id for item in listed_payload["items"])
 
-        deleted = rpc(
-            client,
-            "tools/call",
-            {"name": "delete_note", "arguments": {"note_id": note_id}},
-            headers=headers,
-        )
+        deleted = rpc(client, "tools/call", {"name": "delete_note", "arguments": {"note_id": note_id}}, headers=headers)
         deleted_payload = parse_tool_payload(deleted)
 
         assert deleted_payload == {"deleted": True, "note_id": note_id}

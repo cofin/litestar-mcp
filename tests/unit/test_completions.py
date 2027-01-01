@@ -73,13 +73,7 @@ def test_completion_ref_invalid(kwargs: dict[str, Any]) -> None:
             True,
             {"values": ["alpha", "beta"], "hasMore": True, "total": 10},
         ),
-        (
-            {"values": ["one"], "has_more": False},
-            ("one",),
-            None,
-            False,
-            {"values": ["one"], "hasMore": False},
-        ),
+        ({"values": ["one"], "has_more": False}, ("one",), None, False, {"values": ["one"], "hasMore": False}),
         (
             CompletionResult(values=("x", "y"), total=5, has_more=True),
             ("x", "y"),
@@ -92,33 +86,21 @@ def test_completion_ref_invalid(kwargs: dict[str, Any]) -> None:
             tuple(f"item-{i}" for i in range(MAX_COMPLETION_VALUES)),
             150,
             True,
-            {
-                "values": [f"item-{i}" for i in range(MAX_COMPLETION_VALUES)],
-                "hasMore": True,
-                "total": 150,
-            },
+            {"values": [f"item-{i}" for i in range(MAX_COMPLETION_VALUES)], "hasMore": True, "total": 150},
         ),
         (
             CompletionResult(values=tuple(f"r-{i}" for i in range(150))),
             tuple(f"r-{i}" for i in range(MAX_COMPLETION_VALUES)),
             150,
             True,
-            {
-                "values": [f"r-{i}" for i in range(MAX_COMPLETION_VALUES)],
-                "hasMore": True,
-                "total": 150,
-            },
+            {"values": [f"r-{i}" for i in range(MAX_COMPLETION_VALUES)], "hasMore": True, "total": 150},
         ),
         (
             {"values": [f"d-{i}" for i in range(150)], "hasMore": False},
             tuple(f"d-{i}" for i in range(MAX_COMPLETION_VALUES)),
             150,
             True,
-            {
-                "values": [f"d-{i}" for i in range(MAX_COMPLETION_VALUES)],
-                "hasMore": True,
-                "total": 150,
-            },
+            {"values": [f"d-{i}" for i in range(MAX_COMPLETION_VALUES)], "hasMore": True, "total": 150},
         ),
     ],
 )
@@ -308,18 +290,16 @@ def _make_async_completion_handler(captured: dict[str, Any]) -> Any:
         request: Any,
         languages: NamedDependency[list[str]],
     ) -> list[str]:
-        captured.update(
-            {
-                "ref": ref,
-                "argument": argument,
-                "context": context,
-                "name": name,
-                "value": value,
-                "context_arguments": context_arguments,
-                "mcp_context": ctx,
-                "request": request,
-            }
-        )
+        captured.update({
+            "ref": ref,
+            "argument": argument,
+            "context": context,
+            "name": name,
+            "value": value,
+            "context_arguments": context_arguments,
+            "mcp_context": ctx,
+            "request": request,
+        })
         return [lang for lang in languages if lang.startswith(value)]
 
     return handler
@@ -337,18 +317,16 @@ def _make_sync_completion_handler(captured: dict[str, Any]) -> Any:
         request: Any,
         languages: NamedDependency[list[str]],
     ) -> list[str]:
-        captured.update(
-            {
-                "ref": ref,
-                "argument": argument,
-                "context": context,
-                "name": name,
-                "value": value,
-                "context_arguments": context_arguments,
-                "mcp_context": ctx,
-                "request": request,
-            }
-        )
+        captured.update({
+            "ref": ref,
+            "argument": argument,
+            "context": context,
+            "name": name,
+            "value": value,
+            "context_arguments": context_arguments,
+            "mcp_context": ctx,
+            "request": request,
+        })
         return [lang for lang in languages if lang.startswith(value)]
 
     return handler
@@ -387,14 +365,7 @@ async def test_completion_registry_invoke_injection_and_di(handler_factory: Any)
     argument = CompletionArgument(name="language", value="ru")
     context = CompletionContext(arguments={"framework": "litestar"})
 
-    result = await registry.invoke(
-        reg,
-        ref=ref,
-        argument=argument,
-        context=context,
-        mcp_context=mcp_ctx,
-        app=app,
-    )
+    result = await registry.invoke(reg, ref=ref, argument=argument, context=context, mcp_context=mcp_ctx, app=app)
 
     assert result.values == ("rust",)
     assert result.total == 1

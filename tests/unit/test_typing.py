@@ -228,10 +228,7 @@ def test_load_asyncapi_symbols_handles_present_malformed_and_absent_packages(
         if name == "litestar_asyncapi":
             if missing_attr:
                 return SimpleNamespace(MessageDefinition=fake_message)
-            return SimpleNamespace(
-                MessageDefinition=fake_message,
-                OperationDefinition=fake_operation,
-            )
+            return SimpleNamespace(MessageDefinition=fake_message, OperationDefinition=fake_operation)
         if name == "litestar_asyncapi.decorators":
             return SimpleNamespace(ASYNCAPI_OPT_KEY=opt_key_value, AsyncAPIMetadata=fake_metadata)
         raise ImportError(name)
@@ -260,28 +257,13 @@ def test_load_asyncapi_symbols_handles_present_malformed_and_absent_packages(
             "subscription",
             ["mcp_subscription_acknowledged", "mcp_notification", "mcp_subscription_complete"],
         ),
-        (
-            _asyncapi.build_a2a_sse_metadata,
-            "jsonrpc",
-            ["a2a_jsonrpc_stream_response", "a2a_jsonrpc_stream_error"],
-        ),
-        (
-            _asyncapi.build_a2a_sse_metadata,
-            "message_stream",
-            ["a2a_rest_stream_response", "a2a_rest_stream_error"],
-        ),
-        (
-            _asyncapi.build_a2a_sse_metadata,
-            "task_subscribe",
-            ["a2a_task_stream_response", "a2a_task_stream_error"],
-        ),
+        (_asyncapi.build_a2a_sse_metadata, "jsonrpc", ["a2a_jsonrpc_stream_response", "a2a_jsonrpc_stream_error"]),
+        (_asyncapi.build_a2a_sse_metadata, "message_stream", ["a2a_rest_stream_response", "a2a_rest_stream_error"]),
+        (_asyncapi.build_a2a_sse_metadata, "task_subscribe", ["a2a_task_stream_response", "a2a_task_stream_error"]),
     ],
 )
 def test_asyncapi_sse_builders_respect_install_flag(
-    monkeypatch: "pytest.MonkeyPatch",
-    builder: "Any",
-    kind: "str",
-    expected_message_names: "list[str]",
+    monkeypatch: "pytest.MonkeyPatch", builder: "Any", kind: "str", expected_message_names: "list[str]"
 ) -> "None":
     """Verify MCP and A2A AsyncAPI metadata builders return None when absent and typed metadata when installed."""
     monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", False)
@@ -309,9 +291,7 @@ def test_asyncapi_sse_builders_respect_install_flag(
 @pytest.mark.parametrize("installed", [False, True])
 @pytest.mark.parametrize("builder", [_asyncapi.build_mcp_sse_metadata, _asyncapi.build_a2a_sse_metadata])
 def test_asyncapi_sse_builders_reject_unknown_kind(
-    monkeypatch: "pytest.MonkeyPatch",
-    builder: "Any",
-    installed: "bool",
+    monkeypatch: "pytest.MonkeyPatch", builder: "Any", installed: "bool"
 ) -> "None":
     """Verify MCP and A2A AsyncAPI builders reject unknown kinds regardless of install state."""
     monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", installed)

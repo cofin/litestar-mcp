@@ -55,16 +55,14 @@ _DEFAULT_DCR_AUTH_METHOD = "none"
 _SUPPORTED_GRANT_TYPES = frozenset({"authorization_code", "refresh_token"})
 _SUPPORTED_RESPONSE_TYPES = frozenset({"code"})
 _SUPPORTED_DCR_AUTH_METHODS = frozenset({_DEFAULT_DCR_AUTH_METHOD})
-_PROTECTED_AUTHORIZE_PARAMS = frozenset(
-    {
-        "client_id",
-        "redirect_uri",
-        "response_type",
-        "state",
-        "code_challenge",
-        "code_challenge_method",
-    }
-)
+_PROTECTED_AUTHORIZE_PARAMS = frozenset({
+    "client_id",
+    "redirect_uri",
+    "response_type",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+})
 
 
 def _contains_control_chars(value: "str") -> "bool":
@@ -137,10 +135,7 @@ class OAuthProxyError(LitestarMCPError):
 
     def to_dict(self) -> "dict[str, str]":
         """Serialize the error into an RFC 6749 OAuth error JSON payload."""
-        return {
-            "error": self.error,
-            "error_description": self.description,
-        }
+        return {"error": self.error, "error_description": self.description}
 
 
 class RegisteredClient(msgspec.Struct, frozen=True, kw_only=True):
@@ -304,14 +299,8 @@ class OAuthProxyConfig:
         _validate_positive_int(self.client_ttl_seconds, field_name="client_ttl_seconds")
         _validate_positive_int(self.max_cimd_bytes, field_name="max_cimd_bytes")
 
-        normalized_uris = _normalize_string_sequence(
-            self.allowed_redirect_uris,
-            field_name="allowed_redirect_uris",
-        )
-        normalized_hosts = _normalize_string_sequence(
-            self.allowed_redirect_hosts,
-            field_name="allowed_redirect_hosts",
-        )
+        normalized_uris = _normalize_string_sequence(self.allowed_redirect_uris, field_name="allowed_redirect_uris")
+        normalized_hosts = _normalize_string_sequence(self.allowed_redirect_hosts, field_name="allowed_redirect_hosts")
         if not self.allow_loopback_redirects and not normalized_uris and not normalized_hosts:
             msg = "allow_loopback_redirects=False requires non-empty allowed_redirect_uris or allowed_redirect_hosts"
             raise ValueError(msg)
@@ -387,9 +376,7 @@ class OAuthProxyService:
         """
         if not self._config.enable_dcr:
             _raise_oauth_error(
-                "access_denied",
-                "Dynamic client registration is disabled",
-                status_code=_HTTP_STATUS_FORBIDDEN,
+                "access_denied", "Dynamic client registration is disabled", status_code=_HTTP_STATUS_FORBIDDEN
             )
         if not isinstance(payload, Mapping):
             _raise_oauth_error("invalid_client_metadata", "Client registration payload must be a JSON object")
@@ -423,9 +410,7 @@ class OAuthProxyService:
             created_at=created_at,
         )
         await self._store.set(
-            self._client_key(client_id),
-            encode_json(record),
-            expires_in=self._config.client_ttl_seconds,
+            self._client_key(client_id), encode_json(record), expires_in=self._config.client_ttl_seconds
         )
 
         response: dict[str, Any] = {
@@ -551,9 +536,7 @@ class OAuthProxyService:
             expires_at=time.time() + self._config.state_ttl_seconds,
         )
         await self._store.set(
-            self._txn_key(transaction_id),
-            encode_json(pending),
-            expires_in=self._config.state_ttl_seconds,
+            self._txn_key(transaction_id), encode_json(pending), expires_in=self._config.state_ttl_seconds
         )
 
         proxy_callback_url = f"{self._config.base_url.rstrip('/')}{self._config.path_prefix}/callback"
@@ -634,9 +617,7 @@ class OAuthProxyService:
             expires_at=time.time() + self._config.state_ttl_seconds,
         )
         await self._store.set(
-            self._code_key(proxy_code),
-            encode_json(auth_code_record),
-            expires_in=self._config.state_ttl_seconds,
+            self._code_key(proxy_code), encode_json(auth_code_record), expires_in=self._config.state_ttl_seconds
         )
 
         redirect_params: dict[str, str] = {"code": proxy_code}
@@ -770,10 +751,7 @@ class OAuthProxyService:
                 _raise_oauth_error("invalid_target", "resource does not match original authorization")
         effective_resource = supplied_resource if supplied_resource is not None else binding.resource
 
-        form_data: dict[str, str] = {
-            "grant_type": "refresh_token",
-            "refresh_token": binding.upstream_refresh_token,
-        }
+        form_data: dict[str, str] = {"grant_type": "refresh_token", "refresh_token": binding.upstream_refresh_token}
         scope = params.get("scope")
         if isinstance(scope, str) and scope.strip():
             form_data["scope"] = scope.strip()
@@ -805,22 +783,13 @@ class OAuthProxyService:
         return response_payload
 
     async def _store_refresh_token(
-        self,
-        proxy_refresh_token: "str",
-        *,
-        client_id: "str",
-        upstream_refresh_token: "str",
-        resource: "str | None",
+        self, proxy_refresh_token: "str", *, client_id: "str", upstream_refresh_token: "str", resource: "str | None"
     ) -> "None":
         record = _ProxyRefreshToken(
-            client_id=client_id,
-            upstream_refresh_token=upstream_refresh_token,
-            resource=resource,
+            client_id=client_id, upstream_refresh_token=upstream_refresh_token, resource=resource
         )
         await self._store.set(
-            self._refresh_key(proxy_refresh_token),
-            encode_json(record),
-            expires_in=self._config.client_ttl_seconds,
+            self._refresh_key(proxy_refresh_token), encode_json(record), expires_in=self._config.client_ttl_seconds
         )
 
     async def _consume_pending_authorization(self, state: "str") -> "PendingAuthorization":
@@ -906,10 +875,7 @@ class OAuthProxyService:
             allowed=_SUPPORTED_GRANT_TYPES,
         )
         response_types = self._validate_dcr_sequence(
-            doc.get("response_types"),
-            field_name="response_types",
-            default=("code",),
-            allowed=_SUPPORTED_RESPONSE_TYPES,
+            doc.get("response_types"), field_name="response_types", default=("code",), allowed=_SUPPORTED_RESPONSE_TYPES
         )
         auth_method = self._validate_dcr_auth_method(doc.get("token_endpoint_auth_method"))
 
@@ -924,9 +890,7 @@ class OAuthProxyService:
             created_at=int(time.time()),
         )
         await self._store.set(
-            self._client_key(client_id),
-            encode_json(client),
-            expires_in=self._config.client_ttl_seconds,
+            self._client_key(client_id), encode_json(client), expires_in=self._config.client_ttl_seconds
         )
         return client
 
@@ -934,10 +898,7 @@ class OAuthProxyService:
         try:
             if self._http_client is not None:
                 return await self._read_bounded_cimd_stream(self._http_client, url)
-            async with httpx2.AsyncClient(
-                follow_redirects=False,
-                timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS,
-            ) as raw_client:
+            async with httpx2.AsyncClient(follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS) as raw_client:
                 client: httpx2.AsyncClient = raw_client
                 return await self._read_bounded_cimd_stream(client, url)
         except httpx2.HTTPError as exc:
@@ -953,8 +914,7 @@ class OAuthProxyService:
         ) as response:
             if response.status_code != _HTTP_STATUS_OK:
                 _raise_oauth_error(
-                    "invalid_client",
-                    f"CIMD metadata fetch failed with HTTP status {response.status_code}",
+                    "invalid_client", f"CIMD metadata fetch failed with HTTP status {response.status_code}"
                 )
             content_length = response.headers.get("content-length")
             if content_length is not None:
@@ -985,9 +945,7 @@ class OAuthProxyService:
         if not self._config.allow_private_networks:
             try:
                 token_endpoint = await resolve_and_validate_url(
-                    token_endpoint,
-                    allow_insecure_http=self._config.allow_insecure_http,
-                    allow_private_networks=False,
+                    token_endpoint, allow_insecure_http=self._config.allow_insecure_http, allow_private_networks=False
                 )
             except ValueError as exc:
                 _raise_oauth_error("server_error", str(exc), status_code=_HTTP_STATUS_BAD_GATEWAY, cause=exc)
@@ -1007,25 +965,14 @@ class OAuthProxyService:
         try:
             if self._http_client is not None:
                 response = await self._send_token_post(
-                    self._http_client,
-                    token_endpoint,
-                    request_data,
-                    headers,
-                    basic_auth,
+                    self._http_client, token_endpoint, request_data, headers, basic_auth
                 )
             else:
                 async with httpx2.AsyncClient(
-                    follow_redirects=False,
-                    timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS,
+                    follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS
                 ) as raw_client:
                     client: httpx2.AsyncClient = raw_client
-                    response = await self._send_token_post(
-                        client,
-                        token_endpoint,
-                        request_data,
-                        headers,
-                        basic_auth,
-                    )
+                    response = await self._send_token_post(client, token_endpoint, request_data, headers, basic_auth)
         except httpx2.HTTPError as exc:
             _raise_oauth_error(
                 "server_error",
@@ -1054,11 +1001,7 @@ class OAuthProxyService:
                 timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS,
             )
         return await client.post(
-            url,
-            data=data,
-            headers=headers,
-            follow_redirects=False,
-            timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS,
+            url, data=data, headers=headers, follow_redirects=False, timeout=_DEFAULT_HTTP_TIMEOUT_SECONDS
         )
 
     @staticmethod
@@ -1080,10 +1023,7 @@ class OAuthProxyService:
                 )
                 _raise_oauth_error(err_code, description)
             err_code = "server_error" if response.status_code >= _HTTP_STATUS_SERVER_ERROR_MIN else "invalid_grant"
-            _raise_oauth_error(
-                err_code,
-                f"Upstream token endpoint returned HTTP {response.status_code}",
-            )
+            _raise_oauth_error(err_code, f"Upstream token endpoint returned HTTP {response.status_code}")
 
         if payload is None:
             _raise_oauth_error("server_error", "Upstream token response is not a valid JSON object")
@@ -1128,18 +1068,13 @@ class OAuthProxyService:
             return None
         if not isinstance(raw_name, str) or _contains_control_chars(raw_name) or not raw_name.strip():
             _raise_oauth_error(
-                "invalid_client_metadata",
-                "client_name must be a non-empty string without control characters",
+                "invalid_client_metadata", "client_name must be a non-empty string without control characters"
             )
         return raw_name.strip()
 
     @staticmethod
     def _validate_dcr_sequence(
-        raw_value: "object",
-        *,
-        field_name: "str",
-        default: "tuple[str, ...]",
-        allowed: "frozenset[str]",
+        raw_value: "object", *, field_name: "str", default: "tuple[str, ...]", allowed: "frozenset[str]"
     ) -> "tuple[str, ...]":
         if raw_value is None:
             return default
@@ -1157,10 +1092,7 @@ class OAuthProxyService:
         if raw_method is None:
             return _DEFAULT_DCR_AUTH_METHOD
         if not isinstance(raw_method, str) or raw_method not in _SUPPORTED_DCR_AUTH_METHODS:
-            _raise_oauth_error(
-                "invalid_client_metadata",
-                f"Unsupported token_endpoint_auth_method: {raw_method!r}",
-            )
+            _raise_oauth_error("invalid_client_metadata", f"Unsupported token_endpoint_auth_method: {raw_method!r}")
         return raw_method
 
     @staticmethod

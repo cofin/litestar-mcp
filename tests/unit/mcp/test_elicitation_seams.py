@@ -107,16 +107,12 @@ def test_advertised_handler_parameters_omits_elicit_and_resolve() -> None:
 
 def test_normalize_synthesized_handler_signature_skips_elicitation_markers() -> None:
     def source(
-        query: str,
-        data: Annotated[str, Elicit("Provide secret")],
-        resolved: Annotated[str, Resolve(_resolve_region)],
+        query: str, data: Annotated[str, Elicit("Provide secret")], resolved: Annotated[str, Resolve(_resolve_region)]
     ) -> dict[str, str]:
         return {"query": query, "data": data, "resolved": resolved}
 
     def wrapper(
-        query: str,
-        data: Annotated[str, Elicit("Provide secret")],
-        resolved: Annotated[str, Resolve(_resolve_region)],
+        query: str, data: Annotated[str, Elicit("Provide secret")], resolved: Annotated[str, Resolve(_resolve_region)]
     ) -> dict[str, str]:
         return source(query, data, resolved)
 
@@ -160,13 +156,7 @@ async def test_core_tool_excludes_elicitation_params_and_injects_from_context() 
     mcp_ctx._elicitation_values = {"approval": True}
     result = await deploy.execute({"target": "prod"}, context=ToolContext(mcp_context=mcp_ctx))
 
-    assert result == {
-        "target": "prod",
-        "svc": "svc",
-        "has_ctx": True,
-        "approval": True,
-        "region": "fallback-region",
-    }
+    assert result == {"target": "prod", "svc": "svc", "has_ctx": True, "approval": True, "region": "fallback-region"}
 
 
 def test_core_tools_has_zero_top_level_mcp_imports() -> None:
@@ -231,12 +221,7 @@ async def test_standalone_mcp_tool_excludes_and_injects_elicitation_params() -> 
     valid_req.scope.setdefault("state", {})[MCP_REQUEST_CONTEXT_STATE_KEY] = mcp_ctx
     response = await handler.fn(request=valid_req)
 
-    assert response.content == {
-        "service": "api",
-        "approval": True,
-        "note": "default-note",
-        "extra": {"region": "us"},
-    }
+    assert response.content == {"service": "api", "approval": True, "note": "default-note", "extra": {"region": "us"}}
 
 
 def test_mcp_completion_decorator_registers_bare_and_parameterized() -> None:
@@ -252,17 +237,15 @@ def test_mcp_completion_decorator_registers_bare_and_parameterized() -> None:
             argument: str | None = None,
             dependencies: Any = None,
         ) -> tuple[CompletionRegistration, ...]:
-            recorded.append(
-                (
-                    handler,
-                    {
-                        "prompt": prompt,
-                        "resource_template": resource_template,
-                        "argument": argument,
-                        "dependencies": dependencies,
-                    },
-                )
-            )
+            recorded.append((
+                handler,
+                {
+                    "prompt": prompt,
+                    "resource_template": resource_template,
+                    "argument": argument,
+                    "dependencies": dependencies,
+                },
+            ))
             return super().register_completion(
                 handler,
                 prompt=prompt,
@@ -292,10 +275,7 @@ def test_mcp_completion_decorator_registers_bare_and_parameterized() -> None:
     assert complete_prompt("b") == ["b"]
     assert complete_resource("c") == ["c"]
     assert recorded == [
-        (
-            complete_default,
-            {"prompt": None, "resource_template": None, "argument": None, "dependencies": None},
-        ),
+        (complete_default, {"prompt": None, "resource_template": None, "argument": None, "dependencies": None}),
         (
             complete_prompt,
             {"prompt": "greet", "resource_template": None, "argument": "name", "dependencies": dep_override},

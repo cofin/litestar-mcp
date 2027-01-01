@@ -70,12 +70,7 @@ async def test_resources_read_dispatches_template_uri_with_extracted_vars() -> "
 
 @pytest.mark.anyio
 async def test_resources_read_unknown_uri_returns_error() -> "None":
-    @get(
-        "/wf/{wid:str}",
-        mcp_resource="wf",
-        mcp_resource_template="app://w/{wid}",
-        sync_to_thread=False,
-    )
+    @get("/wf/{wid:str}", mcp_resource="wf", mcp_resource_template="app://w/{wid}", sync_to_thread=False)
     def handler(wid: FromPath[str]) -> "dict[str, str]":
         return {"wid": wid}
 
@@ -86,12 +81,7 @@ async def test_resources_read_unknown_uri_returns_error() -> "None":
 
 @pytest.mark.anyio
 async def test_completion_complete_returns_empty_default_for_registered_template() -> "None":
-    @get(
-        "/wf/{wid:str}",
-        mcp_resource="wf",
-        mcp_resource_template="app://w/{wid}",
-        sync_to_thread=False,
-    )
+    @get("/wf/{wid:str}", mcp_resource="wf", mcp_resource_template="app://w/{wid}", sync_to_thread=False)
     def handler(wid: FromPath[str]) -> "dict[str, str]":
         return {"wid": wid}
 
@@ -156,32 +146,18 @@ async def test_ambiguous_templates_resolve_first_registered() -> "None":
     ],
 )
 async def test_templated_routes_excluded_from_resources_list_across_registration_forms(
-    mode: "str",
-    res_name: "str",
-    expected_template: "str",
-    read_uri: "str",
-    expected_id: "str",
+    mode: "str", res_name: "str", expected_template: "str", read_uri: "str", expected_id: "str"
 ) -> "None":
     if mode == "opt_template":
 
-        @get(
-            "/r/{wid:str}",
-            mcp_resource=res_name,
-            mcp_resource_template=expected_template,
-            sync_to_thread=False,
-        )
+        @get("/r/{wid:str}", mcp_resource=res_name, mcp_resource_template=expected_template, sync_to_thread=False)
         def opt_tpl_handler(wid: FromPath[str]) -> "dict[str, str]":
             return {"wid": wid}
 
         target_handler: Any = opt_tpl_handler
     elif mode == "opt_uri_with_var":
 
-        @get(
-            "/r/{wid:str}",
-            mcp_resource=res_name,
-            mcp_resource_uri=expected_template,
-            sync_to_thread=False,
-        )
+        @get("/r/{wid:str}", mcp_resource=res_name, mcp_resource_uri=expected_template, sync_to_thread=False)
         def opt_uri_handler(wid: FromPath[str]) -> "dict[str, str]":
             return {"wid": wid}
 

@@ -40,12 +40,7 @@ from docs.examples.notes.shared.contracts import (
     NotesSchema,
     build_app_info,
 )
-from docs.examples.notes.sqlspec.common import (
-    SQLSpecNoteService,
-    bootstrap_schema,
-    build_sqlspec,
-    note_row_to_public,
-)
+from docs.examples.notes.sqlspec.common import SQLSpecNoteService, bootstrap_schema, build_sqlspec, note_row_to_public
 from litestar_mcp import LitestarMCP
 
 

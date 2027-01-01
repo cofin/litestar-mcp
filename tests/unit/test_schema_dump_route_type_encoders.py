@@ -9,7 +9,7 @@ the hot path via ``handler.to_response`` honored them.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -17,11 +17,7 @@ from uuid import UUID
 import pytest
 from msgspec import Struct
 
-from litestar_mcp.core.serialization import (
-    get_collection_serializer,
-    reset_serializer_cache,
-    schema_dump,
-)
+from litestar_mcp.core.serialization import get_collection_serializer, reset_serializer_cache, schema_dump
 
 pytestmark = pytest.mark.unit
 
@@ -74,7 +70,7 @@ def test_schema_dump_without_type_encoders_raises_for_unknown_custom_type() -> "
 @dataclass
 class _DcEvent:
     name: "str" = "launch"
-    when: "datetime" = datetime(2026, 4, 19, 12, 0, 0, tzinfo=timezone.utc)
+    when: "datetime" = datetime(2026, 4, 19, 12, 0, 0, tzinfo=UTC)
 
 
 def test_schema_dump_handles_datetime_natively_no_encoder_needed() -> "None":

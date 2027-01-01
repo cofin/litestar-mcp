@@ -59,8 +59,7 @@ class TestSecurity:
     @pytest.mark.skipif(not JWT_AVAILABLE, reason="JWT auth not available")
     def test_mcp_endpoints_with_jwt_and_guards(self) -> "None":
         jwt_auth: JWTAuth[dict[str, Any], Token] = JWTAuth[dict[str, Any], Token](
-            token_secret="super-secret-key-for-testing-32-bytes",
-            retrieve_user_handler=lambda token, _: token.extras,
+            token_secret="super-secret-key-for-testing-32-bytes", retrieve_user_handler=lambda token, _: token.extras
         )
 
         async def admin_guard(
@@ -111,8 +110,7 @@ class TestSecurity:
     @pytest.mark.skipif(not JWT_AVAILABLE, reason="JWT auth not available")
     def test_multiple_guards(self) -> "None":
         jwt_auth: JWTAuth[dict[str, Any], Token] = JWTAuth[dict[str, Any], Token](
-            token_secret="super-secret-key-for-testing-32-bytes",
-            retrieve_user_handler=lambda token, _: token.extras,
+            token_secret="super-secret-key-for-testing-32-bytes", retrieve_user_handler=lambda token, _: token.extras
         )
 
         async def role_guard(
@@ -138,11 +136,7 @@ class TestSecurity:
         async def get_data() -> "dict[str, str]":
             return {"data": "sensitive"}
 
-        app = Litestar(
-            plugins=[plugin],
-            route_handlers=[get_data],
-            on_app_init=[jwt_auth.on_app_init],
-        )
+        app = Litestar(plugins=[plugin], route_handlers=[get_data], on_app_init=[jwt_auth.on_app_init])
         with TestClient(app=app) as client:
             wrong_token = jwt_auth.create_token(identifier="user", token_extras={"roles": ["user"], "scopes": ["read"]})
             resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {wrong_token}"})
@@ -186,9 +180,7 @@ class TestSecurity:
             return {"message": "protected"}
 
         app = Litestar(
-            plugins=[plugin],
-            route_handlers=[public_route, protected_route],
-            on_app_init=[jwt_auth.on_app_init],
+            plugins=[plugin], route_handlers=[public_route, protected_route], on_app_init=[jwt_auth.on_app_init]
         )
         with TestClient(app=app) as client:
             response = client.get("/public")
@@ -204,8 +196,7 @@ class TestSecurity:
     @pytest.mark.skipif(not JWT_AVAILABLE, reason="JWT auth not available")
     def test_custom_error_handling_in_guards(self) -> "None":
         jwt_auth: JWTAuth[dict[str, Any], Token] = JWTAuth[dict[str, Any], Token](
-            token_secret="super-secret-key-for-testing-32-bytes",
-            retrieve_user_handler=lambda token, _: token.extras,
+            token_secret="super-secret-key-for-testing-32-bytes", retrieve_user_handler=lambda token, _: token.extras
         )
 
         async def custom_message_guard(
@@ -223,11 +214,7 @@ class TestSecurity:
         async def ai_tool() -> "dict[str, str]":
             return {"status": "processing"}
 
-        app = Litestar(
-            plugins=[plugin],
-            route_handlers=[ai_tool],
-            on_app_init=[jwt_auth.on_app_init],
-        )
+        app = Litestar(plugins=[plugin], route_handlers=[ai_tool], on_app_init=[jwt_auth.on_app_init])
         with TestClient(app=app) as client:
             wrong_dept_token = jwt_auth.create_token(
                 identifier="user", token_extras={"department": "HR", "roles": ["user"]}
@@ -305,16 +292,12 @@ class TestSecurity:
             resp = _rpc(client, "tools/list")
             assert resp.status_code == 401
 
-            basic_token = oauth2_auth.create_token(
-                identifier="user@example.com",
-                token_extras={"roles": ["viewer"]},
-            )
+            basic_token = oauth2_auth.create_token(identifier="user@example.com", token_extras={"roles": ["viewer"]})
             resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {basic_token}"})
             assert resp.status_code == 403
 
             member_token = oauth2_auth.create_token(
-                identifier="user@example.com",
-                token_extras={"roles": ["workspace_member"]},
+                identifier="user@example.com", token_extras={"roles": ["workspace_member"]}
             )
             resp = _rpc(client, "tools/list", headers={"Authorization": f"Bearer {member_token}"})
             assert resp.status_code == 200
@@ -336,8 +319,5 @@ class TestSecurity:
             content = json.loads(body["result"]["content"][0]["text"])
             assert content[0]["workspace_id"] == "ws-123"
 
-            resp = client.get(
-                "/workspaces/ws-123/databases",
-                headers={"Authorization": f"Bearer {member_token}"},
-            )
+            resp = client.get("/workspaces/ws-123/databases", headers={"Authorization": f"Bearer {member_token}"})
             assert resp.status_code == 200

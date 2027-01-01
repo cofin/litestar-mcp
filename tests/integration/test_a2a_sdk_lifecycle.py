@@ -374,9 +374,12 @@ async def test_sdk_executor_continues_after_stream_disconnect() -> None:
     card = make_card()
     handler = ObservedHandler(executor, card)
     app = Litestar(plugins=[LitestarA2A(card, handler)])
-    body = json.dumps(
-        {"jsonrpc": "2.0", "id": 1, "method": "SendStreamingMessage", "params": MessageToDict(message_request("wait"))}
-    ).encode()
+    body = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "SendStreamingMessage",
+        "params": MessageToDict(message_request("wait")),
+    }).encode()
     scope = {
         "type": "http",
         "asgi": {"version": "3.0", "spec_version": "2.4"},

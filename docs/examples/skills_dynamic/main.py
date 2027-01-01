@@ -21,13 +21,7 @@ from typing import Any
 
 from litestar import Litestar, Request
 
-from litestar_mcp import (
-    LitestarMCP,
-    MCPConfig,
-    MCPSkillsConfig,
-    Skill,
-    SkillFile,
-)
+from litestar_mcp import LitestarMCP, MCPConfig, MCPSkillsConfig, Skill, SkillFile
 
 SKILLS_ROOT = Path(__file__).resolve().parents[1] / "skills"
 
@@ -42,8 +36,7 @@ class WorkspaceSkillSource:
             b"2. Check deployment rollouts for the active workspace.\n"
         )
         lazy_runbook = replace(
-            SkillFile.from_content("platform-runbook", "runbook.md", self._runbook_bytes),
-            content=None,
+            SkillFile.from_content("platform-runbook", "runbook.md", self._runbook_bytes), content=None
         )
         self._skills: dict[str, tuple[str, Skill]] = {
             "platform-runbook": (
@@ -70,11 +63,7 @@ class WorkspaceSkillSource:
         group = self._caller_group(request)
         return [skill for required_group, skill in self._skills.values() if required_group == group]
 
-    async def get_skill(
-        self,
-        request: "Request[Any, Any, Any]",
-        name: "str",
-    ) -> "Skill | None":
+    async def get_skill(self, request: "Request[Any, Any, Any]", name: "str") -> "Skill | None":
         """Resolve a single skill by name when permitted for the caller's group."""
         entry = self._skills.get(name)
         if entry is None:
@@ -84,12 +73,7 @@ class WorkspaceSkillSource:
             return None
         return skill
 
-    async def read_file(
-        self,
-        request: "Request[Any, Any, Any]",
-        skill: "Skill",
-        file: "SkillFile",
-    ) -> "bytes":
+    async def read_file(self, request: "Request[Any, Any, Any]", skill: "Skill", file: "SkillFile") -> "bytes":
         """Serve ``SKILL.md`` from memory and ``runbook.md`` on demand."""
         del request
         if file.content is not None:
@@ -107,8 +91,7 @@ class WorkspaceSkillSource:
 def build_app() -> "Litestar":
     """Construct a Litestar app combining filesystem and dynamic skill sources."""
     mcp_config = MCPConfig(
-        name="Dynamic Skills API",
-        skills=MCPSkillsConfig(paths=[SKILLS_ROOT], sources=[WorkspaceSkillSource()]),
+        name="Dynamic Skills API", skills=MCPSkillsConfig(paths=[SKILLS_ROOT], sources=[WorkspaceSkillSource()])
     )
     return Litestar(plugins=[LitestarMCP(mcp_config)])
 

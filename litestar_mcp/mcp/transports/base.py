@@ -7,14 +7,9 @@ from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from typing import Self
 
-    from typing_extensions import Self
-
-__all__ = (
-    "BaseMCPClientTransport",
-    "MCPClientTransport",
-    "extract_tool_call_result",
-)
+__all__ = ("BaseMCPClientTransport", "MCPClientTransport", "extract_tool_call_result")
 
 _MAX_PAGINATION_PAGES = 1000
 
@@ -177,10 +172,7 @@ class BaseMCPClientTransport:
         return None
 
     async def _paginate(
-        self,
-        method: "str",
-        item_key: "str",
-        base_params: "Mapping[str, Any] | None" = None,
+        self, method: "str", item_key: "str", base_params: "Mapping[str, Any] | None" = None
     ) -> "list[dict[str, Any]]":
         """Collect all pages for a cursor-paginated MCP method with cycle and page caps."""
         collected: list[dict[str, Any]] = []

@@ -70,7 +70,7 @@ async def _wait(awaitable: "Awaitable[_T]", read_timeout: "float | None", reques
         return await awaitable
     try:
         return await asyncio.wait_for(awaitable, read_timeout)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         msg = "In-process ASGI response timed out"
         raise httpx2.ReadTimeout(msg, request=request) from exc
 

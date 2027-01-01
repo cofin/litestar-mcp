@@ -210,13 +210,7 @@ class MCPSession(msgspec.Struct, kw_only=True):
 class MCPSessionStore:
     """Litestar `Store`-backed persistence for `Mcp-Session-Id` session records."""
 
-    def __init__(
-        self,
-        store: "Store",
-        *,
-        ttl_seconds: "float" = 3600.0,
-        max_subscriptions: "int" = 1024,
-    ) -> "None":
+    def __init__(self, store: "Store", *, ttl_seconds: "float" = 3600.0, max_subscriptions: "int" = 1024) -> "None":
         if isinstance(ttl_seconds, bool) or not math.isfinite(ttl_seconds) or ttl_seconds <= 0:
             msg = "ttl_seconds must be positive and finite"
             raise ValueError(msg)
@@ -266,11 +260,7 @@ class MCPSessionStore:
 
     async def save(self, session: "MCPSession") -> "None":
         """Persist `session` under its configured TTL window."""
-        await self._store.set(
-            self._key(session.session_id),
-            encode_json(session),
-            expires_in=self._expires_in(),
-        )
+        await self._store.set(self._key(session.session_id), encode_json(session), expires_in=self._expires_in())
 
     async def delete(self, session_id: "str", owner_id: "str | None") -> "bool":
         """Delete a session when it exists and belongs to `owner_id`."""
@@ -281,12 +271,7 @@ class MCPSessionStore:
             await self._store.delete(self._key(session_id))
             return True
 
-    async def add_subscription(
-        self,
-        session_id: "str",
-        owner_id: "str | None",
-        uri: "str",
-    ) -> "MCPSession | None":
+    async def add_subscription(self, session_id: "str", owner_id: "str | None", uri: "str") -> "MCPSession | None":
         """Append `uri` to the session's active subscriptions under lock."""
 
         def _apply(session: "MCPSession") -> "None":
@@ -298,12 +283,7 @@ class MCPSessionStore:
 
         return await self._mutate(session_id, owner_id, _apply)
 
-    async def remove_subscription(
-        self,
-        session_id: "str",
-        owner_id: "str | None",
-        uri: "str",
-    ) -> "MCPSession | None":
+    async def remove_subscription(self, session_id: "str", owner_id: "str | None", uri: "str") -> "MCPSession | None":
         """Remove `uri` from the session's active subscriptions under lock."""
 
         def _apply(session: "MCPSession") -> "None":
@@ -312,12 +292,7 @@ class MCPSessionStore:
 
         return await self._mutate(session_id, owner_id, _apply)
 
-    async def set_log_level(
-        self,
-        session_id: "str",
-        owner_id: "str | None",
-        level: "str",
-    ) -> "MCPSession | None":
+    async def set_log_level(self, session_id: "str", owner_id: "str | None", level: "str") -> "MCPSession | None":
         """Persist the active minimum log severity on the session under lock."""
 
         def _apply(session: "MCPSession") -> "None":
@@ -353,10 +328,7 @@ class MCPSessionStore:
             return None
 
     async def _mutate(
-        self,
-        session_id: "str",
-        owner_id: "str | None",
-        mutator: "Callable[[MCPSession], None]",
+        self, session_id: "str", owner_id: "str | None", mutator: "Callable[[MCPSession], None]"
     ) -> "MCPSession | None":
         async with self._lock:
             session = await self._load(session_id)
@@ -458,8 +430,7 @@ class MCPRequestContext:
                     self.ui_capabilities = copy.deepcopy(dict(ui_caps))
         if self.a2ui_capabilities is None:
             self.a2ui_capabilities = extract_a2ui_renderer_capabilities(
-                meta=self.meta,
-                client_capabilities=self.client_capabilities,
+                meta=self.meta, client_capabilities=self.client_capabilities
             )
         if self.a2ui_data_model is None and self.meta is not None:
             self.a2ui_data_model = extract_a2ui_renderer_data_model(self.meta)
@@ -538,7 +509,7 @@ class MCPRequestContext:
                             "required": ["confirm"],
                         },
                     },
-                },
+                }
             },
         )
 
@@ -571,9 +542,7 @@ def _bind_request_context(context: "MCPRequestContext | None") -> "Iterator[None
 
 
 def _bind_prompt_fn_kwargs(
-    fn: "Callable[..., Any]",
-    prompt_args: "Mapping[str, str]",
-    context: "MCPRequestContext",
+    fn: "Callable[..., Any]", prompt_args: "Mapping[str, str]", context: "MCPRequestContext"
 ) -> "dict[str, Any]":
     """Validate prompt arguments and inject `MCPRequestContext` or `Request` parameters on `fn`."""
     sig = inspect.signature(fn)
@@ -612,10 +581,7 @@ def _bind_prompt_fn_kwargs(
 
 
 def confirm_tool_call(
-    message: str,
-    *,
-    confirmation_id: str,
-    context: "MCPRequestContext | Request[Any, Any, Any]",
+    message: str, *, confirmation_id: str, context: "MCPRequestContext | Request[Any, Any, Any]"
 ) -> MCPInputRequiredResult | None:
     """Request explicit approval for one action before performing its side effects.
 
@@ -680,11 +646,7 @@ def _handler_media_type(handler: "BaseRouteHandler") -> "str | None":
 
 
 def _apply_descriptor_fields(
-    entry: "dict[str, Any]",
-    *,
-    title: "str | None",
-    icons: "list[dict[str, Any]] | None",
-    meta: "dict[str, Any] | None",
+    entry: "dict[str, Any]", *, title: "str | None", icons: "list[dict[str, Any]] | None", meta: "dict[str, Any] | None"
 ) -> "None":
     """Attach non-empty `title`, `icons`, and `_meta` fields onto an MCP wire descriptor."""
     if title is not None:
@@ -695,12 +657,7 @@ def _apply_descriptor_fields(
         entry["_meta"] = meta
 
 
-def _resource_mime_type(
-    handler: "BaseRouteHandler",
-    config: "MCPConfig",
-    *,
-    uri: "str | None" = None,
-) -> "str":
+def _resource_mime_type(handler: "BaseRouteHandler", config: "MCPConfig", *, uri: "str | None" = None) -> "str":
     """Resolve resource MIME metadata.
 
     Precedence: the `resource_mime_type` opt key, decorator `mime_type`
@@ -817,14 +774,12 @@ def _non_object_output_error(value: "Any") -> "dict[str, Any]":
         "content": [
             {
                 "type": "text",
-                "text": _serialize_tool_content(
-                    {
-                        "error": (
-                            "Tool output does not match declared object outputSchema: "
-                            f"expected object, got {type(value).__name__}"
-                        )
-                    }
-                ),
+                "text": _serialize_tool_content({
+                    "error": (
+                        "Tool output does not match declared object outputSchema: "
+                        f"expected object, got {type(value).__name__}"
+                    )
+                }),
             }
         ],
         "isError": True,
@@ -863,10 +818,7 @@ def _build_tool_result(
                 else _non_object_output_error(value)
             )
         elif _looks_like_tool_content(value):
-            result = {
-                "content": normalize_content_blocks(value, max_blob_bytes=max_blob_bytes),
-                "isError": is_error,
-            }
+            result = {"content": normalize_content_blocks(value, max_blob_bytes=max_blob_bytes), "isError": is_error}
         elif not is_error and isinstance(value, dict):
             result = {
                 "content": [{"type": "text", "text": _serialize_tool_content(value)}],
@@ -874,15 +826,9 @@ def _build_tool_result(
                 "isError": False,
             }
         else:
-            result = {
-                "content": [{"type": "text", "text": _serialize_tool_content(value)}],
-                "isError": is_error,
-            }
+            result = {"content": [{"type": "text", "text": _serialize_tool_content(value)}], "isError": is_error}
     except (TypeError, ValueError) as exc:
-        result = {
-            "content": [{"type": "text", "text": _serialize_tool_content({"error": str(exc)})}],
-            "isError": True,
-        }
+        result = {"content": [{"type": "text", "text": _serialize_tool_content({"error": str(exc)})}], "isError": True}
     return result
 
 
@@ -920,12 +866,7 @@ def _resolve_annotated_types(handler: "BaseRouteHandler") -> "dict[str, Any]":
         return {}
 
 
-_JSON_SCHEMA_SIMPLE_TYPES: dict[str, type[Any]] = {
-    "string": str,
-    "boolean": bool,
-    "object": dict,
-    "array": list,
-}
+_JSON_SCHEMA_SIMPLE_TYPES: dict[str, type[Any]] = {"string": str, "boolean": bool, "object": dict, "array": list}
 
 
 def _matches_json_schema_type(value: "Any", expected: "str") -> "bool":
@@ -950,11 +891,7 @@ def _is_json_number(value: "Any") -> "TypeGuard[int | float]":
 
 
 def _validate_number_constraints(
-    value: "int | float",
-    schema: "Mapping[str, Any]",
-    *,
-    pointer: "str",
-    errors: "list[dict[str, str]]",
+    value: "int | float", schema: "Mapping[str, Any]", *, pointer: "str", errors: "list[dict[str, str]]"
 ) -> "None":
     minimum = schema.get("minimum")
     if _is_json_number(minimum) and value < minimum:
@@ -979,11 +916,7 @@ def _validate_number_constraints(
 
 
 def _validate_string_constraints(
-    value: "str",
-    schema: "Mapping[str, Any]",
-    *,
-    pointer: "str",
-    errors: "list[dict[str, str]]",
+    value: "str", schema: "Mapping[str, Any]", *, pointer: "str", errors: "list[dict[str, str]]"
 ) -> "None":
     min_length = schema.get("minLength")
     if isinstance(min_length, int) and not isinstance(min_length, bool) and len(value) < min_length:
@@ -1250,13 +1183,7 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
             raw_defs = raw_schema.get("$defs")
             defs: Mapping[str, Any] = raw_defs if isinstance(raw_defs, Mapping) else {}
             schema_errors: list[dict[str, str]] = []
-            _validate_json_schema_node(
-                tool_args,
-                raw_schema,
-                defs=defs,
-                pointer="/arguments",
-                errors=schema_errors,
-            )
+            _validate_json_schema_node(tool_args, raw_schema, defs=defs, pointer="/arguments", errors=schema_errors)
             return sorted(schema_errors, key=lambda entry: (entry["path"], entry["message"]))
         return []
 
@@ -1293,13 +1220,11 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
 
     resolved_args, consumed, _ = resolve_tool_argument_aliases(tool_args, advertised_params)
     normalized_args = {key: value for key, value in tool_args.items() if key not in consumed}
-    normalized_args.update(
-        {
-            parameter.python_name: resolved_args[parameter.wire_name]
-            for parameter in advertised_params
-            if parameter.wire_name in resolved_args
-        }
-    )
+    normalized_args.update({
+        parameter.python_name: resolved_args[parameter.wire_name]
+        for parameter in advertised_params
+        if parameter.wire_name in resolved_args
+    })
     tool_args = normalized_args
 
     try:
@@ -1437,30 +1362,21 @@ class MCPHandlerService:
         router.register("initialize", lambda params, ctx: service_factory().initialize(params, ctx))
         router.register("ping", lambda params, ctx: service_factory().ping(params, ctx))
         router.register(
-            "notifications/initialized",
-            lambda params, ctx: service_factory().notifications_initialized(params, ctx),
+            "notifications/initialized", lambda params, ctx: service_factory().notifications_initialized(params, ctx)
         )
         router.register("tools/list", lambda params, ctx: service_factory().tools_list(params, ctx))
         router.register("tools/call", lambda params, ctx: service_factory().tools_call(params, ctx))
         router.register("resources/list", lambda params, ctx: service_factory().resources_list(params, ctx))
         router.register(
-            "resources/templates/list",
-            lambda params, ctx: service_factory().resources_templates_list(params, ctx),
+            "resources/templates/list", lambda params, ctx: service_factory().resources_templates_list(params, ctx)
         )
         router.register("resources/read", lambda params, ctx: service_factory().resources_read(params, ctx))
+        router.register("resources/subscribe", lambda params, ctx: service_factory().resources_subscribe(params, ctx))
         router.register(
-            "resources/subscribe",
-            lambda params, ctx: service_factory().resources_subscribe(params, ctx),
-        )
-        router.register(
-            "resources/unsubscribe",
-            lambda params, ctx: service_factory().resources_unsubscribe(params, ctx),
+            "resources/unsubscribe", lambda params, ctx: service_factory().resources_unsubscribe(params, ctx)
         )
         if logging_enabled:
-            router.register(
-                "logging/setLevel",
-                lambda params, ctx: service_factory().logging_set_level(params, ctx),
-            )
+            router.register("logging/setLevel", lambda params, ctx: service_factory().logging_set_level(params, ctx))
         router.register("completion/complete", lambda params, ctx: service_factory().completion_complete(params, ctx))
         router.register("prompts/list", lambda params, ctx: service_factory().prompts_list(params, ctx))
         router.register("prompts/get", lambda params, ctx: service_factory().prompts_get(params, ctx))
@@ -1583,13 +1499,7 @@ class MCPHandlerService:
         context._confirmation_available = state_manager is not None  # noqa: SLF001
 
         early_response, resolved_values = await self._resolve_tool_elicitations(
-            handler,
-            fn,
-            tool_args,
-            context,
-            state_manager=state_manager,
-            binding=binding,
-            output_schema=output_schema,
+            handler, fn, tool_args, context, state_manager=state_manager, binding=binding, output_schema=output_schema
         )
         if early_response is not None:
             return early_response
@@ -1609,10 +1519,7 @@ class MCPHandlerService:
             )
         except MCPToolErrorResult as err:
             return _build_tool_result(
-                err.content,
-                is_error=True,
-                max_blob_bytes=self.config.max_blob_bytes,
-                output_schema=output_schema,
+                err.content, is_error=True, max_blob_bytes=self.config.max_blob_bytes, output_schema=output_schema
             )
         except JSONRPCErrorException:
             raise
@@ -1634,16 +1541,10 @@ class MCPHandlerService:
                 prior_input_responses=active_context.input_responses,
             )
         built = _build_tool_result(
-            result,
-            is_error=False,
-            max_blob_bytes=self.config.max_blob_bytes,
-            output_schema=output_schema,
+            result, is_error=False, max_blob_bytes=self.config.max_blob_bytes, output_schema=output_schema
         )
         _, _, tool_meta = resolve_descriptor_fields(
-            handler,
-            kind="tool",
-            opt_keys=self.config.opt_keys,
-            metadata=metadata,
+            handler, kind="tool", opt_keys=self.config.opt_keys, metadata=metadata
         )
         a2ui_meta = tool_meta.get(A2UI_EXTENSION) if isinstance(tool_meta, Mapping) else None
         surface_id = a2ui_meta.get("structuredContentSurfaceId") if isinstance(a2ui_meta, Mapping) else None
@@ -1665,11 +1566,7 @@ class MCPHandlerService:
         if self.task_store is None:
             return False
         if result.get("resultType") == "input_required":
-            await self.task_store.require_input(
-                task_id,
-                result.get("inputRequests"),
-                result.get("requestState"),
-            )
+            await self.task_store.require_input(task_id, result.get("inputRequests"), result.get("requestState"))
             return True
         result.setdefault("resultType", "complete")
         await self.task_store.complete(task_id, result)
@@ -1697,9 +1594,7 @@ class MCPHandlerService:
                 context._confirmed_action = None  # noqa: SLF001
                 if self.config.logging and context.session_id is not None:
                     context.log_level = await self._resolve_resumed_task_log_level(
-                        context.session_id,
-                        context.owner_id,
-                        context.log_level,
+                        context.session_id, context.owner_id, context.log_level
                     )
         except JSONRPCErrorException as exc:
             await self.task_store.fail(record.task_id, exc.error)
@@ -1716,19 +1611,12 @@ class MCPHandlerService:
             with contextlib.suppress(TaskLookupError):
                 await self.task_store.fail(
                     record.task_id,
-                    JSONRPCError(
-                        code=INTERNAL_ERROR,
-                        message="Internal error",
-                        data={"error": type(exc).__name__},
-                    ),
+                    JSONRPCError(code=INTERNAL_ERROR, message="Internal error", data={"error": type(exc).__name__}),
                     status_message="Task execution failed.",
                 )
 
     def _prepare_user_dependency_call(
-        self,
-        handler: "BaseRouteHandler",
-        request: "Request[Any, Any, Any]",
-        call: "ToolTaskCall",
+        self, handler: "BaseRouteHandler", request: "Request[Any, Any, Any]", call: "ToolTaskCall"
     ) -> "tuple[str, Callable[..., Any], dict[str, Any]] | None":
         """Locate a ``current_user``/``user``/``principal`` dependency and build its invocation kwargs."""
         dependencies = resolve_handler_dependencies(handler)
@@ -1772,10 +1660,7 @@ class MCPHandlerService:
         return None if missing_required else (target_key, dep_fn, call_kwargs)
 
     async def _rehydrate_user_from_handler_dependencies(
-        self,
-        handler: "BaseRouteHandler",
-        request: "Request[Any, Any, Any]",
-        call: "ToolTaskCall",
+        self, handler: "BaseRouteHandler", request: "Request[Any, Any, Any]", call: "ToolTaskCall"
     ) -> "None":
         """Hydrate ``request.scope["user"]`` from a handler's ``current_user``/``user``/``principal`` dependency."""
         if call.owner_id is None and call.principal is None:
@@ -1839,32 +1724,22 @@ class MCPHandlerService:
             session_id=call.session_id,
             log_level=call.log_level if self.config.logging else None,
             log_reporter=self._make_task_log_reporter(call.session_id, owner_id=call.owner_id),
-            log_level_resolver=self._make_task_log_level_resolver(
-                call.session_id,
-                call.owner_id,
-                call.log_level,
-            ),
+            log_level_resolver=self._make_task_log_level_resolver(call.session_id, call.owner_id, call.log_level),
         )
         handler: BaseRouteHandler | None = None
         if self.registry is not None:
             try:
                 handler = self.registry.resolve_versioned_tool(
-                    call.tool_name,
-                    version=call.tool_version,
-                    exact_version=call.tool_exact_version,
+                    call.tool_name, version=call.tool_version, exact_version=call.tool_exact_version
                 )
             except (TypeError, ValueError) as exc:
-                await self.task_store.fail(
-                    call.task_id,
-                    JSONRPCError(code=INVALID_PARAMS, message=str(exc)),
-                )
+                await self.task_store.fail(call.task_id, JSONRPCError(code=INVALID_PARAMS, message=str(exc)))
                 return
         if handler is None and call.tool_version is None and not call.tool_exact_version:
             handler = self.discovered_tools.get(call.tool_name)
         if handler is None or not should_include_handler(call.tool_name, handler_tags(handler), self.config):
             await self.task_store.fail(
-                call.task_id,
-                JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {call.tool_name}"),
+                call.task_id, JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {call.tool_name}")
             )
             return
 
@@ -1889,11 +1764,7 @@ class MCPHandlerService:
             with contextlib.suppress(TaskLookupError):
                 await self.task_store.fail(
                     call.task_id,
-                    JSONRPCError(
-                        code=INTERNAL_ERROR,
-                        message="Internal error",
-                        data={"error": type(exc).__name__},
-                    ),
+                    JSONRPCError(code=INTERNAL_ERROR, message="Internal error", data={"error": type(exc).__name__}),
                     status_message="Task execution failed.",
                 )
 
@@ -1904,10 +1775,7 @@ class MCPHandlerService:
             if protocol_version == MCP_PROTOCOL_VERSION
             else {"subscribe": True, "listChanged": True}
         )
-        capabilities: dict[str, Any] = {
-            "tools": {"listChanged": True},
-            "resources": resources_capability,
-        }
+        capabilities: dict[str, Any] = {"tools": {"listChanged": True}, "resources": resources_capability}
         if self.config.logging:
             capabilities["logging"] = {}
         if (
@@ -1919,11 +1787,7 @@ class MCPHandlerService:
         if self.registry is not None and self.registry.completions.has_handlers:
             capabilities["completions"] = {}
         if self.task_config is not None and protocol_version != MCP_PROTOCOL_VERSION:
-            capabilities["tasks"] = {
-                "list": {},
-                "cancel": {},
-                "requests": {"tools": {"call": {}}},
-            }
+            capabilities["tasks"] = {"list": {}, "cancel": {}, "requests": {"tools": {"call": {}}}}
         extensions: dict[str, Any] = {}
         if self.task_config is not None:
             extensions[TASKS_EXTENSION] = {}
@@ -2002,9 +1866,7 @@ class MCPHandlerService:
         return fn_name if isinstance(fn_name, str) and fn_name else "tool"
 
     def _resolve_tool_output_schema(
-        self,
-        handler: "BaseRouteHandler",
-        metadata: "Mapping[str, Any]",
+        self, handler: "BaseRouteHandler", metadata: "Mapping[str, Any]"
     ) -> "dict[str, Any] | None":
         """Resolve effective MCP `outputSchema` across `handler.opt`, decorator metadata, and `MCPConfig`."""
         try:
@@ -2013,8 +1875,7 @@ class MCPHandlerService:
             label = self._tool_display_name(handler, metadata)
             raise JSONRPCErrorException(
                 JSONRPCError(
-                    code=INTERNAL_ERROR,
-                    message=f"Tool '{label}' output_schema must resolve to root type 'object'",
+                    code=INTERNAL_ERROR, message=f"Tool '{label}' output_schema must resolve to root type 'object'"
                 )
             ) from exc
         except TypeError as exc:
@@ -2065,34 +1926,19 @@ class MCPHandlerService:
             raw_result = handler(tool_args, context)
             result = await raw_result if inspect.isawaitable(raw_result) else raw_result
         except MCPToolErrorResult as err:
-            return _build_tool_result(
-                err.content,
-                is_error=True,
-                max_blob_bytes=self.config.max_blob_bytes,
-            )
+            return _build_tool_result(err.content, is_error=True, max_blob_bytes=self.config.max_blob_bytes)
         except JSONRPCErrorException:
             raise
         except Exception as exc:  # noqa: BLE001
-            return _build_tool_result(
-                {"error": str(exc)},
-                is_error=True,
-                max_blob_bytes=self.config.max_blob_bytes,
-            )
-        return _build_tool_result(
-            result,
-            is_error=False,
-            max_blob_bytes=self.config.max_blob_bytes,
-        )
+            return _build_tool_result({"error": str(exc)}, is_error=True, max_blob_bytes=self.config.max_blob_bytes)
+        return _build_tool_result(result, is_error=False, max_blob_bytes=self.config.max_blob_bytes)
 
     def _supports_2025_11_25_tasks(self, protocol_version: "str | None") -> "bool":
         """Return whether tasks are enabled and `protocol_version` has the `2025-11-25` per-tool task rules."""
         return protocol_version == _MCP_2025_11_25 and self.task_config is not None and self.task_store is not None
 
     def build_tool_entries(
-        self,
-        *,
-        include_app_only: "bool" = True,
-        protocol_version: "str | None" = None,
+        self, *, include_app_only: "bool" = True, protocol_version: "str | None" = None
     ) -> "list[dict[str, Any]]":
         """Build the unpaginated list of advertised MCP tool specifications."""
         include_execution = self._supports_2025_11_25_tasks(protocol_version)
@@ -2183,8 +2029,7 @@ class MCPHandlerService:
             tool_items: list[tuple[str, str | None, BaseRouteHandler]] = [
                 (name, version, handler)
                 for (name, version), handler in sorted(
-                    self.registry.versioned_tools.items(),
-                    key=lambda item: (item[0][0], item[0][1] or ""),
+                    self.registry.versioned_tools.items(), key=lambda item: (item[0][0], item[0][1] or "")
                 )
             ]
         else:
@@ -2272,8 +2117,7 @@ class MCPHandlerService:
         return descriptors
 
     async def _build_local_resource_descriptors(
-        self,
-        context: "MCPRequestContext | None",
+        self, context: "MCPRequestContext | None"
     ) -> "list[ResourceDescriptor]":
         """Build unpaginated local `ResourceDescriptor` entries across resources, OpenAPI, and skills."""
         from litestar_mcp.mcp.providers import ResourceDescriptor
@@ -2310,11 +2154,7 @@ class MCPHandlerService:
                     uri=uri,
                     name=name,
                     description=render_description(
-                        handler,
-                        fn,
-                        kind="resource",
-                        fallback_name=name,
-                        opt_keys=self.config.opt_keys,
+                        handler, fn, kind="resource", fallback_name=name, opt_keys=self.config.opt_keys
                     ),
                     mime_type=_resource_mime_type(handler, self.config, uri=uri),
                     title=title,
@@ -2379,21 +2219,14 @@ class MCPHandlerService:
                 continue
             fn = get_handler_function(entry.handler)
             title, icons, meta = resolve_descriptor_fields(
-                entry.handler,
-                kind="resource",
-                opt_keys=self.config.opt_keys,
-                override_source=entry,
+                entry.handler, kind="resource", opt_keys=self.config.opt_keys, override_source=entry
             )
             descriptors.append(
                 ResourceTemplateDescriptor(
                     uri_template=entry.template,
                     name=entry.name,
                     description=render_description(
-                        entry.handler,
-                        fn,
-                        kind="resource",
-                        fallback_name=entry.name,
-                        opt_keys=self.config.opt_keys,
+                        entry.handler, fn, kind="resource", fallback_name=entry.name, opt_keys=self.config.opt_keys
                     ),
                     mime_type=_resource_mime_type(entry.handler, self.config, uri=entry.template),
                     title=title,
@@ -2407,10 +2240,7 @@ class MCPHandlerService:
             )
         return descriptors
 
-    async def _build_local_prompt_descriptors(
-        self,
-        context: "MCPRequestContext | None",
-    ) -> "list[PromptDescriptor]":
+    async def _build_local_prompt_descriptors(self, context: "MCPRequestContext | None") -> "list[PromptDescriptor]":
         """Build unpaginated local `PromptDescriptor` entries across prompts and projected skills."""
         from litestar_mcp.mcp.providers import PromptDescriptor
 
@@ -2475,11 +2305,7 @@ class MCPHandlerService:
         return descriptors
 
     def _resolve_local_tool(
-        self,
-        name: "str",
-        *,
-        version: "str | None" = None,
-        exact_version: "bool" = False,
+        self, name: "str", *, version: "str | None" = None, exact_version: "bool" = False
     ) -> "tuple[BaseRouteHandler | None, A2UIReservedToolHandler | None]":
         """Resolve a local tool route handler or reserved A2UI handler honoring `(version, exact_version)`."""
         handler: BaseRouteHandler | None
@@ -2503,11 +2329,7 @@ class MCPHandlerService:
         return None, None
 
     def _resolve_local_static_resource(
-        self,
-        uri: "str",
-        *,
-        target_version: "str | None",
-        exact: "bool",
+        self, uri: "str", *, target_version: "str | None", exact: "bool"
     ) -> "BaseRouteHandler | None":
         """Resolve a local static resource handler matching `uri` and version policy."""
         if self.registry is not None and self.registry.versioned_resources:
@@ -2544,11 +2366,7 @@ class MCPHandlerService:
         return best_handler
 
     def _resolve_local_template_resource(
-        self,
-        uri: "str",
-        *,
-        target_version: "str | None",
-        exact: "bool",
+        self, uri: "str", *, target_version: "str | None", exact: "bool"
     ) -> "tuple[ResourceTemplate, dict[str, str]] | None":
         """Resolve a local URI template entry and extracted params matching `uri` and version policy."""
         if self.registry is None:
@@ -2589,12 +2407,7 @@ class MCPHandlerService:
         return best_entry, best_extracted
 
     async def _resolve_local_resource(
-        self,
-        uri: "str",
-        context: "MCPRequestContext",
-        *,
-        version: "str | None" = None,
-        exact_version: "bool" = False,
+        self, uri: "str", context: "MCPRequestContext", *, version: "str | None" = None, exact_version: "bool" = False
     ) -> "tuple[str, Any] | None":
         """Resolve a local OpenAPI, skill, static resource, or template match honoring `(version, exact_version)`."""
         exact = version is not None or exact_version
@@ -2626,11 +2439,7 @@ class MCPHandlerService:
         return None
 
     async def _read_resolved_local_resource(
-        self,
-        match_kind: "str",
-        payload: "Any",
-        uri: "str",
-        context: "MCPRequestContext",
+        self, match_kind: "str", payload: "Any", uri: "str", context: "MCPRequestContext"
     ) -> "dict[str, Any]":
         """Read a previously resolved local resource match."""
         if match_kind == "openapi":
@@ -2650,29 +2459,16 @@ class MCPHandlerService:
         if match_kind == "static":
             return await self._read_matched_resource(cast("BaseRouteHandler", payload), {}, uri, context)
         entry, extracted = cast("tuple[ResourceTemplate, dict[str, str]]", payload)
-        return await self._read_matched_resource(
-            entry.handler,
-            dict(extracted),
-            uri,
-            context,
-            template_entry=entry,
-        )
+        return await self._read_matched_resource(entry.handler, dict(extracted), uri, context, template_entry=entry)
 
     async def _resolve_local_prompt(
-        self,
-        name: "str",
-        context: "MCPRequestContext",
-        *,
-        version: "str | None" = None,
-        exact_version: "bool" = False,
+        self, name: "str", context: "MCPRequestContext", *, version: "str | None" = None, exact_version: "bool" = False
     ) -> "tuple[str, PromptRegistration | None] | None":
         """Resolve a local registered or skill-projected prompt honoring `(version, exact_version)`."""
         if self.registry is not None:
             try:
                 registration = self.registry.resolve_versioned_prompt(
-                    name,
-                    version=version,
-                    exact_version=exact_version,
+                    name, version=version, exact_version=exact_version
                 )
             except (TypeError, ValueError) as exc:
                 raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
@@ -2701,10 +2497,7 @@ class MCPHandlerService:
         return None
 
     def _build_local_provider(
-        self,
-        *,
-        raw_params: "dict[str, Any] | None" = None,
-        protected_retry: "bool" = False,
+        self, *, raw_params: "dict[str, Any] | None" = None, protected_retry: "bool" = False
     ) -> "LocalProvider":
         """Construct a `LocalProvider` backed by this service's versioned handlers, OpenAPI, and skills."""
         from litestar_mcp.mcp.providers import LocalProvider
@@ -2746,18 +2539,10 @@ class MCPHandlerService:
             return self._build_local_template_descriptors()
 
         async def _read_resource(
-            uri: "str",
-            ctx: "MCPRequestContext | None",
-            version: "str | None",
-            exact_version: "bool",
+            uri: "str", ctx: "MCPRequestContext | None", version: "str | None", exact_version: "bool"
         ) -> "dict[str, Any]":
             active_ctx = ctx if ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
-            resolved = await self._resolve_local_resource(
-                uri,
-                active_ctx,
-                version=version,
-                exact_version=exact_version,
-            )
+            resolved = await self._resolve_local_resource(uri, active_ctx, version=version, exact_version=exact_version)
             if resolved is None:
                 raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
             return await self._read_resolved_local_resource(resolved[0], resolved[1], uri, active_ctx)
@@ -2773,26 +2558,16 @@ class MCPHandlerService:
             exact_version: "bool",
         ) -> "dict[str, Any]":
             active_ctx = ctx if ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
-            resolved = await self._resolve_local_prompt(
-                name,
-                active_ctx,
-                version=version,
-                exact_version=exact_version,
-            )
+            resolved = await self._resolve_local_prompt(name, active_ctx, version=version, exact_version=exact_version)
             if resolved is None:
                 raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {name}"))
             kind, registration = resolved
             if kind == "skill" and self.skill_catalog is not None:
                 return await self._get_skill_prompt(
-                    name,
-                    {"name": name, "arguments": arguments},
-                    active_ctx,
-                    self.skill_catalog,
+                    name, {"name": name, "arguments": arguments}, active_ctx, self.skill_catalog
                 )
             return await self._execute_prompt_registration(
-                cast("PromptRegistration", registration),
-                arguments,
-                active_ctx,
+                cast("PromptRegistration", registration), arguments, active_ctx
             )
 
         return LocalProvider(
@@ -2941,10 +2716,7 @@ class MCPHandlerService:
                 collected.append(desc)
         return collected
 
-    async def collect_tool_descriptors(
-        self,
-        context: "MCPRequestContext | None" = None,
-    ) -> "list[ToolDescriptor]":
+    async def collect_tool_descriptors(self, context: "MCPRequestContext | None" = None) -> "list[ToolDescriptor]":
         """Collect unpaginated, transformed `ToolDescriptor`s for the active request context."""
         local_provider = self._build_local_provider()
         if self.registry is None or not self.registry.has_pipeline:
@@ -2958,8 +2730,7 @@ class MCPHandlerService:
         return await apply_tool_transforms(self.registry.transforms, raw, context)
 
     async def collect_resource_descriptors(
-        self,
-        context: "MCPRequestContext | None" = None,
+        self, context: "MCPRequestContext | None" = None
     ) -> "list[ResourceDescriptor]":
         """Collect unpaginated, transformed `ResourceDescriptor`s for the active request context."""
         local_provider = self._build_local_provider()
@@ -2974,8 +2745,7 @@ class MCPHandlerService:
         return await apply_resource_transforms(self.registry.transforms, raw, context)
 
     async def collect_template_descriptors(
-        self,
-        context: "MCPRequestContext | None" = None,
+        self, context: "MCPRequestContext | None" = None
     ) -> "list[ResourceTemplateDescriptor]":
         """Collect unpaginated, transformed `ResourceTemplateDescriptor`s for the active request context."""
         local_provider = self._build_local_provider()
@@ -2989,10 +2759,7 @@ class MCPHandlerService:
 
         return await apply_template_transforms(self.registry.transforms, raw, context)
 
-    async def collect_prompt_descriptors(
-        self,
-        context: "MCPRequestContext | None" = None,
-    ) -> "list[PromptDescriptor]":
+    async def collect_prompt_descriptors(self, context: "MCPRequestContext | None" = None) -> "list[PromptDescriptor]":
         """Collect unpaginated, transformed `PromptDescriptor`s for the active request context."""
         local_provider = self._build_local_provider()
         if self.registry is None or not self.registry.has_pipeline:
@@ -3014,8 +2781,7 @@ class MCPHandlerService:
             tools = [desc.to_mcp_dict(include_execution=include_execution) for desc in descriptors]
         else:
             tools = self.build_tool_entries(
-                include_app_only=self._include_app_only_tools(context),
-                protocol_version=context.protocol_version,
+                include_app_only=self._include_app_only_tools(context), protocol_version=context.protocol_version
             )
         page, next_cursor = _paginate_list(tools, params, self.config.list_page_size)
         result: dict[str, Any] = {"tools": page}
@@ -3025,11 +2791,7 @@ class MCPHandlerService:
             result["cacheScope"] = "private"
         return result
 
-    def _resolve_tool_task_support(
-        self,
-        handler: "BaseRouteHandler",
-        metadata: "Mapping[str, Any]",
-    ) -> "str | None":
+    def _resolve_tool_task_support(self, handler: "BaseRouteHandler", metadata: "Mapping[str, Any]") -> "str | None":
         """Resolve effective MCP task support mode across decorator metadata and route/controller/router opt."""
         raw_meta = metadata.get("task_support") if metadata.get("task_support") is not None else metadata.get("task")
         if raw_meta is not None:
@@ -3041,11 +2803,7 @@ class MCPHandlerService:
         )
         return normalize_task_support(raw_opt)
 
-    def _resolve_tool_queue(
-        self,
-        handler: "BaseRouteHandler",
-        metadata: "Mapping[str, Any]",
-    ) -> "str | bool | None":
+    def _resolve_tool_queue(self, handler: "BaseRouteHandler", metadata: "Mapping[str, Any]") -> "str | bool | None":
         """Resolve effective queue override across decorator metadata and route/controller/router opt."""
         if "queue" in metadata and metadata["queue"] is not None:
             return cast("str | bool | None", metadata["queue"])
@@ -3074,11 +2832,7 @@ class MCPHandlerService:
                     max_blob_bytes=self.config.max_blob_bytes,
                 )
             return await self._tools_call_pipeline(
-                tool_name,
-                tool_args,
-                params,
-                context,
-                protected_retry=protected_retry,
+                tool_name, tool_args, params, context, protected_retry=protected_retry
             )
 
         if _extract_unpipelined_version(params, context) is not None:
@@ -3105,19 +2859,11 @@ class MCPHandlerService:
             if protected_retry:
                 raise _invalid_continuation()
             return _build_tool_result(
-                {"error": "Tool arguments must be an object"},
-                is_error=True,
-                max_blob_bytes=self.config.max_blob_bytes,
+                {"error": "Tool arguments must be an object"}, is_error=True, max_blob_bytes=self.config.max_blob_bytes
             )
 
         return await self._invoke_local_tool_handler(
-            tool_name,
-            handler,
-            reserved_handler,
-            tool_args,
-            context,
-            params=params,
-            protected_retry=protected_retry,
+            tool_name, handler, reserved_handler, tool_args, context, params=params, protected_retry=protected_retry
         )
 
     async def _tools_call_pipeline(
@@ -3154,22 +2900,14 @@ class MCPHandlerService:
             has_selected_version: "bool",
         ) -> "dict[str, Any]":
             effective_version, exact_version = _resolve_terminal_version(
-                resolved_ctx,
-                selected_version,
-                has_selected_version,
+                resolved_ctx, selected_version, has_selected_version
             )
             local_handler, local_reserved = self._resolve_local_tool(
-                resolved_name,
-                version=effective_version,
-                exact_version=exact_version,
+                resolved_name, version=effective_version, exact_version=exact_version
             )
             if local_handler is not None or local_reserved is not None:
                 return await local_provider.call_tool(
-                    resolved_name,
-                    resolved_args,
-                    resolved_ctx,
-                    version=effective_version,
-                    exact_version=exact_version,
+                    resolved_name, resolved_args, resolved_ctx, version=effective_version, exact_version=exact_version
                 )
 
             for provider in external_providers:
@@ -3182,12 +2920,7 @@ class MCPHandlerService:
                     for desc in cached
                 ):
                     return await _dispatch_provider_tool(
-                        provider,
-                        resolved_name,
-                        resolved_args,
-                        resolved_ctx,
-                        effective_version,
-                        exact_version,
+                        provider, resolved_name, resolved_args, resolved_ctx, effective_version, exact_version
                     )
 
             if protected_retry:
@@ -3195,12 +2928,7 @@ class MCPHandlerService:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {resolved_name}"))
 
         return await run_tool_call_pipeline(
-            registry.transforms,
-            tool_name,
-            tool_args,
-            effective_context,
-            _terminal,
-            list_tools=_list_tools,
+            registry.transforms, tool_name, tool_args, effective_context, _terminal, list_tools=_list_tools
         )
 
     async def _invoke_local_tool_handler(
@@ -3255,10 +2983,7 @@ class MCPHandlerService:
 
         if handler is None:
             return await self._call_reserved_a2ui_handler(
-                tool_name,
-                cast("A2UIReservedToolHandler", reserved_handler),
-                tool_args,
-                context,
+                tool_name, cast("A2UIReservedToolHandler", reserved_handler), tool_args, context
             )
 
         task_support = None if context._run_inline else self._resolve_tool_task_support(handler, metadata)  # noqa: SLF001
@@ -3319,10 +3044,7 @@ class MCPHandlerService:
         if executor is not None:
             req_scope = cast("dict[str, Any]", context.request.scope) if context.request is not None else {}
             principal_snapshot = extract_principal_snapshot(
-                req_scope.get("user"),
-                req_scope.get("auth"),
-                req_scope.get("litestar_security"),
-                context.owner_id,
+                req_scope.get("user"), req_scope.get("auth"), req_scope.get("litestar_security"), context.owner_id
             )
             target_queue = route_queue if isinstance(route_queue, str) and route_queue else None
             call = ToolTaskCall(
@@ -3353,9 +3075,7 @@ class MCPHandlerService:
             except Exception as exc:
                 _logger.exception("Task executor submission failed: %s", record.task_id)
                 submit_error = JSONRPCError(
-                    code=INTERNAL_ERROR,
-                    message="Task submission failed",
-                    data={"error": type(exc).__name__},
+                    code=INTERNAL_ERROR, message="Task submission failed", data={"error": type(exc).__name__}
                 )
                 with contextlib.suppress(TaskLookupError):
                     await task_store.fail(record.task_id, submit_error)
@@ -3380,9 +3100,7 @@ class MCPHandlerService:
             ),
             log_reporter=self._make_task_log_reporter(context.session_id, owner_id=context.owner_id),
             log_level_resolver=self._make_task_log_level_resolver(
-                context.session_id,
-                context.owner_id,
-                context.log_level,
+                context.session_id, context.owner_id, context.log_level
             ),
         )
         background_task = asyncio.create_task(self._run_task(record, tool_name, handler, tool_args, bg_context))
@@ -3390,10 +3108,7 @@ class MCPHandlerService:
         return _task_created_result(record, context)
 
     async def _reject_unsupported_task(
-        self,
-        tool_name: "str",
-        params: "dict[str, Any]",
-        context: "MCPRequestContext",
+        self, tool_name: "str", params: "dict[str, Any]", context: "MCPRequestContext"
     ) -> "None":
         """Reject a `2025-11-25` task request for a tool that `tools/list` does not offer as a task.
 
@@ -3429,14 +3144,12 @@ class MCPHandlerService:
 
         resources = []
         if self._openapi_resource_enabled():
-            resources.append(
-                {
-                    "uri": "litestar://openapi",
-                    "name": "openapi",
-                    "description": "OpenAPI schema for this Litestar application",
-                    "mimeType": "application/json",
-                }
-            )
+            resources.append({
+                "uri": "litestar://openapi",
+                "name": "openapi",
+                "description": "OpenAPI schema for this Litestar application",
+                "mimeType": "application/json",
+            })
         for name, handler in self.discovered_resources.items():
             if not should_include_handler(name, handler_tags(handler), self.config):
                 continue
@@ -3447,11 +3160,7 @@ class MCPHandlerService:
                 "uri": uri,
                 "name": name,
                 "description": render_description(
-                    handler,
-                    fn,
-                    kind="resource",
-                    fallback_name=name,
-                    opt_keys=self.config.opt_keys,
+                    handler, fn, kind="resource", fallback_name=name, opt_keys=self.config.opt_keys
                 ),
                 "mimeType": _resource_mime_type(handler, self.config, uri=uri),
             }
@@ -3494,19 +3203,12 @@ class MCPHandlerService:
                 "uriTemplate": entry.template,
                 "name": entry.name,
                 "description": render_description(
-                    entry.handler,
-                    fn,
-                    kind="resource",
-                    fallback_name=entry.name,
-                    opt_keys=self.config.opt_keys,
+                    entry.handler, fn, kind="resource", fallback_name=entry.name, opt_keys=self.config.opt_keys
                 ),
                 "mimeType": _resource_mime_type(entry.handler, self.config, uri=entry.template),
             }
             title, icons, meta = resolve_descriptor_fields(
-                entry.handler,
-                kind="resource",
-                opt_keys=self.config.opt_keys,
-                override_source=entry,
+                entry.handler, kind="resource", opt_keys=self.config.opt_keys, override_source=entry
             )
             _apply_descriptor_fields(template_entry, title=title, icons=icons, meta=meta)
             templates.append(template_entry)
@@ -3517,10 +3219,7 @@ class MCPHandlerService:
         return result
 
     async def _read_matched_skill_file(
-        self,
-        uri: "str",
-        match: "Any",
-        context: "MCPRequestContext",
+        self, uri: "str", match: "Any", context: "MCPRequestContext"
     ) -> "dict[str, Any]":
         """Read and encode one matched skill file from `self.skill_catalog`."""
         catalog = self.skill_catalog
@@ -3559,10 +3258,7 @@ class MCPHandlerService:
         return {"contents": [content]}
 
     async def _resources_read_pipeline(
-        self,
-        uri: "str",
-        params: "dict[str, Any]",
-        context: "MCPRequestContext",
+        self, uri: "str", params: "dict[str, Any]", context: "MCPRequestContext"
     ) -> "dict[str, Any]":
         """Execute `resources/read` through the layered `Provider` and `Transform` pipeline."""
         from litestar_mcp.mcp.providers import _dispatch_provider_resource
@@ -3592,25 +3288,17 @@ class MCPHandlerService:
             has_selected_version: "bool",
         ) -> "dict[str, Any]":
             effective_version, exact_version = _resolve_terminal_version(
-                resolved_ctx,
-                selected_version,
-                has_selected_version,
+                resolved_ctx, selected_version, has_selected_version
             )
             active_ctx = (
                 resolved_ctx if resolved_ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
             )
             local_match = await self._resolve_local_resource(
-                resolved_uri,
-                active_ctx,
-                version=effective_version,
-                exact_version=exact_version,
+                resolved_uri, active_ctx, version=effective_version, exact_version=exact_version
             )
             if local_match is not None:
                 return await local_provider.read_resource(
-                    resolved_uri,
-                    active_ctx,
-                    version=effective_version,
-                    exact_version=exact_version,
+                    resolved_uri, active_ctx, version=effective_version, exact_version=exact_version
                 )
 
             for provider in external_providers:
@@ -3623,11 +3311,7 @@ class MCPHandlerService:
                     for desc in cached_res
                 ):
                     return await _dispatch_provider_resource(
-                        provider,
-                        resolved_uri,
-                        resolved_ctx,
-                        effective_version,
-                        exact_version,
+                        provider, resolved_uri, resolved_ctx, effective_version, exact_version
                     )
 
             for provider in external_providers:
@@ -3641,11 +3325,7 @@ class MCPHandlerService:
                     for desc in cached_tpl
                 ):
                     return await _dispatch_provider_resource(
-                        provider,
-                        resolved_uri,
-                        resolved_ctx,
-                        effective_version,
-                        exact_version,
+                        provider, resolved_uri, resolved_ctx, effective_version, exact_version
                     )
 
             raise JSONRPCErrorException(mcp_error_for_resource_not_found(resolved_uri))
@@ -3712,13 +3392,7 @@ class MCPHandlerService:
                 continue
             if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
                 continue
-            return await self._read_matched_resource(
-                entry.handler,
-                dict(extracted),
-                uri,
-                context,
-                template_entry=entry,
-            )
+            return await self._read_matched_resource(entry.handler, dict(extracted), uri, context, template_entry=entry)
 
         raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
 
@@ -3734,11 +3408,7 @@ class MCPHandlerService:
         """Execute one matched resource handler and normalize its MCP resource response."""
         try:
             response = await execute_handler_response(
-                handler,
-                self.app_ref,
-                path_params,
-                request=context.request,
-                mcp_context=context,
+                handler, self.app_ref, path_params, request=context.request, mcp_context=context
             )
         except MCPToolErrorResult as err:
             raise JSONRPCErrorException(mcp_error_for_resource_read(err)) from err
@@ -3763,10 +3433,7 @@ class MCPHandlerService:
             raise JSONRPCErrorException(mcp_error_for_resource_read(exc, detail=str(exc))) from exc
 
         _, _, meta = resolve_descriptor_fields(
-            handler,
-            kind="resource",
-            opt_keys=self.config.opt_keys,
-            override_source=template_entry,
+            handler, kind="resource", opt_keys=self.config.opt_keys, override_source=template_entry
         )
         if meta is not None:
             content["_meta"] = meta
@@ -3778,31 +3445,24 @@ class MCPHandlerService:
         if context.session_id is None:
             raise JSONRPCErrorException(
                 JSONRPCError(
-                    code=INVALID_PARAMS,
-                    message="resources/subscribe requires an active Mcp-Session-Id session",
+                    code=INVALID_PARAMS, message="resources/subscribe requires an active Mcp-Session-Id session"
                 )
             )
         if self.config.subscription_authorizer is not None:
             if context.request is None:
                 raise JSONRPCErrorException(
                     JSONRPCError(
-                        code=INVALID_PARAMS,
-                        message="Subscription authorization requires an HTTP request context",
+                        code=INVALID_PARAMS, message="Subscription authorization requires an HTTP request context"
                     )
                 )
             allowed = await evaluate_subscription_authorizer(self.config.subscription_authorizer, context.request, uri)
             if not allowed:
                 raise JSONRPCErrorException(
-                    JSONRPCError(
-                        code=INVALID_PARAMS,
-                        message=f"Not authorized to subscribe to resource: {uri}",
-                    )
+                    JSONRPCError(code=INVALID_PARAMS, message=f"Not authorized to subscribe to resource: {uri}")
                 )
         try:
             session = await get_session_store(self.app_ref, self.config).add_subscription(
-                context.session_id,
-                context.owner_id,
-                uri,
+                context.session_id, context.owner_id, uri
             )
         except ValueError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
@@ -3818,14 +3478,11 @@ class MCPHandlerService:
         if context.session_id is None:
             raise JSONRPCErrorException(
                 JSONRPCError(
-                    code=INVALID_PARAMS,
-                    message="resources/unsubscribe requires an active Mcp-Session-Id session",
+                    code=INVALID_PARAMS, message="resources/unsubscribe requires an active Mcp-Session-Id session"
                 )
             )
         session = await get_session_store(self.app_ref, self.config).remove_subscription(
-            context.session_id,
-            context.owner_id,
-            uri,
+            context.session_id, context.owner_id, uri
         )
         if session is None:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Session not found or expired"))
@@ -3844,15 +3501,10 @@ class MCPHandlerService:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Invalid logging level: {level!r}"))
         if context.session_id is None:
             raise JSONRPCErrorException(
-                JSONRPCError(
-                    code=INVALID_PARAMS,
-                    message="logging/setLevel requires an active Mcp-Session-Id session",
-                )
+                JSONRPCError(code=INVALID_PARAMS, message="logging/setLevel requires an active Mcp-Session-Id session")
             )
         session = await get_session_store(self.app_ref, self.config).set_log_level(
-            context.session_id,
-            context.owner_id,
-            level,
+            context.session_id, context.owner_id, level
         )
         if session is None:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Session not found or expired"))
@@ -4013,12 +3665,7 @@ class MCPHandlerService:
         try:
             with _bind_request_context(context):
                 completion_result = await self.registry.completions.invoke(
-                    registration,
-                    ref=ref_obj,
-                    argument=arg_obj,
-                    context=comp_ctx,
-                    mcp_context=context,
-                    app=self.app_ref,
+                    registration, ref=ref_obj, argument=arg_obj, context=comp_ctx, mcp_context=context, app=self.app_ref
                 )
         except JSONRPCErrorException:
             raise
@@ -4026,9 +3673,7 @@ class MCPHandlerService:
             _logger.exception("Completion handler failed for %s (%s)", ref_obj.target, arg_obj.name)
             raise JSONRPCErrorException(
                 JSONRPCError(
-                    code=INTERNAL_ERROR,
-                    message="Completion execution failed",
-                    data={"error": type(exc).__name__},
+                    code=INTERNAL_ERROR, message="Completion execution failed", data={"error": type(exc).__name__}
                 )
             ) from exc
 
@@ -4059,10 +3704,7 @@ class MCPHandlerService:
                     continue
                 if not self._should_include_skill(skill):
                     continue
-                skill_prompt: dict[str, Any] = {
-                    "name": skill.name,
-                    "description": skill.description,
-                }
+                skill_prompt: dict[str, Any] = {"name": skill.name, "description": skill.description}
                 if skill.title is not None:
                     skill_prompt["title"] = skill.title
                 if skill.icons:
@@ -4077,11 +3719,7 @@ class MCPHandlerService:
         return result
 
     async def _prompts_get_pipeline(
-        self,
-        prompt_name: "str",
-        prompt_args: "dict[str, str]",
-        params: "dict[str, Any]",
-        context: "MCPRequestContext",
+        self, prompt_name: "str", prompt_args: "dict[str, str]", params: "dict[str, Any]", context: "MCPRequestContext"
     ) -> "dict[str, Any]":
         """Execute `prompts/get` through the layered `Provider` and `Transform` pipeline."""
         from litestar_mcp.mcp.providers import _dispatch_provider_prompt
@@ -4108,26 +3746,17 @@ class MCPHandlerService:
             has_selected_version: "bool",
         ) -> "dict[str, Any]":
             effective_version, exact_version = _resolve_terminal_version(
-                resolved_ctx,
-                selected_version,
-                has_selected_version,
+                resolved_ctx, selected_version, has_selected_version
             )
             active_ctx = (
                 resolved_ctx if resolved_ctx is not None else MCPRequestContext(client_id="anonymous", owner_id=None)
             )
             local_match = await self._resolve_local_prompt(
-                resolved_name,
-                active_ctx,
-                version=effective_version,
-                exact_version=exact_version,
+                resolved_name, active_ctx, version=effective_version, exact_version=exact_version
             )
             if local_match is not None:
                 return await local_provider.get_prompt(
-                    resolved_name,
-                    resolved_args,
-                    active_ctx,
-                    version=effective_version,
-                    exact_version=exact_version,
+                    resolved_name, resolved_args, active_ctx, version=effective_version, exact_version=exact_version
                 )
 
             for provider in external_providers:
@@ -4140,23 +3769,13 @@ class MCPHandlerService:
                     for desc in cached
                 ):
                     return await _dispatch_provider_prompt(
-                        provider,
-                        resolved_name,
-                        resolved_args,
-                        resolved_ctx,
-                        effective_version,
-                        exact_version,
+                        provider, resolved_name, resolved_args, resolved_ctx, effective_version, exact_version
                     )
 
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {resolved_name}"))
 
         return await run_prompt_get_pipeline(
-            registry.transforms,
-            prompt_name,
-            prompt_args,
-            effective_context,
-            _terminal,
-            list_prompts=_list_prompts,
+            registry.transforms, prompt_name, prompt_args, effective_context, _terminal, list_prompts=_list_prompts
         )
 
     async def prompts_get(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
@@ -4184,10 +3803,7 @@ class MCPHandlerService:
         return await self._execute_prompt_registration(registration, prompt_args, context)
 
     async def _execute_prompt_registration(
-        self,
-        registration: "PromptRegistration",
-        prompt_args: "dict[str, str]",
-        context: "MCPRequestContext",
+        self, registration: "PromptRegistration", prompt_args: "dict[str, str]", context: "MCPRequestContext"
     ) -> "dict[str, Any]":
         """Validate arguments and execute one resolved `PromptRegistration`."""
         prompt_name = registration.name
@@ -4219,18 +3835,10 @@ class MCPHandlerService:
 
             try:
                 result = await execute_handler(
-                    registration.handler,
-                    self.app_ref,
-                    prompt_args,
-                    request=context.request,
-                    mcp_context=context,
+                    registration.handler, self.app_ref, prompt_args, request=context.request, mcp_context=context
                 )
             except MCPToolErrorResult as err:
-                _logger.warning(
-                    "Prompt handler returned error result: %s (status=%d)",
-                    prompt_name,
-                    err.status_code,
-                )
+                _logger.warning("Prompt handler returned error result: %s (status=%d)", prompt_name, err.status_code)
                 raise JSONRPCErrorException(mcp_error_for_prompt_execution(err)) from err
             except JSONRPCErrorException:
                 raise
@@ -4238,9 +3846,7 @@ class MCPHandlerService:
                 _logger.exception("Prompt handler execution failed: %s", prompt_name)
                 raise JSONRPCErrorException(
                     JSONRPCError(
-                        code=INTERNAL_ERROR,
-                        message="Prompt execution failed",
-                        data={"error": type(exc).__name__},
+                        code=INTERNAL_ERROR, message="Prompt execution failed", data={"error": type(exc).__name__}
                     )
                 ) from exc
             if isinstance(result, MCPInputRequiredResult):
@@ -4251,8 +3857,7 @@ class MCPHandlerService:
             else:
                 handler_result = {"messages": _normalize_prompt_result(result)}
             handler_result["messages"] = apply_prompt_instructions(
-                handler_result["messages"],
-                registration.instructions,
+                handler_result["messages"], registration.instructions
             )
             if resolved_description is not None and "description" not in handler_result:
                 handler_result["description"] = resolved_description
@@ -4274,9 +3879,7 @@ class MCPHandlerService:
                 _logger.exception("Prompt function execution failed: %s", prompt_name)
                 raise JSONRPCErrorException(
                     JSONRPCError(
-                        code=INTERNAL_ERROR,
-                        message="Prompt execution failed",
-                        data={"error": type(exc).__name__},
+                        code=INTERNAL_ERROR, message="Prompt execution failed", data={"error": type(exc).__name__}
                     )
                 ) from exc
             if isinstance(result, MCPInputRequiredResult):
@@ -4303,9 +3906,7 @@ class MCPHandlerService:
             )
         try:
             records, next_cursor = await self.task_store.list_tasks(
-                context.owner_id,
-                cursor=cursor,
-                limit=self.config.list_page_size,
+                context.owner_id, cursor=cursor, limit=self.config.list_page_size
             )
         except ValueError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
@@ -4333,9 +3934,7 @@ class MCPHandlerService:
         if record.status == "cancelled":
             raise JSONRPCErrorException(
                 JSONRPCError(
-                    code=INVALID_PARAMS,
-                    message="Task was cancelled",
-                    data={"taskId": task_id, "status": "cancelled"},
+                    code=INVALID_PARAMS, message="Task was cancelled", data={"taskId": task_id, "status": "cancelled"}
                 )
             )
         result_payload: dict[str, Any] = (
@@ -4392,9 +3991,7 @@ class MCPHandlerService:
                     merged_responses.update(responses)
                     refreshed_log_level = (
                         await self._resolve_resumed_task_log_level(
-                            dispatch.session_id,
-                            dispatch.owner_id,
-                            dispatch.log_level,
+                            dispatch.session_id, dispatch.owner_id, dispatch.log_level
                         )
                         if self.config.logging and dispatch.session_id is not None
                         else dispatch.log_level
@@ -4414,9 +4011,7 @@ class MCPHandlerService:
                     except Exception as exc:
                         _logger.exception("Task executor resume failed: %s", task_id)
                         resume_error = JSONRPCError(
-                            code=INTERNAL_ERROR,
-                            message="Task resume failed",
-                            data={"error": type(exc).__name__},
+                            code=INTERNAL_ERROR, message="Task resume failed", data={"error": type(exc).__name__}
                         )
                         with contextlib.suppress(TaskLookupError):
                             await self.task_store.fail(task_id, resume_error)
@@ -4465,10 +4060,7 @@ class MCPHandlerService:
         )
 
     def _make_task_progress_reporter(
-        self,
-        task_id: "str",
-        session_id: "str | None",
-        owner_id: "str | None" = None,
+        self, task_id: "str", session_id: "str | None", owner_id: "str | None" = None
     ) -> "Callable[[dict[str, Any]], Awaitable[None]]":
         """Build a background progress reporter updating task `status_message` and session SSE streams."""
 
@@ -4489,9 +4081,7 @@ class MCPHandlerService:
         return _report
 
     def _make_task_log_reporter(
-        self,
-        session_id: "str | None",
-        owner_id: "str | None" = None,
+        self, session_id: "str | None", owner_id: "str | None" = None
     ) -> "Callable[[str, Any, str | None], Awaitable[None]] | None":
         """Build a background log reporter publishing `notifications/message` entries when logging is enabled."""
         if not self.config.logging:
@@ -4515,10 +4105,7 @@ class MCPHandlerService:
         return _report_log
 
     async def _resolve_resumed_task_log_level(
-        self,
-        session_id: "str",
-        owner_id: "str | None",
-        current_log_level: "str | None",
+        self, session_id: "str", owner_id: "str | None", current_log_level: "str | None"
     ) -> "str | None":
         """Resolve the latest session log severity threshold from `MCPSessionStore` or `SubscriptionManager`."""
         session = await get_session_store(self.app_ref, self.config).get(session_id, owner_id)
@@ -4536,10 +4123,7 @@ class MCPHandlerService:
         return current_log_level
 
     def _make_task_log_level_resolver(
-        self,
-        session_id: "str | None",
-        owner_id: "str | None",
-        fallback: "str | None",
+        self, session_id: "str | None", owner_id: "str | None", fallback: "str | None"
     ) -> "Callable[[], Awaitable[str | None]] | None":
         """Build a live session log-level resolver for background and queued task executions."""
         if not self.config.logging or session_id is None:
@@ -4573,10 +4157,7 @@ class MCPHandlerService:
             handler_mt = _handler_media_type(handler)
             resolved_mime = _resource_mime_type(handler, self.config, uri=uri)
             _, _, meta = resolve_descriptor_fields(
-                handler,
-                kind="resource",
-                opt_keys=self.config.opt_keys,
-                override_source=template_entry,
+                handler, kind="resource", opt_keys=self.config.opt_keys, override_source=template_entry
             )
             is_ui_resource = (
                 uri.lower().startswith("ui://")
@@ -4696,11 +4277,7 @@ class MCPHandlerService:
         return should_include_handler(skill.name, set(skill.tags), self.config)
 
     async def _get_skill_prompt(
-        self,
-        prompt_name: "str",
-        params: "dict[str, Any]",
-        context: "MCPRequestContext",
-        catalog: "SkillCatalog",
+        self, prompt_name: "str", params: "dict[str, Any]", context: "MCPRequestContext", catalog: "SkillCatalog"
     ) -> "dict[str, Any]":
         if not isinstance(prompt_name, str) or not prompt_name:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message="Missing required param: 'name'"))
@@ -4732,8 +4309,7 @@ class MCPHandlerService:
             if prompt_args:
                 raise JSONRPCErrorException(
                     JSONRPCError(
-                        code=INVALID_PARAMS,
-                        message=f"Unknown prompt argument(s): {', '.join(sorted(prompt_args))}",
+                        code=INVALID_PARAMS, message=f"Unknown prompt argument(s): {', '.join(sorted(prompt_args))}"
                     )
                 )
             try:
@@ -4765,10 +4341,7 @@ class MCPHandlerService:
         return result
 
 
-def _context_with_frozen_params_meta(
-    params: "Mapping[str, Any]",
-    context: "MCPRequestContext",
-) -> "MCPRequestContext":
+def _context_with_frozen_params_meta(params: "Mapping[str, Any]", context: "MCPRequestContext") -> "MCPRequestContext":
     """Freeze `params['_meta']` onto `context.meta` when `context.meta` is unset."""
     raw_meta = params.get("_meta")
     if context.meta is None and isinstance(raw_meta, Mapping):
@@ -4787,18 +4360,13 @@ def _extract_unpipelined_version(params: "Mapping[str, Any]", context: "MCPReque
     raw_version = raw_meta[version_key]
     if not isinstance(raw_version, str) or not raw_version.strip():
         raise JSONRPCErrorException(
-            JSONRPCError(
-                code=INVALID_PARAMS,
-                message=f"Invalid {version_key!r} metadata: expected a non-empty string",
-            )
+            JSONRPCError(code=INVALID_PARAMS, message=f"Invalid {version_key!r} metadata: expected a non-empty string")
         )
     return raw_version.strip()
 
 
 def _resolve_terminal_version(
-    context: "MCPRequestContext | None",
-    selected_version: "str | None",
-    has_selected_version: "bool",
+    context: "MCPRequestContext | None", selected_version: "str | None", has_selected_version: "bool"
 ) -> "tuple[str | None, bool]":
     """Resolve `(effective_version, exact_version)` for terminal provider dispatch."""
     if has_selected_version:
@@ -4845,8 +4413,7 @@ def _validate_prompt_arguments(raw_args: "Any") -> "dict[str, str]":
         if not isinstance(arg_val, str):
             raise JSONRPCErrorException(
                 JSONRPCError(
-                    code=INVALID_PARAMS,
-                    message=f"Argument '{arg_key}' must be a string, got {type(arg_val).__name__}",
+                    code=INVALID_PARAMS, message=f"Argument '{arg_key}' must be a string, got {type(arg_val).__name__}"
                 )
             )
         validated[str(arg_key)] = arg_val

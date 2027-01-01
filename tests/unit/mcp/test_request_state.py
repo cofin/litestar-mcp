@@ -232,7 +232,7 @@ async def test_confirmation_is_cleared_on_a_new_task_attempt(queued: bool) -> No
     plugins.append(LitestarMCP(MCPConfig(tasks=task_config, tool_request_state=MCPRequestStateConfig())))
     app = Litestar(route_handlers=[prepare], plugins=plugins, middleware=[_TrustedOwnerMiddleware()])
     meta: dict[str, Any] = {
-        "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}, "elicitation": {}},
+        "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}, "elicitation": {}}
     }
 
     async with AsyncTestClient(app) as client:
@@ -277,10 +277,7 @@ def test_confirm_tool_call_on_registered_tool_and_catchall_exception_handler() -
     completed = 0
 
     @tool("remove_item", description="Remove an item after confirmation")
-    async def remove_item(
-        item_id: str,
-        mcp_context: MCPRequestContext,
-    ) -> "MCPInputRequiredResult | dict[str, str]":
+    async def remove_item(item_id: str, mcp_context: MCPRequestContext) -> "MCPInputRequiredResult | dict[str, str]":
         nonlocal completed
         if challenge := confirm_tool_call(f"Remove {item_id}?", confirmation_id="remove-item", context=mcp_context):
             return challenge
@@ -292,11 +289,7 @@ def test_confirm_tool_call_on_registered_tool_and_catchall_exception_handler() -
 
     plugin = LitestarMCP(MCPConfig(tool_request_state=MCPRequestStateConfig()))
     plugin.register_tool(remove_item)
-    app = Litestar(
-        plugins=[plugin],
-        middleware=[_TrustedOwnerMiddleware()],
-        exception_handlers={Exception: catch_all},
-    )
+    app = Litestar(plugins=[plugin], middleware=[_TrustedOwnerMiddleware()], exception_handlers={Exception: catch_all})
     with TestClient(app) as client:
         missing_cap = mcp_post(client, "tools/call", {"name": "remove_item", "arguments": {"item_id": "42"}})
         assert missing_cap.status_code == 400
@@ -414,8 +407,7 @@ def test_request_state_binding_isolation_canonical_digest_and_capacity() -> None
 
     @tool("first", description="First tool")
     async def first(
-        mcp_context: MCPRequestContext,
-        payload: dict[str, Any] | None = None,
+        mcp_context: MCPRequestContext, payload: dict[str, Any] | None = None
     ) -> "MCPInputRequiredResult | dict[str, Any]":
         nonlocal ran
         state = mcp_context.request_state
@@ -433,10 +425,7 @@ def test_request_state_binding_isolation_canonical_digest_and_capacity() -> None
     plugin = LitestarMCP(MCPConfig(tool_request_state=MCPRequestStateConfig(max_pending=1)))
     plugin.register_tool(first)
     plugin.register_tool(other)
-    app = Litestar(
-        plugins=[plugin],
-        middleware=[_HeaderOwnerMiddleware()],
-    )
+    app = Litestar(plugins=[plugin], middleware=[_HeaderOwnerMiddleware()])
     with TestClient(app) as client:
         anon = mcp_post(client, "tools/call", {"name": "first", "arguments": {"payload": {"a": 1, "b": [1, 2]}}})
         assert anon.json()["error"]["code"] == INVALID_PARAMS
@@ -503,19 +492,11 @@ def test_request_state_custom_owner_key_isolates_overlapping_subjects() -> None:
         issued = mcp_post(client, "tools/call", {"name": "tenant_op"}, headers={"X-Tenant": "t1"}).json()["result"]
         handle = issued["requestState"]
         wrong_tenant = mcp_post(
-            client,
-            "tools/call",
-            {"name": "tenant_op", "requestState": handle},
-            headers={"X-Tenant": "t2"},
-            msg_id=2,
+            client, "tools/call", {"name": "tenant_op", "requestState": handle}, headers={"X-Tenant": "t2"}, msg_id=2
         )
         assert wrong_tenant.json()["error"]["code"] == INVALID_PARAMS
         same_tenant = mcp_post(
-            client,
-            "tools/call",
-            {"name": "tenant_op", "requestState": handle},
-            headers={"X-Tenant": "t1"},
-            msg_id=3,
+            client, "tools/call", {"name": "tenant_op", "requestState": handle}, headers={"X-Tenant": "t1"}, msg_id=3
         )
         assert same_tenant.json()["result"]["structuredContent"] == {"state": "ok"}
 
@@ -526,10 +507,7 @@ def test_request_state_partial_input_responses_and_envelope_validation() -> None
         if mcp_context.request_state is None:
             return MCPInputRequiredResult(
                 request_state="step-1",
-                input_requests={
-                    "root": {"method": "roots/list"},
-                    "sample": {"method": "sampling/createMessage"},
-                },
+                input_requests={"root": {"method": "roots/list"}, "sample": {"method": "sampling/createMessage"}},
             )
         return {"state": mcp_context.request_state, "responses": mcp_context.input_responses}
 
@@ -699,18 +677,16 @@ async def test_request_state_over_stdio_transport() -> None:
             )
         )
         await in_send.send(
-            encode_json(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "initialize",
-                    "params": {
-                        "protocolVersion": "2025-11-25",
-                        "capabilities": {},
-                        "clientInfo": {"name": "c", "version": "1"},
-                    },
-                }
-            )
+            encode_json({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {},
+                    "clientInfo": {"name": "c", "version": "1"},
+                },
+            })
             + b"\n"
         )
         _ = await read_msg()
@@ -721,14 +697,12 @@ async def test_request_state_over_stdio_transport() -> None:
         first = (await read_msg())["result"]
         assert first["resultType"] == "input_required"
         await in_send.send(
-            encode_json(
-                {
-                    "jsonrpc": "2.0",
-                    "id": 3,
-                    "method": "tools/call",
-                    "params": {"name": "confirm_stdio", "requestState": first["requestState"]},
-                }
-            )
+            encode_json({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {"name": "confirm_stdio", "requestState": first["requestState"]},
+            })
             + b"\n"
         )
         second = (await read_msg())["result"]
@@ -769,9 +743,7 @@ def test_request_state_manager_isolated_per_config_and_updated_on_change() -> No
     ],
 )
 def test_request_state_bind_normalizes_json_numbers(
-    first_args: dict[str, Any],
-    second_args: dict[str, Any],
-    should_match: bool,
+    first_args: dict[str, Any], second_args: dict[str, Any], should_match: bool
 ) -> None:
     manager = request_state.RequestStateManager(MCPRequestStateConfig())
     ctx = SimpleNamespace(owner_id="alice")
@@ -817,8 +789,7 @@ def test_declarative_form_elicit_request_state_binding_replay_tamper_and_capabil
 
     @post("/deploy-form", mcp_tool="deploy_form")
     async def deploy_form(
-        env: FromQuery[str],
-        approval: Annotated[_DeployApproval, Elicit("Approve deployment?")],
+        env: FromQuery[str], approval: Annotated[_DeployApproval, Elicit("Approve deployment?")]
     ) -> dict[str, Any]:
         nonlocal calls
         calls += 1
@@ -835,10 +806,7 @@ def test_declarative_form_elicit_request_state_binding_replay_tamper_and_capabil
 
     with TestClient(app) as client:
         missing_cap = mcp_post(
-            client,
-            "tools/call",
-            {"name": "deploy_form", "arguments": {"env": "prod"}},
-            headers=alice_headers,
+            client, "tools/call", {"name": "deploy_form", "arguments": {"env": "prod"}}, headers=alice_headers
         )
         assert missing_cap.status_code == 400
         assert missing_cap.json()["error"]["code"] == MISSING_REQUIRED_CLIENT_CAPABILITY
@@ -847,11 +815,7 @@ def test_declarative_form_elicit_request_state_binding_replay_tamper_and_capabil
         spoofed = mcp_post(
             client,
             "tools/call",
-            {
-                "name": "deploy_form",
-                "arguments": {"env": "prod", "approval": {"approved": True}},
-                "_meta": form_caps,
-            },
+            {"name": "deploy_form", "arguments": {"env": "prod", "approval": {"approved": True}}, "_meta": form_caps},
             headers=alice_headers,
             msg_id=2,
         )
@@ -956,9 +920,7 @@ def test_declarative_elicit_decline_and_cancel_returns_tool_error(action: str) -
     """Verify declined or cancelled non-nullable Elicit parameters return an isError tool result."""
 
     @post("/deploy-decline", mcp_tool="deploy_decline")
-    async def deploy_decline(
-        approval: Annotated[_DeployApproval, Elicit("Approve?")],
-    ) -> dict[str, bool]:
+    async def deploy_decline(approval: Annotated[_DeployApproval, Elicit("Approve?")]) -> dict[str, bool]:
         return {"approved": approval.approved}
 
     app = Litestar(
@@ -1150,8 +1112,7 @@ def test_declarative_elicit_end_to_end_across_tool_and_standalone_mcp(tool_kind:
 
         @tool("elicit_core")
         async def elicit_core(
-            target: str,
-            approval: Annotated[_DeployApproval, Elicit("Approve core tool?")],
+            target: str, approval: Annotated[_DeployApproval, Elicit("Approve core tool?")]
         ) -> dict[str, Any]:
             return {"target": target, "approved": approval.approved}
 
@@ -1168,8 +1129,7 @@ def test_declarative_elicit_end_to_end_across_tool_and_standalone_mcp(tool_kind:
 
         @mcp.tool("elicit_standalone")
         async def elicit_standalone(
-            target: str,
-            approval: Annotated[_DeployApproval, Elicit("Approve standalone tool?")],
+            target: str, approval: Annotated[_DeployApproval, Elicit("Approve standalone tool?")]
         ) -> dict[str, Any]:
             return {"target": target, "approved": approval.approved}
 
@@ -1178,9 +1138,7 @@ def test_declarative_elicit_end_to_end_across_tool_and_standalone_mcp(tool_kind:
 
     with TestClient(app) as client:
         first = mcp_post(
-            client,
-            "tools/call",
-            {"name": tool_name, "arguments": {"target": "edge"}, "_meta": meta},
+            client, "tools/call", {"name": tool_name, "arguments": {"target": "edge"}, "_meta": meta}
         ).json()["result"]
         assert first["resultType"] == "input_required"
         assert "approval" in first["inputRequests"]

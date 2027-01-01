@@ -40,9 +40,9 @@ from litestar_mcp.core.schema_builder import type_to_json_schema, unwrap_root_ob
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+    from typing import Self
 
     import httpx2
-    from typing_extensions import Self
 
     from litestar_mcp.agent.models import GenerationOptions, ServiceTier
     from litestar_mcp.agent.spec import AgentMessage, ContentPart
@@ -65,11 +65,7 @@ _ERROR_STATUS_MAP: "dict[str, int]" = {
     "RESOURCE_EXHAUSTED": 429,
     "UNAVAILABLE": 503,
 }
-_SERVICE_TIER_MAP: "dict[str, str]" = {
-    "flex": "FLEX",
-    "priority": "PRIORITY",
-    "standard": "STANDARD",
-}
+_SERVICE_TIER_MAP: "dict[str, str]" = {"flex": "FLEX", "priority": "PRIORITY", "standard": "STANDARD"}
 
 
 class GoogleProvider:
@@ -191,11 +187,7 @@ class GoogleProvider:
 
         if effective_tier == "deferred":
             interaction = await self.create_interaction(
-                system_instruction=system_instruction,
-                messages=messages,
-                tools=tools,
-                options=options,
-                background=False,
+                system_instruction=system_instruction, messages=messages, tools=tools, options=options, background=False
             )
             for delta in self._decode_interaction_deltas(interaction):
                 yield delta
@@ -212,10 +204,7 @@ class GoogleProvider:
         )
         if not is_streaming:
             raw = await self._transport.post_json(
-                self._generate_url(),
-                headers=headers,
-                payload=payload,
-                error_message="Google returned invalid JSON",
+                self._generate_url(), headers=headers, payload=payload, error_message="Google returned invalid JSON"
             )
             for delta in self._iter_payload_deltas(raw):
                 yield delta
@@ -274,9 +263,7 @@ class GoogleProvider:
         headers = await self._auth_headers()
         url = f"{self._interactions_url()}/{quote(interaction_id, safe='')}"
         return await self._transport.get_json(
-            url,
-            headers=headers,
-            error_message="Google Interactions API returned invalid JSON",
+            url, headers=headers, error_message="Google Interactions API returned invalid JSON"
         )
 
     def _model_id(self) -> "str":
@@ -441,21 +428,13 @@ class GoogleProvider:
         input_data: "Any | None",
     ) -> "dict[str, Any]":
         system_texts, turns = _build_interaction_input(messages)
-        payload: dict[str, Any] = {
-            "model": self._model_id(),
-            "input": input_data if input_data is not None else turns,
-        }
+        payload: dict[str, Any] = {"model": self._model_id(), "input": input_data if input_data is not None else turns}
         instruction_parts = [part for part in (system_instruction, *system_texts) if part]
         if instruction_parts:
             payload["system_instruction"] = "\n\n".join(instruction_parts)
         if tools:
             payload["tools"] = [
-                {
-                    "type": "function",
-                    "name": t.name,
-                    "description": t.description or "",
-                    "parameters": t.input_schema,
-                }
+                {"type": "function", "name": t.name, "description": t.description or "", "parameters": t.input_schema}
                 for t in tools
             ]
         gen_config = self._build_interaction_generation_config(options)
@@ -559,10 +538,7 @@ class GoogleProvider:
             raise _incomplete_stream_error(_INCOMPLETE_MESSAGE, summary.finish_reason)
         for call in summary.tool_calls:
             yield ModelDelta(
-                event_type="tool_call",
-                call_id=call.call_id,
-                tool_name=call.name,
-                arguments=call.arguments,
+                event_type="tool_call", call_id=call.call_id, tool_name=call.name, arguments=call.arguments
             )
 
     def _decode_interaction_deltas(self, interaction: "dict[str, Any]") -> "Iterator[ModelDelta]":
@@ -627,12 +603,7 @@ class GoogleProvider:
             )
         )
         deltas.extend(
-            ModelDelta(
-                event_type="tool_call",
-                call_id=call.call_id,
-                tool_name=call.name,
-                arguments=call.arguments,
-            )
+            ModelDelta(event_type="tool_call", call_id=call.call_id, tool_name=call.name, arguments=call.arguments)
             for call in tool_calls
         )
         yield from deltas
@@ -830,10 +801,7 @@ def _resolve_response_schema(schema: "dict[str, Any] | type[Any]") -> "dict[str,
 
 
 def _build_function_declaration(tool_item: "Tool") -> "dict[str, Any]":
-    declaration: dict[str, Any] = {
-        "name": tool_item.name,
-        "description": tool_item.description or "",
-    }
+    declaration: dict[str, Any] = {"name": tool_item.name, "description": tool_item.description or ""}
     params = tool_item.input_schema
     if isinstance(params, dict) and params.get("properties"):
         declaration["parametersJsonSchema"] = params
@@ -860,10 +828,7 @@ def _encode_message_parts(message: "AgentMessage") -> "tuple[list[dict[str, Any]
         raw_wire_id = google_meta.get("call_id")
         wire_id = raw_wire_id if isinstance(raw_wire_id, str) and raw_wire_id else None
         call_ids[call.call_id] = wire_id
-        fn_call: dict[str, Any] = {
-            "name": call.name,
-            "args": dict(call.arguments),
-        }
+        fn_call: dict[str, Any] = {"name": call.name, "args": dict(call.arguments)}
         if wire_id is not None:
             fn_call["id"] = wire_id
         call_part: dict[str, Any] = {"functionCall": fn_call}
@@ -877,10 +842,7 @@ def _encode_message_parts(message: "AgentMessage") -> "tuple[list[dict[str, Any]
 
 
 def _register_replay_call_ids(
-    state: "dict[str, Any]",
-    raw_parts: "list[Any]",
-    tool_calls: "Sequence[Any]",
-    provider_ids: "dict[str, str | None]",
+    state: "dict[str, Any]", raw_parts: "list[Any]", tool_calls: "Sequence[Any]", provider_ids: "dict[str, str | None]"
 ) -> "None":
     raw_map = state.get("call_ids")
     if isinstance(raw_map, dict):
@@ -904,10 +866,7 @@ def _register_replay_call_ids(
 
 def _encode_tool_result_part(result: "ToolResult", provider_ids: "dict[str, str | None]") -> "dict[str, Any]":
     response_payload = {"error": result.error or "Tool failed"} if result.is_error else {"result": result.content}
-    fn_response: dict[str, Any] = {
-        "name": result.name,
-        "response": response_payload,
-    }
+    fn_response: dict[str, Any] = {"name": result.name, "response": response_payload}
     wire_id = provider_ids.get(result.call_id)
     if wire_id:
         fn_response["id"] = wire_id

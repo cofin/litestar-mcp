@@ -64,24 +64,13 @@ def _json_response(status_code: int, payload: dict[str, Any], headers: dict[str,
         ),
         (
             'bEaReR ReSoUrCe_MeTaDaTa="https://mcp.example.com/prm", ERROR="insufficient_scope", Scope="admin"',
-            {
-                "resource_metadata": "https://mcp.example.com/prm",
-                "error": "insufficient_scope",
-                "scope": "admin",
-            },
+            {"resource_metadata": "https://mcp.example.com/prm", "error": "insufficient_scope", "scope": "admin"},
         ),
         (
             r'Bearer realm="a, b=c", error_description="Need \"admin\" \\ scope", scope="tools:write"',
-            {
-                "realm": "a, b=c",
-                "error_description": 'Need "admin" \\ scope',
-                "scope": "tools:write",
-            },
+            {"realm": "a, b=c", "error_description": 'Need "admin" \\ scope', "scope": "tools:write"},
         ),
-        (
-            "Bearer error=invalid_token, realm=mcp",
-            {"error": "invalid_token", "realm": "mcp"},
-        ),
+        ("Bearer error=invalid_token, realm=mcp", {"error": "invalid_token", "realm": "mcp"}),
         (
             'Basic realm="internal", Bearer resource_metadata="https://mcp.example.com/prm", scope="read"',
             {"resource_metadata": "https://mcp.example.com/prm", "scope": "read"},
@@ -94,10 +83,7 @@ def _json_response(status_code: int, payload: dict[str, Any], headers: dict[str,
             'Negotiate YWJj/ZGVm==, Bearer resource_metadata="https://mcp.example.com/prm"',
             {"resource_metadata": "https://mcp.example.com/prm"},
         ),
-        (
-            'Negotiate, Bearer scope="mcp:tools"',
-            {"scope": "mcp:tools"},
-        ),
+        ('Negotiate, Bearer scope="mcp:tools"', {"scope": "mcp:tools"}),
         (
             'Bearer error="invalid_token", Bearer resource_metadata="https://mcp.example.com/prm"',
             {"error": "invalid_token", "resource_metadata": "https://mcp.example.com/prm"},
@@ -331,11 +317,7 @@ async def test_full_oauth_discovery_dcr_pkce_and_retry_end_to_end() -> None:
 
     memory_store = MemoryStore()
     mock_transport = httpx2.MockTransport(handler)
-    provider = OAuthClientProvider(
-        storage=memory_store,
-        authorization_handler=_authorize,
-        transport=mock_transport,
-    )
+    provider = OAuthClientProvider(storage=memory_store, authorization_handler=_authorize, transport=mock_transport)
     assert isinstance(provider.storage, LitestarStoreOAuthTokenStorage)
 
     async with provider, httpx2.AsyncClient(auth=provider, transport=mock_transport) as client:
@@ -382,7 +364,7 @@ async def test_oauth_provider_integrates_with_streamable_http_transport() -> Non
                     401,
                     {"error": "unauthorized"},
                     headers={
-                        "WWW-Authenticate": 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
+                        "WWW-Authenticate": 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"'
                     },
                 )
             return _json_response(200, {"jsonrpc": "2.0", "id": "1", "result": {"tools": [{"name": "status"}]}})
@@ -409,9 +391,7 @@ async def test_oauth_provider_integrates_with_streamable_http_transport() -> Non
     mock_transport = httpx2.MockTransport(_handler)
     async with (
         OAuthClientProvider(
-            OAuthClientConfig(client_id="static-mcp-client"),
-            authorization_handler=_authorize,
-            transport=mock_transport,
+            OAuthClientConfig(client_id="static-mcp-client"), authorization_handler=_authorize, transport=mock_transport
         ) as auth,
         StreamableHTTPTransport(resource_url, auth=auth, transport=mock_transport) as transport,
     ):
@@ -424,10 +404,7 @@ async def test_oauth_provider_integrates_with_streamable_http_transport() -> Non
 @pytest.mark.parametrize(
     ("as_metadata_hit_index", "expected_as_urls"),
     [
-        (
-            0,
-            ["https://auth.example.com/.well-known/oauth-authorization-server/org/t1"],
-        ),
+        (0, ["https://auth.example.com/.well-known/oauth-authorization-server/org/t1"]),
         (
             1,
             [
@@ -446,8 +423,7 @@ async def test_oauth_provider_integrates_with_streamable_http_transport() -> Non
     ],
 )
 async def test_discovery_well_known_fallback_and_rfc8414_order(
-    as_metadata_hit_index: int,
-    expected_as_urls: list[str],
+    as_metadata_hit_index: int, expected_as_urls: list[str]
 ) -> None:
     """Discovery falls back across RFC 9728 PRM paths and RFC 8414/OIDC path-insertion URLs in order."""
     issuer = "https://auth.example.com/org/t1"
@@ -496,11 +472,7 @@ async def test_discovery_well_known_fallback_and_rfc8414_order(
         token = await provider.get_access_token(f"{resource_url}?cursor=1#frag")
 
     assert token == "test-token-placeholder-oidc"
-    assert requested_urls == [
-        *prm_candidates,
-        *expected_as_urls,
-        "https://auth.example.com/org/t1/token",
-    ]
+    assert requested_urls == [*prm_candidates, *expected_as_urls, "https://auth.example.com/org/t1/token"]
 
 
 @pytest.mark.asyncio
@@ -546,9 +518,7 @@ async def test_cimd_mode_skips_dcr_and_sends_https_client_id() -> None:
 
     config = OAuthClientConfig(use_cimd=True, client_id=cimd_client_id)
     async with OAuthClientProvider(
-        config,
-        authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        config, authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
     ) as provider:
         token = await provider.get_access_token(resource_url)
 
@@ -616,14 +586,9 @@ async def test_confidential_client_token_endpoint_auth_methods(auth_method: str)
         state = urllib.parse.parse_qs(urllib.parse.urlsplit(auth_url).query)["state"][0]
         return f"http://127.0.0.1:8765/callback?code=conf-code&state={state}"
 
-    config = OAuthClientConfig(
-        client_id="conf-client",
-        client_secret="test-token-placeholder-secret",
-    )
+    config = OAuthClientConfig(client_id="conf-client", client_secret="test-token-placeholder-secret")
     async with OAuthClientProvider(
-        config,
-        authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        config, authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
     ) as provider:
         token = await provider.get_access_token(resource_url)
 
@@ -691,9 +656,7 @@ async def test_refresh_token_rotation_and_concurrency_serialization() -> None:
     raw_store = MemoryStore()
     storage = LitestarStoreOAuthTokenStorage(raw_store)
     await storage.set_client_registration(
-        resource_url,
-        {"client_id": "persisted-dcr-client", "token_endpoint_auth_method": "none"},
-        expires_in=3600,
+        resource_url, {"client_id": "persisted-dcr-client", "token_endpoint_auth_method": "none"}, expires_in=3600
     )
     await storage.set_tokens(
         resource_url,
@@ -708,17 +671,10 @@ async def test_refresh_token_rotation_and_concurrency_serialization() -> None:
 
     mock_transport = httpx2.MockTransport(_async_handler)
     async with (
-        OAuthClientProvider(
-            storage=storage,
-            authorization_handler=None,
-            transport=mock_transport,
-        ) as provider,
+        OAuthClientProvider(storage=storage, authorization_handler=None, transport=mock_transport) as provider,
         httpx2.AsyncClient(auth=provider, transport=mock_transport) as client,
     ):
-        resp_a, resp_b = await asyncio.gather(
-            client.get(resource_url),
-            client.get(resource_url),
-        )
+        resp_a, resp_b = await asyncio.gather(client.get(resource_url), client.get(resource_url))
 
     assert resp_a.status_code == 200
     assert resp_b.status_code == 200
@@ -773,9 +729,7 @@ async def test_refresh_preserves_existing_refresh_token_when_omitted_by_server()
     )
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="static-client"),
-        storage=storage,
-        transport=httpx2.MockTransport(_handler),
+        OAuthClientConfig(client_id="static-client"), storage=storage, transport=httpx2.MockTransport(_handler)
     ) as provider:
         token = await provider.get_access_token(resource_url)
 
@@ -803,9 +757,7 @@ async def test_403_insufficient_scope_step_up_merges_scopes_and_retries_once() -
                 return _json_response(
                     403,
                     {"error": "insufficient_scope"},
-                    headers={
-                        "WWW-Authenticate": 'Bearer error="insufficient_scope", scope="tools:write"',
-                    },
+                    headers={"WWW-Authenticate": 'Bearer error="insufficient_scope", scope="tools:write"'},
                 )
             return _json_response(200, {"status": "granted"})
         if url == "https://mcp.example.com/.well-known/oauth-protected-resource/mcp":
@@ -822,12 +774,7 @@ async def test_403_insufficient_scope_step_up_merges_scopes_and_retries_once() -
             )
         if url == "https://auth.example.com/token":
             return _json_response(
-                200,
-                {
-                    "access_token": stepped_token,
-                    "expires_in": 3600,
-                    "scope": "tools:read tools:write",
-                },
+                200, {"access_token": stepped_token, "expires_in": 3600, "scope": "tools:read tools:write"}
             )
         return _json_response(404, {"error": "not_found"})
 
@@ -873,37 +820,15 @@ async def test_403_insufficient_scope_step_up_merges_scopes_and_retries_once() -
 @pytest.mark.parametrize(
     ("status_code", "www_auth_header", "expected_attempts"),
     [
-        (
-            401,
-            'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"',
-            2,
-        ),
-        (
-            403,
-            'Bearer error="insufficient_scope", scope="tools:admin"',
-            2,
-        ),
-        (
-            403,
-            'Bearer error="forbidden_other"',
-            1,
-        ),
-        (
-            403,
-            'Bearer error="insufficient_scope", scope=""',
-            1,
-        ),
-        (
-            403,
-            None,
-            1,
-        ),
+        (401, 'Bearer resource_metadata="https://mcp.example.com/.well-known/oauth-protected-resource"', 2),
+        (403, 'Bearer error="insufficient_scope", scope="tools:admin"', 2),
+        (403, 'Bearer error="forbidden_other"', 1),
+        (403, 'Bearer error="insufficient_scope", scope=""', 1),
+        (403, None, 1),
     ],
 )
 async def test_auth_flow_bounded_retry_prevents_infinite_loops(
-    status_code: int,
-    www_auth_header: str | None,
-    expected_attempts: int,
+    status_code: int, www_auth_header: str | None, expected_attempts: int
 ) -> None:
     """Repeated `401` and `403 insufficient_scope` retry at most once, while non-step-up `403` never retries."""
     issuer = "https://auth.example.com"
@@ -933,8 +858,7 @@ async def test_auth_flow_bounded_retry_prevents_infinite_loops(
             )
         if url == "https://auth.example.com/token":
             return _json_response(
-                200,
-                {"access_token": f"test-token-placeholder-attempt-{attempts}", "expires_in": 3600},
+                200, {"access_token": f"test-token-placeholder-attempt-{attempts}", "expires_in": 3600}
             )
         return _json_response(404, {"error": "not_found"})
 
@@ -945,9 +869,7 @@ async def test_auth_flow_bounded_retry_prevents_infinite_loops(
     mock_transport = httpx2.MockTransport(_handler)
     async with (
         OAuthClientProvider(
-            OAuthClientConfig(client_id="loop-guard-client"),
-            authorization_handler=_authorize,
-            transport=mock_transport,
+            OAuthClientConfig(client_id="loop-guard-client"), authorization_handler=_authorize, transport=mock_transport
         ) as provider,
         httpx2.AsyncClient(auth=provider, transport=mock_transport) as client,
     ):
@@ -976,11 +898,7 @@ async def test_auth_flow_bounded_retry_prevents_infinite_loops(
         ("missing_authorization_handler", OAuthClientError, "authorization_handler"),
     ],
 )
-async def test_security_failure_matrix(
-    scenario: str,
-    expected_exc: type[Exception],
-    match_pattern: str,
-) -> None:
+async def test_security_failure_matrix(scenario: str, expected_exc: type[Exception], match_pattern: str) -> None:
     """Reject tampered state, RFC 9207/8414 issuer mismatches, SSRF metadata/endpoints, redirects, and missing handler."""
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
@@ -1040,9 +958,7 @@ async def test_security_failure_matrix(
     auth_cb: AuthorizationHandler | None = None if scenario == "missing_authorization_handler" else _authorize
 
     async with OAuthClientProvider(
-        config,
-        authorization_handler=auth_cb,
-        transport=httpx2.MockTransport(_handler),
+        config, authorization_handler=auth_cb, transport=httpx2.MockTransport(_handler)
     ) as provider:
         with pytest.raises(expected_exc, match=match_pattern):
             await provider.get_access_token(resource_url, www_authenticate=www_auth)
@@ -1209,8 +1125,7 @@ async def test_custom_outbound_url_policy_enforces_host_allowlist_on_discovery()
         return _json_response(404, {"error": "not_found"})
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="allowlist-client", url_policy=policy),
-        transport=httpx2.MockTransport(_handler),
+        OAuthClientConfig(client_id="allowlist-client", url_policy=policy), transport=httpx2.MockTransport(_handler)
     ) as provider:
         with pytest.raises(URLPolicyError, match="not permitted by allowed_hosts"):
             await provider.get_access_token("https://mcp.example.com/mcp")
@@ -1267,8 +1182,7 @@ async def test_protocol_and_payload_error_matrix(case_name: str, match_pattern: 
     )
     route_responses: dict[str, httpx2.Response] = {
         "https://mcp.example.com/.well-known/oauth-protected-resource/mcp": prm_responses.get(
-            case_name,
-            _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]}),
+            case_name, _json_response(200, {"resource": resource_url, "authorization_servers": [issuer]})
         ),
         "https://auth.example.com/.well-known/oauth-authorization-server": _json_response(200, as_doc),
         "https://auth.example.com/register": dcr_response,
@@ -1347,19 +1261,13 @@ def test_oauth_client_config_rejects_invalid_resource_url(bad_resource_url: str)
 
 def test_oauth_secrets_redacted_in_repr() -> None:
     """`OAuthTokenSet.__repr__` and `OAuthClientConfig.__repr__` redact token and secret material."""
-    tokens = OAuthTokenSet(
-        access_token="secret-access-token-value",
-        refresh_token="secret-refresh-token-value",
-    )
+    tokens = OAuthTokenSet(access_token="secret-access-token-value", refresh_token="secret-refresh-token-value")
     token_repr = repr(tokens)
     assert "secret-access-token-value" not in token_repr
     assert "secret-refresh-token-value" not in token_repr
     assert "'***'" in token_repr
 
-    config = OAuthClientConfig(
-        client_id="public-client-id",
-        client_secret="secret-client-credential",
-    )
+    config = OAuthClientConfig(client_id="public-client-id", client_secret="secret-client-credential")
     config_repr = repr(config)
     assert "secret-client-credential" not in config_repr
     assert "public-client-id" in config_repr
@@ -1385,8 +1293,7 @@ def test_oauth_secrets_redacted_in_repr() -> None:
     ],
 )
 async def test_authorize_endpoint_rejects_colliding_reserved_query_params(
-    reserved_param: str,
-    reserved_value: str,
+    reserved_param: str, reserved_value: str
 ) -> None:
     """`_authorize_interactively` rejects `authorization_endpoint` URLs containing reserved OAuth parameters."""
     issuer = "https://auth.example.com"
@@ -1412,9 +1319,7 @@ async def test_authorize_endpoint_rejects_colliding_reserved_query_params(
         return auth_url
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="c1"),
-        authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
     ) as provider:
         with pytest.raises(OAuthClientError, match="reserved OAuth query parameter"):
             await provider.get_access_token(resource_url)
@@ -1430,10 +1335,7 @@ async def test_authorize_endpoint_rejects_colliding_reserved_query_params(
         ("http://127.0.0.1:8765/callback?code=c&state={state}#frag", "fragment"),
     ],
 )
-async def test_callback_url_validates_origin_path_and_fragment(
-    callback_template: str,
-    match_pattern: str,
-) -> None:
+async def test_callback_url_validates_origin_path_and_fragment(callback_template: str, match_pattern: str) -> None:
     """`_authorize_interactively` rejects callback URLs that differ from `redirect_uri` or carry fragments."""
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
@@ -1459,9 +1361,7 @@ async def test_callback_url_validates_origin_path_and_fragment(
         return callback_template.format(state=state)
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="c1"),
-        authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
     ) as provider:
         with pytest.raises(OAuthClientError, match=match_pattern):
             await provider.get_access_token(resource_url)
@@ -1481,10 +1381,7 @@ async def test_callback_url_validates_origin_path_and_fragment(
         ("https://mcp.example.com/v", False),
     ],
 )
-async def test_prm_resource_verification_rfc9728(
-    prm_resource: str | None,
-    should_succeed: bool,
-) -> None:
+async def test_prm_resource_verification_rfc9728(prm_resource: str | None, should_succeed: bool) -> None:
     """RFC 9728 §3.3 requires PRM `resource` to match or be a same-origin path prefix of `server_key`."""
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/v2/mcp"
@@ -1508,8 +1405,7 @@ async def test_prm_resource_verification_rfc9728(
             )
         if url == "https://auth.example.com/token":
             return _json_response(
-                200,
-                {"access_token": "test-token-placeholder-prm", "token_type": "bearer", "expires_in": 3600},
+                200, {"access_token": "test-token-placeholder-prm", "token_type": "bearer", "expires_in": 3600}
             )
         return _json_response(404, {"error": "not_found"})
 
@@ -1518,9 +1414,7 @@ async def test_prm_resource_verification_rfc9728(
         return f"http://127.0.0.1:8765/callback?code=ok&state={state}"
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="c1"),
-        authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
     ) as provider:
         if should_succeed:
             assert await provider.get_access_token(resource_url) == "test-token-placeholder-prm"
@@ -1541,9 +1435,7 @@ async def test_prm_resource_verification_rfc9728(
         {"access_token": "valid-tok", "token_type": 123},
     ],
 )
-async def test_parse_token_response_rejects_unsafe_tokens_and_non_bearer_types(
-    token_payload: dict[str, Any],
-) -> None:
+async def test_parse_token_response_rejects_unsafe_tokens_and_non_bearer_types(token_payload: dict[str, Any]) -> None:
     """Token parser rejects control/whitespace characters in `access_token` and non-Bearer `token_type`."""
     issuer = "https://auth.example.com"
     resource_url = "https://mcp.example.com/mcp"
@@ -1571,9 +1463,7 @@ async def test_parse_token_response_rejects_unsafe_tokens_and_non_bearer_types(
         return f"http://127.0.0.1:8765/callback?code=ok&state={state}"
 
     async with OAuthClientProvider(
-        OAuthClientConfig(client_id="c1"),
-        authorization_handler=_authorize,
-        transport=httpx2.MockTransport(_handler),
+        OAuthClientConfig(client_id="c1"), authorization_handler=_authorize, transport=httpx2.MockTransport(_handler)
     ) as provider:
         with pytest.raises(OAuthClientError):
             await provider.get_access_token(resource_url)

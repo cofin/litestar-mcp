@@ -9,12 +9,7 @@ import msgspec
 
 from litestar_mcp.core.exceptions import LitestarMCPError
 
-__all__ = (
-    "OutboundURLPolicy",
-    "URLPolicyError",
-    "resolve_and_validate_url",
-    "validate_outbound_url",
-)
+__all__ = ("OutboundURLPolicy", "URLPolicyError", "resolve_and_validate_url", "validate_outbound_url")
 
 _HTTP_DEFAULT_PORT = 80
 _HTTPS_DEFAULT_PORT = 443
@@ -124,9 +119,7 @@ def _normalize_allowed_hosts(entries: "tuple[str, ...]") -> "set[str]":
 
 
 def _host_allowlist_candidates(
-    hostname: "str",
-    effective_port: "int",
-    ip_literal: "ipaddress.IPv4Address | ipaddress.IPv6Address | None",
+    hostname: "str", effective_port: "int", ip_literal: "ipaddress.IPv4Address | ipaddress.IPv6Address | None"
 ) -> "set[str]":
     """Return normalized lowercase host and `host:port` candidates for allowlist matching."""
     if isinstance(ip_literal, ipaddress.IPv6Address):
@@ -205,8 +198,7 @@ def _parse_and_check_syntax(url: "str", *, allow_insecure_http: "bool") -> "tupl
 
 
 def _validate_url_components(
-    url: "str",
-    effective_policy: "OutboundURLPolicy",
+    url: "str", effective_policy: "OutboundURLPolicy"
 ) -> "tuple[str, int, ipaddress.IPv4Address | ipaddress.IPv6Address | None]":
     """Validate URL against `effective_policy` and return `(hostname, effective_port, ip_literal)`."""
     hostname, effective_port = _parse_and_check_syntax(url, allow_insecure_http=effective_policy.allow_insecure_http)
@@ -270,13 +262,7 @@ async def resolve_and_validate_url(url: "str", *, policy: "OutboundURLPolicy | N
         return url
 
     try:
-        addrinfos = await anyio.to_thread.run_sync(
-            socket.getaddrinfo,
-            hostname,
-            effective_port,
-            0,
-            socket.SOCK_STREAM,
-        )
+        addrinfos = await anyio.to_thread.run_sync(socket.getaddrinfo, hostname, effective_port, 0, socket.SOCK_STREAM)
     except OSError as exc:
         msg = f"Failed to resolve outbound host {hostname!r}: {exc}"
         raise URLPolicyError(msg) from exc

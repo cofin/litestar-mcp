@@ -99,11 +99,7 @@ def test_agent_message_round_trip() -> None:
     call = ToolCall(name="calc", arguments={"expr": "1+1"}, call_id="c1")
     res = ToolResult(name="calc", content={"value": 2}, call_id="c1")
     msg = AgentMessage(
-        role="assistant",
-        content="Computed",
-        tool_calls=[call],
-        tool_results=[res],
-        agent_name="calculator",
+        role="assistant", content="Computed", tool_calls=[call], tool_results=[res], agent_name="calculator"
     )
     raw = msgspec.to_builtins(msg)
     reconstructed = msgspec.convert(raw, AgentMessage)
@@ -166,29 +162,16 @@ def test_agent_message_multimodal_parts_round_trip(parts: list[ContentPart]) -> 
         (
             "describe",
             [ContentPart(type="bytes", data=b"img", mime_type="image/png")],
-            (
-                ContentPart(type="text", text="describe"),
-                ContentPart(type="bytes", data=b"img", mime_type="image/png"),
-            ),
+            (ContentPart(type="text", text="describe"), ContentPart(type="bytes", data=b"img", mime_type="image/png")),
         ),
         (
             "ignored duplicate",
-            [
-                ContentPart(type="text", text="explicit"),
-                ContentPart(type="uri", uri="https://example.com/b.png"),
-            ],
-            (
-                ContentPart(type="text", text="explicit"),
-                ContentPart(type="uri", uri="https://example.com/b.png"),
-            ),
+            [ContentPart(type="text", text="explicit"), ContentPart(type="uri", uri="https://example.com/b.png")],
+            (ContentPart(type="text", text="explicit"), ContentPart(type="uri", uri="https://example.com/b.png")),
         ),
     ],
 )
-def test_agent_message_iter_parts(
-    content: str,
-    parts: list[ContentPart],
-    expected: tuple[ContentPart, ...],
-) -> None:
+def test_agent_message_iter_parts(content: str, parts: list[ContentPart], expected: tuple[ContentPart, ...]) -> None:
     """AgentMessage.iter_parts normalizes text content and multimodal parts consistently."""
     msg = AgentMessage(role="user", content=content, parts=parts)
     assert msg.iter_parts() == expected
@@ -197,11 +180,7 @@ def test_agent_message_iter_parts(
 def test_stateful_skill_instance_reused() -> None:
     """Agent instantiates skill classes once during initialization."""
     CountingSkill.init_count = 0
-    agent = Agent(
-        name="worker",
-        instructions="Work hard.",
-        skills=[CountingSkill],
-    )
+    agent = Agent(name="worker", instructions="Work hard.", skills=[CountingSkill])
     assert CountingSkill.init_count == 1
     assert len(agent.tool_set) == 1
     assert agent.tool_set[0].name == "do_count"
@@ -287,19 +266,11 @@ def test_non_task_modes_do_not_attach_finish_task(mode: Any) -> None:
             {"status": "ok"},
             {},
         ),
-        (
-            str,
-            {"result": "plain answer"},
-            "plain answer",
-            {"result": 123},
-        ),
+        (str, {"result": "plain answer"}, "plain answer", {"result": 123}),
     ],
 )
 async def test_task_mode_finish_task_schema_and_validation(
-    output_schema: Any,
-    valid_args: dict[str, Any],
-    expected_result: Any,
-    invalid_args: dict[str, Any],
+    output_schema: Any, valid_args: dict[str, Any], expected_result: Any, invalid_args: dict[str, Any]
 ) -> None:
     """Agent in task mode attaches finish_task and validates arguments against output_schema."""
     agent = Agent(name="task_worker", mode="task", output_schema=output_schema)
@@ -318,9 +289,7 @@ async def test_task_mode_finish_task_schema_and_validation(
 @pytest.mark.anyio
 async def test_agent_as_tool_default_prompt_and_model_override() -> None:
     """Agent.as_tool() exposes prompt: str by default and forwards model overrides."""
-    mock_model = MockModelClient(
-        responses=[[ModelDelta(event_type="delta", text="Processed prompt response.")]],
-    )
+    mock_model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="Processed prompt response.")]])
     specialist = Agent(name="summarizer", description="Summarize text.", instructions="Be concise.")
     agent_tool = specialist.as_tool(name="run_summarizer", model=mock_model)
 
@@ -359,11 +328,7 @@ async def test_agent_as_tool_default_prompt_and_model_override() -> None:
                 "required": ["query"],
                 "additionalProperties": False,
             },
-            {
-                "type": "object",
-                "properties": {"count": {"type": "integer"}},
-                "required": ["count"],
-            },
+            {"type": "object", "properties": {"count": {"type": "integer"}}, "required": ["count"]},
             {"query": "agents"},
             '{"count": 3}',
             {"count": 3},
@@ -381,12 +346,7 @@ async def test_agent_as_tool_typed_input_and_output_validation(
 ) -> None:
     """Agent.as_tool() validates structured inputs, sends canonical JSON, and validates outputs."""
     mock_model = MockModelClient(responses=[[ModelDelta(event_type="delta", text=model_text)]])
-    agent = Agent(
-        name="researcher",
-        input_schema=input_schema,
-        output_schema=output_schema,
-        model=mock_model,
-    )
+    agent = Agent(name="researcher", input_schema=input_schema, output_schema=output_schema, model=mock_model)
     agent_tool = agent.as_tool()
     assert agent_tool.output_schema is not None
     assert agent_tool.output_schema["type"] == "object"
@@ -418,10 +378,7 @@ async def test_agent_tools_accept_dynamic_workflow_and_workflow_node() -> None:
     workflow = DynamicWorkflow(name="echo_pipeline", input_schema=WorkflowInput)
     workflow.add_node("upper", handler=lambda ctx: str(ctx.get("query", "")).upper())
 
-    standalone_node = WorkflowNode(
-        name="double_node",
-        handler=lambda ctx: int(ctx.get("value", 0)) * 2,
-    )
+    standalone_node = WorkflowNode(name="double_node", handler=lambda ctx: int(ctx.get("value", 0)) * 2)
 
     @tool(name="ping_tool")
     def ping(label: str) -> str:
@@ -430,10 +387,7 @@ async def test_agent_tools_accept_dynamic_workflow_and_workflow_node() -> None:
 
     tool_node = ToolNode(name="ping_step", tool=ping)
 
-    agent = Agent(
-        name="orchestrator",
-        tools=[workflow, standalone_node, tool_node],
-    )
+    agent = Agent(name="orchestrator", tools=[workflow, standalone_node, tool_node])
     tools_by_name = {t.name: t for t in agent.tool_set}
     assert set(tools_by_name) == {"echo_pipeline", "double_node", "ping_step"}
 
@@ -526,8 +480,7 @@ def test_agent_group_rejects_invalid_delegation_mode(bad_mode: Any) -> None:
     ],
 )
 def test_agent_group_delegation_modes_expose_expected_tools(
-    delegation_mode: Any,
-    expected_tool_names: list[str],
+    delegation_mode: Any, expected_tool_names: list[str]
 ) -> None:
     """AgentGroup exposes handoff, typed specialist tools, or both on coordinator."""
     coordinator = Agent(name="coordinator")
@@ -551,27 +504,18 @@ async def test_agent_group_tool_delegation_executes_typed_specialist() -> None:
                     tool_name="math_specialist",
                     call_id="call_spec",
                     arguments={"topic": "primes", "max_items": 2},
-                ),
+                )
             ],
-            [
-                ModelDelta(event_type="delta", text="Specialist returned findings."),
-            ],
-        ],
+            [ModelDelta(event_type="delta", text="Specialist returned findings.")],
+        ]
     )
     specialist_model = MockModelClient(
-        responses=[
-            [
-                ModelDelta(event_type="delta", text='{"topic": "primes", "items": ["2", "3"]}'),
-            ],
-        ],
+        responses=[[ModelDelta(event_type="delta", text='{"topic": "primes", "items": ["2", "3"]}')]]
     )
 
     coordinator = Agent(name="coordinator", model=coordinator_model)
     specialist = Agent(
-        name="math_specialist",
-        input_schema=ResearchQuery,
-        output_schema=ResearchFindings,
-        model=specialist_model,
+        name="math_specialist", input_schema=ResearchQuery, output_schema=ResearchFindings, model=specialist_model
     )
     group = AgentGroup(coordinator=coordinator, specialists=[specialist], delegation_mode="tool")
     runtime = AgentRuntime(target=group)
@@ -580,10 +524,7 @@ async def test_agent_group_tool_delegation_executes_typed_specialist() -> None:
     assert result.content == "Specialist returned findings."
     assert result.agent_name == "coordinator"
     assert len(specialist_model.call_history) == 1
-    assert decode_json(specialist_model.call_history[0]["messages"][-1].content) == {
-        "topic": "primes",
-        "max_items": 2,
-    }
+    assert decode_json(specialist_model.call_history[0]["messages"][-1].content) == {"topic": "primes", "max_items": 2}
 
 
 def test_agent_group_tool_mode_rejects_coordinator_tool_name_collision() -> None:
@@ -619,18 +560,10 @@ def test_resolve_transfer_returns_specialist() -> None:
     specialist = Agent(name="specialist")
     group = AgentGroup(coordinator=coordinator, specialists=[specialist])
 
-    valid_call = ToolCall(
-        name=TRANSFER_TOOL_NAME,
-        arguments={"target_agent": "specialist"},
-        call_id="c1",
-    )
+    valid_call = ToolCall(name=TRANSFER_TOOL_NAME, arguments={"target_agent": "specialist"}, call_id="c1")
     assert group.resolve_transfer(valid_call) is specialist
 
-    unknown_call = ToolCall(
-        name=TRANSFER_TOOL_NAME,
-        arguments={"target_agent": "missing"},
-        call_id="c2",
-    )
+    unknown_call = ToolCall(name=TRANSFER_TOOL_NAME, arguments={"target_agent": "missing"}, call_id="c2")
     assert group.resolve_transfer(unknown_call) is None
 
     other_call = ToolCall(name="other_tool", arguments={}, call_id="c3")
@@ -662,31 +595,22 @@ async def test_agent_group_heterogeneous_multi_model_dispatch() -> None:
                     tool_name="transfer_to_agent",
                     call_id="call_transfer",
                     arguments={"target_agent": "math_specialist", "reason": "Requires addition"},
-                ),
-            ],
-        ],
+                )
+            ]
+        ]
     )
     specialist_model = MockModelClient(
         responses=[
             [
                 ModelDelta(
-                    event_type="tool_call",
-                    tool_name="add_numbers",
-                    call_id="call_add",
-                    arguments={"a": 10, "b": 32},
-                ),
+                    event_type="tool_call", tool_name="add_numbers", call_id="call_add", arguments={"a": 10, "b": 32}
+                )
             ],
-            [
-                ModelDelta(event_type="delta", text="The sum is 42."),
-            ],
-        ],
+            [ModelDelta(event_type="delta", text="The sum is 42.")],
+        ]
     )
 
-    coordinator = Agent(
-        name="triage_coordinator",
-        instructions="Triage user questions.",
-        model=coordinator_model,
-    )
+    coordinator = Agent(name="triage_coordinator", instructions="Triage user questions.", model=coordinator_model)
     specialist = Agent(
         name="math_specialist",
         instructions="Compute math accurately.",
@@ -697,11 +621,7 @@ async def test_agent_group_heterogeneous_multi_model_dispatch() -> None:
     runtime = AgentRuntime(target=group)
 
     result = await runtime.run_turn(
-        TurnRequest(
-            session_id="hetero_session",
-            turn_id="turn_1",
-            user_message="What is 10 + 32?",
-        ),
+        TurnRequest(session_id="hetero_session", turn_id="turn_1", user_message="What is 10 + 32?")
     )
 
     assert result.content == "The sum is 42."

@@ -15,20 +15,12 @@ logger = logging.getLogger(__name__)
 telemetry = TelemetryConfig(
     enable_spans=True,
     tracer_name="my_app.mcp",
-    resource_attributes={
-        "service.name": "notes-mcp",
-        "deployment.environment": "production",
-    },
+    resource_attributes={"service.name": "notes-mcp", "deployment.environment": "production"},
 )
 span_manager = SpanManager(telemetry)
 
 
-async def before_tool_call(
-    tool_name: str,
-    arguments: dict[str, Any],
-    request: Request[Any, Any, Any],
-    /,
-) -> None:
+async def before_tool_call(tool_name: str, arguments: dict[str, Any], request: Request[Any, Any, Any], /) -> None:
     """Record tool invocation start on the request state."""
     request.state["active_mcp_tool"] = tool_name
     request.state["active_mcp_arg_keys"] = sorted(arguments.keys())
@@ -55,12 +47,7 @@ async def after_tool_call(
             "mcp.tool.failed": exception is not None,
         },
     ):
-        logger.info(
-            "mcp_tool=%s duration_s=%0.4f failed=%s",
-            tool_name,
-            duration,
-            exception is not None,
-        )
+        logger.info("mcp_tool=%s duration_s=%0.4f failed=%s", tool_name, duration, exception is not None)
 
 
 @get("/notes/summary", mcp_tool="summarize_notes")
@@ -76,15 +63,9 @@ notes_agent = Agent(
 )
 agent_runtime = AgentRuntime(notes_agent, span_manager=span_manager)
 
-mcp_config = MCPConfig(
-    before_tool_call=before_tool_call,
-    after_tool_call=after_tool_call,
-)
+mcp_config = MCPConfig(before_tool_call=before_tool_call, after_tool_call=after_tool_call)
 
-app = Litestar(
-    route_handlers=[summarize_notes],
-    plugins=[LitestarMCP(mcp_config), agent_runtime],
-)
+app = Litestar(route_handlers=[summarize_notes], plugins=[LitestarMCP(mcp_config), agent_runtime])
 # --8<-- [end:example]
 
 

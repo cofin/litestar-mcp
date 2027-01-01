@@ -102,17 +102,10 @@ class CallMcpToolAction(msgspec.Struct, frozen=True):
 
     def to_a2ui_dict(self) -> dict[str, Any]:
         """Serialize the action to an A2UI v1.0 `callMcpTool` invocation object."""
-        args: dict[str, Any] = {
-            "name": self.name,
-            "arguments": _serialize_bound_value(self.arguments),
-        }
+        args: dict[str, Any] = {"name": self.name, "arguments": _serialize_bound_value(self.arguments)}
         if self.target_data_path is not None:
             args["targetDataPath"] = self.target_data_path
-        return {
-            "@call": "callMcpTool",
-            "catalogId": A2UI_MCP_CATALOG_ID,
-            "args": args,
-        }
+        return {"@call": "callMcpTool", "catalogId": A2UI_MCP_CATALOG_ID, "args": args}
 
 
 class EventAction(msgspec.Struct, frozen=True):
@@ -128,12 +121,7 @@ class EventAction(msgspec.Struct, frozen=True):
 
     def to_a2ui_dict(self) -> dict[str, Any]:
         """Serialize the action to an A2UI v1.0 `{"event": ...}` object."""
-        return {
-            "event": {
-                "name": self.name,
-                "context": _serialize_bound_value(self.context),
-            }
-        }
+        return {"event": {"name": self.name, "context": _serialize_bound_value(self.context)}}
 
 
 UIAction = CallMcpToolAction | EventAction
@@ -151,12 +139,7 @@ class Text(msgspec.Struct, frozen=True, kw_only=True):
 
     def to_a2ui_dict(self) -> dict[str, Any]:
         """Serialize this component into an A2UI v1.0 component dictionary."""
-        return {
-            "id": self.id,
-            "component": "Text",
-            "text": _serialize_bound_value(self.text),
-            "variant": self.variant,
-        }
+        return {"id": self.id, "component": "Text", "text": _serialize_bound_value(self.text), "variant": self.variant}
 
 
 class Button(msgspec.Struct, frozen=True, kw_only=True):
@@ -314,10 +297,7 @@ class ChartSeries(msgspec.Struct, frozen=True, kw_only=True):
 
     def to_a2ui_dict(self) -> dict[str, str]:
         """Serialize this series definition to an A2UI dictionary."""
-        payload: dict[str, str] = {
-            "label": self.label,
-            "valueKey": self.value_key,
-        }
+        payload: dict[str, str] = {"label": self.label, "valueKey": self.value_key}
         if self.color is not None:
             payload["color"] = self.color
         return payload
@@ -491,10 +471,7 @@ class UISurface(msgspec.Struct, frozen=True):
         return [component.to_a2ui_dict() for component in _iter_components(self.root)]
 
     def to_a2ui_messages(
-        self,
-        *,
-        include_data_model: bool = True,
-        data_model: dict[str, Any] | None = None,
+        self, *, include_data_model: bool = True, data_model: dict[str, Any] | None = None
     ) -> list[A2UIMessage]:
         """Compile this surface into validated A2UI v1.0 message envelopes.
 
@@ -509,17 +486,14 @@ class UISurface(msgspec.Struct, frozen=True):
             validate_a2ui_message(
                 A2UIMessage(
                     create_surface=A2UICreateSurface(
-                        surface_id=self.surface_id,
-                        catalog_id=self.catalog_id,
-                        send_data_model=self.send_data_model,
+                        surface_id=self.surface_id, catalog_id=self.catalog_id, send_data_model=self.send_data_model
                     )
                 )
             ),
             validate_a2ui_message(
                 A2UIMessage(
                     update_components=A2UIUpdateComponents(
-                        surface_id=self.surface_id,
-                        components=self.flatten_components(),
+                        surface_id=self.surface_id, components=self.flatten_components()
                     )
                 )
             ),
@@ -530,21 +504,14 @@ class UISurface(msgspec.Struct, frozen=True):
                 validate_a2ui_message(
                     A2UIMessage(
                         update_data_model=A2UIUpdateDataModel(
-                            surface_id=self.surface_id,
-                            path="/",
-                            value=copy.deepcopy(dict(effective_data)),
+                            surface_id=self.surface_id, path="/", value=copy.deepcopy(dict(effective_data))
                         )
                     )
                 )
             )
         return messages
 
-    def to_a2ui_json(
-        self,
-        *,
-        include_data_model: bool = True,
-        data_model: dict[str, Any] | None = None,
-    ) -> str:
+    def to_a2ui_json(self, *, include_data_model: bool = True, data_model: dict[str, Any] | None = None) -> str:
         """Encode the compiled A2UI v1.0 messages as a UTF-8 JSON array string.
 
         Args:
@@ -581,17 +548,14 @@ class UISurface(msgspec.Struct, frozen=True):
         """
         if include_layout:
             messages: list[A2UIMessage] | tuple[A2UIMessage, ...] = self.to_a2ui_messages(
-                include_data_model=data is not None or self.data_model is not None,
-                data_model=data,
+                include_data_model=data is not None or self.data_model is not None, data_model=data
             )
         elif data is not None:
             messages = [
                 validate_a2ui_message(
                     A2UIMessage(
                         update_data_model=A2UIUpdateDataModel(
-                            surface_id=self.surface_id,
-                            path="/",
-                            value=copy.deepcopy(dict(data)),
+                            surface_id=self.surface_id, path="/", value=copy.deepcopy(dict(data))
                         )
                     )
                 )
@@ -704,10 +668,7 @@ def register_dual_ui_surface(
         },
     )
     def serve_a2ui_surface() -> Response[str]:
-        return Response(
-            content=surface.to_a2ui_json(include_data_model=include_data_model),
-            media_type=A2UI_MIME_TYPE,
-        )
+        return Response(content=surface.to_a2ui_json(include_data_model=include_data_model), media_type=A2UI_MIME_TYPE)
 
     mcp_app_name = f"{surface.surface_id}_mcp_app"
     mcp_app_path = _standalone_resource_internal_path(base_path, resolved_ui_uri, mcp_app_name)
@@ -725,10 +686,7 @@ def register_dual_ui_surface(
         },
     )
     def serve_mcp_app_surface() -> Response[str]:
-        return Response(
-            content=surface.to_mcp_app_html(),
-            media_type=UI_MIME_TYPE,
-        )
+        return Response(content=surface.to_mcp_app_html(), media_type=UI_MIME_TYPE)
 
     plugin.register_dynamic_handler(serve_a2ui_surface)
     plugin.register_dynamic_handler(serve_mcp_app_surface)

@@ -28,12 +28,7 @@ def test_notes_advanced_alchemy_dishka_example_round_trip(tmp_path: "Path") -> "
         resource_names = {resource["name"] for resource in resources}
         assert {"notes_schema", "app_info"}.issubset(resource_names)
 
-        app_info_resource = rpc(
-            client,
-            "resources/read",
-            {"uri": "litestar://app_info"},
-            headers=headers,
-        )
+        app_info_resource = rpc(client, "resources/read", {"uri": "litestar://app_info"}, headers=headers)
         app_info_payload = json.loads(app_info_resource["result"]["contents"][0]["text"])
 
         assert app_info_payload["backend"] == "advanced_alchemy"
@@ -57,12 +52,7 @@ def test_notes_advanced_alchemy_dishka_example_round_trip(tmp_path: "Path") -> "
 
         assert any(item["id"] == note_id for item in listed_payload["items"])
 
-        deleted = rpc(
-            client,
-            "tools/call",
-            {"name": "delete_note", "arguments": {"note_id": note_id}},
-            headers=headers,
-        )
+        deleted = rpc(client, "tools/call", {"name": "delete_note", "arguments": {"note_id": note_id}}, headers=headers)
         deleted_payload = parse_tool_payload(deleted)
 
         assert deleted_payload == {"deleted": True, "note_id": note_id}

@@ -34,10 +34,7 @@ QUEUES_INSTALLED: bool = importlib.util.find_spec("litestar_queues") is not None
 def get_queues_module() -> Any:
     """Lazily import litestar_queues or raise informative error."""
     if _missing_queues_exc is not None or litestar_queues is None:
-        raise MissingDependencyError(
-            package="litestar-queues",
-            extra="queues",
-        ) from _missing_queues_exc
+        raise MissingDependencyError(package="litestar-queues", extra="queues") from _missing_queues_exc
     return litestar_queues
 
 
@@ -183,12 +180,7 @@ async def _run_agent_turn_body(envelope: dict[str, Any]) -> dict[str, Any]:
 
 
 if task is not None:
-    run_agent_turn = task(
-        "litestar_mcp.agent.run_turn",
-        queue="agent",
-        retries=0,
-        timeout=1800,
-    )(_run_agent_turn_body)
+    run_agent_turn = task("litestar_mcp.agent.run_turn", queue="agent", retries=0, timeout=1800)(_run_agent_turn_body)
 else:
     run_agent_turn = _run_agent_turn_body
 
@@ -204,9 +196,7 @@ class QueuedTurnManager:
     """Optional Litestar `ChannelsPlugin` service used to publish streamed agent frames."""
 
     def __init__(
-        self,
-        queue_service: NamedDependency[Any | None] = None,
-        channels: NamedDependency[Any | None] = None,
+        self, queue_service: NamedDependency[Any | None] = None, channels: NamedDependency[Any | None] = None
     ) -> None:
         """Initialize QueuedTurnManager with queue_service and channels dependencies."""
         self.queue_service = queue_service
@@ -238,21 +228,14 @@ class QueuedTurnManager:
 
         if self.queue_service is not None:
             await self.queue_service.enqueue(
-                run_agent_turn,
-                envelope=envelope_dict,
-                key=f"agent-turn:{session_id}:{tid}",
-                queue="agent",
+                run_agent_turn, envelope=envelope_dict, key=f"agent-turn:{session_id}:{tid}", queue="agent"
             )
         else:
             enqueue_fn = getattr(run_agent_turn, "enqueue", None)
             if not callable(enqueue_fn):
                 msg = "QueuedTurnManager requires a configured queue_service or callable enqueue task"
                 raise ImproperlyConfiguredException(msg)
-            await cast("Any", enqueue_fn)(
-                envelope=envelope_dict,
-                key=f"agent-turn:{session_id}:{tid}",
-                queue="agent",
-            )
+            await cast("Any", enqueue_fn)(envelope=envelope_dict, key=f"agent-turn:{session_id}:{tid}", queue="agent")
         return tid
 
 

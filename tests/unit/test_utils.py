@@ -11,13 +11,7 @@ from dishka.integrations.litestar import FromDishka, inject
 
 from litestar_mcp import mcp_tool
 from litestar_mcp.core._cursor import decode_cursor, encode_cursor
-from litestar_mcp.utils import (
-    expand_template,
-    get_handler_function,
-    get_mcp_metadata,
-    match_uri,
-    parse_template,
-)
+from litestar_mcp.utils import expand_template, get_handler_function, get_mcp_metadata, match_uri, parse_template
 from tests.unit.conftest import create_app_with_handler
 
 

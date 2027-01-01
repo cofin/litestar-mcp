@@ -65,10 +65,7 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.registry import PromptRegistration
     from litestar_mcp.mcp.skills import SkillCatalog
 
-__all__ = (
-    "ACPConnectionState",
-    "ACPService",
-)
+__all__ = ("ACPConnectionState", "ACPService")
 
 _T = TypeVar("_T")
 _logger = logging.getLogger(__name__)
@@ -81,13 +78,7 @@ class _OwnerToolContext(ToolContext):
 
     __slots__ = ("_explicit_owner",)
 
-    def __init__(
-        self,
-        owner: "str",
-        *,
-        session_id: "str | None" = None,
-        base: "ToolContext | None" = None,
-    ) -> "None":
+    def __init__(self, owner: "str", *, session_id: "str | None" = None, base: "ToolContext | None" = None) -> "None":
         if base is not None:
             super().__init__(
                 user=base.user,
@@ -264,11 +255,7 @@ class ACPService:
         return await handler(params, connection, state, context)
 
     async def handle_notification(
-        self,
-        method: "str",
-        params: "dict[str, Any]",
-        connection: "ACPPeer",
-        state: "ACPConnectionState",
+        self, method: "str", params: "dict[str, Any]", connection: "ACPPeer", state: "ACPConnectionState"
     ) -> "None":
         """Dispatch an inbound ACP JSON-RPC 2.0 notification.
 
@@ -348,11 +335,7 @@ class ACPService:
         return state.owner or ANONYMOUS_OWNER
 
     def _resolve_turn_context(
-        self,
-        state: "ACPConnectionState",
-        owner: "str",
-        session_id: "str",
-        context: "ToolContext | None" = None,
+        self, state: "ACPConnectionState", owner: "str", session_id: "str", context: "ToolContext | None" = None
     ) -> "ToolContext | None":
         effective_ctx = context if context is not None else state.context
         if owner != ANONYMOUS_OWNER and (effective_ctx is None or effective_ctx.owner_key() != owner):
@@ -387,11 +370,7 @@ class ACPService:
 
     def _build_mode_state(self, current_mode_id: "str | None") -> "SessionModeState":
         modes = [
-            SessionMode(
-                id=agent.name,
-                name=agent.name,
-                description=agent.description or None,
-            )
+            SessionMode(id=agent.name, name=agent.name, description=agent.description or None)
             for agent in self._available_agents()
         ]
         return SessionModeState(current_mode_id=self._resolve_mode_id(current_mode_id), available_modes=modes)
@@ -421,19 +400,13 @@ class ACPService:
         await self._send_update(
             connection,
             session_id,
-            {
-                "sessionUpdate": "available_commands_update",
-                "availableCommands": msgspec.to_builtins(commands),
-            },
+            {"sessionUpdate": "available_commands_update", "availableCommands": msgspec.to_builtins(commands)},
         )
 
     def _handle_initialize(self, params: "dict[str, Any]", state: "ACPConnectionState") -> "InitializeResult":
         req = self._decode_params(params, InitializeParams)
         if isinstance(req.protocol_version, bool) or req.protocol_version < 1:
-            raise ACPError(
-                ACP_UNSUPPORTED_PROTOCOL_VERSION,
-                f"Unsupported ACP protocolVersion: {req.protocol_version}",
-            )
+            raise ACPError(ACP_UNSUPPORTED_PROTOCOL_VERSION, f"Unsupported ACP protocolVersion: {req.protocol_version}")
 
         negotiated = min(req.protocol_version, ACP_PROTOCOL_VERSION)
         state.protocol_version = negotiated
@@ -475,12 +448,7 @@ class ACPService:
         default_mode = self._default_mode_id()
         default_config = {opt.id: opt.current_value for opt in self._config_options}
 
-        meta = await self._session_index.create(
-            owner,
-            cwd=req.cwd,
-            mode_id=default_mode,
-            config_values=default_config,
-        )
+        meta = await self._session_index.create(owner, cwd=req.cwd, mode_id=default_mode, config_values=default_config)
         async with self._runtime.sessions.lock(owner, meta.session_id):
             await self._runtime.sessions.save(owner, meta.session_id, [])
 
@@ -519,10 +487,7 @@ class ACPService:
                 await self._send_update(
                     connection,
                     meta.session_id,
-                    {
-                        "sessionUpdate": update_kind,
-                        "content": {"type": "text", "text": message.content},
-                    },
+                    {"sessionUpdate": update_kind, "content": {"type": "text", "text": message.content}},
                 )
 
         await self._emit_available_commands(connection, meta.session_id, state, context)
@@ -568,17 +533,10 @@ class ACPService:
         req = self._decode_params(params, SessionListParams)
         owner = self._resolve_owner(state, context)
         try:
-            items, next_cursor = await self._session_index.list_sessions(
-                owner,
-                cwd=req.cwd,
-                cursor=req.cursor,
-            )
+            items, next_cursor = await self._session_index.list_sessions(owner, cwd=req.cwd, cursor=req.cursor)
         except ValueError as exc:
             raise ACPError(INVALID_PARAMS, str(exc)) from exc
-        return SessionListResult(
-            sessions=[item.to_session_info() for item in items],
-            next_cursor=next_cursor,
-        )
+        return SessionListResult(sessions=[item.to_session_info() for item in items], next_cursor=next_cursor)
 
     async def _handle_session_fork(
         self,
@@ -591,12 +549,7 @@ class ACPService:
         req = self._decode_params(params, SessionForkParams)
         validate_mcp_servers(req.mcp_servers, self._config.mcp_server_policy)
         owner = self._resolve_owner(state, context)
-        forked = await self._session_index.fork(
-            owner,
-            req.session_id,
-            self._runtime.sessions,
-            cwd=req.cwd or None,
-        )
+        forked = await self._session_index.fork(owner, req.session_id, self._runtime.sessions, cwd=req.cwd or None)
         return SessionNewResult(
             session_id=forked.session_id,
             modes=self._build_mode_state(forked.mode_id),
@@ -643,12 +596,7 @@ class ACPService:
 
         await self._session_index.update(msgspec.structs.replace(meta, mode_id=req.mode_id))
         await self._send_update(
-            connection,
-            req.session_id,
-            {
-                "sessionUpdate": "current_mode_update",
-                "currentModeId": req.mode_id,
-            },
+            connection, req.session_id, {"sessionUpdate": "current_mode_update", "currentModeId": req.mode_id}
         )
         return {}
 
@@ -679,30 +627,19 @@ class ACPService:
         updated_options = self._build_config_options(updated_meta.config_values)
         serialized_options = msgspec.to_builtins(updated_options)
         await self._send_update(
-            connection,
-            req.session_id,
-            {
-                "sessionUpdate": "config_option_update",
-                "configOptions": serialized_options,
-            },
+            connection, req.session_id, {"sessionUpdate": "config_option_update", "configOptions": serialized_options}
         )
         return {"configOptions": serialized_options}
 
     async def _translate_and_emit_frame(
-        self,
-        frame: "AgentStreamFrame",
-        connection: "ACPPeer",
-        meta: "ACPSessionMetadata",
+        self, frame: "AgentStreamFrame", connection: "ACPPeer", meta: "ACPSessionMetadata"
     ) -> "ACPSessionMetadata":
         text_update_kind = _TEXT_FRAME_UPDATE_KINDS.get(frame.event_type)
         if text_update_kind is not None and frame.text:
             await self._send_update(
                 connection,
                 meta.session_id,
-                {
-                    "sessionUpdate": text_update_kind,
-                    "content": {"type": "text", "text": frame.text},
-                },
+                {"sessionUpdate": text_update_kind, "content": {"type": "text", "text": frame.text}},
             )
             return meta
 
@@ -745,10 +682,7 @@ class ACPService:
             await self._send_update(
                 connection,
                 effective_meta.session_id,
-                {
-                    "sessionUpdate": "current_mode_update",
-                    "currentModeId": frame.agent_name,
-                },
+                {"sessionUpdate": "current_mode_update", "currentModeId": frame.agent_name},
             )
             return effective_meta
 

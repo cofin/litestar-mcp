@@ -8,12 +8,7 @@ comments, and snippets that fail to compile as standalone Python.
 from pathlib import Path
 
 import pytest
-from tools.ci.validate_doc_markers import (
-    find_disallowed_comments,
-    iter_marker_blocks,
-    main,
-    validate_file,
-)
+from tools.ci.validate_doc_markers import find_disallowed_comments, iter_marker_blocks, main, validate_file
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -32,11 +27,7 @@ def test_iter_marker_blocks_parses_pymdownx_snippet_sections() -> None:
 
 
 @pytest.mark.parametrize(
-    "source",
-    [
-        "# --8<-- [start:example]\nx = 1\n",
-        "# --8<-- [start:example]\nx = 1\n# --8<-- [end:other]\n",
-    ],
+    "source", ["# --8<-- [start:example]\nx = 1\n", "# --8<-- [start:example]\nx = 1\n# --8<-- [end:other]\n"]
 )
 def test_iter_marker_blocks_rejects_unterminated_section(source: str) -> None:
     """iter_marker_blocks raises ValueError when # --8<-- [end:example] is missing or mismatched."""

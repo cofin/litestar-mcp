@@ -37,10 +37,7 @@ def build_app() -> Litestar:
     """Construct the Litestar app with the MCP plugin wired in."""
     # --8<-- [start:example]
     mcp_config = MCPConfig(name="Hello World API")
-    app = Litestar(
-        route_handlers=[hello, status],
-        plugins=[LitestarMCP(mcp_config)],
-    )
+    app = Litestar(route_handlers=[hello, status], plugins=[LitestarMCP(mcp_config)])
     # --8<-- [end:example]
     return app
 

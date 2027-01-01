@@ -60,10 +60,7 @@ class InjectedPromptController(PromptController):
     @prompt(title="Multi Turn", description="Multi turn prompt.")
     def conversation(self) -> list[PromptMessage]:
         """Return user and assistant messages."""
-        return [
-            PromptMessage.user("How do I fix this?"),
-            PromptMessage.assistant("Follow these steps."),
-        ]
+        return [PromptMessage.user("How do I fix this?"), PromptMessage.assistant("Follow these steps.")]
 
 
 def test_prompt_message_rejects_system_role() -> None:
@@ -79,9 +76,7 @@ def test_prompt_controller_guards_enforced_on_get() -> None:
 
     with TestClient(app=app) as client:
         res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "guarded/secret", "arguments": {"secret_id": "top_secret"}},
+            client, "prompts/get", {"name": "guarded/secret", "arguments": {"secret_id": "top_secret"}}
         ).json()
         assert "error" in res
         assert "result" not in res
@@ -101,11 +96,7 @@ def test_prompt_controller_dependencies_injected() -> None:
         assert "service" in arg_names
         assert "greeting" not in arg_names
 
-        get_res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "ops/triage", "arguments": {"service": "payments"}},
-        ).json()
+        get_res = mcp_post(client, "prompts/get", {"name": "ops/triage", "arguments": {"service": "payments"}}).json()
         assert "result" in get_res
         messages = get_res["result"]["messages"]
         assert len(messages) == 1
@@ -118,11 +109,7 @@ def test_prompt_messages_use_only_user_and_assistant_roles() -> None:
     app = Litestar(plugins=[LitestarMCP(config=config)])
 
     with TestClient(app=app) as client:
-        get_res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "ops/conversation", "arguments": {}},
-        ).json()
+        get_res = mcp_post(client, "prompts/get", {"name": "ops/conversation", "arguments": {}}).json()
         messages = get_res["result"]["messages"]
         roles = [m["role"] for m in messages]
         for role in roles:
@@ -135,11 +122,7 @@ def test_instructions_prefix_first_user_message() -> None:
     app = Litestar(plugins=[LitestarMCP(config=config)])
 
     with TestClient(app=app) as client:
-        get_res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "ops/triage", "arguments": {"service": "cache"}},
-        ).json()
+        get_res = mcp_post(client, "prompts/get", {"name": "ops/triage", "arguments": {"service": "cache"}}).json()
         messages = get_res["result"]["messages"]
         assert messages[0]["role"] == "user"
         assert messages[0]["content"]["text"].startswith("RULES\n\n")
@@ -216,9 +199,7 @@ async def test_prompt_controller_dishka_injection_and_schema_filtering() -> None
         assert arg_names == ["subject"]
 
         get_res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "dishka_ops/format_subject", "arguments": {"subject": "deploy"}},
+            client, "prompts/get", {"name": "dishka_ops/format_subject", "arguments": {"subject": "deploy"}}
         ).json()
         assert "result" in get_res
         text = get_res["result"]["messages"][0]["content"]["text"]
@@ -229,9 +210,7 @@ async def test_prompt_controller_dishka_injection_and_schema_filtering() -> None
     setup_dishka(container, app_router)
     with TestClient(app=app_router) as client:
         get_res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "dishka_ops/format_subject", "arguments": {"subject": "via-router"}},
+            client, "prompts/get", {"name": "dishka_ops/format_subject", "arguments": {"subject": "via-router"}}
         ).json()
         assert get_res["result"]["messages"][0]["content"]["text"] == "[dishka-prompt] via-router"
 

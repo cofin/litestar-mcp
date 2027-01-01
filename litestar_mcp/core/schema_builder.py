@@ -12,7 +12,7 @@ from collections.abc import Callable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import MISSING, dataclass, fields
 from types import UnionType
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Union, cast, get_args, get_origin
+from typing import TYPE_CHECKING, Annotated, Any, Literal, NotRequired, Required, Union, cast, get_args, get_origin
 from urllib.parse import unquote
 
 import msgspec
@@ -20,21 +20,11 @@ from litestar.dto import AbstractDTO, Mark
 from litestar.params import ParameterKwarg
 from litestar.response import Response
 from litestar.types import Empty
-from typing_extensions import NotRequired, ReadOnly, Required, get_type_hints, is_typeddict
+from typing_extensions import ReadOnly, get_type_hints, is_typeddict
 
-from litestar_mcp._compat import (
-    get_handler_body_field,
-    resolve_handler_data_dto,
-    resolve_handler_signature_namespace,
-)
+from litestar_mcp._compat import get_handler_body_field, resolve_handler_data_dto, resolve_handler_signature_namespace
 from litestar_mcp.core._typing import attrs_nothing
-from litestar_mcp.core.typing import (
-    attrs_fields,
-    is_attrs_schema,
-    is_dataclass,
-    is_msgspec_struct,
-    is_pydantic_model,
-)
+from litestar_mcp.core.typing import attrs_fields, is_attrs_schema, is_dataclass, is_msgspec_struct, is_pydantic_model
 from litestar_mcp.utils import get_handler_function, strip_docstring_sections
 from litestar_mcp.utils.handler_signature import (
     _read_raw_annotations,
@@ -84,14 +74,12 @@ _READONLY_ORIGINS: "tuple[Any, ...]" = tuple(
     marker for marker in (ReadOnly, getattr(typing, "ReadOnly", None)) if marker is not None
 )
 _MCP_CONTENT_MODULES: "frozenset[str]" = frozenset({"litestar_mcp.mcp.content"})
-_MCP_CONTENT_TYPE_NAMES: "frozenset[str]" = frozenset(
-    {
-        "MCPBlobResource",
-        "MCPInputRequiredResult",
-        "MCPResourceLink",
-        "MCPToolResult",
-    }
-)
+_MCP_CONTENT_TYPE_NAMES: "frozenset[str]" = frozenset({
+    "MCPBlobResource",
+    "MCPInputRequiredResult",
+    "MCPResourceLink",
+    "MCPToolResult",
+})
 _MCP_INPUT_REQUIRED_NAMES: "frozenset[str]" = frozenset({"MCPInputRequiredResult"})
 _EMPTY_RETURN_MARKERS: "tuple[Any, ...]" = (
     None,
@@ -113,8 +101,7 @@ class _SchemaBuildState:
 
 
 _schema_build_state: "ContextVar[_SchemaBuildState | None]" = ContextVar(
-    "litestar_mcp_schema_build_state",
-    default=None,
+    "litestar_mcp_schema_build_state", default=None
 )
 
 
@@ -280,8 +267,7 @@ def msgspec_to_json_schema(struct_type: "Any") -> "dict[str, Any]":
 
 
 def _convert_cycle_safe_object(
-    structured_type: "Any",
-    builder: "typing.Callable[[_SchemaBuildState], dict[str, Any]]",
+    structured_type: "Any", builder: "typing.Callable[[_SchemaBuildState], dict[str, Any]]"
 ) -> "dict[str, Any]":
     existing_state = _schema_build_state.get()
     is_root = existing_state is None
@@ -316,9 +302,7 @@ def _convert_cycle_safe_object(
 
 
 def _structured_fields_to_json_schema(
-    cls: "Any",
-    class_fields: "Any",
-    is_required: "Callable[[Any], bool]",
+    cls: "Any", class_fields: "Any", is_required: "Callable[[Any], bool]"
 ) -> "dict[str, Any]":
     def _build(state: "_SchemaBuildState") -> "dict[str, Any]":
         hints = _resolve_structured_field_types(cls, state)
@@ -340,18 +324,14 @@ def _structured_fields_to_json_schema(
 def dataclass_to_json_schema(dataclass_type: "Any") -> "dict[str, Any]":
     """Convert dataclass to JSON Schema format."""
     return _structured_fields_to_json_schema(
-        dataclass_type,
-        fields(dataclass_type),
-        lambda item: item.default is MISSING and item.default_factory is MISSING,
+        dataclass_type, fields(dataclass_type), lambda item: item.default is MISSING and item.default_factory is MISSING
     )
 
 
 def attrs_to_json_schema(attrs_type: "Any") -> "dict[str, Any]":
     """Convert attrs class to JSON Schema format."""
     return _structured_fields_to_json_schema(
-        attrs_type,
-        attrs_fields(attrs_type),
-        lambda item: item.default is attrs_nothing,
+        attrs_type, attrs_fields(attrs_type), lambda item: item.default is attrs_nothing
     )
 
 
@@ -525,12 +505,7 @@ def _rename_dto_field_name(name: "str", strategy: "Any") -> "str":
     return transform(name) if transform is not None else name
 
 
-def _is_dto_field_excluded(
-    full_path: "str",
-    field_name: "str",
-    dto_field: "Any",
-    config: "Any",
-) -> "bool":
+def _is_dto_field_excluded(full_path: "str", field_name: "str", dto_field: "Any", config: "Any") -> "bool":
     """Return whether a DTO input field should be omitted from the write schema."""
     mark = getattr(dto_field, "mark", None)
     if mark in (Mark.READ_ONLY, Mark.PRIVATE, "read-only", "private"):
@@ -549,12 +524,7 @@ def _is_dto_field_excluded(
 
 
 def _build_dto_object_schema(
-    dto_cls: "type[AbstractDTO[Any]]",
-    model_type: "Any",
-    config: "Any",
-    *,
-    prefix: "str" = "",
-    depth: "int" = 0,
+    dto_cls: "type[AbstractDTO[Any]]", model_type: "Any", config: "Any", *, prefix: "str" = "", depth: "int" = 0
 ) -> "dict[str, Any]":
     """Build a JSON Schema object for ``model_type`` honoring ``dto_cls.config`` and ``DTOField`` marks."""
     properties: dict[str, Any] = {}
@@ -578,11 +548,7 @@ def _build_dto_object_schema(
                 continue
             nested_model = dto_cls.resolve_model_type(field_def)
             prop_schema = _build_dto_object_schema(
-                dto_cls,
-                nested_model.annotation,
-                config,
-                prefix=full_path,
-                depth=depth + 1,
+                dto_cls, nested_model.annotation, config, prefix=full_path, depth=depth + 1
             )
         else:
             raw_type = field_def.raw if field_def.raw is not Empty else field_def.annotation
@@ -601,10 +567,7 @@ def _build_dto_object_schema(
     return schema
 
 
-def _dto_input_schema_for_field(
-    dto_cls: "type[AbstractDTO[Any]]",
-    body_field: "Any",
-) -> "dict[str, Any] | None":
+def _dto_input_schema_for_field(dto_cls: "type[AbstractDTO[Any]]", body_field: "Any") -> "dict[str, Any] | None":
     """Generate a write-purpose JSON Schema from ``dto_cls`` using public ``AbstractDTO`` APIs."""
     try:
         model_field = dto_cls.resolve_model_type(body_field)
@@ -978,11 +941,7 @@ class _HeaderFieldWalker:
         return False
 
     def _walk_properties(
-        self,
-        node: "dict[str, Any]",
-        cur_path: "tuple[str, ...]",
-        active_refs: "frozenset[str]",
-        depth: "int",
+        self, node: "dict[str, Any]", cur_path: "tuple[str, ...]", active_refs: "frozenset[str]", depth: "int"
     ) -> "bool":
         properties = node.get("properties")
         if not isinstance(properties, dict):
@@ -1016,11 +975,7 @@ class _HeaderFieldWalker:
                 continue
             for branch in branches:
                 if isinstance(branch, dict) and self.walk(
-                    branch,
-                    cur_path,
-                    active_refs,
-                    depth + 1,
-                    declared_header=declared_header,
+                    branch, cur_path, active_refs, depth + 1, declared_header=declared_header
                 ):
                     found = True
         return found
@@ -1126,11 +1081,7 @@ def _unwrap_outer_annotated(annotation: "Any") -> "tuple[Any, list[Any]]":
     return annotation, []
 
 
-def _unwrap_typed_dict_field(
-    annotation: "Any",
-    *,
-    default_required: "bool",
-) -> "tuple[Any, bool, list[Any]]":
+def _unwrap_typed_dict_field(annotation: "Any", *, default_required: "bool") -> "tuple[Any, bool, list[Any]]":
     """Unwrap `Annotated`, `Required`, `NotRequired`, and `ReadOnly` markers on a `TypedDict` field."""
     current = annotation
     required_override: bool | None = None
@@ -1250,15 +1201,7 @@ def _extract_handler_return_annotation(handler: "BaseRouteHandler") -> "Any":
 
 def _resolve_string_annotation(annotation: "str") -> "Any":
     """Resolve a string annotation to a Python type or fallback object schema."""
-    basic_types = {
-        "int": int,
-        "str": str,
-        "float": float,
-        "bool": bool,
-        "list": list,
-        "dict": dict,
-        "set": set,
-    }
+    basic_types = {"int": int, "str": str, "float": float, "bool": bool, "list": list, "dict": dict, "set": set}
 
     if annotation in basic_types:
         return basic_types[annotation]

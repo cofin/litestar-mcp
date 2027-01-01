@@ -535,12 +535,7 @@ def _series_color(color: "str | None", index: "int") -> "str":
 
 
 def _css_align(align: "str") -> "str":
-    mapping = {
-        "start": "flex-start",
-        "end": "flex-end",
-        "center": "center",
-        "stretch": "stretch",
-    }
+    mapping = {"start": "flex-start", "end": "flex-end", "center": "center", "stretch": "stretch"}
     return mapping.get(align, "stretch")
 
 
@@ -592,11 +587,7 @@ def _render_action_attributes(action: "CallMcpToolAction | EventAction | None") 
     return " " + " ".join(attrs)
 
 
-def _render_pie_chart_svg(
-    chart: "Chart",
-    rows: "list[Mapping[str, Any]]",
-    labels: "list[str]",
-) -> "list[str]":
+def _render_pie_chart_svg(chart: "Chart", rows: "list[Mapping[str, Any]]", labels: "list[str]") -> "list[str]":
     primary = chart.series[0]
     values = [max(0.0, _to_number(row.get(primary.value_key))) for row in rows]
     total = sum(values)
@@ -646,10 +637,7 @@ def _render_pie_chart_svg(
 
 
 def _render_bar_chart_svg(
-    chart: "Chart",
-    rows: "list[Mapping[str, Any]]",
-    labels: "list[str]",
-    max_val: "float",
+    chart: "Chart", rows: "list[Mapping[str, Any]]", labels: "list[str]", max_val: "float"
 ) -> "list[str]":
     left, right, top, bottom = 48.0, 456.0, 24.0, 196.0
     plot_w = right - left
@@ -679,10 +667,7 @@ def _render_bar_chart_svg(
 
 
 def _render_line_chart_svg(
-    chart: "Chart",
-    rows: "list[Mapping[str, Any]]",
-    labels: "list[str]",
-    max_val: "float",
+    chart: "Chart", rows: "list[Mapping[str, Any]]", labels: "list[str]", max_val: "float"
 ) -> "list[str]":
     left, right, top, bottom = 48.0, 456.0, 24.0, 196.0
     plot_w = right - left
@@ -829,14 +814,7 @@ def _render_input(component: "Input", data: "Mapping[str, Any] | None") -> "str"
 
 
 def _render_text(component: "Text", data: "Mapping[str, Any] | None") -> "str":
-    tag_map = {
-        "h1": "h1",
-        "h2": "h2",
-        "h3": "h3",
-        "body": "p",
-        "caption": "p",
-        "code": "code",
-    }
+    tag_map = {"h1": "h1", "h2": "h2", "h3": "h3", "body": "p", "caption": "p", "code": "code"}
     tag = tag_map.get(component.variant, "p")
     text_html, path_attr = _resolve_bound_text(component.text, data)
     return (

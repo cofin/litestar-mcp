@@ -18,15 +18,11 @@ from litestar_mcp.utils import match_uri
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Coroutine, Sequence
-
-    from typing_extensions import Self
+    from typing import Self
 
 _T = TypeVar("_T")
 
-__all__ = (
-    "ClientGroup",
-    "ToolNamespaceCollisionError",
-)
+__all__ = ("ClientGroup", "ToolNamespaceCollisionError")
 
 _logger = logging.getLogger(__name__)
 _SERVER_NAME_RE = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_-]{0,63}\Z")
@@ -254,9 +250,7 @@ class ClientGroup:
                         await self._clients[opened_name].__aexit__(None, None, None)
                     except Exception:
                         _logger.warning(
-                            "Failed to roll back MCP client %r after startup failure",
-                            opened_name,
-                            exc_info=True,
+                            "Failed to roll back MCP client %r after startup failure", opened_name, exc_info=True
                         )
                 await self._close_owned_closeables()
             raise
@@ -281,9 +275,7 @@ class ClientGroup:
                 await cast("Callable[[], Awaitable[Any]]", close_fn)()
             except Exception:
                 _logger.warning(
-                    "Failed to close owned resource %s in ClientGroup",
-                    type(closeable).__name__,
-                    exc_info=True,
+                    "Failed to close owned resource %s in ClientGroup", type(closeable).__name__, exc_info=True
                 )
 
     async def _close_children(self, exc_info: "tuple[object, ...]") -> "None":
@@ -301,11 +293,7 @@ class ClientGroup:
                     else:
                         await client.close()
                 except Exception:
-                    _logger.warning(
-                        "Failed to close MCP client %r in ClientGroup",
-                        server_name,
-                        exc_info=True,
-                    )
+                    _logger.warning("Failed to close MCP client %r in ClientGroup", server_name, exc_info=True)
             await self._close_owned_closeables()
 
     async def initialize(self, *, capabilities: "Mapping[str, Any] | None" = None) -> "dict[str, Any]":
@@ -325,9 +313,9 @@ class ClientGroup:
             return {}
 
         names = list(self._clients.keys())
-        raw_results = await _gather_children(
-            [self._clients[name].initialize(capabilities=capabilities) for name in names],
-        )
+        raw_results = await _gather_children([
+            self._clients[name].initialize(capabilities=capabilities) for name in names
+        ])
         results: dict[str, Any] = {}
         per_server_caps: dict[str, Any] = {}
         per_server_info: dict[str, Any] = {}
@@ -387,13 +375,7 @@ class ClientGroup:
                 if not isinstance(original_name, str) or not original_name:
                     continue
                 namespaced_name = f"{server_name}{self._separator}{original_name}"
-                if not self._register_route(
-                    routes,
-                    namespaced_name,
-                    server_name,
-                    original_name,
-                    kind="tool",
-                ):
+                if not self._register_route(routes, namespaced_name, server_name, original_name, kind="tool"):
                     continue
                 copied = copy.deepcopy(dict(item))
                 copied["name"] = namespaced_name
@@ -442,13 +424,7 @@ class ClientGroup:
                 if not isinstance(original_uri, str) or not original_uri:
                     continue
                 namespaced_uri = _namespace_uri(server_name, original_uri)
-                if not self._register_route(
-                    routes,
-                    namespaced_uri,
-                    server_name,
-                    original_uri,
-                    kind="resource",
-                ):
+                if not self._register_route(routes, namespaced_uri, server_name, original_uri, kind="resource"):
                     continue
                 copied = copy.deepcopy(dict(item))
                 copied["uri"] = namespaced_uri
@@ -482,11 +458,7 @@ class ClientGroup:
                     continue
                 namespaced_template = _namespace_uri(server_name, original_template)
                 if not self._register_route(
-                    seen_templates,
-                    namespaced_template,
-                    server_name,
-                    original_template,
-                    kind="resource template",
+                    seen_templates, namespaced_template, server_name, original_template, kind="resource template"
                 ):
                     continue
                 template_routes.append((namespaced_template, server_name, original_template))
@@ -535,13 +507,7 @@ class ClientGroup:
                 if not isinstance(original_name, str) or not original_name:
                     continue
                 namespaced_name = f"{server_name}{self._separator}{original_name}"
-                if not self._register_route(
-                    routes,
-                    namespaced_name,
-                    server_name,
-                    original_name,
-                    kind="prompt",
-                ):
+                if not self._register_route(routes, namespaced_name, server_name, original_name, kind="prompt"):
                     continue
                 copied = copy.deepcopy(dict(item))
                 copied["name"] = namespaced_name
@@ -720,11 +686,7 @@ class ClientGroup:
             await self.list_resource_templates()
         for namespaced_template, server_name, original_template in self._template_routes:
             if _safe_match_uri(namespaced_template, uri):
-                original_uri = _unwrap_uri(
-                    server_name,
-                    uri,
-                    had_scheme=_has_uri_scheme(original_template),
-                )
+                original_uri = _unwrap_uri(server_name, uri, had_scheme=_has_uri_scheme(original_template))
                 if original_uri is not None:
                     return server_name, original_uri
 

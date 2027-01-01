@@ -104,10 +104,7 @@ def _make_proxy(
 
 
 def _assert_upstream_token_request(
-    req_headers: dict[str, str],
-    req_form: dict[str, str],
-    upstream_challenge: str,
-    auth_method: TokenEndpointAuthMethod,
+    req_headers: dict[str, str], req_form: dict[str, str], upstream_challenge: str, auth_method: TokenEndpointAuthMethod
 ) -> None:
     assert req_headers.get("accept") == "application/json"
     assert req_form["grant_type"] == "authorization_code"
@@ -134,17 +131,10 @@ def test_oauth_proxy_store_name_and_error_serialization() -> None:
 
 @pytest.mark.parametrize(
     ("enable_dcr", "enable_cimd", "scopes"),
-    [
-        (True, True, ("openid", "email")),
-        (False, True, ("openid",)),
-        (True, False, ()),
-        (False, False, ("read:user",)),
-    ],
+    [(True, True, ("openid", "email")), (False, True, ("openid",)), (True, False, ()), (False, False, ("read:user",))],
 )
 def test_authorization_server_metadata_toggles_and_endpoints(
-    enable_dcr: bool,
-    enable_cimd: bool,
-    scopes: tuple[str, ...],
+    enable_dcr: bool, enable_cimd: bool, scopes: tuple[str, ...]
 ) -> None:
     service = _make_proxy(
         upstream=_make_upstream(scopes_supported=scopes),
@@ -212,12 +202,7 @@ def test_oauth_proxy_config_validation_rejects_invalid_settings(config_kwargs: d
 
 
 @pytest.mark.parametrize(
-    "loopback_base_url",
-    [
-        "http://127.0.0.1:8000/",
-        "http://localhost:8000/",
-        "http://[::1]:8000/",
-    ],
+    "loopback_base_url", ["http://127.0.0.1:8000/", "http://localhost:8000/", "http://[::1]:8000/"]
 )
 def test_oauth_proxy_config_allows_http_loopback_base_url_without_allowing_private_networks(
     loopback_base_url: str,
@@ -246,8 +231,7 @@ def test_oauth_proxy_config_allows_http_loopback_base_url_without_allowing_priva
 @pytest.mark.anyio
 @pytest.mark.parametrize("auth_method", ["client_secret_post", "client_secret_basic", "none"])
 async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
-    monkeypatch: pytest.MonkeyPatch,
-    auth_method: TokenEndpointAuthMethod,
+    monkeypatch: pytest.MonkeyPatch, auth_method: TokenEndpointAuthMethod
 ) -> None:
     _patch_dns(monkeypatch)
     seen_token_requests: list[tuple[dict[str, str], dict[str, str]]] = []
@@ -282,13 +266,11 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
         )
         service = _make_proxy(upstream=upstream, http_client=http_client, store=store)
 
-        dcr_response = await service.register_client(
-            {
-                "client_name": "MCP Client",
-                "redirect_uris": ["http://127.0.0.1:43210/callback?existing=1"],
-                "grant_types": ["authorization_code", "refresh_token"],
-            }
-        )
+        dcr_response = await service.register_client({
+            "client_name": "MCP Client",
+            "redirect_uris": ["http://127.0.0.1:43210/callback?existing=1"],
+            "grant_types": ["authorization_code", "refresh_token"],
+        })
         client_id = dcr_response["client_id"]
         assert client_id.startswith("mcp_")
 
@@ -317,10 +299,7 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
         client_redirect = await service.handle_callback(state=txn_id, code="upstream-auth-code-1")
         assert len(seen_token_requests) == 1
         _assert_upstream_token_request(
-            seen_token_requests[0][0],
-            seen_token_requests[0][1],
-            upstream_query["code_challenge"],
-            auth_method,
+            seen_token_requests[0][0], seen_token_requests[0][1], upstream_query["code_challenge"], auth_method
         )
         assert seen_token_requests[0][1]["resource"] == "https://mcp.example.com/mcp"
 
@@ -334,30 +313,26 @@ async def test_full_dcr_and_two_stage_pkce_s256_lifecycle(
             await service.handle_callback(state=txn_id, code="upstream-auth-code-2")
         assert replay_state_exc.value.error == "invalid_request"
 
-        tokens = await service.exchange_token(
-            {
-                "grant_type": "authorization_code",
-                "code": proxy_code,
-                "client_id": client_id,
-                "redirect_uri": "http://127.0.0.1:43210/callback?existing=1",
-                "code_verifier": client_verifier,
-                "resource": "https://mcp.example.com/mcp",
-            }
-        )
+        tokens = await service.exchange_token({
+            "grant_type": "authorization_code",
+            "code": proxy_code,
+            "client_id": client_id,
+            "redirect_uri": "http://127.0.0.1:43210/callback?existing=1",
+            "code_verifier": client_verifier,
+            "resource": "https://mcp.example.com/mcp",
+        })
         assert tokens["access_token"] == "test-token-placeholder"
         assert tokens["refresh_token"] != "test-token-placeholder-refresh"
         assert tokens["refresh_token"].startswith("mcp_rt_")
 
         with pytest.raises(OAuthProxyError) as replay_code_exc:
-            await service.exchange_token(
-                {
-                    "grant_type": "authorization_code",
-                    "code": proxy_code,
-                    "client_id": client_id,
-                    "redirect_uri": "http://127.0.0.1:43210/callback?existing=1",
-                    "code_verifier": client_verifier,
-                }
-            )
+            await service.exchange_token({
+                "grant_type": "authorization_code",
+                "code": proxy_code,
+                "client_id": client_id,
+                "redirect_uri": "http://127.0.0.1:43210/callback?existing=1",
+                "code_verifier": client_verifier,
+            })
         assert replay_code_exc.value.error == "invalid_grant"
 
     expected_client_key = f"mcp-oauth:client:{hashlib.sha256(client_id.encode('utf-8')).hexdigest()}"
@@ -391,27 +366,23 @@ async def test_failed_exchange_token_burns_single_use_code(monkeypatch: pytest.M
 
         wrong_verifier, _ = generate_pkce_pair()
         with pytest.raises(OAuthProxyError) as bad_pkce:
-            await service.exchange_token(
-                {
-                    "grant_type": "authorization_code",
-                    "code": proxy_code,
-                    "client_id": dcr["client_id"],
-                    "redirect_uri": "http://localhost:8765/cb",
-                    "code_verifier": wrong_verifier,
-                }
-            )
+            await service.exchange_token({
+                "grant_type": "authorization_code",
+                "code": proxy_code,
+                "client_id": dcr["client_id"],
+                "redirect_uri": "http://localhost:8765/cb",
+                "code_verifier": wrong_verifier,
+            })
         assert bad_pkce.value.error == "invalid_grant"
 
         with pytest.raises(OAuthProxyError) as burned_code:
-            await service.exchange_token(
-                {
-                    "grant_type": "authorization_code",
-                    "code": proxy_code,
-                    "client_id": dcr["client_id"],
-                    "redirect_uri": "http://localhost:8765/cb",
-                    "code_verifier": verifier,
-                }
-            )
+            await service.exchange_token({
+                "grant_type": "authorization_code",
+                "code": proxy_code,
+                "client_id": dcr["client_id"],
+                "redirect_uri": "http://localhost:8765/cb",
+                "code_verifier": verifier,
+            })
         assert burned_code.value.error == "invalid_grant"
 
 
@@ -430,9 +401,7 @@ async def test_handle_callback_forwards_upstream_error_with_iss_and_query_params
     )
     txn_id = parse_qs(urlsplit(upstream_url).query)["state"][0]
     redirect_url = await service.handle_callback(
-        state=txn_id,
-        error="access_denied",
-        error_description="User cancelled consent",
+        state=txn_id, error="access_denied", error_description="User cancelled consent"
     )
 
     query = {k: v[0] for k, v in parse_qs(urlsplit(redirect_url).query).items()}
@@ -469,11 +438,7 @@ async def test_cimd_resolution_caches_client_and_runs_pkce_flow(monkeypatch: pyt
 
     store = MemoryStore()
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
-        service = _make_proxy(
-            http_client=http_client,
-            store=store,
-            allowed_redirect_hosts=("client.example.com",),
-        )
+        service = _make_proxy(http_client=http_client, store=store, allowed_redirect_hosts=("client.example.com",))
         resolved = await service.resolve_client(cimd_url)
         assert isinstance(resolved, RegisteredClient)
         assert resolved.source == "cimd"
@@ -497,15 +462,13 @@ async def test_cimd_resolution_caches_client_and_runs_pkce_flow(monkeypatch: pyt
         txn_id = parse_qs(urlsplit(upstream_url).query)["state"][0]
         client_redirect = await service.handle_callback(state=txn_id, code="upstream-code")
         proxy_code = parse_qs(urlsplit(client_redirect).query)["code"][0]
-        tokens = await service.exchange_token(
-            {
-                "grant_type": "authorization_code",
-                "code": proxy_code,
-                "client_id": cimd_url,
-                "redirect_uri": "https://client.example.com/callback",
-                "code_verifier": verifier,
-            }
-        )
+        tokens = await service.exchange_token({
+            "grant_type": "authorization_code",
+            "code": proxy_code,
+            "client_id": cimd_url,
+            "redirect_uri": "https://client.example.com/callback",
+            "code_verifier": verifier,
+        })
         assert tokens["access_token"] == "test-token-placeholder"
 
 
@@ -528,9 +491,7 @@ async def test_cimd_resolution_caches_client_and_runs_pkce_flow(monkeypatch: pyt
     ],
 )
 async def test_cimd_rejects_ssrf_and_invalid_urls_before_network_call(
-    monkeypatch: pytest.MonkeyPatch,
-    cimd_url: str,
-    resolved_ip: str,
+    monkeypatch: pytest.MonkeyPatch, cimd_url: str, resolved_ip: str
 ) -> None:
     _patch_dns(monkeypatch, ip=resolved_ip)
     network_called = False
@@ -570,10 +531,7 @@ async def test_cimd_rejects_ssrf_and_invalid_urls_before_network_call(
     ],
 )
 async def test_cimd_rejects_metadata_mismatch_and_errors(
-    monkeypatch: pytest.MonkeyPatch,
-    doc_payload: dict[str, Any],
-    status_code: int,
-    expected_error: str,
+    monkeypatch: pytest.MonkeyPatch, doc_payload: dict[str, Any], status_code: int, expected_error: str
 ) -> None:
     _patch_dns(monkeypatch)
     transport = httpx2.MockTransport(lambda _request: httpx2.Response(status_code, json=doc_payload))
@@ -611,11 +569,7 @@ async def test_cimd_aborts_oversized_streaming_body(monkeypatch: pytest.MonkeyPa
         (True, {"redirect_uris": ["http://127.0.0.1:8080/cb"], "grant_types": ["implicit"]}, "invalid_client_metadata"),
     ],
 )
-async def test_dcr_rejection_matrix(
-    enable_dcr: bool,
-    payload: dict[str, Any],
-    expected_error: str,
-) -> None:
+async def test_dcr_rejection_matrix(enable_dcr: bool, payload: dict[str, Any], expected_error: str) -> None:
     service = _make_proxy(enable_dcr=enable_dcr)
     with pytest.raises(OAuthProxyError) as exc_info:
         await service.register_client(payload)
@@ -632,10 +586,7 @@ async def test_dcr_rejection_matrix(
     ],
 )
 async def test_start_authorization_rejection_matrix(
-    response_type: str,
-    redirect_uri: str,
-    code_challenge_method: str,
-    expected_error: str,
+    response_type: str, redirect_uri: str, code_challenge_method: str, expected_error: str
 ) -> None:
     service = _make_proxy()
     dcr = await service.register_client({"redirect_uris": ["http://127.0.0.1:8080/cb"]})
@@ -654,12 +605,10 @@ async def test_start_authorization_rejection_matrix(
 @pytest.mark.anyio
 async def test_start_authorization_rejects_client_without_authorization_code_grant() -> None:
     service = _make_proxy()
-    dcr = await service.register_client(
-        {
-            "redirect_uris": ["http://127.0.0.1:8080/cb"],
-            "grant_types": ["refresh_token"],
-        }
-    )
+    dcr = await service.register_client({
+        "redirect_uris": ["http://127.0.0.1:8080/cb"],
+        "grant_types": ["refresh_token"],
+    })
     _, challenge = generate_pkce_pair()
     with pytest.raises(OAuthProxyError) as exc_info:
         await service.start_authorization(
@@ -683,10 +632,7 @@ async def test_start_authorization_rejects_client_without_authorization_code_gra
     ],
 )
 async def test_upstream_token_response_rejection_matrix(
-    monkeypatch: pytest.MonkeyPatch,
-    upstream_status: int,
-    upstream_json: dict[str, Any],
-    expected_error: str,
+    monkeypatch: pytest.MonkeyPatch, upstream_status: int, upstream_json: dict[str, Any], expected_error: str
 ) -> None:
     _patch_dns(monkeypatch)
     transport = httpx2.MockTransport(lambda _request: httpx2.Response(upstream_status, json=upstream_json))
@@ -718,11 +664,7 @@ async def test_upstream_token_response_rejection_matrix(
         ("unsupported_grant_type", "unsupported_grant_type"),
     ],
 )
-async def test_exchange_token_rejection_matrix(
-    monkeypatch: pytest.MonkeyPatch,
-    case: str,
-    expected_error: str,
-) -> None:
+async def test_exchange_token_rejection_matrix(monkeypatch: pytest.MonkeyPatch, case: str, expected_error: str) -> None:
     _patch_dns(monkeypatch)
     transport = httpx2.MockTransport(
         lambda _request: httpx2.Response(200, json={"access_token": "test-token-placeholder", "token_type": "Bearer"})
@@ -797,12 +739,10 @@ async def test_refresh_token_forwarding_and_rotation(monkeypatch: pytest.MonkeyP
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as http_client:
         service = _make_proxy(http_client=http_client)
-        client_a = await service.register_client(
-            {
-                "redirect_uris": ["http://127.0.0.1:8080/cb"],
-                "grant_types": ["authorization_code", "refresh_token"],
-            }
-        )
+        client_a = await service.register_client({
+            "redirect_uris": ["http://127.0.0.1:8080/cb"],
+            "grant_types": ["authorization_code", "refresh_token"],
+        })
         verifier, challenge = generate_pkce_pair()
         upstream_url = await service.start_authorization(
             client_id=client_a["client_id"],
@@ -816,26 +756,22 @@ async def test_refresh_token_forwarding_and_rotation(monkeypatch: pytest.MonkeyP
         client_redirect = await service.handle_callback(state=txn_id, code="upstream-code-1")
         proxy_code = parse_qs(urlsplit(client_redirect).query)["code"][0]
 
-        initial_tokens = await service.exchange_token(
-            {
-                "grant_type": "authorization_code",
-                "code": proxy_code,
-                "client_id": client_a["client_id"],
-                "redirect_uri": "http://127.0.0.1:8080/cb",
-                "code_verifier": verifier,
-            }
-        )
+        initial_tokens = await service.exchange_token({
+            "grant_type": "authorization_code",
+            "code": proxy_code,
+            "client_id": client_a["client_id"],
+            "redirect_uri": "http://127.0.0.1:8080/cb",
+            "code_verifier": verifier,
+        })
         proxy_refresh_1 = initial_tokens["refresh_token"]
         assert proxy_refresh_1 != "upstream-refresh-1"
 
-        refreshed = await service.exchange_token(
-            {
-                "grant_type": "refresh_token",
-                "client_id": client_a["client_id"],
-                "refresh_token": proxy_refresh_1,
-                "scope": "openid",
-            }
-        )
+        refreshed = await service.exchange_token({
+            "grant_type": "refresh_token",
+            "client_id": client_a["client_id"],
+            "refresh_token": proxy_refresh_1,
+            "scope": "openid",
+        })
         assert refreshed["access_token"] == "test-token-placeholder-rotated"
         proxy_refresh_2 = refreshed["refresh_token"]
         assert proxy_refresh_2 != proxy_refresh_1
@@ -848,23 +784,19 @@ async def test_refresh_token_forwarding_and_rotation(monkeypatch: pytest.MonkeyP
         assert seen_forms[1]["client_secret"] == "test-token-placeholder"
 
         with pytest.raises(OAuthProxyError) as old_rotated_exc:
-            await service.exchange_token(
-                {
-                    "grant_type": "refresh_token",
-                    "client_id": client_a["client_id"],
-                    "refresh_token": proxy_refresh_1,
-                }
-            )
+            await service.exchange_token({
+                "grant_type": "refresh_token",
+                "client_id": client_a["client_id"],
+                "refresh_token": proxy_refresh_1,
+            })
         assert old_rotated_exc.value.error == "invalid_grant"
 
         with pytest.raises(OAuthProxyError) as upstream_err_exc:
-            await service.exchange_token(
-                {
-                    "grant_type": "refresh_token",
-                    "client_id": client_a["client_id"],
-                    "refresh_token": proxy_refresh_2,
-                }
-            )
+            await service.exchange_token({
+                "grant_type": "refresh_token",
+                "client_id": client_a["client_id"],
+                "refresh_token": proxy_refresh_2,
+            })
         assert upstream_err_exc.value.error == "invalid_grant"
 
 
@@ -881,9 +813,7 @@ async def test_refresh_token_forwarding_and_rotation(monkeypatch: pytest.MonkeyP
     ],
 )
 async def test_refresh_token_client_binding_rejection_matrix(
-    monkeypatch: pytest.MonkeyPatch,
-    case: str,
-    expected_error: str,
+    monkeypatch: pytest.MonkeyPatch, case: str, expected_error: str
 ) -> None:
     _patch_dns(monkeypatch)
     transport = httpx2.MockTransport(
@@ -898,24 +828,18 @@ async def test_refresh_token_client_binding_rejection_matrix(
     )
     async with httpx2.AsyncClient(transport=transport) as http_client:
         service = _make_proxy(http_client=http_client)
-        client_a = await service.register_client(
-            {
-                "redirect_uris": ["http://127.0.0.1:8080/cb"],
-                "grant_types": ["authorization_code", "refresh_token"],
-            }
-        )
-        client_b = await service.register_client(
-            {
-                "redirect_uris": ["http://127.0.0.1:8081/cb"],
-                "grant_types": ["authorization_code", "refresh_token"],
-            }
-        )
-        client_no_refresh = await service.register_client(
-            {
-                "redirect_uris": ["http://127.0.0.1:8082/cb"],
-                "grant_types": ["authorization_code"],
-            }
-        )
+        client_a = await service.register_client({
+            "redirect_uris": ["http://127.0.0.1:8080/cb"],
+            "grant_types": ["authorization_code", "refresh_token"],
+        })
+        client_b = await service.register_client({
+            "redirect_uris": ["http://127.0.0.1:8081/cb"],
+            "grant_types": ["authorization_code", "refresh_token"],
+        })
+        client_no_refresh = await service.register_client({
+            "redirect_uris": ["http://127.0.0.1:8082/cb"],
+            "grant_types": ["authorization_code"],
+        })
 
         verifier, challenge = generate_pkce_pair()
         upstream_url = await service.start_authorization(
@@ -929,15 +853,13 @@ async def test_refresh_token_client_binding_rejection_matrix(
         txn_id = parse_qs(urlsplit(upstream_url).query)["state"][0]
         client_redirect = await service.handle_callback(state=txn_id, code="upstream-code-1")
         proxy_code = parse_qs(urlsplit(client_redirect).query)["code"][0]
-        tokens = await service.exchange_token(
-            {
-                "grant_type": "authorization_code",
-                "code": proxy_code,
-                "client_id": client_a["client_id"],
-                "redirect_uri": "http://127.0.0.1:8080/cb",
-                "code_verifier": verifier,
-            }
-        )
+        tokens = await service.exchange_token({
+            "grant_type": "authorization_code",
+            "code": proxy_code,
+            "client_id": client_a["client_id"],
+            "redirect_uri": "http://127.0.0.1:8080/cb",
+            "code_verifier": verifier,
+        })
         proxy_refresh = tokens["refresh_token"]
 
         params: dict[str, str] = {"grant_type": "refresh_token", "refresh_token": proxy_refresh}
@@ -992,15 +914,13 @@ async def test_expired_pending_authorization_and_proxy_auth_code_are_rejected() 
     await store.set("mcp-oauth:code:expired-code", encode_json(expired_code), expires_in=60)
 
     with pytest.raises(OAuthProxyError) as code_exc:
-        await service.exchange_token(
-            {
-                "grant_type": "authorization_code",
-                "code": "expired-code",
-                "client_id": "mcp_client",
-                "redirect_uri": "http://127.0.0.1:8080/cb",
-                "code_verifier": verifier,
-            }
-        )
+        await service.exchange_token({
+            "grant_type": "authorization_code",
+            "code": "expired-code",
+            "client_id": "mcp_client",
+            "redirect_uri": "http://127.0.0.1:8080/cb",
+            "code_verifier": verifier,
+        })
     assert code_exc.value.error == "invalid_grant"
     assert await store.get("mcp-oauth:code:expired-code") is None
 
@@ -1031,21 +951,18 @@ async def test_proxied_opaque_token_authenticates_an_mcp_request(monkeypatch: py
         )
         state = parse_qs(urlsplit(upstream_url).query)["state"][0]
         redirect = await service.handle_callback(state=state, code="upstream-code")
-        tokens = await service.exchange_token(
-            {
-                "grant_type": "authorization_code",
-                "code": parse_qs(urlsplit(redirect).query)["code"][0],
-                "client_id": client["client_id"],
-                "redirect_uri": "http://localhost:8765/cb",
-                "code_verifier": verifier,
-            }
-        )
+        tokens = await service.exchange_token({
+            "grant_type": "authorization_code",
+            "code": parse_qs(urlsplit(redirect).query)["code"][0],
+            "client_id": client["client_id"],
+            "redirect_uri": "http://localhost:8765/cb",
+            "code_verifier": verifier,
+        })
 
         oauth = OAuthAuthConfig(
             verifier=TokenInfoVerifier(audience="upstream-client-1", http_client=http_client),
             metadata=OAuthMetadataConfig(
-                resource="https://mcp.example.com/mcp",
-                authorization_servers=("https://mcp.example.com",),
+                resource="https://mcp.example.com/mcp", authorization_servers=("https://mcp.example.com",)
             ),
         )
         app = Litestar(plugins=[LitestarMCP(MCPConfig(oauth=oauth))])

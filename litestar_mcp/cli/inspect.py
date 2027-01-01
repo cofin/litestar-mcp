@@ -15,12 +15,7 @@ from litestar_mcp._cli_compat import Table, create_console, echo, load_click_mod
 from litestar_mcp.core.serialization import encode_json, format_json
 from litestar_mcp.mcp.elicitation import extract_elicitation_specs
 from litestar_mcp.mcp.registry import render_prompt_entry, should_include_prompt
-from litestar_mcp.mcp.service import (
-    MCPHandlerService,
-    MCPRequestContext,
-    _resource_mime_type,
-    _resource_uri,
-)
+from litestar_mcp.mcp.service import MCPHandlerService, MCPRequestContext, _resource_mime_type, _resource_uri
 from litestar_mcp.utils import (
     get_handler_function,
     get_mcp_metadata,
@@ -154,9 +149,7 @@ class InspectReport(msgspec.Struct, frozen=True, kw_only=True):
 
 
 def _resolve_tool_task_support(
-    handler: "BaseRouteHandler",
-    metadata: "Mapping[str, Any]",
-    opt_keys: "MCPOptKeys",
+    handler: "BaseRouteHandler", metadata: "Mapping[str, Any]", opt_keys: "MCPOptKeys"
 ) -> "str":
     raw_meta = metadata.get("task_support") if metadata.get("task_support") is not None else metadata.get("task")
     if raw_meta is not None:
@@ -183,10 +176,7 @@ def _openapi_resource_enabled(app: "Litestar", config: "MCPConfig") -> "bool":
     )
 
 
-def _collect_tool_summaries(
-    plugin: "LitestarMCP",
-    service: "MCPHandlerService",
-) -> "tuple[InspectToolSummary, ...]":
+def _collect_tool_summaries(plugin: "LitestarMCP", service: "MCPHandlerService") -> "tuple[InspectToolSummary, ...]":
     summaries: list[InspectToolSummary] = []
     for entry in sorted(service.build_tool_entries(), key=lambda item: str(item["name"])):
         name = str(entry["name"])
@@ -219,18 +209,12 @@ def _collect_tool_summaries(
     return tuple(summaries)
 
 
-def _collect_resource_summaries(
-    app: "Litestar",
-    plugin: "LitestarMCP",
-) -> "tuple[InspectResourceSummary, ...]":
+def _collect_resource_summaries(app: "Litestar", plugin: "LitestarMCP") -> "tuple[InspectResourceSummary, ...]":
     summaries: list[InspectResourceSummary] = []
     if _openapi_resource_enabled(app, plugin.config):
         summaries.append(
             InspectResourceSummary(
-                name="openapi",
-                uri="litestar://openapi",
-                mime_type="application/json",
-                is_template=False,
+                name="openapi", uri="litestar://openapi", mime_type="application/json", is_template=False
             )
         )
     for name, handler in plugin.discovered_resources.items():
@@ -239,10 +223,7 @@ def _collect_resource_summaries(
         uri = _resource_uri(name, handler, plugin.config)
         summaries.append(
             InspectResourceSummary(
-                name=name,
-                uri=uri,
-                mime_type=_resource_mime_type(handler, plugin.config, uri=uri),
-                is_template=False,
+                name=name, uri=uri, mime_type=_resource_mime_type(handler, plugin.config, uri=uri), is_template=False
             )
         )
     for entry in plugin.registry.templates.values():
@@ -270,8 +251,7 @@ async def _collect_visible_skills(plugin: "LitestarMCP") -> "list[Skill]":
 
 
 def _collect_prompt_summaries(
-    plugin: "LitestarMCP",
-    visible_skills: "Sequence[Skill]",
+    plugin: "LitestarMCP", visible_skills: "Sequence[Skill]"
 ) -> "tuple[InspectPromptSummary, ...]":
     summaries: list[InspectPromptSummary] = []
     for registration in plugin.discovered_prompts.values():
@@ -300,12 +280,7 @@ def _collect_prompt_summaries(
             if skill.name in plugin.discovered_prompts:
                 continue
             summaries.append(
-                InspectPromptSummary(
-                    name=skill.name,
-                    description=skill.description,
-                    arguments=(),
-                    source="skill",
-                )
+                InspectPromptSummary(name=skill.name, description=skill.description, arguments=(), source="skill")
             )
     summaries.sort(key=lambda item: (item.name, item.source))
     return tuple(summaries)
@@ -352,10 +327,7 @@ async def build_inspect_report_async(app: "Litestar", plugin: "LitestarMCP") -> 
     visible_skills = await _collect_visible_skills(plugin)
     skill_summaries = tuple(
         InspectSkillSummary(
-            name=skill.name,
-            description=skill.description,
-            tags=tuple(skill.tags),
-            file_count=len(skill.files),
+            name=skill.name, description=skill.description, tags=tuple(skill.tags), file_count=len(skill.files)
         )
         for skill in visible_skills
     )
@@ -461,12 +433,7 @@ def _render_resources_table(report: "InspectReport", console: "Any") -> "None":
     table.add_column("MIME Type")
     table.add_column("Template", no_wrap=True)
     for resource in report.resources:
-        table.add_row(
-            resource.name,
-            resource.uri,
-            resource.mime_type,
-            "yes" if resource.is_template else "no",
-        )
+        table.add_row(resource.name, resource.uri, resource.mime_type, "yes" if resource.is_template else "no")
     console.print(table)
 
 
@@ -478,10 +445,7 @@ def _render_prompts_table(report: "InspectReport", console: "Any") -> "None":
     table.add_column("Description")
     for prompt in report.prompts:
         table.add_row(
-            prompt.name,
-            prompt.source,
-            ", ".join(prompt.arguments) or "-",
-            _first_line(prompt.description) or "-",
+            prompt.name, prompt.source, ", ".join(prompt.arguments) or "-", _first_line(prompt.description) or "-"
         )
     console.print(table)
 
@@ -494,10 +458,7 @@ def _render_skills_table(report: "InspectReport", console: "Any") -> "None":
     table.add_column("Description")
     for skill in report.skills:
         table.add_row(
-            skill.name,
-            ", ".join(skill.tags) or "-",
-            str(skill.file_count),
-            _first_line(skill.description) or "-",
+            skill.name, ", ".join(skill.tags) or "-", str(skill.file_count), _first_line(skill.description) or "-"
         )
     console.print(table)
 
@@ -529,10 +490,7 @@ def render_inspect_text(report: "InspectReport", console: "Any") -> "None":
 
 
 def build_inspector_launch_argv(
-    *,
-    app_path: "str | None",
-    endpoint: "str | None" = None,
-    inspector_command: "str | None" = None,
+    *, app_path: "str | None", endpoint: "str | None" = None, inspector_command: "str | None" = None
 ) -> "tuple[str, ...]":
     """Build an explicit argument vector for launching the MCP Inspector without a shell.
 
@@ -577,11 +535,7 @@ def build_inspector_launch_argv(
     return (*base_argv, sys.executable, "-m", "litestar", "--app", cleaned_app_path, "mcp", "stdio")
 
 
-def run_inspector(
-    argv: "Sequence[str]",
-    *,
-    run_process: "Callable[..., Any] | None" = None,
-) -> "int":
+def run_inspector(argv: "Sequence[str]", *, run_process: "Callable[..., Any] | None" = None) -> "int":
     """Execute the MCP Inspector subprocess with an explicit argument vector.
 
     Args:
@@ -632,9 +586,7 @@ def inspect_command(
         app_path = raw_app_path if isinstance(raw_app_path, str) else None
         try:
             argv = build_inspector_launch_argv(
-                app_path=app_path,
-                endpoint=endpoint,
-                inspector_command=inspector_command,
+                app_path=app_path, endpoint=endpoint, inspector_command=inspector_command
             )
         except (ValueError, RuntimeError) as exc:
             raise click.ClickException(str(exc)) from exc

@@ -59,8 +59,7 @@ class _LegacySSEServerState:
 
 
 def _handle_tool_call(
-    params: dict[str, Any],
-    request: Request[Any, Any, Any],
+    params: dict[str, Any], request: Request[Any, Any, Any]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Dispatch `tools/call` for the in-process legacy SSE test fixture."""
     name = params.get("name")
@@ -68,23 +67,11 @@ def _handle_tool_call(
     args: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
     if name == "sum_numbers":
         total = int(args["left"]) + int(args["right"])
-        return (
-            {
-                "structuredContent": {"sum": total},
-                "content": [{"type": "text", "text": str(total)}],
-            },
-            None,
-        )
+        return ({"structuredContent": {"sum": total}, "content": [{"type": "text", "text": str(total)}]}, None)
     if name == "greet":
         return ({"content": [{"type": "text", "text": f"hello {args['name']}"}]}, None)
     if name == "explode":
-        return (
-            {
-                "isError": True,
-                "content": [{"type": "text", "text": f"tool failed: {args['reason']}"}],
-            },
-            None,
-        )
+        return ({"isError": True, "content": [{"type": "text", "text": f"tool failed: {args['reason']}"}]}, None)
     if name == "echo_header":
         return (
             {
@@ -112,7 +99,7 @@ def _handle_tools_list(params: dict[str, Any]) -> dict[str, Any]:
         "tools": [
             {"name": "explode", "description": "Return isError", "inputSchema": {"type": "object"}},
             {"name": "echo_header", "description": "Echo headers", "inputSchema": {"type": "object"}},
-        ],
+        ]
     }
 
 
@@ -139,9 +126,7 @@ def _handle_resources_and_prompts(method: str, params: dict[str, Any]) -> dict[s
 
 
 def _handle_jsonrpc_call(
-    method: str,
-    params: dict[str, Any],
-    request: Request[Any, Any, Any],
+    method: str, params: dict[str, Any], request: Request[Any, Any, Any]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Produce `(result, error)` for a test legacy MCP JSON-RPC request."""
     if method == "initialize":
@@ -175,19 +160,12 @@ async def _enqueue_sse_reply(
     if delay > 0:
         await asyncio.sleep(delay)
     if state.emit_notification_on_tool is not None and tool_name == state.emit_notification_on_tool:
-        notification = {
-            "jsonrpc": "2.0",
-            "method": "notifications/tools/list_changed",
-            "params": {"source": tool_name},
-        }
+        notification = {"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {"source": tool_name}}
         await queue.put(("message", encode_json(notification).decode("utf-8")))
     await queue.put(("message", encode_json(envelope).decode("utf-8")))
 
 
-async def _dispatch_post_request(
-    state: _LegacySSEServerState,
-    request: Request[Any, Any, Any],
-) -> Response[bytes]:
+async def _dispatch_post_request(state: _LegacySSEServerState, request: Request[Any, Any, Any]) -> Response[bytes]:
     """Handle one `POST /messages` JSON-RPC request against `state`."""
     state.post_count += 1
     body = decode_json(await request.body())
@@ -229,9 +207,7 @@ async def _dispatch_post_request(
     else:
         await _enqueue_sse_reply(state, queue, envelope, tool_name=tool_name)
     return Response(
-        content=state.post_ack_body,
-        status_code=state.post_ack_status,
-        media_type=state.post_ack_media_type,
+        content=state.post_ack_body, status_code=state.post_ack_status, media_type=state.post_ack_media_type
     )
 
 
@@ -260,11 +236,7 @@ def _build_legacy_sse_app(state: _LegacySSEServerState) -> Litestar:
                 state.active_streams -= 1
                 state.sse_disconnected.set()
 
-        return Stream(
-            event_generator(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache"},
-        )
+        return Stream(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
     @post("/messages")
     async def post_messages(request: Request[Any, Any, Any]) -> Response[bytes]:
@@ -289,8 +261,7 @@ class _TrackingAuth(httpx2.Auth):
 
 
 async def _assert_tools_surface(
-    transport: LegacySSEClientTransport,
-    received_notifications: list[dict[str, Any]],
+    transport: LegacySSEClientTransport, received_notifications: list[dict[str, Any]]
 ) -> None:
     """Verify tool pagination, `.tools` cache, structured/text calls, headers, notifications, and `isError`."""
     tools = await transport.list_tools()
@@ -300,11 +271,7 @@ async def _assert_tools_surface(
     assert await transport.call_tool("sum_numbers", {"left": 8, "right": 13}) == {"sum": 21}
     assert await transport.call_tool("greet", {"name": "Legacy"}) == "hello Legacy"
     assert received_notifications == [
-        {
-            "jsonrpc": "2.0",
-            "method": "notifications/tools/list_changed",
-            "params": {"source": "greet"},
-        }
+        {"jsonrpc": "2.0", "method": "notifications/tools/list_changed", "params": {"source": "greet"}}
     ]
 
     echoed = await transport.call_tool("echo_header")
@@ -408,10 +375,7 @@ async def test_legacy_sse_full_surface_and_notifications_over_asgi(is_async_hand
 @pytest.mark.asyncio
 async def test_legacy_sse_concurrent_out_of_order_requests_and_raising_notification_handler() -> None:
     """Concurrent requests correlate independently out of order and notification handler errors never kill SSE."""
-    state = _LegacySSEServerState(
-        emit_notification_on_tool="greet",
-        delay_by_tool={"sum_numbers": 0.06, "greet": 0.01},
-    )
+    state = _LegacySSEServerState(emit_notification_on_tool="greet", delay_by_tool={"sum_numbers": 0.06, "greet": 0.01})
     app = _build_legacy_sse_app(state)
     handler_calls = 0
 
@@ -427,8 +391,7 @@ async def test_legacy_sse_concurrent_out_of_order_requests_and_raising_notificat
         notification_handler=_failing_notification_handler,
     ) as transport:
         slow_result, fast_result = await asyncio.gather(
-            transport.call_tool("sum_numbers", {"left": 3, "right": 4}),
-            transport.call_tool("greet", {"name": "Fast"}),
+            transport.call_tool("sum_numbers", {"left": 3, "right": 4}), transport.call_tool("greet", {"name": "Fast"})
         )
         assert slow_result == {"sum": 7}
         assert fast_result == "hello Fast"
@@ -441,10 +404,7 @@ async def test_legacy_sse_lazy_open_and_explicit_close() -> None:
     """Calling an RPC without `async with` lazily opens the SSE stream and `close()` tears it down cleanly."""
     state = _LegacySSEServerState()
     app = _build_legacy_sse_app(state)
-    transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-    )
+    transport = LegacySSEClientTransport("https://mcp.test/sse", transport=ASGIStreamingTransport(app))
     try:
         greeting = await transport.call_tool("greet", {"name": "Lazy"})
         assert greeting == "hello Lazy"
@@ -477,12 +437,7 @@ async def test_legacy_sse_lazy_open_and_explicit_close() -> None:
         ("https://mcp.test/sse", "https://mcp.test/messages#frag", None, False),
         ("https://mcp.test/sse", "https://mcp.test\\evil/messages", None, True),
         ("https://mcp.test/sse", "https://mcp.test:99999/messages", None, True),
-        (
-            "https://mcp.test/sse",
-            "https://evil.example/post",
-            OutboundURLPolicy(allowed_hosts=("mcp.test",)),
-            True,
-        ),
+        ("https://mcp.test/sse", "https://evil.example/post", OutboundURLPolicy(allowed_hosts=("mcp.test",)), True),
         (
             "https://mcp.test/sse",
             "http://169.254.169.254/latest",
@@ -492,10 +447,7 @@ async def test_legacy_sse_lazy_open_and_explicit_close() -> None:
     ],
 )
 async def test_legacy_sse_rejects_unsafe_or_cross_origin_endpoint_before_posting(
-    sse_url: str,
-    announced_endpoint: str,
-    url_policy: OutboundURLPolicy | None,
-    allow_cross_origin: bool,
+    sse_url: str, announced_endpoint: str, url_policy: OutboundURLPolicy | None, allow_cross_origin: bool
 ) -> None:
     """Cross-origin, userinfo, invalid-scheme, and SSRF `event: endpoint` frames fail immediately with `URLPolicyError`."""
     state = _LegacySSEServerState(announced_endpoint=announced_endpoint)
@@ -526,10 +478,7 @@ async def test_legacy_sse_rejects_malicious_mid_stream_endpoint_reannouncement()
     """A malicious second `event: endpoint` frame aborts the SSE stream without overwriting `post_endpoint`."""
     state = _LegacySSEServerState()
     app = _build_legacy_sse_app(state)
-    async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-    ) as transport:
+    async with LegacySSEClientTransport("https://mcp.test/sse", transport=ASGIStreamingTransport(app)) as transport:
         assert transport.post_endpoint == "https://mcp.test/messages?session=1"
         await state.sessions["1"].put(("endpoint", "https://evil.example/hijack"))
         await asyncio.wait_for(state.sse_disconnected.wait(), timeout=2.0)
@@ -549,17 +498,11 @@ async def test_legacy_sse_rejects_malicious_mid_stream_endpoint_reannouncement()
         ("http://[::1]:8080/sse", "http://[0:0:0:0:0:0:0:1]:8080/messages?session=1"),
     ],
 )
-async def test_legacy_sse_accepts_normalized_same_origin_endpoints(
-    sse_url: str,
-    announced_endpoint: str,
-) -> None:
+async def test_legacy_sse_accepts_normalized_same_origin_endpoints(sse_url: str, announced_endpoint: str) -> None:
     """Default ports `80`/`443`, host casing, and relative paths match the normalized origin of `sse_url`."""
     state = _LegacySSEServerState(announced_endpoint=announced_endpoint)
     app = _build_legacy_sse_app(state)
-    async with LegacySSEClientTransport(
-        sse_url,
-        transport=ASGIStreamingTransport(app),
-    ) as transport:
+    async with LegacySSEClientTransport(sse_url, transport=ASGIStreamingTransport(app)) as transport:
         assert await transport.call_tool("greet", {"name": "Origin"}) == "hello Origin"
 
 
@@ -602,10 +545,7 @@ async def test_legacy_sse_inline_200_json_fallback_success_and_error() -> None:
     """Inline HTTP `200 OK` JSON-RPC responses resolve immediately without waiting for an SSE frame."""
     state = _LegacySSEServerState(inline_200=True)
     app = _build_legacy_sse_app(state)
-    async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-    ) as transport:
+    async with LegacySSEClientTransport("https://mcp.test/sse", transport=ASGIStreamingTransport(app)) as transport:
         init_res = await transport.initialize()
         assert init_res["serverInfo"]["name"] == "legacy-sse-demo"
         assert await transport.call_tool("sum_numbers", {"left": 2, "right": 3}) == {"sum": 5}
@@ -617,16 +557,9 @@ async def test_legacy_sse_inline_200_json_fallback_success_and_error() -> None:
 @pytest.mark.asyncio
 async def test_legacy_sse_200_plain_ack_still_resolves_via_sse_frame() -> None:
     """An HTTP `200 OK` non-JSON acknowledgement still resolves from the correlated SSE `event: message` frame."""
-    state = _LegacySSEServerState(
-        post_ack_status=200,
-        post_ack_body=b"Accepted",
-        post_ack_media_type="text/plain",
-    )
+    state = _LegacySSEServerState(post_ack_status=200, post_ack_body=b"Accepted", post_ack_media_type="text/plain")
     app = _build_legacy_sse_app(state)
-    async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-    ) as transport:
+    async with LegacySSEClientTransport("https://mcp.test/sse", transport=ASGIStreamingTransport(app)) as transport:
         assert await transport.call_tool("greet", {"name": "Ack"}) == "hello Ack"
 
 
@@ -636,18 +569,11 @@ async def test_legacy_sse_notify_accepts_2xx_without_waiting_on_sse(notify_statu
     """`notify()` accepts `200`, `202`, and `204` responses without waiting on SSE."""
     state = _LegacySSEServerState(notify_status=notify_status)
     app = _build_legacy_sse_app(state)
-    async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-    ) as transport:
+    async with LegacySSEClientTransport("https://mcp.test/sse", transport=ASGIStreamingTransport(app)) as transport:
         await transport.notify("notifications/roots/list_changed", {"reason": "refresh"})
 
     assert state.seen_notifications == [
-        {
-            "jsonrpc": "2.0",
-            "method": "notifications/roots/list_changed",
-            "params": {"reason": "refresh"},
-        }
+        {"jsonrpc": "2.0", "method": "notifications/roots/list_changed", "params": {"reason": "refresh"}}
     ]
 
 
@@ -657,9 +583,7 @@ async def test_legacy_sse_missing_endpoint_times_out_after_endpoint_timeout() ->
     state = _LegacySSEServerState(announced_endpoint=None)
     app = _build_legacy_sse_app(state)
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-        endpoint_timeout=0.08,
+        "https://mcp.test/sse", transport=ASGIStreamingTransport(app), endpoint_timeout=0.08
     )
 
     with pytest.raises(MCPClientError, match="Timed out"):
@@ -678,9 +602,7 @@ async def test_legacy_sse_premature_close_before_endpoint_fails_immediately() ->
     state = _LegacySSEServerState(close_before_endpoint=True)
     app = _build_legacy_sse_app(state)
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-        endpoint_timeout=10.0,
+        "https://mcp.test/sse", transport=ASGIStreamingTransport(app), endpoint_timeout=10.0
     )
 
     started = time.monotonic()
@@ -697,9 +619,7 @@ async def test_legacy_sse_mid_stream_disconnect_fails_pending_request_promptly()
     state = _LegacySSEServerState(drop_after_first_request=True)
     app = _build_legacy_sse_app(state)
     async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-        request_timeout=10.0,
+        "https://mcp.test/sse", transport=ASGIStreamingTransport(app), request_timeout=10.0
     ) as transport:
         started = time.monotonic()
         with pytest.raises(MCPClientError, match="closed"):
@@ -713,9 +633,7 @@ async def test_legacy_sse_request_timeout_fails_and_clears_pending_entry() -> No
     state = _LegacySSEServerState(hang_requests=True)
     app = _build_legacy_sse_app(state)
     async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-        request_timeout=0.08,
+        "https://mcp.test/sse", transport=ASGIStreamingTransport(app), request_timeout=0.08
     ) as transport:
         with pytest.raises(MCPClientError, match="Timed out"):
             await transport.request("tools/list")
@@ -728,9 +646,7 @@ async def test_legacy_sse_close_fails_inflight_pending_request() -> None:
     state = _LegacySSEServerState(hang_requests=True)
     app = _build_legacy_sse_app(state)
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-        request_timeout=10.0,
+        "https://mcp.test/sse", transport=ASGIStreamingTransport(app), request_timeout=10.0
     )
     await transport.__aenter__()
     pending_task = asyncio.create_task(transport.request("tools/list"))
@@ -748,10 +664,7 @@ async def test_legacy_sse_max_event_size_violation_fails_stream() -> None:
     state = _LegacySSEServerState(announced_endpoint=oversized_endpoint)
     app = _build_legacy_sse_app(state)
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-        max_event_size=64,
-        endpoint_timeout=10.0,
+        "https://mcp.test/sse", transport=ASGIStreamingTransport(app), max_event_size=64, endpoint_timeout=10.0
     )
 
     started = time.monotonic()
@@ -773,16 +686,12 @@ async def test_legacy_sse_refuses_http_redirects_without_following(stage: str) -
             if stage == "sse_get":
                 return httpx2.Response(302, headers={"location": "http://169.254.169.254/latest"})
             return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                content=b"event: endpoint\ndata: /messages\n\n",
+                200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         return httpx2.Response(307, headers={"location": "https://evil.example/steal"})
 
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=httpx2.MockTransport(_handler),
-        endpoint_timeout=10.0,
+        "https://mcp.test/sse", transport=httpx2.MockTransport(_handler), endpoint_timeout=10.0
     )
 
     if stage == "sse_get":
@@ -818,9 +727,7 @@ async def test_legacy_sse_http_error_statuses_raise_mcp_client_error(stage: str)
                     content=encode_json({"jsonrpc": "2.0", "error": {"code": -32001, "message": "auth required"}}),
                 )
             return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                content=b"event: endpoint\ndata: /messages\n\n",
+                200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         if stage == "post_403_json":
             return httpx2.Response(
@@ -833,9 +740,7 @@ async def test_legacy_sse_http_error_statuses_raise_mcp_client_error(stage: str)
         return httpx2.Response(500, text="notify failed")
 
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=httpx2.MockTransport(_handler),
-        endpoint_timeout=10.0,
+        "https://mcp.test/sse", transport=httpx2.MockTransport(_handler), endpoint_timeout=10.0
     )
 
     if stage == "sse_get_500":
@@ -871,17 +776,12 @@ async def test_legacy_sse_post_transport_error_wraps_into_mcp_client_error() -> 
     def _handler(request: httpx2.Request) -> httpx2.Response:
         if request.method == "GET":
             return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                content=b"event: endpoint\ndata: /messages\n\n",
+                200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         msg = "connection reset"
         raise httpx2.ConnectError(msg, request=request)
 
-    async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=httpx2.MockTransport(_handler),
-    ) as transport:
+    async with LegacySSEClientTransport("https://mcp.test/sse", transport=httpx2.MockTransport(_handler)) as transport:
         with pytest.raises(MCPClientError, match="connection reset"):
             await transport.request("tools/list")
 
@@ -912,9 +812,7 @@ async def test_legacy_sse_dns_ssrf_rejection_on_sse_and_post_endpoint(monkeypatc
     monkeypatch.setattr(socket, "getaddrinfo", _fake_getaddrinfo)
     policy = OutboundURLPolicy(allowed_hosts=("rebind.example.test", "api.rebind.example.test"))
     transport = LegacySSEClientTransport(
-        "https://rebind.example.test/sse",
-        url_policy=policy,
-        allow_cross_origin_endpoint=True,
+        "https://rebind.example.test/sse", url_policy=policy, allow_cross_origin_endpoint=True
     )
 
     try:
@@ -933,13 +831,7 @@ async def test_legacy_sse_dns_ssrf_rejection_on_sse_and_post_endpoint(monkeypatc
 @pytest.mark.parametrize("is_async_provider", [False, True])
 async def test_legacy_sse_token_provider_injects_bearer_and_retries_once_on_401(is_async_provider: bool) -> None:
     """`token_provider` injects Bearer credentials on SSE and POST and retries once after HTTP 401."""
-    tokens = iter(
-        [
-            "test-token-placeholder-sse",
-            "test-token-placeholder-expired",
-            "test-token-placeholder-fresh",
-        ]
-    )
+    tokens = iter(["test-token-placeholder-sse", "test-token-placeholder-expired", "test-token-placeholder-fresh"])
     seen_post_auth: list[str | None] = []
 
     def _sync_provider() -> str:
@@ -952,9 +844,7 @@ async def test_legacy_sse_token_provider_injects_bearer_and_retries_once_on_401(
         if request.method == "GET":
             assert request.headers.get("authorization") == "Bearer test-token-placeholder-sse"
             return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                content=b"event: endpoint\ndata: /messages\n\n",
+                200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         auth_value = request.headers.get("authorization")
         seen_post_auth.append(auth_value)
@@ -969,17 +859,12 @@ async def test_legacy_sse_token_provider_injects_bearer_and_retries_once_on_401(
 
     provider: Any = _async_provider if is_async_provider else _sync_provider
     async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=httpx2.MockTransport(_handler),
-        token_provider=provider,
+        "https://mcp.test/sse", transport=httpx2.MockTransport(_handler), token_provider=provider
     ) as transport:
         tools = await transport.list_tools()
 
     assert tools == [{"name": "ok"}]
-    assert seen_post_auth == [
-        "Bearer test-token-placeholder-expired",
-        "Bearer test-token-placeholder-fresh",
-    ]
+    assert seen_post_auth == ["Bearer test-token-placeholder-expired", "Bearer test-token-placeholder-fresh"]
 
 
 @pytest.mark.asyncio
@@ -989,9 +874,7 @@ async def test_legacy_sse_does_not_close_caller_client_or_auth() -> None:
     app = _build_legacy_sse_app(state)
     custom_auth = _TrackingAuth("Bearer test-token-placeholder")
     async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-        auth=custom_auth,
+        "https://mcp.test/sse", transport=ASGIStreamingTransport(app), auth=custom_auth
     ) as auth_transport:
         echoed = await auth_transport.call_tool("echo_header")
         assert echoed["authorization"] == "Bearer test-token-placeholder"
@@ -1000,9 +883,7 @@ async def test_legacy_sse_does_not_close_caller_client_or_auth() -> None:
     custom_client = httpx2.AsyncClient(transport=ASGIStreamingTransport(app))
     try:
         async with LegacySSEClientTransport(
-            "https://mcp.test/sse",
-            client=custom_client,
-            headers={"X-Custom": "custom-client"},
+            "https://mcp.test/sse", client=custom_client, headers={"X-Custom": "custom-client"}
         ) as client_transport:
             echoed_custom = await client_transport.call_tool("echo_header")
             assert echoed_custom["x_custom"] == "custom-client"
@@ -1045,14 +926,8 @@ async def test_legacy_sse_constructor_validation(case_name: str, expected_exc: t
             "auth": _TrackingAuth("Bearer test-token-placeholder"),
             "token_provider": lambda: "test-token-placeholder",
         },
-        "client_and_auth": {
-            "client": custom_client,
-            "auth": _TrackingAuth("Bearer test-token-placeholder"),
-        },
-        "client_and_token_provider": {
-            "client": custom_client,
-            "token_provider": lambda: "test-token-placeholder",
-        },
+        "client_and_auth": {"client": custom_client, "auth": _TrackingAuth("Bearer test-token-placeholder")},
+        "client_and_token_provider": {"client": custom_client, "token_provider": lambda: "test-token-placeholder"},
         "client_and_transport": {
             "client": custom_client,
             "transport": httpx2.MockTransport(lambda _req: httpx2.Response(200)),
@@ -1082,16 +957,7 @@ async def test_legacy_sse_constructor_validation(case_name: str, expected_exc: t
             await custom_client.aclose()
 
 
-@pytest.mark.parametrize(
-    "bad_url",
-    [
-        "",
-        "   ",
-        "ftp://mcp.test/sse",
-        "https://user:pass@mcp.test/sse",
-        "https:///sse",
-    ],
-)
+@pytest.mark.parametrize("bad_url", ["", "   ", "ftp://mcp.test/sse", "https://user:pass@mcp.test/sse", "https:///sse"])
 def test_legacy_sse_rejects_invalid_sse_url_without_policy(bad_url: str) -> None:
     """Invalid schemes, missing hosts, blank URLs, and userinfo on `sse_url` fail in `__init__`."""
     with pytest.raises(ValueError):
@@ -1131,9 +997,7 @@ async def test_legacy_sse_async_notification_handler_reentrant_failing_and_close
             raise
 
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-        notification_handler=_async_handler,
+        "https://mcp.test/sse", transport=ASGIStreamingTransport(app), notification_handler=_async_handler
     )
     sse_logger = logging.getLogger("litestar_mcp.mcp.transports.legacy_sse")
     log_handler = _ListHandler()
@@ -1169,43 +1033,29 @@ async def test_legacy_sse_error_null_treated_as_success(mode: str) -> None:
     def _handler(request: httpx2.Request) -> httpx2.Response:
         if request.method == "GET":
             return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                content=b"event: endpoint\ndata: /messages\n\n",
+                200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         body = decode_json(request.content)
         envelope = {"jsonrpc": "2.0", "id": body["id"], "result": {"ok": True}, "error": None}
         if mode == "inline_200":
-            return httpx2.Response(
-                200,
-                headers={"content-type": "application/json"},
-                content=encode_json(envelope),
-            )
+            return httpx2.Response(200, headers={"content-type": "application/json"}, content=encode_json(envelope))
         return httpx2.Response(200)
 
     if mode == "sse_message":
         state = _LegacySSEServerState()
         app = _build_legacy_sse_app(state)
-        async with LegacySSEClientTransport(
-            "https://mcp.test/sse",
-            transport=ASGIStreamingTransport(app),
-        ) as transport:
+        async with LegacySSEClientTransport("https://mcp.test/sse", transport=ASGIStreamingTransport(app)) as transport:
             await transport.initialize()
-            await state.sessions["1"].put(
-                (
-                    "message",
-                    encode_json({"jsonrpc": "2.0", "id": "custom-id", "result": {"ok": True}, "error": None}).decode(),
-                )
-            )
+            await state.sessions["1"].put((
+                "message",
+                encode_json({"jsonrpc": "2.0", "id": "custom-id", "result": {"ok": True}, "error": None}).decode(),
+            ))
             future = asyncio.get_running_loop().create_future()
             transport._pending["custom-id"] = future
             assert await asyncio.wait_for(future, timeout=2.0) == {"ok": True}
         return
 
-    async with LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=httpx2.MockTransport(_handler),
-    ) as transport:
+    async with LegacySSEClientTransport("https://mcp.test/sse", transport=httpx2.MockTransport(_handler)) as transport:
         assert await transport.request("tools/list") == {"ok": True}
 
 
@@ -1219,18 +1069,13 @@ async def test_legacy_sse_redirect_raises_url_policy_error_when_policy_set(stage
             if stage == "sse_get":
                 return httpx2.Response(302, headers={"location": "https://evil.example/sse"})
             return httpx2.Response(
-                200,
-                headers={"content-type": "text/event-stream"},
-                content=b"event: endpoint\ndata: /messages\n\n",
+                200, headers={"content-type": "text/event-stream"}, content=b"event: endpoint\ndata: /messages\n\n"
             )
         return httpx2.Response(307, headers={"location": "https://evil.example/post"})
 
     policy = OutboundURLPolicy(allowed_hosts=("mcp.test",))
     transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=httpx2.MockTransport(_handler),
-        url_policy=policy,
-        endpoint_timeout=10.0,
+        "https://mcp.test/sse", transport=httpx2.MockTransport(_handler), url_policy=policy, endpoint_timeout=10.0
     )
     if stage == "sse_get":
         with pytest.raises(URLPolicyError, match="redirect"):
@@ -1246,9 +1091,7 @@ async def test_legacy_sse_redirect_raises_url_policy_error_when_policy_set(stage
 
 
 @pytest.mark.asyncio
-async def test_legacy_sse_concurrent_close_during_connect_aborts_cleanly(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_legacy_sse_concurrent_close_during_connect_aborts_cleanly(monkeypatch: pytest.MonkeyPatch) -> None:
     """`close()` called concurrently during DNS check or endpoint wait aborts connection and cleans up."""
     import litestar_mcp.mcp.transports.legacy_sse as sse_mod
 
@@ -1268,10 +1111,7 @@ async def test_legacy_sse_concurrent_close_during_connect_aborts_cleanly(
 
     state = _LegacySSEServerState()
     app = _build_legacy_sse_app(state)
-    connect_transport = LegacySSEClientTransport(
-        "https://mcp.test/sse",
-        transport=ASGIStreamingTransport(app),
-    )
+    connect_transport = LegacySSEClientTransport("https://mcp.test/sse", transport=ASGIStreamingTransport(app))
     real_await_ready = LegacySSEClientTransport._await_endpoint_ready
 
     async def _racing_await_ready(self: LegacySSEClientTransport) -> None:

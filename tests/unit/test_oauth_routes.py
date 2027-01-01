@@ -15,12 +15,7 @@ from litestar.routes import HTTPRoute
 from litestar.stores.memory import MemoryStore
 from litestar.testing import TestClient
 
-from litestar_mcp.mcp.auth.models import (
-    OAuthAuthConfig,
-    OAuthMetadataConfig,
-    TokenVerificationError,
-    VerifiedToken,
-)
+from litestar_mcp.mcp.auth.models import OAuthAuthConfig, OAuthMetadataConfig, TokenVerificationError, VerifiedToken
 from litestar_mcp.mcp.auth.providers import UpstreamOAuthProviderConfig
 from litestar_mcp.mcp.auth.proxy import OAuthProxyConfig, OAuthProxyService
 from litestar_mcp.mcp.auth.routes import (
@@ -47,21 +42,13 @@ class _StubVerifier:
             raise self._error
         if token == _VALID_TOKEN:
             return VerifiedToken(
-                subject="alice",
-                scopes=("mcp:read", "mcp:write"),
-                claims={"sub": "alice", "email": "alice@example.com"},
+                subject="alice", scopes=("mcp:read", "mcp:write"), claims={"sub": "alice", "email": "alice@example.com"}
             )
         if token == _READ_ONLY_TOKEN:
-            return VerifiedToken(
-                subject="bob",
-                scopes=("mcp:read",),
-                claims={"sub": "bob"},
-            )
+            return VerifiedToken(subject="bob", scopes=("mcp:read",), claims={"sub": "bob"})
         if token == _NULL_SUB_CLAIM_TOKEN:
             return VerifiedToken(
-                subject="svc",
-                scopes=("mcp:read", "mcp:write"),
-                claims={"sub": None, "username": "svc"},
+                subject="svc", scopes=("mcp:read", "mcp:write"), claims={"sub": None, "username": "svc"}
             )
         return None
 
@@ -133,23 +120,11 @@ def _make_proxy_service(
 @pytest.mark.parametrize(
     ("base_path", "expected_paths"),
     [
-        (
-            "/mcp",
-            {
-                "/.well-known/oauth-protected-resource",
-                "/.well-known/oauth-protected-resource/mcp",
-            },
-        ),
-        (
-            "/",
-            {"/.well-known/oauth-protected-resource"},
-        ),
+        ("/mcp", {"/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"}),
+        ("/", {"/.well-known/oauth-protected-resource"}),
     ],
 )
-def test_protected_resource_metadata_router_mounts_expected_routes(
-    base_path: str,
-    expected_paths: set[str],
-) -> None:
+def test_protected_resource_metadata_router_mounts_expected_routes(base_path: str, expected_paths: set[str]) -> None:
     oauth_config = _make_oauth_config()
     router = build_protected_resource_metadata_router(oauth_config, base_path=base_path)
     app = Litestar(route_handlers=[router])
@@ -215,10 +190,7 @@ def test_oauth_proxy_router_full_authorization_code_flow() -> None:
 
         reg_resp = client.post(
             "/oauth/register",
-            json={
-                "redirect_uris": ["http://127.0.0.1:4321/callback"],
-                "client_name": "MCP Test Client",
-            },
+            json={"redirect_uris": ["http://127.0.0.1:4321/callback"], "client_name": "MCP Test Client"},
         )
         assert reg_resp.status_code == 201
         assert reg_resp.headers.get("cache-control") == "no-store"
@@ -246,9 +218,7 @@ def test_oauth_proxy_router_full_authorization_code_flow() -> None:
         assert upstream_query["code_challenge_method"] == ["S256"]
 
         callback_resp = client.get(
-            "/oauth/callback",
-            params={"state": txn_state, "code": "upstream-auth-code"},
-            follow_redirects=False,
+            "/oauth/callback", params={"state": txn_state, "code": "upstream-auth-code"}, follow_redirects=False
         )
         assert callback_resp.status_code == 302
         client_loc = urlsplit(callback_resp.headers["location"])
@@ -260,15 +230,13 @@ def test_oauth_proxy_router_full_authorization_code_flow() -> None:
 
         token_resp = client.post(
             "/oauth/token",
-            content=urlencode(
-                {
-                    "grant_type": "authorization_code",
-                    "code": proxy_code,
-                    "client_id": client_id,
-                    "redirect_uri": "http://127.0.0.1:4321/callback",
-                    "code_verifier": verifier,
-                }
-            ),
+            content=urlencode({
+                "grant_type": "authorization_code",
+                "code": proxy_code,
+                "client_id": client_id,
+                "redirect_uri": "http://127.0.0.1:4321/callback",
+                "code_verifier": verifier,
+            }),
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         assert token_resp.status_code == 200
@@ -302,12 +270,7 @@ async def test_oauth_proxy_router_json_token_exchange_and_dcr_disabled() -> None
     )
     await proxy_service.store.set(
         proxy_service._refresh_key(bound_refresh),
-        encode_json(
-            _ProxyRefreshToken(
-                client_id=client_id,
-                upstream_refresh_token="test-refresh-placeholder",
-            )
-        ),
+        encode_json(_ProxyRefreshToken(client_id=client_id, upstream_refresh_token="test-refresh-placeholder")),
         expires_in=3600,
     )
 
@@ -320,19 +283,13 @@ async def test_oauth_proxy_router_json_token_exchange_and_dcr_disabled() -> None
         assert "registration_endpoint" not in meta
 
         unauth_refresh = client.post(
-            "/oauth/token",
-            json={"grant_type": "refresh_token", "refresh_token": bound_refresh},
+            "/oauth/token", json={"grant_type": "refresh_token", "refresh_token": bound_refresh}
         )
         assert unauth_refresh.status_code == 400
         assert unauth_refresh.json()["error"] == "invalid_client"
 
         refresh_resp = client.post(
-            "/oauth/token",
-            json={
-                "grant_type": "refresh_token",
-                "client_id": client_id,
-                "refresh_token": bound_refresh,
-            },
+            "/oauth/token", json={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": bound_refresh}
         )
         assert refresh_resp.status_code == 200
         assert refresh_resp.headers.get("cache-control") == "no-store"
@@ -348,9 +305,7 @@ async def test_oauth_proxy_router_json_token_exchange_and_dcr_disabled() -> None
     ],
 )
 def test_oauth_proxy_router_mounts_path_scoped_authorization_server_metadata(
-    base_url: str,
-    scoped_path: str,
-    expected_scoped_status: int,
+    base_url: str, scoped_path: str, expected_scoped_status: int
 ) -> None:
     proxy_service = _make_proxy_service(base_url=base_url)
     app = Litestar(route_handlers=[build_oauth_proxy_router(proxy_service)])
@@ -368,8 +323,7 @@ def test_oauth_proxy_router_mounts_path_scoped_authorization_server_metadata(
 
 
 @pytest.mark.parametrize(
-    "missing_param",
-    ["client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method"],
+    "missing_param", ["client_id", "redirect_uri", "response_type", "code_challenge", "code_challenge_method"]
 )
 def test_oauth_proxy_router_authorize_missing_query_param_returns_400(missing_param: str) -> None:
     proxy_service = _make_proxy_service()
@@ -417,10 +371,7 @@ def test_oauth_proxy_router_authorize_missing_query_param_returns_400(missing_pa
     ],
 )
 def test_oauth_proxy_router_error_responses(
-    method: str,
-    path: str,
-    kwargs: dict[str, Any],
-    expected_error: str,
+    method: str, path: str, kwargs: dict[str, Any], expected_error: str
 ) -> None:
     proxy_service = _make_proxy_service()
     app = Litestar(route_handlers=[build_oauth_proxy_router(proxy_service)])
@@ -534,10 +485,7 @@ def test_authenticate_mcp_http_request_error_challenges(
 
 def test_authenticate_mcp_http_request_propagates_token_verification_error() -> None:
     err = TokenVerificationError(
-        "Token lacks admin scope",
-        error="insufficient_scope",
-        status_code=403,
-        required_scopes=("mcp:admin",),
+        "Token lacks admin scope", error="insufficient_scope", status_code=403, required_scopes=("mcp:admin",)
     )
     oauth_config = _make_oauth_config(verifier=_StubVerifier(error=err), realm="custom")
 
@@ -601,32 +549,18 @@ def test_authenticate_mcp_http_request_fails_closed_on_value_error(monkeypatch: 
 
 @pytest.mark.parametrize(
     ("token", "expected_sub", "expected_owner_id", "expected_username"),
-    [
-        (_VALID_TOKEN, "alice", "user:alice", None),
-        (_NULL_SUB_CLAIM_TOKEN, "svc", "user:svc", "svc"),
-    ],
+    [(_VALID_TOKEN, "alice", "user:alice", None), (_NULL_SUB_CLAIM_TOKEN, "svc", "user:svc", "svc")],
 )
 def test_authenticate_mcp_http_request_populates_scope_identity(
-    token: str,
-    expected_sub: str,
-    expected_owner_id: str,
-    expected_username: str | None,
+    token: str, expected_sub: str, expected_owner_id: str, expected_username: str | None
 ) -> None:
     oauth_config = _make_oauth_config(
-        verifier=StaticTokenVerifier(
-            {
-                _VALID_TOKEN: VerifiedToken(
-                    subject="alice",
-                    scopes=("mcp:read", "mcp:write"),
-                    claims={"sub": "alice"},
-                ),
-                _NULL_SUB_CLAIM_TOKEN: VerifiedToken(
-                    subject="svc",
-                    scopes=("mcp:read", "mcp:write"),
-                    claims={"sub": None, "username": "svc"},
-                ),
-            }
-        )
+        verifier=StaticTokenVerifier({
+            _VALID_TOKEN: VerifiedToken(subject="alice", scopes=("mcp:read", "mcp:write"), claims={"sub": "alice"}),
+            _NULL_SUB_CLAIM_TOKEN: VerifiedToken(
+                subject="svc", scopes=("mcp:read", "mcp:write"), claims={"sub": None, "username": "svc"}
+            ),
+        })
     )
 
     @post("/mcp")
@@ -677,11 +611,7 @@ def test_authenticate_mcp_http_request_preserves_existing_scope_user() -> None:
     with TestClient(app=app) as client:
         resp = client.post("/mcp", headers={"Authorization": f"Bearer {_VALID_TOKEN}"})
         assert resp.status_code == 200
-        assert resp.json() == {
-            "user": existing_user,
-            "owner_id": "user:alice",
-            "subject": "alice",
-        }
+        assert resp.json() == {"user": existing_user, "owner_id": "user:alice", "subject": "alice"}
 
 
 def test_mcp_oauth_middleware_runs_before_guards_and_stays_router_scoped() -> None:
@@ -724,13 +654,7 @@ def test_mcp_oauth_middleware_runs_before_guards_and_stays_router_scoped() -> No
         path="/mcp",
         route_handlers=[mcp_post],
         guards=[require_auth_guard],
-        middleware=[
-            MCPOAuthMiddleware(
-                oauth_config,
-                base_path="/mcp",
-                header_validator=validate_host_header,
-            )
-        ],
+        middleware=[MCPOAuthMiddleware(oauth_config, base_path="/mcp", header_validator=validate_host_header)],
     )
     app = Litestar(route_handlers=[mcp_router, public_route])
 

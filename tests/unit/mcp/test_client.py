@@ -11,12 +11,7 @@ from litestar.params import QueryParameter
 
 from litestar_mcp.core.serialization import from_json
 from litestar_mcp.core.tools import tool
-from litestar_mcp.mcp.client import (
-    MCPClientError,
-    MCPStreamableHTTPClient,
-    mcp_request_headers,
-    prepare_mcp_request,
-)
+from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient, mcp_request_headers, prepare_mcp_request
 from litestar_mcp.mcp.config import MCPConfig, MCPSkillsConfig
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.mcp.routes import (
@@ -76,10 +71,7 @@ async def test_mcp_client_against_litestar_server() -> None:
 
     async with app.lifespan():
         transport = httpx2.ASGITransport(app=cast("Any", app))
-        client = MCPStreamableHTTPClient(
-            endpoint="http://testserver/mcp",
-            transport=transport,
-        )
+        client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
 
         tools = await client.list_tools()
         assert len(tools) >= 1
@@ -98,10 +90,7 @@ async def test_mcp_client_error_handling() -> None:
 
     async with app.lifespan():
         transport = httpx2.ASGITransport(app=cast("Any", app))
-        client = MCPStreamableHTTPClient(
-            endpoint="http://testserver/mcp",
-            transport=transport,
-        )
+        client = MCPStreamableHTTPClient(endpoint="http://testserver/mcp", transport=transport)
 
         with pytest.raises(MCPClientError):
             await client.call_tool("nonexistent_tool", {})
@@ -117,10 +106,7 @@ async def test_mcp_client_error_handling() -> None:
         ("bad\x7fname", "=?base64?YmFkf25hbWU=?="),
     ],
 )
-def test_encode_header_value_round_trips_with_decode_mcp_header_value(
-    raw_value: str,
-    expected_encoded: str,
-) -> None:
+def test_encode_header_value_round_trips_with_decode_mcp_header_value(raw_value: str, expected_encoded: str) -> None:
     """encode_mcp_header_value uses the =?base64?...?= sentinel and round-trips through decode_mcp_header_value."""
     encoded = encode_mcp_header_value(raw_value)
     assert encoded == expected_encoded
@@ -176,9 +162,7 @@ class _RecordingStreamingTransport(httpx2.AsyncBaseTransport):
     ],
 )
 def test_prepare_mcp_request_respects_protocol_version(
-    protocol_version: str,
-    capabilities: dict[str, Any] | None,
-    expect_meta: bool,
+    protocol_version: str, capabilities: dict[str, Any] | None, expect_meta: bool
 ) -> None:
     """prepare_mcp_request enriches 2026-07-28 requests and leaves 2025-* payloads untouched."""
     original = {"jsonrpc": "2.0", "id": "req-1", "method": "tools/list", "params": {"cursor": "c1"}}
@@ -210,10 +194,7 @@ def test_prepare_mcp_request_respects_protocol_version(
     ],
 )
 def test_mcp_request_headers_respect_protocol_version_and_session(
-    protocol_version: str,
-    session_id: str | None,
-    expect_modern_headers: bool,
-    expect_session_id: bool,
+    protocol_version: str, session_id: str | None, expect_modern_headers: bool, expect_session_id: bool
 ) -> None:
     """mcp_request_headers switches cleanly between 2026 SEP-2575 headers and 2025 Mcp-Session-Id headers."""
     message = {"jsonrpc": "2.0", "id": "1", "method": "tools/call", "params": {"name": "multiply"}}
@@ -244,16 +225,10 @@ def test_mcp_client_rejects_unsupported_protocol_version(unsupported_version: st
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("protocol_version", "expect_session_id", "expect_delete_on_exit"),
-    [
-        ("2025-11-25", True, True),
-        ("2025-06-18", True, True),
-        ("2026-07-28", False, False),
-    ],
+    [("2025-11-25", True, True), ("2025-06-18", True, True), ("2026-07-28", False, False)],
 )
 async def test_mcp_client_lifecycle_across_versions(
-    protocol_version: str,
-    expect_session_id: bool,
-    expect_delete_on_exit: bool,
+    protocol_version: str, expect_session_id: bool, expect_delete_on_exit: bool
 ) -> None:
     """MCPStreamableHTTPClient handles initialize, session propagation, and DELETE cleanup per protocol version."""
     plugin = LitestarMCP(config=MCPConfig(base_path="/mcp"))
@@ -334,11 +309,7 @@ async def test_mcp_client_2025_open_event_stream_subscribe_unsubscribe_and_termi
 
     async with (
         app.lifespan(),
-        MCPStreamableHTTPClient(
-            "http://testserver/mcp",
-            transport=transport,
-            protocol_version="2025-11-25",
-        ) as client,
+        MCPStreamableHTTPClient("http://testserver/mcp", transport=transport, protocol_version="2025-11-25") as client,
     ):
         await client.initialize()
         assert client.session_id is not None
@@ -405,9 +376,7 @@ async def test_mcp_client_open_event_stream_rejects_modern_2026_and_405_disabled
     async with (
         no_sse_app.lifespan(),
         MCPStreamableHTTPClient(
-            "http://testserver/mcp",
-            transport=ASGIStreamingTransport(no_sse_app),
-            protocol_version="2025-11-25",
+            "http://testserver/mcp", transport=ASGIStreamingTransport(no_sse_app), protocol_version="2025-11-25"
         ) as legacy_client,
     ):
         await legacy_client.initialize()
@@ -470,9 +439,7 @@ async def test_mcp_client_set_logging_level_legacy_sessions(protocol_version: st
     async with (
         app.lifespan(),
         MCPStreamableHTTPClient(
-            "http://testserver/mcp",
-            transport=transport,
-            protocol_version=protocol_version,
+            "http://testserver/mcp", transport=transport, protocol_version=protocol_version
         ) as client,
     ):
         init_res = await client.initialize()
@@ -518,9 +485,7 @@ async def test_mcp_client_set_logging_level_rejected_in_modern_2026_mode() -> No
     async with (
         app.lifespan(),
         MCPStreamableHTTPClient(
-            "http://testserver/mcp",
-            transport=transport,
-            protocol_version=MCP_PROTOCOL_VERSION,
+            "http://testserver/mcp", transport=transport, protocol_version=MCP_PROTOCOL_VERSION
         ) as client,
     ):
         init_res = await client.initialize()
@@ -558,16 +523,10 @@ class _StaticSkillSource:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("tags", "query", "expected_names"),
-    [
-        (None, None, ["alpha", "beta"]),
-        (["ops"], None, ["alpha"]),
-        (None, "bet", ["beta"]),
-    ],
+    [(None, None, ["alpha", "beta"]), (["ops"], None, ["alpha"]), (None, "bet", ["beta"])],
 )
 async def test_mcp_client_list_skills_paginated_and_filtered(
-    tags: "Sequence[str] | None",
-    query: "str | None",
-    expected_names: "list[str]",
+    tags: "Sequence[str] | None", query: "str | None", expected_names: "list[str]"
 ) -> None:
     """MCPStreamableHTTPClient.list_skills paginates across cursors and applies tags/query filters."""
     skills = [
@@ -576,9 +535,7 @@ async def test_mcp_client_list_skills_paginated_and_filtered(
     ]
     plugin = LitestarMCP(
         config=MCPConfig(
-            base_path="/mcp",
-            list_page_size=1,
-            skills=MCPSkillsConfig(sources=[_StaticSkillSource(skills)]),
+            base_path="/mcp", list_page_size=1, skills=MCPSkillsConfig(sources=[_StaticSkillSource(skills)])
         )
     )
     app = Litestar(plugins=[plugin])
@@ -599,18 +556,11 @@ async def test_mcp_client_list_skills_paginated_and_filtered(
         ("skill://nope/SKILL.md", None, -32602),
     ],
 )
-async def test_mcp_client_get_skill_and_errors(
-    uri: str,
-    expected_name: str | None,
-    expected_code: int | None,
-) -> None:
+async def test_mcp_client_get_skill_and_errors(uri: str, expected_name: str | None, expected_code: int | None) -> None:
     """MCPStreamableHTTPClient.get_skill unwraps skill entries and raises MCPClientError on missing skills."""
     skills = [Skill.build("alpha", "Alpha operations skill", tags=["ops"])]
     plugin = LitestarMCP(
-        config=MCPConfig(
-            base_path="/mcp",
-            skills=MCPSkillsConfig(sources=[_StaticSkillSource(skills)]),
-        )
+        config=MCPConfig(base_path="/mcp", skills=MCPSkillsConfig(sources=[_StaticSkillSource(skills)]))
     )
     app = Litestar(plugins=[plugin])
     transport = httpx2.ASGITransport(app=cast("Any", app))
@@ -630,9 +580,7 @@ async def test_mcp_client_sep2575_header_binding_lazy_cache_and_header_precedenc
     """Verify call_tool emits Mcp-Param-* via explicit schema or lazy list_tools cache and preserves Mcp-* headers."""
 
     @get("/tenant-echo", mcp_tool="tenant_echo", sync_to_thread=False)
-    def tenant_echo(
-        tenant: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "Tenant"})],
-    ) -> dict[str, str]:
+    def tenant_echo(tenant: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "Tenant"})]) -> dict[str, str]:
         return {"tenant": tenant}
 
     app = Litestar(route_handlers=[tenant_echo], plugins=[LitestarMCP(MCPConfig(base_path="/mcp"))])
@@ -641,9 +589,7 @@ async def test_mcp_client_sep2575_header_binding_lazy_cache_and_header_precedenc
     async with (
         app.lifespan(),
         MCPStreamableHTTPClient(
-            "http://testserver/mcp",
-            transport=transport,
-            headers={"Mcp-Method": "wrong/method", "X-Custom": "kept"},
+            "http://testserver/mcp", transport=transport, headers={"Mcp-Method": "wrong/method", "X-Custom": "kept"}
         ) as client,
     ):
         cold_result = await client.call_tool("tenant_echo", {"tenant": "acme corp"})
@@ -652,15 +598,8 @@ async def test_mcp_client_sep2575_header_binding_lazy_cache_and_header_precedenc
         warm_result = await client.call_tool("tenant_echo", {"tenant": "beta"})
         assert warm_result == {"tenant": "beta"}
 
-        explicit_schema = {
-            "type": "object",
-            "properties": {"tenant": {"type": "string", "x-mcp-header": "Tenant"}},
-        }
-        explicit_result = await client.call_tool(
-            "tenant_echo",
-            {"tenant": "gamma"},
-            tool_schema=explicit_schema,
-        )
+        explicit_schema = {"type": "object", "properties": {"tenant": {"type": "string", "x-mcp-header": "Tenant"}}}
+        explicit_result = await client.call_tool("tenant_echo", {"tenant": "gamma"}, tool_schema=explicit_schema)
         assert explicit_result == {"tenant": "gamma"}
 
     assert any(hdrs.get("x-custom") == "kept" for _, hdrs, _ in transport.requests)
@@ -673,10 +612,7 @@ async def test_mcp_client_modern_init_clears_stale_session_and_rejects_malformed
     app = Litestar(plugins=[LitestarMCP(MCPConfig(base_path="/mcp"))])
     transport = _RecordingStreamingTransport(app)
 
-    async with (
-        app.lifespan(),
-        MCPStreamableHTTPClient("http://testserver/mcp", transport=transport) as client,
-    ):
+    async with app.lifespan(), MCPStreamableHTTPClient("http://testserver/mcp", transport=transport) as client:
         client._session_id = "stale-session"
         await client.initialize()
         assert client.session_id is None
@@ -686,15 +622,11 @@ async def test_mcp_client_modern_init_clears_stale_session_and_rejects_malformed
 
     def _bad_json_handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(
-            200,
-            headers={"content-type": "application/json"},
-            content=b"{not-valid-json",
-            request=request,
+            200, headers={"content-type": "application/json"}, content=b"{not-valid-json", request=request
         )
 
     async with MCPStreamableHTTPClient(
-        "http://testserver/mcp",
-        transport=httpx2.MockTransport(_bad_json_handler),
+        "http://testserver/mcp", transport=httpx2.MockTransport(_bad_json_handler)
     ) as bad_client:
         with pytest.raises(MCPClientError, match="Invalid JSON"):
             await bad_client.request("tools/list", {})
@@ -710,20 +642,12 @@ async def test_mcp_client_modern_init_clears_stale_session_and_rejects_malformed
     ],
 )
 async def test_mcp_client_read_skill_directory(
-    directory_read: bool,
-    uri: str,
-    expected_names: list[str] | None,
-    expected_code: int | None,
+    directory_read: bool, uri: str, expected_names: list[str] | None, expected_code: int | None
 ) -> None:
     """MCPStreamableHTTPClient.read_skill_directory paginates directory entries and surfaces protocol errors."""
     skills = [
         Skill.build(
-            "alpha",
-            "Alpha operations skill",
-            files={
-                "references/guide.md": "# Guide",
-                "scripts/run.sh": "echo ok",
-            },
+            "alpha", "Alpha operations skill", files={"references/guide.md": "# Guide", "scripts/run.sh": "echo ok"}
         )
     ]
     plugin = LitestarMCP(

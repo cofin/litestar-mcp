@@ -13,24 +13,13 @@ from litestar_mcp.agent.spec import AgentMessage
 
 
 def _make_index(
-    backend: str,
-    *,
-    ttl_seconds: int = 3600,
-    max_sessions_per_owner: int = 256,
+    backend: str, *, ttl_seconds: int = 3600, max_sessions_per_owner: int = 256
 ) -> tuple[ACPSessionIndex, MemoryStore | None]:
     """Construct an `ACPSessionIndex` for the requested test backend."""
     if backend == "memory":
-        return ACPSessionIndex(
-            store=None,
-            ttl_seconds=ttl_seconds,
-            max_sessions_per_owner=max_sessions_per_owner,
-        ), None
+        return ACPSessionIndex(store=None, ttl_seconds=ttl_seconds, max_sessions_per_owner=max_sessions_per_owner), None
     store = MemoryStore()
-    return ACPSessionIndex(
-        store=store,
-        ttl_seconds=ttl_seconds,
-        max_sessions_per_owner=max_sessions_per_owner,
-    ), store
+    return ACPSessionIndex(store=store, ttl_seconds=ttl_seconds, max_sessions_per_owner=max_sessions_per_owner), store
 
 
 @pytest.mark.anyio
@@ -55,20 +44,14 @@ async def test_acp_session_index_lifecycle_crud(backend: str) -> None:
 
     info = created.to_session_info()
     assert info == SessionInfo(
-        session_id=created.session_id,
-        cwd="/workspace/app",
-        title="Initial Session",
-        updated_at=created.updated_at,
+        session_id=created.session_id, cwd="/workspace/app", title="Initial Session", updated_at=created.updated_at
     )
 
     loaded = await index.get("alice", created.session_id)
     assert loaded == created
 
     modified = msgspec.structs.replace(
-        created,
-        title="Renamed Session",
-        mode_id="coder",
-        config_values={"model": "gemini-4-neon"},
+        created, title="Renamed Session", mode_id="coder", config_values={"model": "gemini-4-neon"}
     )
     updated = await index.update(modified)
     assert updated.title == "Renamed Session"
@@ -162,12 +145,7 @@ async def test_acp_session_index_filtering_and_pagination(backend: str) -> None:
     assert all(item.cwd == "/repo/alpha" for item in alpha_page_1)
     assert alpha_cursor is not None
 
-    alpha_page_2, alpha_cursor_2 = await index.list_sessions(
-        "alice",
-        cwd="/repo/alpha",
-        cursor=alpha_cursor,
-        limit=2,
-    )
+    alpha_page_2, alpha_cursor_2 = await index.list_sessions("alice", cwd="/repo/alpha", cursor=alpha_cursor, limit=2)
     assert len(alpha_page_2) == 1
     assert alpha_page_2[0].cwd == "/repo/alpha"
     assert alpha_cursor_2 is None
@@ -188,11 +166,7 @@ async def test_acp_session_index_fork_copies_history_independently(backend: str)
     sessions = MemorySessionStore()
 
     source = await index.create(
-        "alice",
-        cwd="/workspace/original",
-        mode_id="reviewer",
-        config_values={"depth": "thorough"},
-        title="Source",
+        "alice", cwd="/workspace/original", mode_id="reviewer", config_values={"depth": "thorough"}, title="Source"
     )
     source_history = [
         AgentMessage(role="user", content="Review this diff"),
@@ -213,9 +187,7 @@ async def test_acp_session_index_fork_copies_history_independently(backend: str)
 
     assert forked_history is not None
     await sessions.save(
-        "alice",
-        forked.session_id,
-        [*forked_history, AgentMessage(role="user", content="Follow-up in fork")],
+        "alice", forked.session_id, [*forked_history, AgentMessage(role="user", content="Follow-up in fork")]
     )
     source_after = await sessions.load("alice", source.session_id)
     forked_after = await sessions.load("alice", forked.session_id)

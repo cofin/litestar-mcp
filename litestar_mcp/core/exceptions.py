@@ -13,7 +13,7 @@ class BridgeConnectionError(LitestarMCPError):
     def __init__(self, endpoint: str) -> None:
         super().__init__(
             f"Could not connect to Litestar MCP endpoint at {endpoint}. "
-            "Make sure the Litestar app is running and reachable, or pass --base-url/--endpoint with the correct URL.",
+            "Make sure the Litestar app is running and reachable, or pass --base-url/--endpoint with the correct URL."
         )
 
 
@@ -50,5 +50,5 @@ class MissingDependencyError(LitestarMCPError, ImportError):
         super().__init__(
             f"Package {package!r} is not installed but required. You can install it by running "
             f"'pip install litestar-mcp[{self.extra}]' to install litestar-mcp with the required extra "
-            f"or 'pip install {self.install_package}' to install the package separately",
+            f"or 'pip install {self.install_package}' to install the package separately"
         )

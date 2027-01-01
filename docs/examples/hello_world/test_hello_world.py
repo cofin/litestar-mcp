@@ -11,11 +11,7 @@ from litestar.testing import TestClient
 from docs.examples.hello_world.main import build_app
 
 
-def _rpc(
-    client: TestClient[Any],
-    method: str,
-    params: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+def _rpc(client: TestClient[Any], method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Execute one stateless MCP request."""
     request_params = dict(params or {})
     request_params["_meta"] = {
@@ -43,10 +39,7 @@ def test_status_endpoint_returns_200() -> None:
 
 def test_server_discover_returns_configured_server_name() -> None:
     with TestClient(app=build_app()) as client:
-        result = _rpc(
-            client,
-            "server/discover",
-        )
+        result = _rpc(client, "server/discover")
         assert result["result"]["_meta"]["io.modelcontextprotocol/serverInfo"]["name"] == "Hello World API"
 
 

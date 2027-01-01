@@ -14,17 +14,14 @@ from litestar_mcp.agent.classifiers._types import (
     _encode_question,
     validate_questions,
 )
-from litestar_mcp.agent.providers._http import (
-    ProviderStreamError,
-    ProviderTransport,
-)
+from litestar_mcp.agent.providers._http import ProviderStreamError, ProviderTransport
 from litestar_mcp.core.exceptions import MissingDependencyError
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
+    from typing import Self
 
     import httpx2
-    from typing_extensions import Self
 
 __all__ = ("GeminiDecisionsClassifier",)
 
@@ -114,10 +111,7 @@ class GeminiDecisionsClassifier:
             },
         }
         raw = await self._transport.post_json(
-            self.url,
-            headers=headers,
-            payload=payload,
-            error_message="Gemini Decisions API returned invalid JSON",
+            self.url, headers=headers, payload=payload, error_message="Gemini Decisions API returned invalid JSON"
         )
         return _decode_decisions_response(
             raw,

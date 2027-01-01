@@ -42,11 +42,7 @@ class TenantSupportExecutor(AgentExecutor):
         tenant = context.call_context.tenant if context.call_context is not None else "default"
         reply_text = f"[{tenant}] Processed: {context.get_user_input()}"
         await event_queue.enqueue_event(
-            Message(
-                message_id=str(uuid4()),
-                role=Role.ROLE_AGENT,
-                parts=[Part(text=reply_text)],
-            )
+            Message(message_id=str(uuid4()), role=Role.ROLE_AGENT, parts=[Part(text=reply_text)])
         )
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
@@ -79,16 +75,8 @@ card = AgentCard(
     ],
     capabilities=AgentCapabilities(streaming=True),
     supported_interfaces=[
-        AgentInterface(
-            url="https://agents.example.com/a2a",
-            protocol_binding="JSONRPC",
-            protocol_version="1.0",
-        ),
-        AgentInterface(
-            url="https://agents.example.com/a2a",
-            protocol_binding="HTTP+JSON",
-            protocol_version="1.0",
-        ),
+        AgentInterface(url="https://agents.example.com/a2a", protocol_binding="JSONRPC", protocol_version="1.0"),
+        AgentInterface(url="https://agents.example.com/a2a", protocol_binding="HTTP+JSON", protocol_version="1.0"),
     ],
 )
 
@@ -101,10 +89,7 @@ config = A2AConfig(
     context_builder=authorize_tenant,
 )
 
-app = Litestar(
-    route_handlers=[get_ticket],
-    plugins=[LitestarA2A(card, TenantSupportExecutor(), config)],
-)
+app = Litestar(route_handlers=[get_ticket], plugins=[LitestarA2A(card, TenantSupportExecutor(), config)])
 # --8<-- [end:example]
 
 

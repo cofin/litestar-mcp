@@ -24,21 +24,13 @@ def test_advanced_alchemy_tool_and_resource_round_trip(postgres_sqlalchemy_dsn: 
         assert any(resource["name"] == "aa_widget_snapshot" for resource in resources)
 
         result = rpc(
-            client,
-            "tools/call",
-            {"name": "aa_create_widget", "arguments": {"name": "alpha"}},
-            headers=headers,
+            client, "tools/call", {"name": "aa_create_widget", "arguments": {"name": "alpha"}}, headers=headers
         )
         payload = parse_tool_payload(result)
 
         assert payload["name"] == "alpha"
 
-        resource = rpc(
-            client,
-            "resources/read",
-            {"uri": "litestar://aa_widget_snapshot"},
-            headers=headers,
-        )
+        resource = rpc(client, "resources/read", {"uri": "litestar://aa_widget_snapshot"}, headers=headers)
         contents = json.loads(resource["result"]["contents"][0]["text"])
 
         assert any(item["name"] == "alpha" for item in contents)

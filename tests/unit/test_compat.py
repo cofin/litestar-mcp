@@ -235,9 +235,7 @@ def test_executor_applies_status_code_exception_handlers() -> None:
         raise RuntimeError(msg)
 
     app = Litestar(
-        route_handlers=[teapot, boom],
-        plugins=[LitestarMCP()],
-        exception_handlers={418: handle_418, 500: handle_500},
+        route_handlers=[teapot, boom], plugins=[LitestarMCP()], exception_handlers={418: handle_418, 500: handle_500}
     )
     with TestClient(app=app) as client:
         r418 = mcp_post(client, "tools/call", {"name": "teapot", "arguments": {}}).json()["result"]
@@ -260,11 +258,7 @@ def test_dto_excluded_readonly_renamed_and_partial_fields_in_tool_schema() -> No
         created_at: Annotated[str, DTOField("read-only")] = field(default="now")
 
     class AccountCreateDTO(DataclassDTO[AccountInput]):
-        config = DTOConfig(
-            exclude={"secret"},
-            rename_fields={"user_name": "userName"},
-            partial=True,
-        )
+        config = DTOConfig(exclude={"secret"}, rename_fields={"user_name": "userName"}, partial=True)
 
     @post("/accounts", mcp_tool="create_account", dto=AccountCreateDTO, sync_to_thread=False)
     def create_account(data: JSONBody[DTOData[AccountInput]]) -> dict[str, Any]:
@@ -283,9 +277,7 @@ def test_dto_excluded_readonly_renamed_and_partial_fields_in_tool_schema() -> No
         assert "required" not in data_schema
 
         call_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "create_account", "arguments": {"data": {"email": "a@example.com"}}},
+            client, "tools/call", {"name": "create_account", "arguments": {"data": {"email": "a@example.com"}}}
         ).json()["result"]
         assert call_res["isError"] is False
         assert call_res["structuredContent"] == {"email": "a@example.com"}
@@ -360,10 +352,7 @@ async def test_stream_cleanup_and_stdio_keep_internal_keys_in_scope_state() -> N
     async def inner_stdio(scope: Any, _receive: Any, _send: Any) -> None:
         observed_stdio_scope.update(scope)
 
-    wrapped = _seed_stdio_identity(
-        inner_stdio,
-        MCPStdioContext(owner_id="user:cli", state={"added": 1}),
-    )
+    wrapped = _seed_stdio_identity(inner_stdio, MCPStdioContext(owner_id="user:cli", state={"added": 1}))
     stdio_scope: Any = {"type": "http", "state": {"preexisting": "ok"}}
     await wrapped(stdio_scope, noop_receive, noop_send)
     assert MCP_OWNER_ID_SCOPE_KEY not in observed_stdio_scope

@@ -232,9 +232,7 @@ def parse_a2a_extension_headers(headers: "Mapping[str, Any] | Sequence[str]") ->
 
 
 def _extract_message_metadata_mapping(
-    message: "Message | Mapping[str, Any] | None",
-    *,
-    key: str,
+    message: "Message | Mapping[str, Any] | None", *, key: str
 ) -> "dict[str, Any] | None":
     if message is None:
         return None
@@ -300,12 +298,7 @@ def encode_a2ui_data_part(messages: "Sequence[A2UIMessage | Mapping[str, Any]]")
     payload_list = decode_json(encoded_bytes)
     part = Part()
     ParseDict(
-        {
-            "data": payload_list,
-            "mediaType": A2UI_A2A_MIME_TYPE,
-            "metadata": {"mimeType": A2UI_A2A_MIME_TYPE},
-        },
-        part,
+        {"data": payload_list, "mediaType": A2UI_A2A_MIME_TYPE, "metadata": {"mimeType": A2UI_A2A_MIME_TYPE}}, part
     )
     return part
 

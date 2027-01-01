@@ -352,42 +352,25 @@ def _decision_probabilities(value: Any, question: Choice | Score, *, named: bool
 
 
 def _decode_binary_answer(
-    raw_entry: "dict[str, Any]",
-    question: "Binary",
-    confidence: "float | None",
-    key: str,
+    raw_entry: "dict[str, Any]", question: "Binary", confidence: "float | None", key: str
 ) -> "Answer":
     probability = _extract_float(raw_entry.get(key))
     if probability is None:
         return RefusalAnswer(reason="Missing or invalid binary probability", raw_payload=dict(raw_entry))
-    return BinaryAnswer(
-        probability=probability,
-        passed=probability >= question.threshold,
-        confidence=confidence,
-    )
+    return BinaryAnswer(probability=probability, passed=probability >= question.threshold, confidence=confidence)
 
 
 def _decode_choice_answer(
-    raw_entry: "dict[str, Any]",
-    question: "Choice",
-    probabilities: "dict[str, float]",
-    confidence: "float | None",
+    raw_entry: "dict[str, Any]", question: "Choice", probabilities: "dict[str, float]", confidence: "float | None"
 ) -> "Answer":
     choice_val = raw_entry.get("choice") if isinstance(raw_entry.get("choice"), str) else raw_entry.get("label")
     if not isinstance(choice_val, str) or choice_val not in question.labels:
         return RefusalAnswer(reason="Missing or invalid choice label", raw_payload=dict(raw_entry))
-    return ChoiceAnswer(
-        choice=choice_val,
-        probabilities=probabilities,
-        confidence=confidence,
-    )
+    return ChoiceAnswer(choice=choice_val, probabilities=probabilities, confidence=confidence)
 
 
 def _decode_score_answer(
-    raw_entry: "dict[str, Any]",
-    question: "Score",
-    probabilities: "dict[str, float]",
-    confidence: "float | None",
+    raw_entry: "dict[str, Any]", question: "Score", probabilities: "dict[str, float]", confidence: "float | None"
 ) -> "Answer":
     score_val = _extract_float(raw_entry.get("score"), len(question.levels) - 1)
     if score_val is None:
@@ -398,12 +381,7 @@ def _decode_score_answer(
         if isinstance(raw_legend, list) and all(isinstance(item, str) for item in raw_legend)
         else tuple(question.levels)
     )
-    return ScoreAnswer(
-        score=score_val,
-        legend=legend,
-        probabilities=probabilities,
-        confidence=confidence,
-    )
+    return ScoreAnswer(score=score_val, legend=legend, probabilities=probabilities, confidence=confidence)
 
 
 def _extract_refusal_reason(raw_entry: "dict[str, Any]") -> "str | None":

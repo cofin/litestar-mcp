@@ -15,12 +15,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from advanced_alchemy.extensions.litestar import (
-    AsyncSessionConfig,
-    SQLAlchemyAsyncConfig,
-    SQLAlchemyPlugin,
-    providers,
-)
+from advanced_alchemy.extensions.litestar import AsyncSessionConfig, SQLAlchemyAsyncConfig, SQLAlchemyPlugin, providers
 from advanced_alchemy.service import OffsetPagination
 from litestar import Controller, Litestar, Request, delete, get, post
 from litestar.di import NamedDependency, Provide
@@ -72,8 +67,7 @@ def create_app(
         return mint_hs256_token(sub, secret=token_secret, issuer=issuer, audience=audience)
 
     login_controller = build_login_controller(
-        user_directory=user_directory or DEFAULT_USER_DIRECTORY,
-        token_signer=_sign,
+        user_directory=user_directory or DEFAULT_USER_DIRECTORY, token_signer=_sign
     )
     oauth_backend = build_oauth_backend(secret=token_secret, issuer=issuer, audience=audience)
 
@@ -95,9 +89,7 @@ def create_app(
 
         @get("/", mcp_tool=True)
         async def list_notes(
-            self,
-            note_service: NamedDependency[NoteService],
-            resolved_user: NamedDependency[AuthenticatedIdentity],
+            self, note_service: NamedDependency[NoteService], resolved_user: NamedDependency[AuthenticatedIdentity]
         ) -> "OffsetPagination[Note]":
             notes = await note_service.list(NoteRecord.owner_sub == resolved_user.sub)
             return note_service.to_schema(notes, schema_type=Note)
@@ -110,8 +102,7 @@ def create_app(
             resolved_user: NamedDependency[AuthenticatedIdentity],
         ) -> "Note":
             note = await note_service.create(
-                {"title": data.title, "body": data.body, "owner_sub": resolved_user.sub},
-                auto_commit=True,
+                {"title": data.title, "body": data.body, "owner_sub": resolved_user.sub}, auto_commit=True
             )
             return note_service.to_schema(note, schema_type=Note)
 

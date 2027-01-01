@@ -70,11 +70,7 @@ async def test_explicit_annotations_scopes_wins_over_decorator_scopes() -> "None
     """Explicit ``annotations.scopes`` takes precedence over decorator ``scopes``."""
 
     @get("/x", sync_to_thread=False)
-    @mcp_tool(
-        name="t",
-        scopes=["read:foo"],
-        annotations={"scopes": ["write:foo"], "audience": ["user"]},
-    )
+    @mcp_tool(name="t", scopes=["read:foo"], annotations={"scopes": ["write:foo"], "audience": ["user"]})
     def handler() -> "dict[str, str]":
         return {"ok": "yes"}
 
@@ -95,11 +91,7 @@ async def test_http_method_annotation_inference_and_opt_overrides() -> "None":
         """List items."""
         return []
 
-    @post(
-        "/items/search",
-        opt={"mcp_tool": "search_items", "mcp_read_only": True},
-        sync_to_thread=False,
-    )
+    @post("/items/search", opt={"mcp_tool": "search_items", "mcp_read_only": True}, sync_to_thread=False)
     def search_items() -> "list[str]":
         """Search items via POST."""
         return []
@@ -111,10 +103,7 @@ async def test_http_method_annotation_inference_and_opt_overrides() -> "None":
 
     @delete(
         "/items/{item_id:str}",
-        opt={
-            "mcp_tool": "delete_item",
-            "mcp_annotations": {"openWorldHint": False},
-        },
+        opt={"mcp_tool": "delete_item", "mcp_annotations": {"openWorldHint": False}},
         sync_to_thread=False,
     )
     @mcp_tool("delete_item", scopes=["items:delete"])
@@ -134,11 +123,7 @@ async def test_http_method_annotation_inference_and_opt_overrides() -> "None":
     plugin = LitestarMCP(MCPConfig())
     plugin.register_tool(standalone_plain)
     plugin.register_tool(standalone_ro)
-    mcp_hub = MCP(
-        "hub",
-        plugins=[plugin],
-        route_handlers=[list_items, search_items, replace_item, delete_item],
-    )
+    mcp_hub = MCP("hub", plugins=[plugin], route_handlers=[list_items, search_items, replace_item, delete_item])
 
     @mcp_hub.tool(name="hub_plain")
     def hub_plain(x: "int") -> "int":
@@ -154,13 +139,8 @@ async def test_http_method_annotation_inference_and_opt_overrides() -> "None":
             "destructiveHint": False,
             "idempotentHint": True,
         }
-        assert by_name["search_items"]["annotations"] == {
-            "readOnlyHint": True,
-        }
-        assert by_name["replace_item"]["annotations"] == {
-            "readOnlyHint": False,
-            "idempotentHint": True,
-        }
+        assert by_name["search_items"]["annotations"] == {"readOnlyHint": True}
+        assert by_name["replace_item"]["annotations"] == {"readOnlyHint": False, "idempotentHint": True}
         assert by_name["delete_item"]["annotations"] == {
             "readOnlyHint": False,
             "destructiveHint": True,
@@ -182,10 +162,7 @@ async def test_disable_http_method_annotation_inference() -> "None":
         """List items."""
         return []
 
-    app = Litestar(
-        route_handlers=[list_items],
-        plugins=[LitestarMCP(MCPConfig(infer_http_method_annotations=False))],
-    )
+    app = Litestar(route_handlers=[list_items], plugins=[LitestarMCP(MCPConfig(infer_http_method_annotations=False))])
     async with AsyncTestClient(app=app) as client:
         resp = await _rpc(client, "tools/list")
         tool_entry = next(t for t in resp["result"]["tools"] if t["name"] == "list_items")
@@ -220,10 +197,7 @@ class _QueryMethod(Enum):
             SimpleNamespace(http_methods={_QueryMethod.GET, "HEAD", _QueryMethod.QUERY}),
             {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
         ),
-        (
-            SimpleNamespace(http_methods={"POST", "QUERY"}),
-            {},
-        ),
+        (SimpleNamespace(http_methods={"POST", "QUERY"}), {}),
     ],
     ids=[
         "query-string-set",
@@ -242,18 +216,8 @@ def test_infer_http_method_annotations_query(handler: "Any", expected: "dict[str
 @pytest.mark.parametrize(
     ("opt", "metadata", "infer", "expected"),
     [
-        (
-            {},
-            {},
-            True,
-            {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True},
-        ),
-        (
-            {},
-            {},
-            False,
-            {},
-        ),
+        ({}, {}, True, {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}),
+        ({}, {}, False, {}),
         (
             {"mcp_read_only": False, "mcp_annotations": {"openWorldHint": False}},
             {},
@@ -264,10 +228,7 @@ def test_infer_http_method_annotations_query(handler: "Any", expected: "dict[str
     ids=["default-inferred", "inference-disabled", "explicit-overrides"],
 )
 def test_resolve_tool_annotations_query_handler(
-    opt: "dict[str, Any]",
-    metadata: "dict[str, Any]",
-    infer: "bool",
-    expected: "dict[str, Any]",
+    opt: "dict[str, Any]", metadata: "dict[str, Any]", infer: "bool", expected: "dict[str, Any]"
 ) -> "None":
     """``resolve_tool_annotations`` merges inferred HTTP QUERY defaults with config and opt overrides."""
     handler: Any = SimpleNamespace(http_methods={"QUERY"}, opt=opt)

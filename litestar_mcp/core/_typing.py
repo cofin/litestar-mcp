@@ -290,13 +290,9 @@ def _load_asyncapi_symbols() -> "tuple[bool, str, Any, Any, Any]":
     return (True, opt_key, metadata, message_def, operation_def)
 
 
-(
-    ASYNCAPI_INSTALLED,
-    ASYNCAPI_OPT_KEY,
-    AsyncAPIMetadata,
-    AsyncAPIMessageDefinition,
-    AsyncAPIOperationDefinition,
-) = _load_asyncapi_symbols()
+(ASYNCAPI_INSTALLED, ASYNCAPI_OPT_KEY, AsyncAPIMetadata, AsyncAPIMessageDefinition, AsyncAPIOperationDefinition) = (
+    _load_asyncapi_symbols()
+)
 
 
 class EmptyEnum(Enum):

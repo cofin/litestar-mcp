@@ -1,7 +1,7 @@
 """Shared auth helpers for the reference notes examples."""
 
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from time import monotonic
 from typing import Any, Final, cast
 
@@ -80,7 +80,7 @@ def mint_hs256_token(
     extra_claims: "Mapping[str, Any] | None" = None,
 ) -> "str":
     """Mint an HS256-signed bearer token with the shared claim set."""
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     payload: dict[str, Any] = {
         "sub": subject,
         "iss": issuer,
@@ -138,10 +138,7 @@ def build_oauth_backend(
 
 
 def build_login_controller(
-    *,
-    user_directory: "Mapping[str, str]",
-    token_signer: "Callable[[str], str]",
-    path: "str" = DEFAULT_TOKEN_PATH,
+    *, user_directory: "Mapping[str, str]", token_signer: "Callable[[str], str]", path: "str" = DEFAULT_TOKEN_PATH
 ) -> "type[Controller]":
     """Build the minimal ``/auth/login`` controller used by JWT variants."""
     directory: dict[str, str] = dict(user_directory)

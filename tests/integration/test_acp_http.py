@@ -43,11 +43,7 @@ def _rejecting_guard(connection: ASGIConnection[Any, Any, Any, Any], handler: Ba
     raise PermissionDeniedException
 
 
-def _build_plugin(
-    config: ACPConfig | None = None,
-    *,
-    responses: list[list[ModelDelta]] | None = None,
-) -> LitestarACP:
+def _build_plugin(config: ACPConfig | None = None, *, responses: list[list[ModelDelta]] | None = None) -> LitestarACP:
     """Construct a `LitestarACP` plugin backed by a deterministic `MockModelClient`."""
     default_responses = responses or [
         [ModelDelta(event_type="delta", text="Hello "), ModelDelta(event_type="delta", text="HTTP ACP")]
@@ -83,14 +79,12 @@ def test_acp_http_routes_disabled_by_default_while_websocket_stays_active(method
 
         with client.websocket_connect("/acp") as ws:
             ws.send_text(
-                encode_json(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "initialize",
-                        "params": {"protocolVersion": 1, "clientCapabilities": {}},
-                    }
-                ).decode("utf-8")
+                encode_json({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": {"protocolVersion": 1, "clientCapabilities": {}},
+                }).decode("utf-8")
             )
             init_resp = decode_json(ws.receive_text())
             assert init_resp["id"] == 1
@@ -138,12 +132,7 @@ async def test_acp_http_end_to_end_sse_prompt_and_delete() -> None:
 
         async def _consume_sse() -> None:
             async with client.stream(
-                "GET",
-                "/acp",
-                headers={
-                    "Accept": "text/event-stream",
-                    ACP_CONNECTION_ID_HEADER: conn_id,
-                },
+                "GET", "/acp", headers={"Accept": "text/event-stream", ACP_CONNECTION_ID_HEADER: conn_id}
             ) as response:
                 assert response.status_code == 200
                 stream_ready.set()
@@ -163,10 +152,7 @@ async def test_acp_http_end_to_end_sse_prompt_and_delete() -> None:
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "session/prompt",
-                "params": {
-                    "sessionId": session_id,
-                    "prompt": [{"type": "text", "text": "Hello over HTTP"}],
-                },
+                "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": "Hello over HTTP"}]},
             },
         )
         assert prompt_resp.status_code == 200
@@ -217,18 +203,12 @@ def test_acp_http_post_prompt_inline_sse_stream() -> None:
 
         prompt_resp = client.post(
             "/acp",
-            headers={
-                ACP_CONNECTION_ID_HEADER: conn_id,
-                "Accept": "text/event-stream",
-            },
+            headers={ACP_CONNECTION_ID_HEADER: conn_id, "Accept": "text/event-stream"},
             json={
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "session/prompt",
-                "params": {
-                    "sessionId": session_id,
-                    "prompt": [{"type": "text", "text": "Stream inline"}],
-                },
+                "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": "Stream inline"}]},
             },
         )
         assert prompt_resp.status_code == 200
@@ -273,10 +253,7 @@ async def test_acp_http_mid_turn_permission_response_correlation() -> None:
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "initialize",
-                "params": {
-                    "protocolVersion": 1,
-                    "clientCapabilities": {"fs": {"writeTextFile": True}},
-                },
+                "params": {"protocolVersion": 1, "clientCapabilities": {"fs": {"writeTextFile": True}}},
             },
         )
         conn_id = init_resp.headers[ACP_CONNECTION_ID_HEADER]
@@ -293,12 +270,7 @@ async def test_acp_http_mid_turn_permission_response_correlation() -> None:
 
         async def _driver() -> None:
             async with client.stream(
-                "GET",
-                "/acp",
-                headers={
-                    "Accept": "text/event-stream",
-                    ACP_CONNECTION_ID_HEADER: conn_id,
-                },
+                "GET", "/acp", headers={"Accept": "text/event-stream", ACP_CONNECTION_ID_HEADER: conn_id}
             ) as response:
                 assert response.status_code == 200
                 stream_ready.set()
@@ -340,10 +312,7 @@ async def test_acp_http_mid_turn_permission_response_correlation() -> None:
                 "jsonrpc": "2.0",
                 "id": 3,
                 "method": "session/prompt",
-                "params": {
-                    "sessionId": session_id,
-                    "prompt": [{"type": "text", "text": "Write notes.txt"}],
-                },
+                "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": "Write notes.txt"}]},
             },
         )
         assert prompt_resp.status_code == 200
@@ -371,10 +340,7 @@ def test_acp_http_owner_isolation_rejects_wrong_owner_with_404(method: str) -> N
         assert init_resp.status_code == 200
         conn_id = init_resp.headers[ACP_CONNECTION_ID_HEADER]
 
-        headers: dict[str, str] = {
-            "X-Test-User": "bob",
-            ACP_CONNECTION_ID_HEADER: conn_id,
-        }
+        headers: dict[str, str] = {"X-Test-User": "bob", ACP_CONNECTION_ID_HEADER: conn_id}
         kwargs: dict[str, Any] = {"headers": headers}
         if method == "POST":
             kwargs["json"] = {"jsonrpc": "2.0", "id": 2, "method": "session/list", "params": {}}
@@ -417,13 +383,7 @@ def test_acp_http_owner_isolation_rejects_wrong_owner_with_404(method: str) -> N
             id="disallowed-host",
         ),
         pytest.param(
-            {},
-            "POST",
-            {"Content-Type": "text/plain"},
-            b"{}",
-            415,
-            INVALID_REQUEST,
-            id="unsupported-content-type",
+            {}, "POST", {"Content-Type": "text/plain"}, b"{}", 415, INVALID_REQUEST, id="unsupported-content-type"
         ),
         pytest.param(
             {"max_message_bytes": 64},
@@ -435,13 +395,7 @@ def test_acp_http_owner_isolation_rejects_wrong_owner_with_404(method: str) -> N
             id="oversized-post-body",
         ),
         pytest.param(
-            {},
-            "POST",
-            {"Content-Type": "application/json"},
-            b"not-valid-json",
-            400,
-            PARSE_ERROR,
-            id="invalid-json",
+            {}, "POST", {"Content-Type": "application/json"}, b"not-valid-json", 400, PARSE_ERROR, id="invalid-json"
         ),
         pytest.param(
             {},
@@ -489,13 +443,7 @@ def test_acp_http_owner_isolation_rejects_wrong_owner_with_404(method: str) -> N
             id="get-missing-event-stream-accept",
         ),
         pytest.param(
-            {},
-            "GET",
-            {"Accept": "text/event-stream"},
-            b"",
-            400,
-            INVALID_REQUEST,
-            id="get-missing-connection-id",
+            {}, "GET", {"Accept": "text/event-stream"}, b"", 400, INVALID_REQUEST, id="get-missing-connection-id"
         ),
         pytest.param(
             {},
@@ -506,15 +454,7 @@ def test_acp_http_owner_isolation_rejects_wrong_owner_with_404(method: str) -> N
             ACP_RESOURCE_NOT_FOUND,
             id="get-unknown-connection-id",
         ),
-        pytest.param(
-            {},
-            "DELETE",
-            {},
-            b"",
-            400,
-            INVALID_REQUEST,
-            id="delete-missing-connection-id",
-        ),
+        pytest.param({}, "DELETE", {}, b"", 400, INVALID_REQUEST, id="delete-missing-connection-id"),
         pytest.param(
             {},
             "DELETE",
@@ -563,10 +503,7 @@ def test_acp_http_guards_apply_to_all_methods(method: str) -> None:
 def test_acp_http_plugin_lifecycle_cleanup_and_opt_merging() -> None:
     """LitestarACP merges route_opt/auth on HTTP routes and closes connections on shutdown."""
     config = ACPConfig(
-        path="/acp",
-        enable_http_transport=True,
-        route_opt={"extra_opt": True},
-        auth="test-token-placeholder",
+        path="/acp", enable_http_transport=True, route_opt={"extra_opt": True}, auth="test-token-placeholder"
     )
     plugin = _build_plugin(config)
     app = Litestar(route_handlers=[], plugins=[plugin])
@@ -588,8 +525,7 @@ def test_acp_http_plugin_lifecycle_cleanup_and_opt_merging() -> None:
     async def _run() -> None:
         async with AsyncTestClient(app=app) as client:
             init_resp = await client.post(
-                "/acp",
-                json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+                "/acp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}
             )
             assert init_resp.status_code == 200
             assert plugin.http_connection_manager is not None
@@ -723,8 +659,7 @@ def test_acp_http_prompt_maps_unexpected_provider_error_to_jsonrpc_internal_erro
     )
     with create_test_client(route_handlers=[], plugins=[plugin]) as client:
         init_resp = client.post(
-            "/acp",
-            json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
+            "/acp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}}
         )
         conn_id = init_resp.headers[ACP_CONNECTION_ID_HEADER]
         new_resp = client.post(

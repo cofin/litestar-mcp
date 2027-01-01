@@ -10,15 +10,7 @@ import pytest
 from litestar import Litestar
 from litestar.testing import TestClient
 
-from litestar_mcp import (
-    MCP,
-    LitestarMCP,
-    MCPConfig,
-    MCPSkillsConfig,
-    MCPStdioContext,
-    Skill,
-    SkillFile,
-)
+from litestar_mcp import MCP, LitestarMCP, MCPConfig, MCPSkillsConfig, MCPStdioContext, Skill, SkillFile
 from litestar_mcp.mcp.skills import compute_digest
 from litestar_mcp.mcp.stdio import run_stdio_async
 from tests.conftest import NO_LOGGING_KWARGS, BridgeBytesSink, BridgeQueuedBytesSource
@@ -36,8 +28,7 @@ def _write_disk_skill(
     skill_dir = root / name
     skill_dir.mkdir(parents=True, exist_ok=True)
     (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n",
-        encoding="utf-8",
+        f"---\nname: {name}\ndescription: {description}\n---\n\n# {name}\n", encoding="utf-8"
     )
     for rel_path, data in (extra or {}).items():
         target = skill_dir / rel_path
@@ -107,10 +98,7 @@ def test_skills_list_is_filtered_per_caller_and_sorted_across_sources(tmp_path: 
         ],
         visibility={"alice-playbook": {"alice"}, "zeta-ops": {"alice", "bob"}},
     )
-    source_two = _TenantSkillSource(
-        [Skill.build("bob-guide", "Bob guide")],
-        visibility={"bob-guide": {"bob"}},
-    )
+    source_two = _TenantSkillSource([Skill.build("bob-guide", "Bob guide")], visibility={"bob-guide": {"bob"}})
     config = MCPConfig(skills=MCPSkillsConfig(paths=[tmp_path], sources=[source_one, source_two]))
     app = Litestar(plugins=[LitestarMCP(config)], **NO_LOGGING_KWARGS)
 
@@ -119,16 +107,8 @@ def test_skills_list_is_filtered_per_caller_and_sorted_across_sources(tmp_path: 
         bob_skills = mcp_post(client, "skills/list", headers={"X-User": "bob"}).json()["result"]["skills"]
         anon_skills = mcp_post(client, "skills/list").json()["result"]["skills"]
 
-    assert [s["frontmatter"]["name"] for s in alice_skills] == [
-        "alice-playbook",
-        "common-runbook",
-        "zeta-ops",
-    ]
-    assert [s["frontmatter"]["name"] for s in bob_skills] == [
-        "bob-guide",
-        "common-runbook",
-        "zeta-ops",
-    ]
+    assert [s["frontmatter"]["name"] for s in alice_skills] == ["alice-playbook", "common-runbook", "zeta-ops"]
+    assert [s["frontmatter"]["name"] for s in bob_skills] == ["bob-guide", "common-runbook", "zeta-ops"]
     assert [s["frontmatter"]["name"] for s in anon_skills] == ["common-runbook"]
 
 
@@ -137,10 +117,7 @@ def test_skills_list_paginates_across_sources(tmp_path: "Path") -> "None":
     _write_disk_skill(tmp_path, "bravo", "Bravo disk")
     dyn_a = _TenantSkillSource([Skill.build("delta", "Delta"), Skill.build("alpha", "Alpha")])
     dyn_b = _TenantSkillSource([Skill.build("charlie", "Charlie")])
-    config = MCPConfig(
-        list_page_size=2,
-        skills=MCPSkillsConfig(paths=[tmp_path], sources=[dyn_a, dyn_b]),
-    )
+    config = MCPConfig(list_page_size=2, skills=MCPSkillsConfig(paths=[tmp_path], sources=[dyn_a, dyn_b]))
     app = Litestar(plugins=[LitestarMCP(config)], **NO_LOGGING_KWARGS)
 
     with TestClient(app=app) as client:
@@ -161,10 +138,7 @@ def test_hidden_skill_is_unknown_to_every_skill_method() -> "None":
 
     with TestClient(app=app) as client:
         alice_get = mcp_post(
-            client,
-            "skills/get",
-            {"uri": "skill://secret/SKILL.md"},
-            headers={"X-User": "alice"},
+            client, "skills/get", {"uri": "skill://secret/SKILL.md"}, headers={"X-User": "alice"}
         ).json()
         assert "result" in alice_get
 
@@ -175,18 +149,8 @@ def test_hidden_skill_is_unknown_to_every_skill_method() -> "None":
             ("resources/directory/read", "skill://secret", "skill://unknown"),
             ("resources/directory/read", "skill://secret/sub", "skill://unknown/sub"),
         ):
-            hidden_err = mcp_post(
-                client,
-                method,
-                {"uri": hidden_uri},
-                headers={"X-User": "bob"},
-            ).json()["error"]
-            missing_err = mcp_post(
-                client,
-                method,
-                {"uri": missing_uri},
-                headers={"X-User": "bob"},
-            ).json()["error"]
+            hidden_err = mcp_post(client, method, {"uri": hidden_uri}, headers={"X-User": "bob"}).json()["error"]
+            missing_err = mcp_post(client, method, {"uri": missing_uri}, headers={"X-User": "bob"}).json()["error"]
             assert hidden_err["code"] == missing_err["code"] == -32602
             assert hidden_err["message"] == missing_err["message"]
             assert hidden_err["data"] == {"uri": hidden_uri}
@@ -211,11 +175,7 @@ def test_resources_list_includes_only_visible_skill_files() -> "None":
             if r["uri"].startswith("skill://")
         ]
 
-    assert alice_uris == [
-        "skill://alice-only/SKILL.md",
-        "skill://alice-only/ref.txt",
-        "skill://public-skill/SKILL.md",
-    ]
+    assert alice_uris == ["skill://alice-only/SKILL.md", "skill://alice-only/ref.txt", "skill://public-skill/SKILL.md"]
     assert bob_uris == ["skill://public-skill/SKILL.md"]
 
 
@@ -284,10 +244,7 @@ def test_resources_read_rejects_dynamic_bytes_that_drift_from_the_manifest() -> 
         digest=compute_digest(expected),
         content=None,
     )
-    skill = Skill.from_content(
-        "---\nname: drift\ndescription: Drift skill\n---\n",
-        files={"drift.txt": lazy_file},
-    )
+    skill = Skill.from_content("---\nname: drift\ndescription: Drift skill\n---\n", files={"drift.txt": lazy_file})
     source = _TenantSkillSource([skill], lazy_files={("drift", "drift.txt"): b"tampered bytes"})
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[source])))])
 
@@ -298,10 +255,7 @@ def test_resources_read_rejects_dynamic_bytes_that_drift_from_the_manifest() -> 
     assert resp["error"]["data"]["error"] == "SkillIntegrityError"
 
 
-def test_first_source_wins_a_name_collision_and_logs_it(
-    tmp_path: "Path",
-    caplog: "pytest.LogCaptureFixture",
-) -> "None":
+def test_first_source_wins_a_name_collision_and_logs_it(tmp_path: "Path", caplog: "pytest.LogCaptureFixture") -> "None":
     """When filesystem and dynamic sources share a skill name, filesystem wins and logs a warning."""
     _write_disk_skill(tmp_path, "overlap", "From filesystem")
     dyn_source = _TenantSkillSource([Skill.build("overlap", "From dynamic")])
@@ -319,10 +273,7 @@ def test_first_source_wins_a_name_collision_and_logs_it(
 def test_source_failures_are_internal_errors_without_detail() -> "None":
     """Unexpected source exceptions return -32603 without leaking exception messages."""
     secret_detail = "postgres://admin:supersecret@db.internal:5432/prod"
-    failing_source = _TenantSkillSource(
-        list_exc=RuntimeError(secret_detail),
-        get_exc=RuntimeError(secret_detail),
-    )
+    failing_source = _TenantSkillSource(list_exc=RuntimeError(secret_detail), get_exc=RuntimeError(secret_detail))
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[failing_source])))])
 
     with TestClient(app=app) as client:
@@ -350,10 +301,7 @@ def test_unreadable_lazy_file_is_internal_error_without_detail() -> "None":
         digest=compute_digest(payload),
         content=None,
     )
-    skill = Skill.from_content(
-        "---\nname: ioerr\ndescription: IO error skill\n---\n",
-        files={"broken.txt": lazy_file},
-    )
+    skill = Skill.from_content("---\nname: ioerr\ndescription: IO error skill\n---\n", files={"broken.txt": lazy_file})
     secret_path = "/var/private/tenant-keys/secret.pem"
     source = _TenantSkillSource([skill], read_exc=OSError(f"Permission denied: {secret_path}"))
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[source])))])
@@ -387,10 +335,7 @@ def test_dynamic_only_configuration_with_directory_read_disabled() -> "None":
 async def test_stdio_caller_identity_reaches_sources() -> "None":
     """Synthetic headers in MCPStdioContext reach dynamic SkillSource implementations over stdio."""
     source = _TenantSkillSource(
-        [
-            Skill.build("alice-stdio", "Alice stdio skill"),
-            Skill.build("bob-stdio", "Bob stdio skill"),
-        ],
+        [Skill.build("alice-stdio", "Alice stdio skill"), Skill.build("bob-stdio", "Bob stdio skill")],
         visibility={"alice-stdio": {"alice"}, "bob-stdio": {"bob"}},
     )
     mcp = MCP(name="stdio-dynamic-skills", config=MCPConfig(skills=MCPSkillsConfig(sources=[source])))

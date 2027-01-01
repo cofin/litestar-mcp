@@ -97,8 +97,7 @@ def _version_rank(version: "str | None") -> "tuple[int, VersionKey, str]":
 
 
 def _select_active_version(
-    versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]",
-    name: "str",
+    versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]", name: "str"
 ) -> "_TEntry | None":
     """Select the active registration for `name`, preferring the highest semantic version."""
     candidates = [(ver, entry) for (entry_name, ver), entry in versioned_bucket.items() if entry_name == name]
@@ -118,9 +117,7 @@ def _select_active_version(
 
 
 def _sync_active_entry(
-    flat_bucket: "dict[str, _TEntry]",
-    versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]",
-    name: "str",
+    flat_bucket: "dict[str, _TEntry]", versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]", name: "str"
 ) -> "None":
     """Update `flat_bucket[name]` with the highest-ranked version currently in `versioned_bucket`."""
     active = _select_active_version(versioned_bucket, name)
@@ -305,9 +302,7 @@ def infer_http_method_annotations(handler: "BaseRouteHandler") -> "dict[str, Any
 
 
 def resolve_tool_annotations(
-    handler: "BaseRouteHandler",
-    metadata: "Mapping[str, Any]",
-    config: "MCPConfig",
+    handler: "BaseRouteHandler", metadata: "Mapping[str, Any]", config: "MCPConfig"
 ) -> "dict[str, Any]":
     """Resolve effective MCP ``ToolAnnotations`` for a route handler."""
     raw_opt = getattr(handler, "opt", None)
@@ -543,11 +538,7 @@ def resolve_prompt_description(registration: "PromptRegistration", config: "MCPC
     if registration.handler is not None:
         fn = get_handler_function(registration.handler)
         return render_description(
-            registration.handler,
-            fn,
-            kind="prompt",
-            fallback_name=registration.name,
-            opt_keys=config.opt_keys,
+            registration.handler, fn, kind="prompt", fallback_name=registration.name, opt_keys=config.opt_keys
         )
     return registration.description
 
@@ -815,11 +806,7 @@ class Registry:
         return False
 
     def resolve_versioned_tool(
-        self,
-        name: "str",
-        version: "str | None" = None,
-        *,
-        exact_version: "bool" = False,
+        self, name: "str", version: "str | None" = None, *, exact_version: "bool" = False
     ) -> "BaseRouteHandler | None":
         """Resolve a registered tool handler by logical name and optional version.
 
@@ -838,11 +825,7 @@ class Registry:
         return self._tools.get(name)
 
     def resolve_versioned_resource(
-        self,
-        name: "str",
-        version: "str | None" = None,
-        *,
-        exact_version: "bool" = False,
+        self, name: "str", version: "str | None" = None, *, exact_version: "bool" = False
     ) -> "BaseRouteHandler | None":
         """Resolve a registered resource handler by logical name and optional version.
 
@@ -861,11 +844,7 @@ class Registry:
         return self._resources.get(name)
 
     def resolve_versioned_template(
-        self,
-        name: "str",
-        version: "str | None" = None,
-        *,
-        exact_version: "bool" = False,
+        self, name: "str", version: "str | None" = None, *, exact_version: "bool" = False
     ) -> "ResourceTemplate | None":
         """Resolve a registered resource template by logical name and optional version.
 
@@ -884,11 +863,7 @@ class Registry:
         return self._templates.get(name)
 
     def resolve_versioned_prompt(
-        self,
-        name: "str",
-        version: "str | None" = None,
-        *,
-        exact_version: "bool" = False,
+        self, name: "str", version: "str | None" = None, *, exact_version: "bool" = False
     ) -> "PromptRegistration | None":
         """Resolve a registered prompt by logical name and optional version.
 
@@ -929,13 +904,7 @@ class Registry:
         _sync_active_entry(flat_bucket, versioned_bucket, name)
         self._trigger_change()
 
-    def register_tool(
-        self,
-        name: "str",
-        handler: "BaseRouteHandler",
-        *,
-        version: "str | None" = None,
-    ) -> "None":
+    def register_tool(self, name: "str", handler: "BaseRouteHandler", *, version: "str | None" = None) -> "None":
         """Register a tool.
 
         Args:
@@ -945,13 +914,7 @@ class Registry:
         """
         self._register_handler(self._tools, self._versioned_tools, "tool", name, handler, version=version)
 
-    def register_resource(
-        self,
-        name: "str",
-        handler: "BaseRouteHandler",
-        *,
-        version: "str | None" = None,
-    ) -> "None":
+    def register_resource(self, name: "str", handler: "BaseRouteHandler", *, version: "str | None" = None) -> "None":
         """Register a resource.
 
         Args:
@@ -1059,11 +1022,7 @@ class Registry:
             Tuple of created `CompletionRegistration` entries.
         """
         registrations = self._completions.register(
-            handler,
-            prompt=prompt,
-            resource_template=resource_template,
-            argument=argument,
-            dependencies=dependencies,
+            handler, prompt=prompt, resource_template=resource_template, argument=argument, dependencies=dependencies
         )
         self._trigger_change()
         return registrations

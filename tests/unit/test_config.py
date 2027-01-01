@@ -20,13 +20,7 @@ from litestar_mcp import (
     SkillSource,
 )
 from litestar_mcp.mcp import config as mcp_config_module
-from litestar_mcp.mcp.config import (
-    LOG_LEVEL_SEVERITY,
-    MCP_LOG_LEVELS,
-    MCPLogLevel,
-    MCPTaskConfig,
-    validate_log_level,
-)
+from litestar_mcp.mcp.config import LOG_LEVEL_SEVERITY, MCP_LOG_LEVELS, MCPLogLevel, MCPTaskConfig, validate_log_level
 from tests.unit.conftest import mcp_post
 
 if TYPE_CHECKING:
@@ -99,21 +93,10 @@ def test_skills_config_defaults(tmp_path: Path) -> "None":
     assert config.exclude_skills == frozenset()
 
 
-@pytest.mark.parametrize(
-    ("expose_as_prompts", "list_changed"),
-    [
-        (True, False),
-        (False, False),
-        (True, True),
-    ],
-)
+@pytest.mark.parametrize(("expose_as_prompts", "list_changed"), [(True, False), (False, False), (True, True)])
 def test_skills_config_override_flags(tmp_path: Path, expose_as_prompts: bool, list_changed: bool) -> "None":
     """Test MCPSkillsConfig accepts explicit prompt projection and listChanged overrides."""
-    config = MCPSkillsConfig(
-        paths=[tmp_path],
-        expose_as_prompts=expose_as_prompts,
-        list_changed=list_changed,
-    )
+    config = MCPSkillsConfig(paths=[tmp_path], expose_as_prompts=expose_as_prompts, list_changed=list_changed)
     assert config.expose_as_prompts is expose_as_prompts
     assert config.list_changed is list_changed
 
@@ -168,11 +151,7 @@ def test_skills_config_appends_sources_after_v015_fields() -> "None":
         (frozenset({"internal"}), frozenset({"internal"})),
     ],
 )
-def test_skills_config_normalizes_exclude_skills(
-    tmp_path: Path,
-    raw_exclude: Any,
-    expected: frozenset[str],
-) -> "None":
+def test_skills_config_normalizes_exclude_skills(tmp_path: Path, raw_exclude: Any, expected: frozenset[str]) -> "None":
     """Test MCPSkillsConfig normalizes exclude_skills collections into a frozenset of stripped names."""
     config = MCPSkillsConfig(paths=[tmp_path], exclude_skills=raw_exclude)
     assert config.exclude_skills == expected
@@ -193,9 +172,7 @@ def test_skills_config_normalizes_exclude_skills(
     ],
 )
 def test_skills_config_rejects_invalid_exclude_skills(
-    tmp_path: Path,
-    bad_exclude: Any,
-    exc_type: type[Exception],
+    tmp_path: Path, bad_exclude: Any, exc_type: type[Exception]
 ) -> "None":
     """Test MCPSkillsConfig rejects bare strings, non-collections, and invalid exclude_skills entries."""
     with pytest.raises(exc_type):
@@ -229,12 +206,7 @@ def test_mcp_config_and_validate_log_level_reject_invalid_levels(bad_level: Any)
 
 def test_mcp_config_module_reexports_log_level_primitives() -> "None":
     """Test litestar_mcp.mcp.config explicitly re-exports RFC 5424 severity helpers."""
-    expected_exports = {
-        "LOG_LEVEL_SEVERITY",
-        "MCP_LOG_LEVELS",
-        "MCPLogLevel",
-        "validate_log_level",
-    }
+    expected_exports = {"LOG_LEVEL_SEVERITY", "MCP_LOG_LEVELS", "MCPLogLevel", "validate_log_level"}
     assert expected_exports <= set(mcp_config_module.__all__)
     assert len(MCP_LOG_LEVELS) == 8
     assert LOG_LEVEL_SEVERITY["info"] == 1
@@ -243,10 +215,7 @@ def test_mcp_config_module_reexports_log_level_primitives() -> "None":
     assert level == "emergency"
 
 
-@pytest.mark.parametrize(
-    "bad_ttl",
-    [0, -1.0, float("nan"), float("inf"), float("-inf"), True, False],
-)
+@pytest.mark.parametrize("bad_ttl", [0, -1.0, float("nan"), float("inf"), float("-inf"), True, False])
 def test_mcp_config_rejects_invalid_session_ttl_seconds(bad_ttl: Any) -> "None":
     """Test MCPConfig rejects non-positive, non-finite, or boolean session TTLs."""
     with pytest.raises(ValueError, match="session_ttl_seconds must be positive and finite"):
@@ -255,23 +224,15 @@ def test_mcp_config_rejects_invalid_session_ttl_seconds(bad_ttl: Any) -> "None":
 
 @pytest.mark.parametrize(
     "max_files_per_skill,max_bytes_per_skill,match",
-    [
-        (0, 512, "max_files_per_skill must be positive"),
-        (512, 0, "max_bytes_per_skill must be positive"),
-    ],
+    [(0, 512, "max_files_per_skill must be positive"), (512, 0, "max_bytes_per_skill must be positive")],
 )
 def test_skills_config_rejects_non_positive_limits(
-    tmp_path: Path,
-    max_files_per_skill: int,
-    max_bytes_per_skill: int,
-    match: str,
+    tmp_path: Path, max_files_per_skill: int, max_bytes_per_skill: int, match: str
 ) -> "None":
     """Test MCPSkillsConfig rejects non-positive limits."""
     with pytest.raises(ValueError, match=match):
         MCPSkillsConfig(
-            paths=[tmp_path],
-            max_files_per_skill=max_files_per_skill,
-            max_bytes_per_skill=max_bytes_per_skill,
+            paths=[tmp_path], max_files_per_skill=max_files_per_skill, max_bytes_per_skill=max_bytes_per_skill
         )
 
 
@@ -319,14 +280,7 @@ def test_root_exports_skills_config() -> "None":
 
 def test_root_exports_skill_source_api() -> "None":
     """Test SkillSource, FilesystemSkillSource, Skill, SkillFile, and SkillIntegrityError are exported."""
-    expected = {
-        "FilesystemSkillSource",
-        "MCPSkillsConfig",
-        "Skill",
-        "SkillFile",
-        "SkillIntegrityError",
-        "SkillSource",
-    }
+    expected = {"FilesystemSkillSource", "MCPSkillsConfig", "Skill", "SkillFile", "SkillIntegrityError", "SkillSource"}
     assert expected <= set(litestar_mcp.__all__)
     assert FilesystemSkillSource is not None
     assert Skill is not None

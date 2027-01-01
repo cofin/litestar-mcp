@@ -33,9 +33,7 @@ def test_tool_call_callbacks_fire_once_with_result_and_synthetic_request() -> "N
     events: list[tuple[str, str, dict[str, Any], Any, Exception | None, float | None]] = []
 
     async def before_tool_call(
-        tool_name: "str",
-        arguments: "dict[str, Any]",
-        request: "Request[Any, Any, Any]",
+        tool_name: "str", arguments: "dict[str, Any]", request: "Request[Any, Any, Any]"
     ) -> "None":
         events.append(("before", tool_name, dict(arguments), request.scope.get("route_handler"), None, None))
         arguments["count"] = 999
@@ -141,9 +139,7 @@ def test_resource_read_does_not_fire_tool_call_callbacks() -> "None":
     seen: list[str] = []
 
     async def before_tool_call(
-        tool_name: "str",
-        _arguments: "dict[str, Any]",
-        _request: "Request[Any, Any, Any]",
+        tool_name: "str", _arguments: "dict[str, Any]", _request: "Request[Any, Any, Any]"
     ) -> "None":
         seen.append(tool_name)
 
@@ -178,9 +174,7 @@ def test_tool_call_callback_failures_are_logged_and_swallowed(caplog: "Any") -> 
     after_message = "after failed"
 
     async def before_tool_call(
-        _tool_name: "str",
-        _arguments: "dict[str, Any]",
-        _request: "Request[Any, Any, Any]",
+        _tool_name: "str", _arguments: "dict[str, Any]", _request: "Request[Any, Any, Any]"
     ) -> "None":
         raise RuntimeError(before_message)
 
@@ -218,9 +212,7 @@ def test_task_tool_calls_run_callbacks() -> "None":
     seen: list[str] = []
 
     async def before_tool_call(
-        tool_name: "str",
-        _arguments: "dict[str, Any]",
-        _request: "Request[Any, Any, Any]",
+        tool_name: "str", _arguments: "dict[str, Any]", _request: "Request[Any, Any, Any]"
     ) -> "None":
         seen.append(f"before:{tool_name}")
 

@@ -17,8 +17,7 @@ from litestar_mcp.core.schema_builder import type_to_json_schema, type_to_output
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable, Sequence
-
-    from typing_extensions import Self
+    from typing import Self
 
     from litestar_mcp.agent.spec import AgentMessage, ContentPart, ProviderReplay
     from litestar_mcp.core.tools import Tool
@@ -167,11 +166,7 @@ class ModelClient(Protocol):
     """Asynchronous protocol implemented by all LLM model adapters."""
 
     def stream_turn(
-        self,
-        *,
-        system_instruction: "str | None",
-        messages: "Sequence[AgentMessage]",
-        tools: "Sequence[Tool]",
+        self, *, system_instruction: "str | None", messages: "Sequence[AgentMessage]", tools: "Sequence[Tool]"
     ) -> "AsyncIterator[ModelDelta]":
         """Stream an agent turn yielding text, thoughts, tool calls, and usage deltas."""
         ...
@@ -203,11 +198,7 @@ def stream_turn_with_options(
     options: "GenerationOptions | None" = None,
 ) -> "AsyncIterator[ModelDelta]":
     """Invoke `client.stream_turn`, passing `options` only when supported and provided."""
-    kwargs: dict[str, Any] = {
-        "system_instruction": system_instruction,
-        "messages": messages,
-        "tools": tools,
-    }
+    kwargs: dict[str, Any] = {"system_instruction": system_instruction, "messages": messages, "tools": tools}
     if options is not None and _supports_options_parameter(client):
         kwargs["options"] = options
     return client.stream_turn(**kwargs)
@@ -217,10 +208,7 @@ class MockModelClient:
     """Deterministic scriptable model client for fast offline unit tests."""
 
     def __init__(
-        self,
-        responses: "list[list[ModelDelta]] | None" = None,
-        *,
-        capabilities: "ModelCapabilities | None" = None,
+        self, responses: "list[list[ModelDelta]] | None" = None, *, capabilities: "ModelCapabilities | None" = None
     ) -> None:
         """Initialize mock client with optional response queue and capability metadata."""
         self.responses: list[list[ModelDelta]] = responses or []
@@ -241,14 +229,12 @@ class MockModelClient:
         options: "GenerationOptions | None" = None,
     ) -> "AsyncIterator[ModelDelta]":
         """Record turn inputs and yield queued scripted responses."""
-        self.call_history.append(
-            {
-                "system_instruction": system_instruction,
-                "messages": list(messages),
-                "tools": list(tools),
-                "options": options,
-            }
-        )
+        self.call_history.append({
+            "system_instruction": system_instruction,
+            "messages": list(messages),
+            "tools": list(tools),
+            "options": options,
+        })
         if self.responses:
             for delta in self.responses.pop(0):
                 yield delta
@@ -286,10 +272,7 @@ def _build_part(content_part: "ContentPart", types: "Any") -> "Any":
     return types.Part(file_data=file_data)
 
 
-def _build_contents(
-    messages: "Sequence[AgentMessage]",
-    types: "Any",
-) -> "tuple[list[str], list[Any]]":
+def _build_contents(messages: "Sequence[AgentMessage]", types: "Any") -> "tuple[list[str], list[Any]]":
     """Translate history into Gemini contents, returning folded system texts and non-empty contents."""
     system_texts: list[str] = []
     contents: list[Any] = []
@@ -317,11 +300,7 @@ def _build_contents(
             provider_ids[call.call_id] = google.get("call_id")
             parts.append(
                 types.Part(
-                    function_call=types.FunctionCall(
-                        id=google.get("call_id"),
-                        name=call.name,
-                        args=call.arguments,
-                    ),
+                    function_call=types.FunctionCall(id=google.get("call_id"), name=call.name, args=call.arguments),
                     thought_signature=google.get("thought_signature"),
                 )
             )
@@ -331,9 +310,7 @@ def _build_contents(
             parts.append(
                 types.Part(
                     function_response=types.FunctionResponse(
-                        id=provider_ids.get(result.call_id),
-                        name=result.name,
-                        response=response,
+                        id=provider_ids.get(result.call_id), name=result.name, response=response
                     )
                 )
             )
@@ -376,10 +353,7 @@ def _config_supports_field(config_cls: "Any", field_name: "str") -> "bool":
 
 
 def _apply_service_tier_config(
-    config_kwargs: "dict[str, Any]",
-    config_cls: "Any",
-    types: "Any",
-    service_tier: "ServiceTier | None",
+    config_kwargs: "dict[str, Any]", config_cls: "Any", types: "Any", service_tier: "ServiceTier | None"
 ) -> "None":
     """Populate `service_tier` on `config_kwargs` when supported by `config_cls`."""
     if service_tier is None or not _config_supports_field(config_cls, "service_tier"):
@@ -395,10 +369,7 @@ def _apply_service_tier_config(
 
 
 def _apply_response_schema_config(
-    config_kwargs: "dict[str, Any]",
-    config_cls: "Any",
-    types: "Any",
-    response_schema: "Any | None",
+    config_kwargs: "dict[str, Any]", config_cls: "Any", types: "Any", response_schema: "Any | None"
 ) -> "None":
     """Populate structured-output schema and MIME type on `config_kwargs` when supported."""
     if response_schema is None:
@@ -475,28 +446,24 @@ def _build_interaction_input(messages: "Sequence[AgentMessage]") -> "tuple[list[
             for call in message.tool_calls:
                 google_meta = call.provider_metadata.get("google") or {}
                 call_id = google_meta.get("call_id") or call.call_id
-                steps.append(
-                    {
-                        "type": "function_call",
-                        "id": call_id,
-                        "name": call.name,
-                        "arguments": dict(call.arguments),
-                    }
-                )
+                steps.append({
+                    "type": "function_call",
+                    "id": call_id,
+                    "name": call.name,
+                    "arguments": dict(call.arguments),
+                })
         elif message.role == "tool":
             if content_blocks:
                 steps.append({"type": "user_input", "content": content_blocks})
             for result in message.tool_results:
                 payload = {"error": result.content} if result.is_error else {"result": result.content}
-                steps.append(
-                    {
-                        "type": "function_result",
-                        "call_id": result.call_id,
-                        "name": result.name,
-                        "result": payload,
-                        "is_error": result.is_error,
-                    }
-                )
+                steps.append({
+                    "type": "function_result",
+                    "call_id": result.call_id,
+                    "name": result.name,
+                    "result": payload,
+                    "is_error": result.is_error,
+                })
         elif content_blocks:
             steps.append({"type": "user_input", "content": content_blocks})
     return system_texts, steps
@@ -632,19 +599,10 @@ def _build_function_declarations(tools: "Sequence[Tool]", types: "Any") -> "list
         params = t.parameters
         if isinstance(params, dict) and params.get("properties"):
             declarations.append(
-                types.FunctionDeclaration(
-                    name=t.name,
-                    description=t.description or "",
-                    parameters_json_schema=params,
-                )
+                types.FunctionDeclaration(name=t.name, description=t.description or "", parameters_json_schema=params)
             )
         else:
-            declarations.append(
-                types.FunctionDeclaration(
-                    name=t.name,
-                    description=t.description or "",
-                )
-            )
+            declarations.append(types.FunctionDeclaration(name=t.name, description=t.description or ""))
     return declarations
 
 
@@ -672,10 +630,7 @@ def _parse_part_deltas(part: "Any") -> "list[ModelDelta]":
                 call_id=call_id,
                 arguments=dict(fn_call.args or {}),
                 provider_metadata={
-                    "google": {
-                        "call_id": getattr(fn_call, "id", None),
-                        "thought_signature": thought_sig,
-                    }
+                    "google": {"call_id": getattr(fn_call, "id", None), "thought_signature": thought_sig}
                 },
             )
         )
@@ -824,10 +779,7 @@ class GoogleGenAIClient:
                 return self._client, types_module
             genai_module = import_module("google.genai")
         except ImportError as exc:
-            raise MissingDependencyError(
-                package="google-genai",
-                extra="google-genai",
-            ) from exc
+            raise MissingDependencyError(package="google-genai", extra="google-genai") from exc
 
         self._types_module = types_module
         client_kwargs: dict[str, Any] = {}
@@ -847,8 +799,7 @@ class GoogleGenAIClient:
         return self._client, types_module
 
     def _resolve_turn_settings(
-        self,
-        options: "GenerationOptions | None",
+        self, options: "GenerationOptions | None"
     ) -> "tuple[ServiceTier | None, bool, float | None, int | None, Any | None, str | None, int | None, str | None, bool | None]":
         """Merge per-turn `GenerationOptions` over instance defaults."""
         service_tier = (
@@ -921,11 +872,7 @@ class GoogleGenAIClient:
 
         system_texts, interaction_input = _build_interaction_input(messages)
         instruction_parts = [s for s in [system_instruction, *system_texts] if s]
-        kwargs: dict[str, Any] = {
-            "model": self.model,
-            "service_tier": "deferred",
-            "stream": False,
-        }
+        kwargs: dict[str, Any] = {"model": self.model, "service_tier": "deferred", "stream": False}
         if interaction_input:
             kwargs["input"] = interaction_input
         if instruction_parts:
@@ -935,11 +882,7 @@ class GoogleGenAIClient:
         if tools:
             interaction_tools: list[dict[str, Any]] = []
             for t in tools:
-                entry: dict[str, Any] = {
-                    "type": "function",
-                    "name": t.name,
-                    "description": t.description or "",
-                }
+                entry: dict[str, Any] = {"type": "function", "name": t.name, "description": t.description or ""}
                 params = t.parameters
                 if isinstance(params, dict) and params.get("properties"):
                     entry["parameters"] = params
@@ -1087,19 +1030,13 @@ class GoogleGenAIClient:
         last_response_model: str | None = None
 
         if not stream:
-            response = await client.aio.models.generate_content(
-                model=self.model,
-                contents=contents,
-                config=config,
-            )
+            response = await client.aio.models.generate_content(model=self.model, contents=contents, config=config)
             deltas, last_usage, last_finish_reason, last_response_model = _parse_chunk_deltas(response)
             for delta in deltas:
                 yield delta
         else:
             response_stream = await client.aio.models.generate_content_stream(
-                model=self.model,
-                contents=contents,
-                config=config,
+                model=self.model, contents=contents, config=config
             )
             try:
                 async for chunk in response_stream:
@@ -1225,11 +1162,7 @@ class FallbackModelProvider:
             failover_exc: Exception | None = None
             try:
                 stream = stream_turn_with_options(
-                    client,
-                    system_instruction=system_instruction,
-                    messages=messages,
-                    tools=tools,
-                    options=options,
+                    client, system_instruction=system_instruction, messages=messages, tools=tools, options=options
                 )
                 async for delta in stream:
                     yielded_any = True

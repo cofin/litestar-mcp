@@ -2,7 +2,7 @@
 
 import hashlib
 import hmac
-from datetime import datetime, timezone
+from datetime import UTC, datetime, timezone
 from urllib.parse import unquote_to_bytes, urlsplit
 
 import msgspec
@@ -75,10 +75,10 @@ def sign_sigv4_headers(
     host_header = f"{host}:{port}" if port is not None and port != default_port else host
 
     if now_unix is None:
-        timestamp = datetime.now(tz=timezone.utc)
+        timestamp = datetime.now(tz=UTC)
     else:
         try:
-            timestamp = datetime.fromtimestamp(now_unix, tz=timezone.utc)
+            timestamp = datetime.fromtimestamp(now_unix, tz=UTC)
         except (OverflowError, OSError, ValueError) as exc:
             msg = "Invalid timestamp for AWS SigV4 signing"
             raise ValueError(msg) from exc
@@ -99,25 +99,21 @@ def sign_sigv4_headers(
 
     canonical_headers = "".join(f"{name}:{value}\n" for name, value in header_pairs)
     signed_headers = ";".join(name for name, _ in header_pairs)
-    canonical_request = "\n".join(
-        (
-            method.upper(),
-            _canonical_uri(parsed.path, double_encode=credentials.service != "s3"),
-            _canonical_query(parsed.query),
-            canonical_headers,
-            signed_headers,
-            payload_hash,
-        )
-    )
+    canonical_request = "\n".join((
+        method.upper(),
+        _canonical_uri(parsed.path, double_encode=credentials.service != "s3"),
+        _canonical_query(parsed.query),
+        canonical_headers,
+        signed_headers,
+        payload_hash,
+    ))
     scope = f"{datestamp}/{credentials.region}/{credentials.service}/aws4_request"
-    string_to_sign = "\n".join(
-        (
-            "AWS4-HMAC-SHA256",
-            amz_date,
-            scope,
-            hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
-        )
-    )
+    string_to_sign = "\n".join((
+        "AWS4-HMAC-SHA256",
+        amz_date,
+        scope,
+        hashlib.sha256(canonical_request.encode("utf-8")).hexdigest(),
+    ))
 
     k_date = _hmac_sha256(f"AWS4{credentials.secret_access_key}".encode(), datestamp.encode("ascii"))
     k_region = _hmac_sha256(k_date, credentials.region.encode("utf-8"))

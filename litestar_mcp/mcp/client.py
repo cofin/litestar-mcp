@@ -2,12 +2,11 @@
 
 import contextlib
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Self
 from uuid import uuid4
 
 import httpx2
 from litestar.exceptions import SerializationException
-from typing_extensions import Self
 
 from litestar_mcp.__metadata__ import __version__
 from litestar_mcp.core.exceptions import LitestarMCPError
@@ -28,12 +27,7 @@ from litestar_mcp.mcp.routes import (
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
-__all__ = (
-    "MCPClientError",
-    "MCPStreamableHTTPClient",
-    "mcp_request_headers",
-    "prepare_mcp_request",
-)
+__all__ = ("MCPClientError", "MCPStreamableHTTPClient", "mcp_request_headers", "prepare_mcp_request")
 
 _DEFAULT_CLIENT_INFO = {"name": "litestar-mcp-client", "version": __version__}
 _MAX_PAGINATION_PAGES = 1000
@@ -267,30 +261,17 @@ class MCPStreamableHTTPClient:
         )
         req_headers = _merge_headers(
             self._headers,
-            mcp_request_headers(
-                prepared,
-                protocol_version=self.protocol_version,
-                session_id=self._session_id,
-            ),
+            mcp_request_headers(prepared, protocol_version=self.protocol_version, session_id=self._session_id),
         )
         response = await self._get_client().post(self.endpoint, json=prepared, headers=req_headers)
         if response.status_code >= httpx2.codes.BAD_REQUEST:
             self._raise_for_error_response(response)
 
     async def request(
-        self,
-        method: "str",
-        params: "dict[str, Any] | None" = None,
-        *,
-        tool_schema: "Mapping[str, Any] | None" = None,
+        self, method: "str", params: "dict[str, Any] | None" = None, *, tool_schema: "Mapping[str, Any] | None" = None
     ) -> "dict[str, Any]":
         """Send JSON-RPC request to MCP endpoint and parse response."""
-        return await self._send_request(
-            method,
-            params,
-            allow_param_header_retry=True,
-            tool_schema=tool_schema,
-        )
+        return await self._send_request(method, params, allow_param_header_retry=True, tool_schema=tool_schema)
 
     async def _send_request(
         self,
@@ -302,12 +283,7 @@ class MCPStreamableHTTPClient:
     ) -> "dict[str, Any]":
         req_id = uuid4().hex
         params_dict = dict(params) if params is not None else {}
-        message: dict[str, Any] = {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "method": method,
-            "params": params_dict,
-        }
+        message: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params_dict}
         prepared = prepare_mcp_request(
             message,
             client_info=self._client_info,
@@ -337,10 +313,7 @@ class MCPStreamableHTTPClient:
 
         http = self._get_client()
         response = await http.post(
-            self.endpoint,
-            json=prepared,
-            headers=req_headers,
-            timeout=mcp_request_timeout(method, http.timeout),
+            self.endpoint, json=prepared, headers=req_headers, timeout=mcp_request_timeout(method, http.timeout)
         )
         if response.status_code == httpx2.codes.ACCEPTED:
             return {}
@@ -417,11 +390,7 @@ class MCPStreamableHTTPClient:
             return
         self._session_id = None
         req_headers = _merge_headers(
-            self._headers,
-            {
-                MCP_PROTOCOL_VERSION_HEADER: self.protocol_version,
-                MCP_SESSION_ID_HEADER: session_id,
-            },
+            self._headers, {MCP_PROTOCOL_VERSION_HEADER: self.protocol_version, MCP_SESSION_ID_HEADER: session_id}
         )
         response = await self._get_client().delete(self.endpoint, headers=req_headers)
         if response.status_code in {httpx2.codes.NOT_FOUND, httpx2.codes.METHOD_NOT_ALLOWED}:
@@ -430,10 +399,7 @@ class MCPStreamableHTTPClient:
             self._raise_for_error_response(response)
 
     async def _paginate(
-        self,
-        method: "str",
-        item_key: "str",
-        base_params: "Mapping[str, Any] | None" = None,
+        self, method: "str", item_key: "str", base_params: "Mapping[str, Any] | None" = None
     ) -> "list[dict[str, Any]]":
         """Collect all pages for a cursor-paginated MCP method with cycle and page caps."""
         collected: list[dict[str, Any]] = []
@@ -490,10 +456,7 @@ class MCPStreamableHTTPClient:
         return res
 
     async def list_skills(
-        self,
-        *,
-        tags: "Sequence[str] | None" = None,
-        query: "str | None" = None,
+        self, *, tags: "Sequence[str] | None" = None, query: "str | None" = None
     ) -> "list[dict[str, Any]]":
         """List all remote skills matching optional filters, following pagination cursors."""
         base_params: dict[str, Any] = {}
@@ -556,11 +519,7 @@ class MCPStreamableHTTPClient:
         if isinstance(body, dict) and "error" in body:
             err = body["error"]
             if isinstance(err, dict):
-                raise MCPClientError(
-                    str(err.get("message", "MCP error")),
-                    code=err.get("code"),
-                    data=err.get("data"),
-                )
+                raise MCPClientError(str(err.get("message", "MCP error")), code=err.get("code"), data=err.get("data"))
             raise MCPClientError(str(err))
         if isinstance(body, dict):
             result_val = body.get("result", {})
@@ -574,11 +533,7 @@ class MCPStreamableHTTPClient:
             err_body = from_json(response.content)
         if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict):
             err = err_body["error"]
-            raise MCPClientError(
-                str(err.get("message", "MCP error")),
-                code=err.get("code"),
-                data=err.get("data"),
-            )
+            raise MCPClientError(str(err.get("message", "MCP error")), code=err.get("code"), data=err.get("data"))
         response.raise_for_status()
 
     @staticmethod

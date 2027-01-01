@@ -80,9 +80,7 @@ def _build_full_litestar_app(tmp_path: Path) -> Litestar:
         "/orders/app-action",
         mcp_tool="refresh_orders_panel",
         mcp_tool_meta=a2ui_tool_meta(
-            resource_uri="a2ui://orders/dashboard",
-            visibility=["app"],
-            mcp_app_visibility=["app"],
+            resource_uri="a2ui://orders/dashboard", visibility=["app"], mcp_app_visibility=["app"]
         ),
         sync_to_thread=False,
     )
@@ -90,12 +88,7 @@ def _build_full_litestar_app(tmp_path: Path) -> Litestar:
         """App-only UI action tool."""
         return {"refreshed": "true"}
 
-    @get(
-        "/resources/static",
-        mcp_resource="static_config",
-        mcp_resource_uri="litestar://config",
-        sync_to_thread=False,
-    )
+    @get("/resources/static", mcp_resource="static_config", mcp_resource_uri="litestar://config", sync_to_thread=False)
     def read_static_config() -> dict[str, str]:
         """Static configuration resource."""
         return {"env": "demo"}
@@ -111,10 +104,7 @@ def _build_full_litestar_app(tmp_path: Path) -> Litestar:
         return {"order_id": order_id}
 
     @get(
-        "/ui/a2ui/orders",
-        mcp_resource="orders_a2ui",
-        mcp_resource_uri="a2ui://orders/dashboard",
-        sync_to_thread=False,
+        "/ui/a2ui/orders", mcp_resource="orders_a2ui", mcp_resource_uri="a2ui://orders/dashboard", sync_to_thread=False
     )
     def orders_a2ui_surface() -> list[dict[str, Any]]:
         """A2UI layout surface for orders."""
@@ -157,11 +147,7 @@ def _build_full_litestar_app(tmp_path: Path) -> Litestar:
         return f"Summary for {customer}"
 
     plugin = LitestarMCP(
-        config=MCPConfig(
-            base_path="/api-mcp",
-            skills=MCPSkillsConfig(paths=[skills_root]),
-        ),
-        prompts=[summarize_orders],
+        config=MCPConfig(base_path="/api-mcp", skills=MCPSkillsConfig(paths=[skills_root])), prompts=[summarize_orders]
     )
     return Litestar(
         route_handlers=[
@@ -176,26 +162,17 @@ def _build_full_litestar_app(tmp_path: Path) -> Litestar:
         ],
         plugins=[plugin],
         openapi_config=OpenAPIConfig(
-            title="Orders MCP App",
-            version="1.0.0",
-            description="Orders analytics MCP server.",
+            title="Orders MCP App", version="1.0.0", description="Orders analytics MCP server."
         ),
     )
 
 
 def _build_standalone_mcp_app() -> MCP:
-    mcp = MCP(
-        "Standalone Studio App",
-        instructions="Standalone MCP instructions.",
-        config=MCPConfig(base_path="/mcp"),
-    )
+    mcp = MCP("Standalone Studio App", instructions="Standalone MCP instructions.", config=MCPConfig(base_path="/mcp"))
 
     @mcp.tool(
         name="ping_tool",
-        meta=a2ui_tool_meta(
-            resource_uri="a2ui://ping/panel",
-            structured_content_surface_id="ping-panel",
-        ),
+        meta=a2ui_tool_meta(resource_uri="a2ui://ping/panel", structured_content_surface_id="ping-panel"),
     )
     def ping_tool(message: str) -> dict[str, str]:
         """Ping tool."""
@@ -232,9 +209,7 @@ def test_inspect_app_for_aistudio_full_litestar_app(tmp_path: Path) -> None:
         "mimeType": A2UI_MIME_TYPE,
         "structuredContentSurfaceId": "orders-dashboard",
     }
-    assert tool_map["get_order_summary"]["_meta"]["ui"] == {
-        "resourceUri": "ui://orders/fallback",
-    }
+    assert tool_map["get_order_summary"]["_meta"]["ui"] == {"resourceUri": "ui://orders/fallback"}
 
     resource_uris = {entry.get("uri") or entry.get("uriTemplate"): entry for entry in spec.resources}
     assert set(resource_uris) == {
@@ -288,11 +263,7 @@ def test_inspect_app_for_aistudio_full_litestar_app(tmp_path: Path) -> None:
 
     filtered_spec = inspect_app_for_aistudio(
         app,
-        config=AIStudioExportConfig(
-            app_name="Custom Name",
-            description="Custom Desc",
-            include_app_only_tools=False,
-        ),
+        config=AIStudioExportConfig(app_name="Custom Name", description="Custom Desc", include_app_only_tools=False),
     )
     assert filtered_spec.app_name == "Custom Name"
     assert filtered_spec.description == "Custom Desc"
@@ -342,8 +313,7 @@ def test_inspect_app_for_aistudio_supports_standalone_mcp_and_plugin_and_rejects
 
 
 def test_export_aistudio_project_directory_no_secret_leak_and_overwrite(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("GEMINI_API_KEY", "test-token-placeholder")
     monkeypatch.setenv("MCP_BEARER_TOKEN", "test-token-placeholder")
@@ -352,9 +322,7 @@ def test_export_aistudio_project_directory_no_secret_leak_and_overwrite(
     out_dir = tmp_path / "app-dir"
 
     result = export_aistudio_project(
-        app,
-        out_dir,
-        config=AIStudioExportConfig(extra_files={"docs/NOTES.txt": "hello studio"}),
+        app, out_dir, config=AIStudioExportConfig(extra_files={"docs/NOTES.txt": "hello studio"})
     )
 
     assert isinstance(result, AIStudioExportResult)
@@ -447,10 +415,7 @@ def test_export_aistudio_project_zip_is_reproducible_and_validates_paths(tmp_pat
         "src/",
     ],
 )
-def test_export_aistudio_project_rejects_path_traversal_before_writing(
-    tmp_path: Path,
-    bad_path: str,
-) -> None:
+def test_export_aistudio_project_rejects_path_traversal_before_writing(tmp_path: Path, bad_path: str) -> None:
     mcp_app = _build_standalone_mcp_app()
     spec = inspect_app_for_aistudio(mcp_app)
 
@@ -459,20 +424,12 @@ def test_export_aistudio_project_rejects_path_traversal_before_writing(
 
     dir_target = tmp_path / "should-not-exist-dir"
     with pytest.raises(ValueError):
-        export_aistudio_project(
-            mcp_app,
-            dir_target,
-            config=AIStudioExportConfig(extra_files={bad_path: "x"}),
-        )
+        export_aistudio_project(mcp_app, dir_target, config=AIStudioExportConfig(extra_files={bad_path: "x"}))
     assert not dir_target.exists()
 
     zip_target = tmp_path / "should-not-exist.zip"
     with pytest.raises(ValueError):
-        export_aistudio_project(
-            mcp_app,
-            zip_target,
-            config=AIStudioExportConfig(extra_files={bad_path: "x"}),
-        )
+        export_aistudio_project(mcp_app, zip_target, config=AIStudioExportConfig(extra_files={bad_path: "x"}))
     assert not zip_target.exists()
 
 

@@ -16,15 +16,7 @@ if TYPE_CHECKING:
 __all__ = ("TERMINAL_EVENTS", "AgentStreamFrame", "StreamEventType", "iter_agent_stream")
 
 StreamEventType = Literal[
-    "session",
-    "thought",
-    "delta",
-    "tool_call",
-    "tool_result",
-    "agent_transfer",
-    "ping",
-    "complete",
-    "error",
+    "session", "thought", "delta", "tool_call", "tool_result", "agent_transfer", "ping", "complete", "error"
 ]
 TERMINAL_EVENTS: frozenset[str] = frozenset({"complete", "error"})
 
@@ -67,9 +59,7 @@ class AgentStreamFrame(msgspec.Struct, kw_only=True, omit_defaults=True):
 
 
 async def iter_agent_stream(
-    response: httpx2.Response,
-    *,
-    max_event_size: int | None = 1048576,
+    response: httpx2.Response, *, max_event_size: int | None = 1048576
 ) -> "AsyncIterator[AgentStreamFrame]":
     """Consume a streaming httpx2.Response using httpx2.EventSource and yield AgentStreamFrame objects."""
     event_source = httpx2.EventSource(response, max_event_size=max_event_size)

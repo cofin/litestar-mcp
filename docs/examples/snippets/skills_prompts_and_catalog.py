@@ -16,14 +16,7 @@ SKILLS_ROOT = Path(__file__).resolve().parents[1] / "skills"
 async def list_skills_catalog(skill_catalog: NamedDependency[SkillCatalog]) -> dict[str, Any]:
     skills = await skill_catalog.list_skills()
     return {
-        "skills": [
-            {
-                "name": skill.name,
-                "description": skill.description,
-                "tags": list(skill.tags),
-            }
-            for skill in skills
-        ]
+        "skills": [{"name": skill.name, "description": skill.description, "tags": list(skill.tags)} for skill in skills]
     }
 
 
@@ -36,7 +29,5 @@ def build(skills_root: Path | None = None) -> Litestar:
     """Return the configured Litestar application for snippet smoke testing."""
     if skills_root is None:
         return app
-    isolated_config = MCPConfig(
-        skills=MCPSkillsConfig(paths=[skills_root], expose_as_prompts=True, list_changed=True),
-    )
+    isolated_config = MCPConfig(skills=MCPSkillsConfig(paths=[skills_root], expose_as_prompts=True, list_changed=True))
     return Litestar(route_handlers=[list_skills_catalog], plugins=[LitestarMCP(isolated_config)])

@@ -12,13 +12,7 @@ from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp._compat import make_provider
 from litestar_mcp.core.context import ToolContext
 from litestar_mcp.core.serialization import decode_json
-from litestar_mcp.core.tools import (
-    Tool,
-    ToolArgumentError,
-    ToolCall,
-    execute_tool_calls,
-    tool,
-)
+from litestar_mcp.core.tools import Tool, ToolArgumentError, ToolCall, execute_tool_calls, tool
 from litestar_mcp.mcp.content import MCPBlobResource, MCPResourceLink, MCPToolResult
 from litestar_mcp.mcp.tool_handlers import build_controller_tool_handler, build_tool_route_handler
 from litestar_mcp.utils import get_mcp_metadata
@@ -57,11 +51,7 @@ def test_tool_strips_injected_parameters_from_schema() -> None:
     """Verify context and request parameters are stripped from public schema."""
 
     @tool
-    def search(
-        query: str,
-        ctx: ToolContext,
-        category: Literal["books", "movies"] = "books",
-    ) -> list[str]:
+    def search(query: str, ctx: ToolContext, category: Literal["books", "movies"] = "books") -> list[str]:
         """Search items with context."""
         return [f"{query}:{category}:{ctx.tenant_id}"]
 
@@ -123,11 +113,7 @@ async def test_execute_tool_calls_success_and_error() -> None:
         """Raise an intentional error."""
         raise ToolFailureError
 
-    tools_map = {
-        "fast": fast_tool,
-        "slow": slow_tool,
-        "fail": fail_tool,
-    }
+    tools_map = {"fast": fast_tool, "slow": slow_tool, "fail": fail_tool}
 
     calls = [
         ToolCall(name="fast", call_id="c1", arguments={"val": "hello"}),
@@ -160,19 +146,9 @@ async def test_execute_tool_calls_success_and_error() -> None:
 @pytest.mark.parametrize(
     ("output_schema_arg", "returns_object", "expected_props", "expected_policy_kind"),
     [
-        (
-            True,
-            True,
-            {"itemId": {"type": "string"}, "totalCount": {"type": "integer", "default": 1}},
-            "true",
-        ),
+        (True, True, {"itemId": {"type": "string"}, "totalCount": {"type": "integer", "default": 1}}, "true"),
         (True, False, None, "true"),
-        (
-            {"type": "object", "properties": {"slug": {"type": "string"}}},
-            False,
-            {"slug": {"type": "string"}},
-            "dict",
-        ),
+        ({"type": "object", "properties": {"slug": {"type": "string"}}}, False, {"slug": {"type": "string"}}, "dict"),
         (
             {
                 "$ref": "#/$defs/Wrapper",
@@ -188,10 +164,7 @@ async def test_execute_tool_calls_success_and_error() -> None:
     ids=["auto_struct", "auto_scalar_skipped", "explicit_dict", "explicit_ref_dict", "opt_out_false", "default_none"],
 )
 def test_tool_decorator_output_schema_modes(
-    output_schema_arg: Any,
-    returns_object: bool,
-    expected_props: dict[str, Any] | None,
-    expected_policy_kind: str,
+    output_schema_arg: Any, returns_object: bool, expected_props: dict[str, Any] | None, expected_policy_kind: str
 ) -> None:
     if returns_object:
 
@@ -253,9 +226,7 @@ def test_tool_decorator_output_schema_modes(
     ids=["dict", "ref_dict", "bool_true", "bool_false", "none"],
 )
 async def test_tool_from_schema_and_bound_descriptor_preserve_output_schema(
-    output_schema_arg: Any,
-    expect_schema: bool,
-    expected_policy: Any,
+    output_schema_arg: Any, expect_schema: bool, expected_policy: Any
 ) -> None:
     def typed_call(item_id: str) -> ItemOutput:
         return ItemOutput(item_id=item_id)
@@ -313,10 +284,7 @@ async def test_tool_from_schema_and_bound_descriptor_preserve_output_schema(
     ids=["str", "int", "list", "string_schema", "empty_dict", "dangling_ref"],
 )
 def test_tool_and_from_schema_reject_invalid_output_schema(
-    factory_kind: str,
-    bad_schema: Any,
-    exc_type: type[Exception],
-    expected_match: str,
+    factory_kind: str, bad_schema: Any, exc_type: type[Exception], expected_match: str
 ) -> None:
     with pytest.raises(exc_type, match=expected_match):
         if factory_kind == "decorator":
@@ -339,11 +307,7 @@ def test_tool_and_from_schema_reject_invalid_output_schema(
     ],
     ids=["true", "false", "explicit_dict", "none"],
 )
-def test_tool_handlers_forward_output_schema_policy(
-    builder_kind: str,
-    policy: Any,
-    expected_meta: Any,
-) -> None:
+def test_tool_handlers_forward_output_schema_policy(builder_kind: str, policy: Any, expected_meta: Any) -> None:
     if builder_kind == "controller":
 
         class ToolHolder:
@@ -385,24 +349,12 @@ def test_tool_descriptor_fields_preserved_across_decorator_bound_and_from_schema
     raw_icons = [{"src": "https://example.com/app.svg", "mimeType": "image/svg+xml"}]
     raw_meta: dict[str, Any] = {"ui": {"resourceUri": "ui://app/panel.html", "visibility": ["app"]}}
 
-    @tool(
-        name="panel_tool",
-        title="  Panel Tool  ",
-        icons=raw_icons,
-        meta=raw_meta,
-        output_schema=True,
-    )
+    @tool(name="panel_tool", title="  Panel Tool  ", icons=raw_icons, meta=raw_meta, output_schema=True)
     def open_panel(item_id: str) -> ItemOutput:
         return ItemOutput(item_id=item_id)
 
     class PanelSkill:
-        @tool(
-            name="bound_panel",
-            title="Bound Panel",
-            icons=raw_icons,
-            meta=raw_meta,
-            output_schema=True,
-        )
+        @tool(name="bound_panel", title="Bound Panel", icons=raw_icons, meta=raw_meta, output_schema=True)
         def show(self, item_id: str) -> ItemOutput:
             return ItemOutput(item_id=item_id)
 
@@ -446,19 +398,10 @@ def test_tool_descriptor_fields_preserved_across_decorator_bound_and_from_schema
 
 @pytest.mark.parametrize("constructor_kind", ["direct", "decorator", "bare_decorator", "from_schema", "bound"])
 @pytest.mark.parametrize(
-    ("title", "icons", "meta"),
-    [
-        (None, None, None),
-        ("", [], {}),
-        ("   ", [], {}),
-    ],
-    ids=["none", "empty", "whitespace"],
+    ("title", "icons", "meta"), [(None, None, None), ("", [], {}), ("   ", [], {})], ids=["none", "empty", "whitespace"]
 )
 def test_tool_normalizes_empty_and_whitespace_descriptors_to_none(
-    constructor_kind: str,
-    title: str | None,
-    icons: list[dict[str, Any]] | None,
-    meta: dict[str, Any] | None,
+    constructor_kind: str, title: str | None, icons: list[dict[str, Any]] | None, meta: dict[str, Any] | None
 ) -> None:
     def plain_fn(x: int) -> int:
         return x
@@ -508,10 +451,7 @@ def test_tool_from_schema_wire_roundtrip_validation_and_docstring_descriptions()
         return {"received": kwargs, "count_type": type(kwargs["count"]).__name__}
 
     schema_tool = Tool.from_schema(
-        "raw_ingest",
-        description="Raw JSON schema tool.",
-        parameters=raw_schema,
-        call=handle_raw,
+        "raw_ingest", description="Raw JSON schema tool.", parameters=raw_schema, call=handle_raw
     )
     raw_schema["properties"]["mutated"] = {"type": "string"}
     assert "mutated" not in schema_tool.parameters["properties"]
@@ -544,13 +484,7 @@ def test_tool_from_schema_wire_roundtrip_validation_and_docstring_descriptions()
             == "Search phrase for matching items."
         )
 
-        valid_args = {
-            "count": 3,
-            "enabled": True,
-            "tags": ["a", "b"],
-            "meta_map": {"tier": "gold"},
-            "tenant": "acme",
-        }
+        valid_args = {"count": 3, "enabled": True, "tags": ["a", "b"], "meta_map": {"tier": "gold"}, "tenant": "acme"}
         body, headers = mcp_envelope("tools/call", {"name": "raw_ingest", "arguments": valid_args})
         headers["Mcp-Param-Tenant"] = "acme"
         ok_resp = client.post("/mcp", json=body, headers=headers).json()
@@ -561,8 +495,7 @@ def test_tool_from_schema_wire_roundtrip_validation_and_docstring_descriptions()
         assert captured[0]["tags"] == ["a", "b"]
 
         missing_hdr_body, missing_hdr_headers = mcp_envelope(
-            "tools/call",
-            {"name": "raw_ingest", "arguments": valid_args},
+            "tools/call", {"name": "raw_ingest", "arguments": valid_args}
         )
         hdr_err = client.post("/mcp", json=missing_hdr_body, headers=missing_hdr_headers).json()
         assert hdr_err["error"]["code"] == -32020
@@ -646,8 +579,7 @@ async def test_tool_execute_rejects_caller_injected_dependency_override() -> Non
     assert normal == {"query": "ok", "user": {"id": "trusted", "role": "viewer"}, "has_ctx": True}
 
     trusted = await secret_op.execute(
-        {"query": "ok"},
-        resolved_dependencies={"current_user": {"id": "from-litestar", "role": "editor"}},
+        {"query": "ok"}, resolved_dependencies={"current_user": {"id": "from-litestar", "role": "editor"}}
     )
     assert trusted == {"query": "ok", "user": {"id": "from-litestar", "role": "editor"}, "has_ctx": True}
 
@@ -661,8 +593,7 @@ async def test_execute_tool_calls_preserves_argument_error_details() -> None:
         return count
 
     results = await execute_tool_calls(
-        [ToolCall(name="strict_num", call_id="c-arg", arguments={"count": "not-an-int"})],
-        {"strict_num": strict_num},
+        [ToolCall(name="strict_num", call_id="c-arg", arguments={"count": "not-an-int"})], {"strict_num": strict_num}
     )
     assert len(results) == 1
     assert results[0].is_error is True

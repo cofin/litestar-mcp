@@ -7,14 +7,7 @@ from litestar import Litestar, get
 from litestar.di import NamedDependency
 from litestar.testing import TestClient
 
-from litestar_mcp import (
-    LitestarMCP,
-    MCPInputRequiredResult,
-    MCPRequestContext,
-    mcp_prompt,
-    mcp_resource,
-    mcp_tool,
-)
+from litestar_mcp import LitestarMCP, MCPInputRequiredResult, MCPRequestContext, mcp_prompt, mcp_resource, mcp_tool
 from tests.unit.conftest import mcp_post
 
 
@@ -57,11 +50,7 @@ def test_mrtr_input_required_and_retry(method: str, params: dict[str, Any]) -> N
     app = Litestar(route_handlers=[tool, resource], plugins=[LitestarMCP(prompts=[prompt])])
     with TestClient(app=app) as client:
         first = _rpc(client, method, params)["result"]
-        retry_params = {
-            **params,
-            "inputResponses": {"confirm": True},
-            "requestState": first["requestState"],
-        }
+        retry_params = {**params, "inputResponses": {"confirm": True}, "requestState": first["requestState"]}
         second = _rpc(client, method, retry_params)["result"]
 
     assert first["resultType"] == "input_required"

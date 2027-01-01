@@ -10,7 +10,6 @@ import tomllib
 from pathlib import Path
 
 import pytest
-
 from tools.ci.validate_pep723_blocks import EXAMPLES, extract_block, validate_file
 
 

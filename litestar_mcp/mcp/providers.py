@@ -288,10 +288,7 @@ class PromptDescriptor(msgspec.Struct, frozen=True, kw_only=True):
 
 
 def _tool_descriptor_from_dict(
-    item: "Mapping[str, Any]",
-    *,
-    source_provider: "str",
-    tags: "tuple[str, ...]" = (),
+    item: "Mapping[str, Any]", *, source_provider: "str", tags: "tuple[str, ...]" = ()
 ) -> "ToolDescriptor | None":
     """Convert one MCP `tools/list` wire dict into a `ToolDescriptor`."""
     raw_name = item.get("name")
@@ -333,10 +330,7 @@ def _tool_descriptor_from_dict(
 
 
 def _resource_descriptor_from_dict(
-    item: "Mapping[str, Any]",
-    *,
-    source_provider: "str",
-    tags: "tuple[str, ...]" = (),
+    item: "Mapping[str, Any]", *, source_provider: "str", tags: "tuple[str, ...]" = ()
 ) -> "ResourceDescriptor | None":
     """Convert one MCP `resources/list` wire dict into a `ResourceDescriptor`."""
     raw_uri = item.get("uri")
@@ -373,10 +367,7 @@ def _resource_descriptor_from_dict(
 
 
 def _template_descriptor_from_dict(
-    item: "Mapping[str, Any]",
-    *,
-    source_provider: "str",
-    tags: "tuple[str, ...]" = (),
+    item: "Mapping[str, Any]", *, source_provider: "str", tags: "tuple[str, ...]" = ()
 ) -> "ResourceTemplateDescriptor | None":
     """Convert one MCP `resources/templates/list` wire dict into a `ResourceTemplateDescriptor`."""
     raw_template = item.get("uriTemplate")
@@ -413,10 +404,7 @@ def _template_descriptor_from_dict(
 
 
 def _prompt_descriptor_from_dict(
-    item: "Mapping[str, Any]",
-    *,
-    source_provider: "str",
-    tags: "tuple[str, ...]" = (),
+    item: "Mapping[str, Any]", *, source_provider: "str", tags: "tuple[str, ...]" = ()
 ) -> "PromptDescriptor | None":
     """Convert one MCP `prompts/list` wire dict into a `PromptDescriptor`."""
     raw_name = item.get("name")
@@ -497,11 +485,7 @@ class Provider(Protocol):
         ...
 
     async def read_resource(
-        self,
-        uri: "str",
-        context: "MCPRequestContext | None" = None,
-        *,
-        version: "str | None" = None,
+        self, uri: "str", context: "MCPRequestContext | None" = None, *, version: "str | None" = None
     ) -> "dict[str, Any]":
         """Read a resource by concrete URI and return an MCP `ReadResourceResult` mapping."""
         ...
@@ -524,19 +508,14 @@ class Provider(Protocol):
 
 LocalListToolsFn = Callable[["MCPRequestContext | None"], Awaitable["Sequence[ToolDescriptor]"]]
 LocalCallToolFn = Callable[
-    [str, dict[str, Any], "MCPRequestContext | None", "str | None", bool],
-    Awaitable[dict[str, Any]],
+    [str, dict[str, Any], "MCPRequestContext | None", "str | None", bool], Awaitable[dict[str, Any]]
 ]
 LocalListResourcesFn = Callable[["MCPRequestContext | None"], Awaitable["Sequence[ResourceDescriptor]"]]
 LocalListTemplatesFn = Callable[["MCPRequestContext | None"], Awaitable["Sequence[ResourceTemplateDescriptor]"]]
-LocalReadResourceFn = Callable[
-    [str, "MCPRequestContext | None", "str | None", bool],
-    Awaitable[dict[str, Any]],
-]
+LocalReadResourceFn = Callable[[str, "MCPRequestContext | None", "str | None", bool], Awaitable[dict[str, Any]]]
 LocalListPromptsFn = Callable[["MCPRequestContext | None"], Awaitable["Sequence[PromptDescriptor]"]]
 LocalGetPromptFn = Callable[
-    [str, dict[str, str], "MCPRequestContext | None", "str | None", bool],
-    Awaitable[dict[str, Any]],
+    [str, dict[str, str], "MCPRequestContext | None", "str | None", bool], Awaitable[dict[str, Any]]
 ]
 ClientFactory = Callable[["MCPRequestContext | None"], "AbstractAsyncContextManager[RemoteMCPClient]"]
 CloseCallback = Callable[[], Awaitable[None]]
@@ -652,8 +631,7 @@ class LocalProvider:
 
 
 async def _collect_paginated_dicts(
-    fetch_page: "Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]",
-    item_key: "str",
+    fetch_page: "Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]", item_key: "str"
 ) -> "list[dict[str, Any]]":
     """Follow `nextCursor` pagination with cycle detection up to `_MAX_PAGINATION_PAGES`."""
     collected: list[dict[str, Any]] = []
@@ -674,10 +652,7 @@ async def _collect_paginated_dicts(
 
 
 def _build_child_context_and_meta(
-    context: "MCPRequestContext | None",
-    *,
-    version: "str | None",
-    exact_version: "bool" = False,
+    context: "MCPRequestContext | None", *, version: "str | None", exact_version: "bool" = False
 ) -> "tuple[MCPRequestContext, dict[str, Any] | None]":
     """Build a child `MCPRequestContext` and optional outgoing `_meta` dict with version injected."""
     from litestar_mcp.mcp.service import MCPRequestContext
@@ -702,10 +677,7 @@ def _build_child_context_and_meta(
     return child_context, merged
 
 
-def _context_with_version(
-    context: "MCPRequestContext | None",
-    version: "str | None",
-) -> "MCPRequestContext | None":
+def _context_with_version(context: "MCPRequestContext | None", version: "str | None") -> "MCPRequestContext | None":
     """Return a context carrying frozen `VERSION_META_KEY` when `version` is specified."""
     if version is None:
         return context
@@ -806,9 +778,7 @@ class MountedServerProvider:
         """
         service = self._resolve_service()
         child_context, outgoing_meta = _build_child_context_and_meta(
-            context,
-            version=version,
-            exact_version=exact_version,
+            context, version=version, exact_version=exact_version
         )
         params: dict[str, Any] = {"name": name, "arguments": dict(arguments)}
         if outgoing_meta is not None:
@@ -842,9 +812,7 @@ class MountedServerProvider:
         """Read a resource on the mounted child server, propagating context identity and version metadata."""
         service = self._resolve_service()
         child_context, outgoing_meta = _build_child_context_and_meta(
-            context,
-            version=version,
-            exact_version=exact_version,
+            context, version=version, exact_version=exact_version
         )
         params: dict[str, Any] = {"uri": uri}
         if outgoing_meta is not None:
@@ -870,9 +838,7 @@ class MountedServerProvider:
         """Render a prompt on the mounted child server, propagating context identity and version metadata."""
         service = self._resolve_service()
         child_context, outgoing_meta = _build_child_context_and_meta(
-            context,
-            version=version,
-            exact_version=exact_version,
+            context, version=version, exact_version=exact_version
         )
         params: dict[str, Any] = {"name": name, "arguments": dict(arguments)}
         if outgoing_meta is not None:
@@ -900,11 +866,7 @@ class MountedServerProvider:
                 )
 
 
-async def _call_remote(
-    client: "RemoteMCPClient",
-    method: "str",
-    params: "dict[str, Any]",
-) -> "dict[str, Any]":
+async def _call_remote(client: "RemoteMCPClient", method: "str", params: "dict[str, Any]") -> "dict[str, Any]":
     """Execute one remote JSON-RPC request, mapping coded `MCPClientError` to `JSONRPCErrorException`."""
     try:
         return await client.request(method, params)
@@ -966,8 +928,7 @@ class ProxyProvider:
         """Fetch all paginated tools from the remote server and map them to `ToolDescriptor`s."""
         async with self._open_client(context) as active_client:
             items = await _collect_paginated_dicts(
-                lambda params: _call_remote(active_client, "tools/list", params),
-                "tools",
+                lambda params: _call_remote(active_client, "tools/list", params), "tools"
             )
         parsed = [_tool_descriptor_from_dict(item, source_provider=self._name) for item in items]
         return [desc for desc in parsed if desc is not None]
@@ -991,8 +952,7 @@ class ProxyProvider:
         """Fetch all paginated resources from the remote server and map them to `ResourceDescriptor`s."""
         async with self._open_client(context) as active_client:
             items = await _collect_paginated_dicts(
-                lambda params: _call_remote(active_client, "resources/list", params),
-                "resources",
+                lambda params: _call_remote(active_client, "resources/list", params), "resources"
             )
         parsed = [_resource_descriptor_from_dict(item, source_provider=self._name) for item in items]
         return [desc for desc in parsed if desc is not None]
@@ -1003,18 +963,13 @@ class ProxyProvider:
         """Fetch all paginated resource templates from the remote server."""
         async with self._open_client(context) as active_client:
             items = await _collect_paginated_dicts(
-                lambda params: _call_remote(active_client, "resources/templates/list", params),
-                "resourceTemplates",
+                lambda params: _call_remote(active_client, "resources/templates/list", params), "resourceTemplates"
             )
         parsed = [_template_descriptor_from_dict(item, source_provider=self._name) for item in items]
         return [desc for desc in parsed if desc is not None]
 
     async def read_resource(
-        self,
-        uri: "str",
-        context: "MCPRequestContext | None" = None,
-        *,
-        version: "str | None" = None,
+        self, uri: "str", context: "MCPRequestContext | None" = None, *, version: "str | None" = None
     ) -> "dict[str, Any]":
         """Forward a `resources/read` request with optional version metadata."""
         params: dict[str, Any] = {"uri": uri}
@@ -1027,8 +982,7 @@ class ProxyProvider:
         """Fetch all paginated prompts from the remote server and map them to `PromptDescriptor`s."""
         async with self._open_client(context) as active_client:
             items = await _collect_paginated_dicts(
-                lambda params: _call_remote(active_client, "prompts/list", params),
-                "prompts",
+                lambda params: _call_remote(active_client, "prompts/list", params), "prompts"
             )
         parsed = [_prompt_descriptor_from_dict(item, source_provider=self._name) for item in items]
         return [desc for desc in parsed if desc is not None]
@@ -1084,22 +1038,14 @@ async def _dispatch_provider_tool(
         return cast(
             "dict[str, Any]",
             await cast("Any", provider.call_tool)(
-                name,
-                arguments,
-                context,
-                version=version,
-                exact_version=exact_version,
+                name, arguments, context, version=version, exact_version=exact_version
             ),
         )
     return await provider.call_tool(name, arguments, context, version=version)
 
 
 async def _dispatch_provider_resource(
-    provider: "Provider",
-    uri: "str",
-    context: "MCPRequestContext | None",
-    version: "str | None",
-    exact_version: "bool",
+    provider: "Provider", uri: "str", context: "MCPRequestContext | None", version: "str | None", exact_version: "bool"
 ) -> "dict[str, Any]":
     """Invoke `provider.read_resource`, forwarding `exact_version` when accepted."""
     if isinstance(provider, (LocalProvider, MountedServerProvider, ScopedProvider)) or _method_accepts_exact_version(
@@ -1107,12 +1053,7 @@ async def _dispatch_provider_resource(
     ):
         return cast(
             "dict[str, Any]",
-            await cast("Any", provider.read_resource)(
-                uri,
-                context,
-                version=version,
-                exact_version=exact_version,
-            ),
+            await cast("Any", provider.read_resource)(uri, context, version=version, exact_version=exact_version),
         )
     return await provider.read_resource(uri, context, version=version)
 
@@ -1132,11 +1073,7 @@ async def _dispatch_provider_prompt(
         return cast(
             "dict[str, Any]",
             await cast("Any", provider.get_prompt)(
-                name,
-                arguments,
-                context,
-                version=version,
-                exact_version=exact_version,
+                name, arguments, context, version=version, exact_version=exact_version
             ),
         )
     return await provider.get_prompt(name, arguments, context, version=version)
@@ -1147,13 +1084,7 @@ class ScopedProvider:
 
     __slots__ = ("_name", "_provider", "_transforms")
 
-    def __init__(
-        self,
-        provider: "Provider",
-        transforms: "Sequence[Any]" = (),
-        *,
-        name: "str | None" = None,
-    ) -> "None":
+    def __init__(self, provider: "Provider", transforms: "Sequence[Any]" = (), *, name: "str | None" = None) -> "None":
         """Initialize `ScopedProvider` with a wrapped `Provider` and ordered local transforms."""
         raw_provider: Any = provider
         if not isinstance(raw_provider, Provider):
@@ -1223,23 +1154,13 @@ class ScopedProvider:
             effective_version = selected_version if has_selected_version else version
             effective_exact = has_selected_version or exact_version
             return await _dispatch_provider_tool(
-                self._provider,
-                resolved_name,
-                resolved_args,
-                resolved_ctx,
-                effective_version,
-                effective_exact,
+                self._provider, resolved_name, resolved_args, resolved_ctx, effective_version, effective_exact
             )
 
         return cast(
             "dict[str, Any]",
             await transforms_mod.run_tool_call_pipeline(
-                self._transforms,
-                name,
-                arguments,
-                effective_context,
-                _terminal,
-                list_tools=self._provider.list_tools,
+                self._transforms, name, arguments, effective_context, _terminal, list_tools=self._provider.list_tools
             ),
         )
 
@@ -1250,8 +1171,7 @@ class ScopedProvider:
             return raw
         transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
         return cast(
-            "list[ResourceDescriptor]",
-            await transforms_mod.apply_resource_transforms(self._transforms, raw, context),
+            "list[ResourceDescriptor]", await transforms_mod.apply_resource_transforms(self._transforms, raw, context)
         )
 
     async def list_resource_templates(
@@ -1290,11 +1210,7 @@ class ScopedProvider:
             effective_version = selected_version if has_selected_version else version
             effective_exact = has_selected_version or exact_version
             return await _dispatch_provider_resource(
-                self._provider,
-                resolved_uri,
-                resolved_ctx,
-                effective_version,
-                effective_exact,
+                self._provider, resolved_uri, resolved_ctx, effective_version, effective_exact
             )
 
         return cast(
@@ -1316,8 +1232,7 @@ class ScopedProvider:
             return raw
         transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
         return cast(
-            "list[PromptDescriptor]",
-            await transforms_mod.apply_prompt_transforms(self._transforms, raw, context),
+            "list[PromptDescriptor]", await transforms_mod.apply_prompt_transforms(self._transforms, raw, context)
         )
 
     async def get_prompt(
@@ -1345,12 +1260,7 @@ class ScopedProvider:
             effective_version = selected_version if has_selected_version else version
             effective_exact = has_selected_version or exact_version
             return await _dispatch_provider_prompt(
-                self._provider,
-                resolved_name,
-                resolved_args,
-                resolved_ctx,
-                effective_version,
-                effective_exact,
+                self._provider, resolved_name, resolved_args, resolved_ctx, effective_version, effective_exact
             )
 
         return cast(

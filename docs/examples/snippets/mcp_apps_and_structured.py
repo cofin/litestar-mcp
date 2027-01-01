@@ -24,12 +24,7 @@ class ReportSummary(msgspec.Struct):
 )
 @get("/apps/summary", sync_to_thread=False)
 def report_summary(report_id: FromQuery[str]) -> ReportSummary:
-    return ReportSummary(
-        report_id=report_id,
-        title=f"Report {report_id}",
-        total_items=12,
-        status="ready",
-    )
+    return ReportSummary(report_id=report_id, title=f"Report {report_id}", total_items=12, status="ready")
 
 
 @get(

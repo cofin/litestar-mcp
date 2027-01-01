@@ -52,16 +52,8 @@ inventory_agent = Agent(
 )
 runtime = AgentRuntime(inventory_agent, default_model=model)
 mcp_bridge_plugin = agent_to_mcp(inventory_agent, path="/mcp")
-a2a_bridge_plugin = agent_to_a2a(
-    inventory_agent,
-    path="/a2a",
-    base_url="https://agents.example.com",
-    runtime=runtime,
-)
-app = Litestar(
-    route_handlers=[AgentChatController],
-    plugins=[runtime, mcp_bridge_plugin, a2a_bridge_plugin],
-)
+a2a_bridge_plugin = agent_to_a2a(inventory_agent, path="/a2a", base_url="https://agents.example.com", runtime=runtime)
+app = Litestar(route_handlers=[AgentChatController], plugins=[runtime, mcp_bridge_plugin, a2a_bridge_plugin])
 # --8<-- [end:example]
 
 

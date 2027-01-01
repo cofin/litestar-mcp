@@ -40,14 +40,8 @@ def _build_full_surface() -> UISurface:
         data_model={
             "summary": "Live metrics ready",
             "filter": {"query": "orders", "limit": 10},
-            "rows": [
-                {"id": "ord-1", "status": "paid"},
-                {"id": "ord-2", "status": "shipped"},
-            ],
-            "metrics": [
-                {"month": "Jan", "revenue": 120},
-                {"month": "Feb", "revenue": 180},
-            ],
+            "rows": [{"id": "ord-1", "status": "paid"}, {"id": "ord-2", "status": "shipped"}],
+            "metrics": [{"month": "Jan", "revenue": 120}, {"month": "Feb", "revenue": 180}],
         },
         root=Card(
             id="root-card",
@@ -81,8 +75,7 @@ def _build_full_surface() -> UISurface:
                                     label="Emit Event",
                                     variant="secondary",
                                     action=EventAction(
-                                        name="analytics.viewed",
-                                        context={"query": DataBinding("/filter/query")},
+                                        name="analytics.viewed", context={"query": DataBinding("/filter/query")}
                                     ),
                                 ),
                             ),
@@ -131,13 +124,7 @@ def _build_full_surface() -> UISurface:
                                     value="us",
                                     options=("us", "eu", "apac"),
                                 ),
-                                Input(
-                                    id="in-live",
-                                    name="live",
-                                    label="Live Mode",
-                                    input_type="checkbox",
-                                    value=True,
-                                ),
+                                Input(id="in-live", name="live", label="Live Mode", input_type="checkbox", value=True),
                             ),
                         ),
                         Table(
@@ -227,10 +214,7 @@ def test_render_full_surface_mcp_app_html() -> None:
         ('" onload="x', ('" onload="x',)),
     ],
 )
-def test_html_renderer_escapes_xss_and_script_breakouts(
-    payload: str,
-    forbidden_fragments: tuple[str, ...],
-) -> None:
+def test_html_renderer_escapes_xss_and_script_breakouts(payload: str, forbidden_fragments: tuple[str, ...]) -> None:
     """XSS payloads in components and initial_data are escaped in HTML and #a2ui-initial-data."""
     surface = UISurface(
         surface_id="xss-check",
@@ -242,11 +226,7 @@ def test_html_renderer_escapes_xss_and_script_breakouts(
             children=(
                 Text(id="txt", text=payload, variant="body"),
                 Button(id="btn", label=payload, action=EventAction(name="act")),
-                Table(
-                    id="tbl",
-                    columns=(TableColumn(key="val", label=payload),),
-                    rows=DataBinding("/rows"),
-                ),
+                Table(id="tbl", columns=(TableColumn(key="val", label=payload),), rows=DataBinding("/rows")),
                 Chart(
                     id="ch",
                     chart_type="bar",
@@ -258,22 +238,13 @@ def test_html_renderer_escapes_xss_and_script_breakouts(
             ),
         ),
     )
-    initial_data = {
-        "subtitle": payload,
-        "rows": [{"val": payload}],
-        "pts": [{"lbl": payload, "v": 10}],
-        "raw": payload,
-    }
+    initial_data = {"subtitle": payload, "rows": [{"val": payload}], "pts": [{"lbl": payload, "v": 10}], "raw": payload}
     rendered = render_mcp_app_html(surface, initial_data=initial_data)
 
     for fragment in forbidden_fragments:
         assert fragment not in rendered
 
-    match = re.search(
-        r'<script id="a2ui-initial-data" type="application/json">(.*?)</script>',
-        rendered,
-        re.DOTALL,
-    )
+    match = re.search(r'<script id="a2ui-initial-data" type="application/json">(.*?)</script>', rendered, re.DOTALL)
     assert match is not None
     json_block = match.group(1)
     if "</script>" in payload:
@@ -327,16 +298,10 @@ def test_resolve_json_pointer_rfc6901(pointer: str, expected: Any) -> None:
 
 @pytest.mark.parametrize("chart_type", ["bar", "line", "pie"])
 @pytest.mark.parametrize(
-    "data",
-    [
-        [],
-        [{"month": "Jan", "val": 0}, {"month": "Feb", "val": 0}],
-        [{"month": "Only", "val": 42}],
-    ],
+    "data", [[], [{"month": "Jan", "val": 0}, {"month": "Feb", "val": 0}], [{"month": "Only", "val": 42}]]
 )
 def test_chart_svg_handles_empty_zero_and_single_point(
-    chart_type: Literal["bar", "line", "pie"],
-    data: list[dict[str, Any]],
+    chart_type: Literal["bar", "line", "pie"], data: list[dict[str, Any]]
 ) -> None:
     """Charts render accessible inline SVGs without ZeroDivisionError on empty, zero, or single data."""
     surface = UISurface(
@@ -425,16 +390,9 @@ async def test_register_dual_ui_surface_on_litestar_mcp() -> None:
 async def test_register_dual_ui_surface_on_standalone_mcp() -> None:
     """register_dual_ui_surface(mcp_app, surface) works cleanly on standalone MCP with custom URIs."""
     mcp_app = MCP("dual-ui-standalone")
-    surface = UISurface(
-        surface_id="orders",
-        title="Orders",
-        root=Text(id="hdr", text="Orders", variant="h2"),
-    )
+    surface = UISurface(surface_id="orders", title="Orders", root=Text(id="hdr", text="Orders", variant="h2"))
     tool_meta = register_dual_ui_surface(
-        mcp_app,
-        surface,
-        a2ui_uri="a2ui://custom/orders",
-        mcp_app_uri="ui://custom/orders.html",
+        mcp_app, surface, a2ui_uri="a2ui://custom/orders", mcp_app_uri="ui://custom/orders.html"
     )
 
     @mcp_app.tool(meta=tool_meta, sync_to_thread=False)
@@ -473,10 +431,7 @@ async def test_register_dual_ui_surface_on_standalone_mcp() -> None:
         (None, "ui://"),
     ],
 )
-def test_register_dual_ui_surface_rejects_invalid_uris(
-    a2ui_uri: str | None,
-    mcp_app_uri: str | None,
-) -> None:
+def test_register_dual_ui_surface_rejects_invalid_uris(a2ui_uri: str | None, mcp_app_uri: str | None) -> None:
     """register_dual_ui_surface raises ValueError for invalid schemes or URI templates."""
     plugin = LitestarMCP()
     surface = UISurface(surface_id="s1", root=Text(id="t1", text="hi"))
@@ -521,9 +476,7 @@ def test_html_renderer_emits_target_data_path_for_button_and_form() -> None:
             id="col",
             children=(
                 Button(
-                    id="btn-load",
-                    label="Load",
-                    action=CallMcpToolAction(name="load_rows", target_data_path="/rows"),
+                    id="btn-load", label="Load", action=CallMcpToolAction(name="load_rows", target_data_path="/rows")
                 ),
                 Form(
                     id="frm-search",

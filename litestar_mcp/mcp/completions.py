@@ -70,10 +70,7 @@ def _validate_string_sequence(raw_values: "Any") -> "tuple[str, ...]":
 
 
 def _normalize_target_spec(
-    *,
-    prompt: "str | None",
-    resource_template: "str | None",
-    argument: "str | None",
+    *, prompt: "str | None", resource_template: "str | None", argument: "str | None"
 ) -> "tuple[Literal['ref/prompt', 'ref/resource'] | None, str | None, str | None]":
     """Validate mutually exclusive prompt/resource_template targets and optional argument scope."""
     if prompt is not None and resource_template is not None:
@@ -206,10 +203,7 @@ class CompletionResult(msgspec.Struct, frozen=True, kw_only=True):
         total = self.total
         if truncated:
             total = len(self.values) if total is None else max(total, len(self.values))
-        payload: dict[str, Any] = {
-            "values": list(capped),
-            "hasMore": has_more,
-        }
+        payload: dict[str, Any] = {"values": list(capped), "hasMore": has_more}
         if total is not None:
             payload["total"] = total
         return payload
@@ -287,9 +281,7 @@ def mcp_completion(
     decorators targeting multiple prompts or resource templates.
     """
     ref_type, target, argument_name = _normalize_target_spec(
-        prompt=prompt,
-        resource_template=resource_template,
-        argument=argument,
+        prompt=prompt, resource_template=resource_template, argument=argument
     )
 
     if handler is not None:
@@ -298,11 +290,7 @@ def mcp_completion(
             msg = f"@mcp_completion expected a callable, got {type(raw_handler).__name__}"
             raise TypeError(msg)
         return _attach_registration(
-            handler,
-            ref_type=ref_type,
-            target=target,
-            argument_name=argument_name,
-            dependencies=dependencies,
+            handler, ref_type=ref_type, target=target, argument_name=argument_name, dependencies=dependencies
         )
 
     def decorator(fn: "Callable[..., Any]") -> "Callable[..., Any]":
@@ -311,11 +299,7 @@ def mcp_completion(
             msg = f"@mcp_completion expected a callable, got {type(raw_fn).__name__}"
             raise TypeError(msg)
         return _attach_registration(
-            fn,
-            ref_type=ref_type,
-            target=target,
-            argument_name=argument_name,
-            dependencies=dependencies,
+            fn, ref_type=ref_type, target=target, argument_name=argument_name, dependencies=dependencies
         )
 
     return decorator
@@ -396,11 +380,7 @@ def _build_completion_tool_context(request: "Any", effective_app: "Any") -> "Any
             if val is not None:
                 generic_container = val
                 break
-    return ToolContext(
-        request=None,
-        container=generic_container,
-        dishka_container=dishka_container,
-    )
+    return ToolContext(request=None, container=generic_container, dishka_container=dishka_container)
 
 
 def _bind_completion_arguments(
@@ -462,10 +442,7 @@ def _bind_completion_arguments(
             kwargs[param.name] = builtin_values[param.name]
         else:
             di_spec = extract_di_parameter(
-                param.name,
-                ann,
-                default=param.default,
-                explicit_dependencies=explicit_dependencies or None,
+                param.name, ann, default=param.default, explicit_dependencies=explicit_dependencies or None
             )
             if di_spec is not None:
                 di_specs.append(di_spec)
@@ -478,8 +455,7 @@ class CompletionRegistry:
 
     def __init__(self) -> "None":
         self._registrations: dict[
-            tuple[Literal["ref/prompt", "ref/resource"] | None, str | None, str | None],
-            CompletionRegistration,
+            tuple[Literal["ref/prompt", "ref/resource"] | None, str | None, str | None], CompletionRegistration
         ] = {}
 
     @property
@@ -534,9 +510,7 @@ class CompletionRegistry:
             return tuple(registered)
 
         ref_type, target, argument_name = _normalize_target_spec(
-            prompt=prompt,
-            resource_template=resource_template,
-            argument=argument,
+            prompt=prompt, resource_template=resource_template, argument=argument
         )
         registration = CompletionRegistration(
             handler=target_handler,
@@ -602,10 +576,7 @@ class CompletionRegistry:
         async with AsyncExitStack() as exit_stack:
             if di_specs:
                 resolved_di = await _resolve_di_parameters(
-                    di_specs,
-                    tool_ctx,
-                    exit_stack,
-                    tool_name=f"completion:{registration.target or '*'}",
+                    di_specs, tool_ctx, exit_stack, tool_name=f"completion:{registration.target or '*'}"
                 )
                 kwargs.update(resolved_di)
 

@@ -39,13 +39,7 @@ class FakeACPPeer:
         """Record an outbound JSON-RPC notification."""
         self.notifications.append((method, params))
 
-    async def send_request(
-        self,
-        method: str,
-        params: Any = None,
-        *,
-        timeout: float | None = None,
-    ) -> Any:
+    async def send_request(self, method: str, params: Any = None, *, timeout: float | None = None) -> Any:
         """Record an outbound JSON-RPC request and return the next scripted response."""
         del timeout
         self.requests.append((method, params))
@@ -102,11 +96,7 @@ def test_validate_mcp_servers_default_policy_fails_closed(spec: MCPServerSpec) -
 @pytest.mark.parametrize(
     ("policy", "spec", "should_allow"),
     [
-        (
-            ACPMCPServerPolicy(allow_stdio=True),
-            MCPServerSpec(name="local-stdio", type="stdio", command="python"),
-            True,
-        ),
+        (ACPMCPServerPolicy(allow_stdio=True), MCPServerSpec(name="local-stdio", type="stdio", command="python"), True),
         (
             ACPMCPServerPolicy(allow_stdio=True),
             MCPServerSpec(name="remote-http", type="http", url="https://mcp.example.com/rpc"),
@@ -155,9 +145,7 @@ def test_validate_mcp_servers_default_policy_fails_closed(spec: MCPServerSpec) -
     ],
 )
 def test_validate_mcp_servers_opt_in_policies(
-    policy: ACPMCPServerPolicy,
-    spec: MCPServerSpec,
-    should_allow: bool,
+    policy: ACPMCPServerPolicy, spec: MCPServerSpec, should_allow: bool
 ) -> None:
     if should_allow:
         validate_mcp_servers([spec], policy)
@@ -190,10 +178,7 @@ def test_validate_mcp_servers_opt_in_policies(
             ),
         ),
         (
-            ClientCapabilities(
-                fs=FileSystemCapabilities(read_text_file=True, write_text_file=True),
-                terminal=True,
-            ),
+            ClientCapabilities(fs=FileSystemCapabilities(read_text_file=True, write_text_file=True), terminal=True),
             (
                 "acp_fs_read_text_file",
                 "acp_fs_write_text_file",
@@ -207,8 +192,7 @@ def test_validate_mcp_servers_opt_in_policies(
     ],
 )
 def test_synthesize_client_tools_capability_matrix(
-    capabilities: ClientCapabilities,
-    expected_names: tuple[str, ...],
+    capabilities: ClientCapabilities, expected_names: tuple[str, ...]
 ) -> None:
     peer = FakeACPPeer()
     tools = synthesize_client_tools(peer, "sess-1", capabilities)
@@ -250,13 +234,7 @@ def test_synthesize_client_tools_capability_matrix(
             "acp_terminal_create",
             {"command": "pytest", "args": ["-q"], "cwd": "/repo", "output_byte_limit": 4096},
             "terminal/create",
-            {
-                "sessionId": "sess-42",
-                "command": "pytest",
-                "args": ["-q"],
-                "cwd": "/repo",
-                "outputByteLimit": 4096,
-            },
+            {"sessionId": "sess-42", "command": "pytest", "args": ["-q"], "cwd": "/repo", "outputByteLimit": 4096},
         ),
         (
             "acp_terminal_output",
@@ -285,23 +263,16 @@ def test_synthesize_client_tools_capability_matrix(
     ],
 )
 async def test_synthesize_client_tools_dispatches_outbound_rpcs(
-    tool_name: str,
-    arguments: dict[str, Any],
-    expected_method: str,
-    expected_params: dict[str, Any],
+    tool_name: str, arguments: dict[str, Any], expected_method: str, expected_params: dict[str, Any]
 ) -> None:
     peer = FakeACPPeer(responses=[{"status": "done"}])
     capabilities = ClientCapabilities(
-        fs=FileSystemCapabilities(read_text_file=True, write_text_file=True),
-        terminal=True,
+        fs=FileSystemCapabilities(read_text_file=True, write_text_file=True), terminal=True
     )
     tools = synthesize_client_tools(peer, "sess-42", capabilities)
     tools_map = {tool.name: tool for tool in tools}
 
-    results = await execute_tool_calls(
-        [ToolCall(call_id="call-1", name=tool_name, arguments=arguments)],
-        tools_map,
-    )
+    results = await execute_tool_calls([ToolCall(call_id="call-1", name=tool_name, arguments=arguments)], tools_map)
 
     assert len(results) == 1
     assert results[0].is_error is False
@@ -340,26 +311,16 @@ async def test_build_available_commands_projects_skills_and_prompts_sorted_and_d
             name="review",
             fn=review_prompt,
             description="Review a pull request",
-            arguments=[
-                {"name": "target", "required": True},
-                {"name": "focus", "required": False},
-            ],
+            arguments=[{"name": "target", "required": True}, {"name": "focus", "required": False}],
         ),
-        "zeta": {
-            "description": "Summarize the workspace",
-            "arguments": [],
-        },
+        "zeta": {"description": "Summarize the workspace", "arguments": []},
     }
 
     commands = await build_available_commands(skill_catalog=catalog, prompts=prompts)
 
     assert commands == [
         AvailableCommand(name="alpha-skill", description="Analyze code quality"),
-        AvailableCommand(
-            name="review",
-            description="Review a pull request",
-            input={"hint": "<target> [focus]"},
-        ),
+        AvailableCommand(name="review", description="Review a pull request", input={"hint": "<target> [focus]"}),
         AvailableCommand(name="zeta", description="Summarize the workspace"),
     ]
 
@@ -401,12 +362,7 @@ async def test_build_approval_handler_auto_approves_read_only_tools() -> None:
             "reject",
             ["allow_once", "reject_once"],
         ),
-        (
-            False,
-            {"outcome": {"outcome": "cancelled"}},
-            "cancel",
-            ["allow_once", "reject_once"],
-        ),
+        (False, {"outcome": {"outcome": "cancelled"}}, "cancel", ["allow_once", "reject_once"]),
         (
             True,
             {"outcome": {"outcome": "selected", "optionId": "allow_once"}},
@@ -434,10 +390,7 @@ async def test_build_approval_handler_auto_approves_read_only_tools() -> None:
     ],
 )
 async def test_build_approval_handler_permission_options_and_outcomes(
-    allow_persistent: bool,
-    outcome_payload: dict[str, Any],
-    expected_decision: str,
-    expected_option_ids: list[str],
+    allow_persistent: bool, outcome_payload: dict[str, Any], expected_decision: str, expected_option_ids: list[str]
 ) -> None:
     peer = FakeACPPeer(responses=[outcome_payload])
     handler = build_approval_handler(peer, "sess-9", allow_persistent_approvals=allow_persistent)
@@ -457,16 +410,9 @@ async def test_build_approval_handler_permission_options_and_outcomes(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("option_id", "expected_decision"),
-    [
-        ("allow_always", "approve"),
-        ("reject_always", "reject"),
-    ],
-)
+@pytest.mark.parametrize(("option_id", "expected_decision"), [("allow_always", "approve"), ("reject_always", "reject")])
 async def test_build_approval_handler_caches_persistent_decisions_per_tool(
-    option_id: str,
-    expected_decision: str,
+    option_id: str, expected_decision: str
 ) -> None:
     peer = FakeACPPeer(
         responses=[
@@ -527,8 +473,7 @@ async def test_build_approval_handler_auto_approves_transfer_tool() -> None:
 
     transfer_tool = Tool(transfer, name=TRANSFER_TOOL_NAME)
     decision = await handler(
-        transfer_tool,
-        ToolCall(call_id="c-tr", name=TRANSFER_TOOL_NAME, arguments={"target_agent": "coder"}),
+        transfer_tool, ToolCall(call_id="c-tr", name=TRANSFER_TOOL_NAME, arguments={"target_agent": "coder"})
     )
     assert decision == "approve"
     assert peer.requests == []

@@ -98,23 +98,9 @@ def test_serializer_cache_thread_safety() -> "None":
 
 def test_serialize_collection_mixed_types_preserves_per_item_rendering() -> "None":
     """Iterable with dict, Struct, dataclass, primitive — each handled correctly."""
-    items = [
-        {"raw": "dict"},
-        _CamelItem(field_a=2, field_b="camel"),
-        _DcItem(x=3, y=4),
-        7,
-        "string",
-        None,
-    ]
+    items = [{"raw": "dict"}, _CamelItem(field_a=2, field_b="camel"), _DcItem(x=3, y=4), 7, "string", None]
     serialized = serialize_collection(items)
-    assert serialized == [
-        {"raw": "dict"},
-        {"fieldA": 2, "fieldB": "camel"},
-        {"x": 3, "y": 4},
-        7,
-        "string",
-        None,
-    ]
+    assert serialized == [{"raw": "dict"}, {"fieldA": 2, "fieldB": "camel"}, {"x": 3, "y": 4}, 7, "string", None]
 
 
 def test_serialize_collection_reuses_cache_within_iteration() -> "None":
@@ -129,10 +115,7 @@ def test_serialize_collection_reuses_cache_within_iteration() -> "None":
 def test_dump_many_respects_rename() -> "None":
     pipeline = get_collection_serializer(_CamelItem())
     dumped = pipeline.dump_many([_CamelItem(field_a=1), _CamelItem(field_a=2)])
-    assert dumped == [
-        {"fieldA": 1, "fieldB": ""},
-        {"fieldA": 2, "fieldB": ""},
-    ]
+    assert dumped == [{"fieldA": 1, "fieldB": ""}, {"fieldA": 2, "fieldB": ""}]
 
 
 def test_schema_serializer_key_property_reports_cache_key() -> "None":

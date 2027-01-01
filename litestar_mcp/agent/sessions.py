@@ -90,9 +90,7 @@ class _SessionRecord:
     turn_checkpoints: "list[int]" = field(default_factory=list)
 
 
-def partition_scoped_state(
-    state: "Mapping[str, Any]",
-) -> "tuple[dict[str, Any], dict[str, Any], dict[str, Any]]":
+def partition_scoped_state(state: "Mapping[str, Any]") -> "tuple[dict[str, Any], dict[str, Any], dict[str, Any]]":
     """Partition state keys into `(session_state, app_state, user_state)`, dropping `temp:*` keys.
 
     Args:
@@ -139,10 +137,7 @@ def _extract_scoped_updates(
 
 
 def _compute_rewound_snapshot(
-    snapshot: "SessionSnapshot",
-    *,
-    to_index: "int | None" = None,
-    turns: "int" = 1,
+    snapshot: "SessionSnapshot", *, to_index: "int | None" = None, turns: "int" = 1
 ) -> "SessionSnapshot":
     """Compute a rewound snapshot targeting `to_index` or `turns` user-turn boundaries."""
     messages = list(snapshot.messages)
@@ -177,9 +172,7 @@ def _compute_rewound_snapshot(
 
 
 def _merge_checkpoints_on_save(
-    existing_checkpoints: "Sequence[int]",
-    existing_message_count: "int",
-    messages: "Sequence[AgentMessage]",
+    existing_checkpoints: "Sequence[int]", existing_message_count: "int", messages: "Sequence[AgentMessage]"
 ) -> "list[int]":
     """Keep valid existing checkpoints and append newly added user message indices."""
     if not existing_checkpoints:
@@ -345,9 +338,7 @@ class MemorySessionStore:
                 state=dict(existing.state),
                 revision=existing.revision + 1,
                 turn_checkpoints=_merge_checkpoints_on_save(
-                    existing.turn_checkpoints,
-                    len(existing.messages),
-                    messages,
+                    existing.turn_checkpoints, len(existing.messages), messages
                 ),
             )
         else:
@@ -372,12 +363,7 @@ class MemorySessionStore:
         )
 
     async def save_snapshot(
-        self,
-        owner: "str",
-        session_id: "str",
-        snapshot: "SessionSnapshot",
-        *,
-        expected_revision: "int | None" = None,
+        self, owner: "str", session_id: "str", snapshot: "SessionSnapshot", *, expected_revision: "int | None" = None
     ) -> "SessionSnapshot":
         """Persist a snapshot with optimistic revision checking and scoped state partitioning."""
         async with self.lock(owner, session_id):
@@ -425,12 +411,7 @@ class MemorySessionStore:
             )
 
     async def rewind(
-        self,
-        owner: "str",
-        session_id: "str",
-        *,
-        to_index: "int | None" = None,
-        turns: "int" = 1,
+        self, owner: "str", session_id: "str", *, to_index: "int | None" = None, turns: "int" = 1
     ) -> "list[AgentMessage] | None":
         """Rewind session messages to `to_index` or back `turns` user-turn boundaries."""
         return await _rewind_session_store(self, owner, session_id, to_index=to_index, turns=turns)
@@ -450,11 +431,7 @@ class LitestarStoreSessionStore:
     """
 
     def __init__(
-        self,
-        store: "Store",
-        *,
-        ttl_seconds: "int" = 3600,
-        key_prefix: "str" = "litestar_mcp:session",
+        self, store: "Store", *, ttl_seconds: "int" = 3600, key_prefix: "str" = "litestar_mcp:session"
     ) -> "None":
         """Initialize store backed by Litestar Store."""
         self._store = store
@@ -523,9 +500,7 @@ class LitestarStoreSessionStore:
                 state=dict(existing.state),
                 revision=existing.revision + 1,
                 turn_checkpoints=_merge_checkpoints_on_save(
-                    existing.turn_checkpoints,
-                    len(existing.messages),
-                    messages,
+                    existing.turn_checkpoints, len(existing.messages), messages
                 ),
             )
         else:
@@ -552,12 +527,7 @@ class LitestarStoreSessionStore:
         )
 
     async def save_snapshot(
-        self,
-        owner: "str",
-        session_id: "str",
-        snapshot: "SessionSnapshot",
-        *,
-        expected_revision: "int | None" = None,
+        self, owner: "str", session_id: "str", snapshot: "SessionSnapshot", *, expected_revision: "int | None" = None
     ) -> "SessionSnapshot":
         """Persist a snapshot with optimistic revision checking inside the per-session lock."""
         async with self.lock(owner, session_id):
@@ -578,17 +548,13 @@ class LitestarStoreSessionStore:
                     if app_updates:
                         merged_app.update(app_updates)
                         await self._store.set(
-                            self._format_app_state_key(),
-                            encode_json(merged_app),
-                            expires_in=self._ttl_seconds,
+                            self._format_app_state_key(), encode_json(merged_app), expires_in=self._ttl_seconds
                         )
                     merged_user = await self._load_user_state(owner)
                     if user_updates:
                         merged_user.update(user_updates)
                         await self._store.set(
-                            self._format_user_state_key(owner),
-                            encode_json(merged_user),
-                            expires_in=self._ttl_seconds,
+                            self._format_user_state_key(owner), encode_json(merged_user), expires_in=self._ttl_seconds
                         )
             else:
                 merged_app = await self._load_app_state()
@@ -612,12 +578,7 @@ class LitestarStoreSessionStore:
             )
 
     async def rewind(
-        self,
-        owner: "str",
-        session_id: "str",
-        *,
-        to_index: "int | None" = None,
-        turns: "int" = 1,
+        self, owner: "str", session_id: "str", *, to_index: "int | None" = None, turns: "int" = 1
     ) -> "list[AgentMessage] | None":
         """Rewind session messages to `to_index` or back `turns` user-turn boundaries."""
         return await _rewind_session_store(self, owner, session_id, to_index=to_index, turns=turns)
@@ -701,11 +662,7 @@ class BufferedSessionStore:
     def set_temp_state(self, owner: "str", session_id: "str", state: "str", value: "Any") -> "None": ...
 
     def set_temp_state(
-        self,
-        owner: "str",
-        session_id: "str",
-        state: "Mapping[str, Any] | str",
-        value: "Any" = _MISSING,
+        self, owner: "str", session_id: "str", state: "Mapping[str, Any] | str", value: "Any" = _MISSING
     ) -> "None":
         """Buffer ephemeral per-turn `temp:` state in memory without persisting to backing storage."""
         key = (owner, session_id)
@@ -751,9 +708,7 @@ class BufferedSessionStore:
                     state=dict(existing.state),
                     revision=existing.revision + 1,
                     turn_checkpoints=_merge_checkpoints_on_save(
-                        existing.turn_checkpoints,
-                        len(existing.messages),
-                        messages,
+                        existing.turn_checkpoints, len(existing.messages), messages
                     ),
                 )
             else:
@@ -791,12 +746,7 @@ class BufferedSessionStore:
         )
 
     async def save_snapshot(
-        self,
-        owner: "str",
-        session_id: "str",
-        snapshot: "SessionSnapshot",
-        *,
-        expected_revision: "int | None" = None,
+        self, owner: "str", session_id: "str", snapshot: "SessionSnapshot", *, expected_revision: "int | None" = None
     ) -> "SessionSnapshot":
         """Buffer snapshot writes in memory with optimistic revision checks until flush."""
         key = (owner, session_id)
@@ -853,12 +803,7 @@ class BufferedSessionStore:
             )
 
     async def rewind(
-        self,
-        owner: "str",
-        session_id: "str",
-        *,
-        to_index: "int | None" = None,
-        turns: "int" = 1,
+        self, owner: "str", session_id: "str", *, to_index: "int | None" = None, turns: "int" = 1
     ) -> "list[AgentMessage] | None":
         """Rewind buffered or persisted messages to `to_index` or back `turns` boundaries."""
         return await _rewind_session_store(self, owner, session_id, to_index=to_index, turns=turns)

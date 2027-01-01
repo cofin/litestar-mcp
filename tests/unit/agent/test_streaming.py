@@ -8,11 +8,7 @@ import pytest
 from litestar.exceptions import SerializationException
 from litestar.serialization import decode_json
 
-from litestar_mcp.agent.streaming import (
-    TERMINAL_EVENTS,
-    AgentStreamFrame,
-    iter_agent_stream,
-)
+from litestar_mcp.agent.streaming import TERMINAL_EVENTS, AgentStreamFrame, iter_agent_stream
 from litestar_mcp.core.serialization import to_json
 
 
@@ -50,21 +46,12 @@ def test_frame_rejects_unknown_event_type() -> None:
 
 def test_to_sse_message_uses_seq_and_event() -> None:
     """to_sse_message formats ServerSentEventMessage with seq as id and event_type as event."""
-    frame_with_seq = AgentStreamFrame(
-        event_type="thought",
-        turn_id="t1",
-        seq=5,
-        text="thinking deeply",
-    )
+    frame_with_seq = AgentStreamFrame(event_type="thought", turn_id="t1", seq=5, text="thinking deeply")
     sse_msg = frame_with_seq.to_sse_message()
     assert sse_msg.id == "5"
     assert sse_msg.event == "thought"
 
-    frame_without_seq = AgentStreamFrame(
-        event_type="ping",
-        turn_id="t1",
-        seq=0,
-    )
+    frame_without_seq = AgentStreamFrame(event_type="ping", turn_id="t1", seq=0)
     sse_ping = frame_without_seq.to_sse_message()
     assert sse_ping.id is None
     assert sse_ping.event == "ping"
@@ -73,9 +60,7 @@ def test_to_sse_message_uses_seq_and_event() -> None:
 def test_from_sse_takes_seq_from_event_id() -> None:
     """from_sse restores seq from SSE event id when missing or zero in json payload."""
     event = httpx2.ServerSentEvent(
-        event="delta",
-        data='{"turn_id": "t1", "event_type": "delta", "text": "hello"}',
-        id="12",
+        event="delta", data='{"turn_id": "t1", "event_type": "delta", "text": "hello"}', id="12"
     )
     frame = AgentStreamFrame.from_sse(event)
     assert frame.seq == 12
@@ -83,9 +68,7 @@ def test_from_sse_takes_seq_from_event_id() -> None:
     assert frame.text == "hello"
 
     event_with_seq = httpx2.ServerSentEvent(
-        event="delta",
-        data='{"turn_id": "t1", "event_type": "delta", "seq": 99, "text": "hello"}',
-        id="12",
+        event="delta", data='{"turn_id": "t1", "event_type": "delta", "seq": 99, "text": "hello"}', id="12"
     )
     frame_preserved = AgentStreamFrame.from_sse(event_with_seq)
     assert frame_preserved.seq == 99

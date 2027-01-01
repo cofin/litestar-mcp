@@ -191,11 +191,7 @@ def _build_http_mcp_server() -> MCP:
         """Echo `message` with a Streamable HTTP source tag."""
         return {"source": "http", "message": message}
 
-    @server.tool(
-        "app_panel",
-        title="HTTP App Panel",
-        meta={"ui": {"visibility": ["app"]}},
-    )
+    @server.tool("app_panel", title="HTTP App Panel", meta={"ui": {"visibility": ["app"]}})
     async def app_panel() -> str:
         """Return app-only HTTP panel text."""
         return "http-app-only"
@@ -203,10 +199,7 @@ def _build_http_mcp_server() -> MCP:
     @server.tool("fail")
     async def fail(reason: str) -> MCPToolResult:
         """Return an MCP `isError: true` payload from Streamable HTTP."""
-        return MCPToolResult(
-            content=[{"type": "text", "text": f"http-boom: {reason}"}],
-            is_error=True,
-        )
+        return MCPToolResult(content=[{"type": "text", "text": f"http-boom: {reason}"}], is_error=True)
 
     return server
 
@@ -228,17 +221,10 @@ def _legacy_sse_tools_descriptor_list() -> list[dict[str, Any]]:
             "name": "ping",
             "title": "SSE Ping",
             "description": "Ping over legacy SSE.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"target": {"type": "string"}},
-                "required": ["target"],
-            },
+            "inputSchema": {"type": "object", "properties": {"target": {"type": "string"}}, "required": ["target"]},
             "outputSchema": {
                 "type": "object",
-                "properties": {
-                    "source": {"type": "string"},
-                    "pong": {"type": "string"},
-                },
+                "properties": {"source": {"type": "string"}, "pong": {"type": "string"}},
             },
             "annotations": {"readOnlyHint": True},
             "icons": [{"src": "https://example.com/sse.svg"}],
@@ -254,18 +240,12 @@ def _legacy_sse_tools_descriptor_list() -> list[dict[str, Any]]:
         {
             "name": "fail",
             "description": "Return an MCP tool error over legacy SSE.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {"reason": {"type": "string"}},
-                "required": ["reason"],
-            },
+            "inputSchema": {"type": "object", "properties": {"reason": {"type": "string"}}, "required": ["reason"]},
         },
     ]
 
 
-def _handle_legacy_sse_tool_call(
-    params: dict[str, Any],
-) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+def _handle_legacy_sse_tool_call(params: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Dispatch `tools/call` for the in-process legacy SSE test app."""
     name = params.get("name")
     raw_args = params.get("arguments")
@@ -283,20 +263,12 @@ def _handle_legacy_sse_tool_call(
         return ({"content": [{"type": "text", "text": "sse-app-only"}]}, None)
     if name == "fail":
         reason = str(args.get("reason", ""))
-        return (
-            {
-                "isError": True,
-                "content": [{"type": "text", "text": f"sse-boom: {reason}"}],
-            },
-            None,
-        )
+        return ({"isError": True, "content": [{"type": "text", "text": f"sse-boom: {reason}"}]}, None)
     return (None, {"code": -32601, "message": f"Unknown tool: {name}"})
 
 
 def _handle_legacy_sse_rpc(
-    state: _LegacySSEServerState,
-    method: str,
-    params: dict[str, Any],
+    state: _LegacySSEServerState, method: str, params: dict[str, Any]
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     """Dispatch a single JSON-RPC 2.0 request for the legacy SSE test app."""
     if method == "initialize":
@@ -336,11 +308,7 @@ def _build_legacy_sse_app(state: _LegacySSEServerState) -> Litestar:
             finally:
                 state.disconnected.set()
 
-        return Stream(
-            event_generator(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache"},
-        )
+        return Stream(event_generator(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
     @post("/messages")
     async def post_messages(request: Request[Any, Any, Any]) -> Response[bytes]:
@@ -369,13 +337,7 @@ def _build_legacy_sse_app(state: _LegacySSEServerState) -> Litestar:
 
 def _build_multi_transport_group(
     tmp_path: Path,
-) -> tuple[
-    ClientGroup,
-    StreamableHTTPTransport,
-    LegacySSEClientTransport,
-    StdioClientTransport,
-    _LegacySSEServerState,
-]:
+) -> tuple[ClientGroup, StreamableHTTPTransport, LegacySSEClientTransport, StdioClientTransport, _LegacySSEServerState]:
     """Create a live `ClientGroup` spanning Streamable HTTP, legacy SSE, and stdio subprocess."""
     http_server = _build_http_mcp_server()
     sse_state = _LegacySSEServerState()
@@ -383,25 +345,13 @@ def _build_multi_transport_group(
     stdio_script = _write_stdio_stub(tmp_path)
 
     http_transport = StreamableHTTPTransport(
-        "https://http.mcp.test/mcp",
-        transport=ASGIStreamingTransport(http_server.app),
+        "https://http.mcp.test/mcp", transport=ASGIStreamingTransport(http_server.app)
     )
-    sse_transport = LegacySSEClientTransport(
-        "https://sse.mcp.test/sse",
-        transport=ASGIStreamingTransport(sse_app),
-    )
+    sse_transport = LegacySSEClientTransport("https://sse.mcp.test/sse", transport=ASGIStreamingTransport(sse_app))
     stdio_transport = StdioClientTransport(
-        sys.executable,
-        ("-u", str(stdio_script)),
-        policy=StdioServerCommandPolicy(allowed_commands=(sys.executable,)),
+        sys.executable, ("-u", str(stdio_script)), policy=StdioServerCommandPolicy(allowed_commands=(sys.executable,))
     )
-    group = ClientGroup(
-        {
-            "http": http_transport,
-            "sse": sse_transport,
-            "stdio": stdio_transport,
-        }
-    )
+    group = ClientGroup({"http": http_transport, "sse": sse_transport, "stdio": stdio_transport})
     return group, http_transport, sse_transport, stdio_transport, sse_state
 
 
@@ -435,8 +385,7 @@ def _assert_namespaced_tool_descriptors(tools_by_name: dict[str, Any]) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("include_app_only", [False, True])
 async def test_discover_mcp_tools_client_group_multi_transport_schemas_and_visibility(
-    tmp_path: Path,
-    include_app_only: bool,
+    tmp_path: Path, include_app_only: bool
 ) -> None:
     """`discover_mcp_tools` and `mcp_to_tools` expose namespaced schemas across HTTP, SSE, and stdio."""
     group, http_transport, sse_transport, stdio_transport, sse_state = _build_multi_transport_group(tmp_path)
@@ -459,15 +408,7 @@ async def test_discover_mcp_tools_client_group_multi_transport_schemas_and_visib
         assert stdio_transport._process is not None
         assert stdio_transport._process.returncode is None
 
-        expected_visible = {
-            "http_echo",
-            "http_fail",
-            "sse_ping",
-            "sse_fail",
-            "stdio_add",
-            "stdio_fail",
-            "stdio_state",
-        }
+        expected_visible = {"http_echo", "http_fail", "sse_ping", "sse_fail", "stdio_add", "stdio_fail", "stdio_state"}
         expected_app_only = {"http_app_panel", "sse_app_panel", "stdio_app_panel"}
         expected_names = expected_visible | expected_app_only if include_app_only else expected_visible
         assert set(tools_by_name) == expected_names
@@ -522,12 +463,7 @@ async def test_agent_runtime_executes_multi_transport_client_group_end_to_end(tm
                         arguments={"left": 19, "right": 23},
                     ),
                 ],
-                [
-                    ModelDelta(
-                        event_type="delta",
-                        text="All three transports succeeded.",
-                    ),
-                ],
+                [ModelDelta(event_type="delta", text="All three transports succeeded.")],
             ]
         )
         agent = Agent(
@@ -571,9 +507,7 @@ async def test_agent_runtime_executes_multi_transport_client_group_end_to_end(tm
     ],
 )
 async def test_client_group_tool_errors_propagate_through_tool_execute_and_agent_runtime(
-    tmp_path: Path,
-    tool_name: str,
-    expected_fragment: str,
+    tmp_path: Path, tool_name: str, expected_fragment: str
 ) -> None:
     """`MCPClientError` propagates cleanly through `Tool.execute` and into `AgentRuntime` error results."""
     group, _, _, _, sse_state = _build_multi_transport_group(tmp_path)
@@ -595,11 +529,9 @@ async def test_client_group_tool_errors_propagate_through_tool_execute_and_agent
                         tool_name=tool_name,
                         call_id="call-fail-1",
                         arguments={"reason": "bad-input"},
-                    ),
+                    )
                 ],
-                [
-                    ModelDelta(event_type="delta", text="Handled remote tool failure."),
-                ],
+                [ModelDelta(event_type="delta", text="Handled remote tool failure.")],
             ]
         )
         agent = Agent(name="error_agent", tools=tools, model=model)
@@ -621,15 +553,13 @@ async def test_client_group_tool_errors_propagate_through_tool_execute_and_agent
 
 
 def _build_single_transport_case(
-    tmp_path: Path,
-    transport_kind: str,
+    tmp_path: Path, transport_kind: str
 ) -> tuple[MCPClientTransport, _LegacySSEServerState | None, str, dict[str, Any], dict[str, Any], str, str]:
     """Construct one single-transport instance and its expected tool/error metadata."""
     if transport_kind == "streamable_http":
         http_server = _build_http_mcp_server()
         transport: MCPClientTransport = StreamableHTTPTransport(
-            "https://http.mcp.test/mcp",
-            transport=ASGIStreamingTransport(http_server.app),
+            "https://http.mcp.test/mcp", transport=ASGIStreamingTransport(http_server.app)
         )
         return (
             transport,
@@ -644,10 +574,7 @@ def _build_single_transport_case(
         sse_state = _LegacySSEServerState()
         sse_app = _build_legacy_sse_app(sse_state)
         return (
-            LegacySSEClientTransport(
-                "https://sse.mcp.test/sse",
-                transport=ASGIStreamingTransport(sse_app),
-            ),
+            LegacySSEClientTransport("https://sse.mcp.test/sse", transport=ASGIStreamingTransport(sse_app)),
             sse_state,
             "ping",
             {"target": "solo-sse"},
@@ -676,29 +603,16 @@ def _build_single_transport_case(
 @pytest.mark.parametrize("include_app_only", [False, True])
 @pytest.mark.parametrize("initialize", [False, True])
 async def test_discover_mcp_tools_single_transports_visibility_initialize_and_non_closure(
-    tmp_path: Path,
-    transport_kind: str,
-    include_app_only: bool,
-    initialize: bool,
+    tmp_path: Path, transport_kind: str, include_app_only: bool, initialize: bool
 ) -> None:
     """Single `MCPClientTransport` instances work directly with `discover_mcp_tools` and remain caller-owned."""
-    (
-        transport,
-        sse_state,
-        primary_tool,
-        primary_args,
-        expected_result,
-        expected_server_name,
-        expected_err_prefix,
-    ) = _build_single_transport_case(tmp_path, transport_kind)
+    (transport, sse_state, primary_tool, primary_args, expected_result, expected_server_name, expected_err_prefix) = (
+        _build_single_transport_case(tmp_path, transport_kind)
+    )
     assert isinstance(transport, MCPClientTransport)
 
     async with transport:
-        tools = await discover_mcp_tools(
-            transport,
-            initialize=initialize,
-            include_app_only=include_app_only,
-        )
+        tools = await discover_mcp_tools(transport, initialize=initialize, include_app_only=include_app_only)
         tools_by_name = {tool.name: tool for tool in tools}
 
         if initialize:
@@ -727,10 +641,7 @@ async def test_discover_mcp_tools_single_transports_visibility_initialize_and_no
         await asyncio.wait_for(sse_state.disconnected.wait(), timeout=2.0)
 
 
-def _make_recording_asgi_transport(
-    app: Any,
-    observed_rpc_methods: list[str],
-) -> httpx2.AsyncBaseTransport:
+def _make_recording_asgi_transport(app: Any, observed_rpc_methods: list[str]) -> httpx2.AsyncBaseTransport:
     """Wrap `ASGIStreamingTransport(app)` to record every JSON-RPC method sent in request bodies."""
     inner_transport = ASGIStreamingTransport(app)
 
@@ -750,19 +661,14 @@ async def _assert_discovered_http_echo(tools: list[Any], *, message: str) -> Non
     by_name = {tool.name: tool for tool in tools}
     assert "echo" in by_name
     assert "app_panel" not in by_name
-    assert await by_name["echo"].execute({"message": message}) == {
-        "source": "http",
-        "message": message,
-    }
+    assert await by_name["echo"].execute({"message": message}) == {"source": "http", "message": message}
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("client_mode", ["mcp_client", "httpx_client", "url_string"])
 @pytest.mark.parametrize("initialize", [False, True])
 async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_modes(
-    monkeypatch: pytest.MonkeyPatch,
-    client_mode: str,
-    initialize: bool,
+    monkeypatch: pytest.MonkeyPatch, client_mode: str, initialize: bool
 ) -> None:
     """`discover_mcp_tools` preserves existing `MCPStreamableHTTPClient`, `httpx2.AsyncClient`, and URL string paths."""
     http_server = _build_http_mcp_server()
@@ -770,10 +676,7 @@ async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_mod
     recording_transport = _make_recording_asgi_transport(http_server.app, observed_rpc_methods)
 
     if client_mode == "mcp_client":
-        mcp_client = MCPStreamableHTTPClient(
-            endpoint="https://http.mcp.test/mcp",
-            transport=recording_transport,
-        )
+        mcp_client = MCPStreamableHTTPClient(endpoint="https://http.mcp.test/mcp", transport=recording_transport)
         async with mcp_client:
             tools = await discover_mcp_tools(mcp_client, initialize=initialize)
             assert ("server/discover" in observed_rpc_methods) is initialize
@@ -787,10 +690,7 @@ async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_mod
         return
 
     if client_mode == "httpx_client":
-        http_client = httpx2.AsyncClient(
-            base_url="https://http.mcp.test",
-            transport=recording_transport,
-        )
+        http_client = httpx2.AsyncClient(base_url="https://http.mcp.test", transport=recording_transport)
         try:
             tools = await discover_mcp_tools(http_client, url="/mcp", initialize=initialize)
             assert http_client.is_closed is False
@@ -823,9 +723,7 @@ async def test_discover_mcp_tools_preserves_http_client_httpx_and_url_string_mod
 
 
 @pytest.mark.asyncio
-async def test_discover_mcp_tools_url_string_closes_client_on_discovery_error(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_discover_mcp_tools_url_string_closes_client_on_discovery_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """`discover_mcp_tools(url_str)` closes its transient `httpx2.AsyncClient` even when discovery fails."""
     created_clients: list[httpx2.AsyncClient] = []
 

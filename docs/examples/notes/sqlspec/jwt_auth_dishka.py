@@ -44,12 +44,7 @@ from docs.examples.notes.shared.contracts import (
     NotesSchema,
     build_app_info,
 )
-from docs.examples.notes.sqlspec.common import (
-    SQLSpecNoteService,
-    bootstrap_schema,
-    build_sqlspec,
-    note_row_to_public,
-)
+from docs.examples.notes.sqlspec.common import SQLSpecNoteService, bootstrap_schema, build_sqlspec, note_row_to_public
 from litestar_mcp import LitestarMCP
 
 DEFAULT_USER_DIRECTORY = {"alice": "alice-password", "bob": "bob-password"}
@@ -118,12 +113,7 @@ def create_app(
         row = await note_service.create(title=data.title, body=data.body, owner_sub=resolved_user.sub)
         return msgspec.convert(note_row_to_public(row), Note)
 
-    @delete(
-        "/notes/{note_id:str}",
-        status_code=HTTP_200_OK,
-        mcp_tool=True,
-        dependencies=resolved_user_dep,
-    )
+    @delete("/notes/{note_id:str}", status_code=HTTP_200_OK, mcp_tool=True, dependencies=resolved_user_dep)
     @inject
     async def delete_note(
         note_id: FromPath[str],

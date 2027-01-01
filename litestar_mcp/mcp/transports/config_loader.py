@@ -13,11 +13,7 @@ from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VER
 from litestar_mcp.mcp.transports.group import ClientGroup, _validate_server_name
 from litestar_mcp.mcp.transports.legacy_sse import LegacySSEClientTransport
 from litestar_mcp.mcp.transports.oauth import OAuthClientProvider
-from litestar_mcp.mcp.transports.stdio import (
-    StdioClientTransport,
-    StdioServerCommandPolicy,
-    validate_stdio_command,
-)
+from litestar_mcp.mcp.transports.stdio import StdioClientTransport, StdioServerCommandPolicy, validate_stdio_command
 from litestar_mcp.mcp.transports.streamable_http import StreamableHTTPTransport
 
 if TYPE_CHECKING:
@@ -139,12 +135,7 @@ def _validate_cwd_field(value: "Any", *, server_name: "str") -> "str | None":
     return value
 
 
-def _validate_protocol_version_field(
-    value: "Any",
-    *,
-    transport: "TransportKind",
-    server_name: "str",
-) -> "str | None":
+def _validate_protocol_version_field(value: "Any", *, transport: "TransportKind", server_name: "str") -> "str | None":
     """Validate optional MCP `protocol_version` override."""
     if value is None:
         return None
@@ -211,11 +202,7 @@ class MCPClientServerConfig(msgspec.Struct, frozen=True, kw_only=True):
         _validate_env_mapping(self.env, server_name=server_name)
         _validate_headers_mapping(self.headers, server_name=server_name)
         _validate_cwd_field(self.cwd, server_name=server_name)
-        _validate_protocol_version_field(
-            self.protocol_version,
-            transport=self.transport,
-            server_name=server_name,
-        )
+        _validate_protocol_version_field(self.protocol_version, transport=self.transport, server_name=server_name)
         _validate_oauth_scopes(self.oauth_scopes, server_name=server_name)
         self._validate_transport_fields(server_name)
         if self.oauth_scopes and not self.oauth_enabled:
@@ -360,9 +347,7 @@ def _decode_bounded_json(raw_bytes: "bytes", *, max_config_bytes: "int") -> "Map
 
 
 def _load_raw_config_mapping(
-    source: "Mapping[str, Any] | str | bytes | Path",
-    *,
-    max_config_bytes: "int",
+    source: "Mapping[str, Any] | str | bytes | Path", *, max_config_bytes: "int"
 ) -> "Mapping[str, Any]":
     """Load an `mcpServers` root mapping from a dict, JSON string/bytes, or local `Path`."""
     raw_source: Any = source
@@ -451,10 +436,7 @@ def _check_transport_allowed(server_name: "str", transport: "TransportKind", pol
 
 
 def _parse_protocol_version_entry(
-    server_name: "str",
-    entry: "Mapping[str, Any]",
-    *,
-    transport: "TransportKind",
+    server_name: "str", entry: "Mapping[str, Any]", *, transport: "TransportKind"
 ) -> "str | None":
     """Parse optional `protocol_version` / `protocolVersion`, rejecting conflicting duplicates."""
     snake = entry.get("protocol_version")
@@ -528,10 +510,7 @@ def _parse_oauth_entry(server_name: "str", entry: "Mapping[str, Any]") -> "tuple
 
 
 def _parse_server_entry(
-    raw_name: "Any",
-    raw_entry: "Any",
-    *,
-    policy: "MCPClientConfigPolicy",
+    raw_name: "Any", raw_entry: "Any", *, policy: "MCPClientConfigPolicy"
 ) -> "MCPClientServerConfig":
     """Parse and policy-validate a single entry under `mcpServers`."""
     server_name = _validate_server_name(raw_name)
@@ -588,9 +567,7 @@ def _parse_server_entry(
 
 
 def load_mcp_servers_config(
-    source: "Mapping[str, Any] | str | bytes | Path",
-    *,
-    policy: "MCPClientConfigPolicy | None" = None,
+    source: "Mapping[str, Any] | str | bytes | Path", *, policy: "MCPClientConfigPolicy | None" = None
 ) -> "MCPServersConfig":
     """Load and validate an `mcpServers` configuration against a fail-closed `MCPClientConfigPolicy`.
 
@@ -777,8 +754,5 @@ def load_client_group(
     config = load_mcp_servers_config(source, policy=policy)
     transports, owned_auths = _build_transports_and_auths(config, policy=policy, oauth_factory=oauth_factory)
     return ClientGroup(
-        transports,
-        separator=separator,
-        strict_collisions=strict_collisions,
-        _owned_closeables=owned_auths,
+        transports, separator=separator, strict_collisions=strict_collisions, _owned_closeables=owned_auths
     )

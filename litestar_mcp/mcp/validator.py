@@ -15,11 +15,7 @@ import anyio
 import msgspec
 
 from litestar_mcp.core.schema_builder import cached_schema_for_handler
-from litestar_mcp.mcp.registry import (
-    resolve_descriptor_fields,
-    resolve_tool_annotations,
-    resolve_tool_output_schema,
-)
+from litestar_mcp.mcp.registry import resolve_descriptor_fields, resolve_tool_annotations, resolve_tool_output_schema
 from litestar_mcp.utils import (
     get_handler_function,
     get_mcp_metadata,
@@ -55,16 +51,17 @@ MAX_MCP_TOOL_NAME_LENGTH: int = 256
 
 ValidationSeverity = Literal["error", "warning"]
 
-_VALID_JSON_SCHEMA_TYPES: frozenset[str] = frozenset(
-    {"object", "array", "string", "number", "integer", "boolean", "null"}
-)
+_VALID_JSON_SCHEMA_TYPES: frozenset[str] = frozenset({
+    "object",
+    "array",
+    "string",
+    "number",
+    "integer",
+    "boolean",
+    "null",
+})
 _CORE_ANNOTATION_HINTS: tuple[str, ...] = ("readOnlyHint", "destructiveHint", "idempotentHint")
-_BOOLEAN_ANNOTATION_HINTS: tuple[str, ...] = (
-    "readOnlyHint",
-    "destructiveHint",
-    "idempotentHint",
-    "openWorldHint",
-)
+_BOOLEAN_ANNOTATION_HINTS: tuple[str, ...] = ("readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint")
 _SUBSCHEMA_KEYWORDS: tuple[str, ...] = (
     "additionalProperties",
     "unevaluatedProperties",
@@ -92,12 +89,7 @@ _NON_NEGATIVE_INT_KEYWORDS: tuple[str, ...] = (
     "minProperties",
     "maxProperties",
 )
-_NUMERIC_BOUND_KEYWORDS: tuple[str, ...] = (
-    "minimum",
-    "maximum",
-    "exclusiveMinimum",
-    "exclusiveMaximum",
-)
+_NUMERIC_BOUND_KEYWORDS: tuple[str, ...] = ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
 _CONTROL_CHAR_LIMIT = 32
 _ASCII_DEL = 127
 _MAX_SCHEMA_DEPTH = 128
@@ -281,11 +273,7 @@ def _validate_numeric_and_length_bounds(node: "Mapping[str, Any]", path: "str", 
             if not _is_non_bool_int(val) or val < 0:
                 errors.append(f"Keyword '{keyword}' at '{path}' must be a non-negative integer, got {val!r}.")
 
-    for min_key, max_key in (
-        ("minLength", "maxLength"),
-        ("minItems", "maxItems"),
-        ("minProperties", "maxProperties"),
-    ):
+    for min_key, max_key in (("minLength", "maxLength"), ("minItems", "maxItems"), ("minProperties", "maxProperties")):
         min_val: object = node.get(min_key)
         max_val: object = node.get(max_key)
         if (
@@ -603,11 +591,7 @@ def _validate_schema_node(
     )
 
 
-def validate_json_schema_2020_12(
-    schema: "Mapping[str, Any]",
-    *,
-    require_object_root: "bool" = False,
-) -> "list[str]":
+def validate_json_schema_2020_12(schema: "Mapping[str, Any]", *, require_object_root: "bool" = False) -> "list[str]":
     """Validate structural JSON Schema 2020-12 compliance without external dependencies.
 
     Args:
@@ -643,11 +627,7 @@ def validate_json_schema_2020_12(
 
 
 def _validate_tool_annotations(
-    tool_entry: "Mapping[str, Any]",
-    *,
-    tool_label: "str",
-    require_annotations: "bool",
-    issues: "list[ValidationIssue]",
+    tool_entry: "Mapping[str, Any]", *, tool_label: "str", require_annotations: "bool", issues: "list[ValidationIssue]"
 ) -> "None":
     annotations = tool_entry.get("annotations")
     if annotations is None:
@@ -839,10 +819,7 @@ def validate_tool_catalog(
                 )
 
         _validate_tool_annotations(
-            tool_entry,
-            tool_label=tool_label,
-            require_annotations=require_annotations,
-            issues=issues,
+            tool_entry, tool_label=tool_label, require_annotations=require_annotations, issues=issues
         )
 
     description_violations = validate_tool_descriptions(
@@ -866,12 +843,7 @@ def validate_tool_catalog(
 
 
 def _validate_https_url_issue(
-    url: "str",
-    *,
-    code: "str",
-    target: "str",
-    label: "str",
-    remediation: "str",
+    url: "str", *, code: "str", target: "str", label: "str", remediation: "str"
 ) -> "ValidationIssue | None":
     parsed = urlsplit(url)
     scheme = parsed.scheme.lower()
@@ -888,11 +860,7 @@ def _validate_https_url_issue(
     )
 
 
-def validate_oauth_readiness(
-    config: "MCPConfig",
-    *,
-    require_oauth: "bool" = False,
-) -> "list[ValidationIssue]":
+def validate_oauth_readiness(config: "MCPConfig", *, require_oauth: "bool" = False) -> "list[ValidationIssue]":
     """Validate OAuth 2.1 metadata, proxy security flags, and Host protection on `MCPConfig`.
 
     Args:
@@ -1064,11 +1032,7 @@ class _LocalToolReadinessEntry(msgspec.Struct, frozen=True, kw_only=True):
 
     def to_catalog_dict(self) -> "dict[str, Any]":
         """Render this local tool entry as a `validate_tool_catalog` dict."""
-        entry: dict[str, Any] = {
-            "name": self.name,
-            "description": self.description,
-            "inputSchema": self.input_schema,
-        }
+        entry: dict[str, Any] = {"name": self.name, "description": self.description, "inputSchema": self.input_schema}
         if self.output_schema is not None:
             entry["outputSchema"] = self.output_schema
         if self.annotations is not None:
@@ -1087,17 +1051,14 @@ def _run_sync(coro_fn: "Callable[[], Coroutine[Any, Any, _T]]") -> "_T":
 
 
 def _collect_local_tool_entries(
-    resolved_plugin: "LitestarMCP",
-    config: "MCPConfig",
-    registry: "Registry | None",
+    resolved_plugin: "LitestarMCP", config: "MCPConfig", registry: "Registry | None"
 ) -> "list[_LocalToolReadinessEntry]":
     """Collect local versioned/discovered tools and configured reserved A2UI tools."""
     if registry is not None and registry.versioned_tools:
         tool_items: list[tuple[str, str | None, Any]] = [
             (name, version, handler)
             for (name, version), handler in sorted(
-                registry.versioned_tools.items(),
-                key=lambda item: (item[0][0], item[0][1] or ""),
+                registry.versioned_tools.items(), key=lambda item: (item[0][0], item[0][1] or "")
             )
         ]
     else:
@@ -1131,10 +1092,7 @@ def _collect_local_tool_entries(
             )
         annotations = resolve_tool_annotations(handler, metadata, config)
         title, icons, meta = resolve_descriptor_fields(
-            handler,
-            kind="tool",
-            opt_keys=config.opt_keys,
-            metadata=metadata,
+            handler, kind="tool", opt_keys=config.opt_keys, metadata=metadata
         )
         entries.append(
             _LocalToolReadinessEntry(
@@ -1184,8 +1142,7 @@ def _collect_local_tool_entries(
 
 
 def _resolve_composed_catalog(
-    local_entries: "list[_LocalToolReadinessEntry]",
-    registry: "Registry",
+    local_entries: "list[_LocalToolReadinessEntry]", registry: "Registry"
 ) -> "tuple[list[dict[str, Any]], list[ValidationIssue]]":
     """Collect external provider tools, apply registered transforms, and return wire dicts + issues."""
     from litestar_mcp.core.exceptions import LitestarMCPError
@@ -1338,8 +1295,5 @@ def validate_mcp_readiness(
 
     ok = not all_issues if strict else not any(issue.severity == "error" for issue in all_issues)
     return ReadinessReport(
-        ok=ok,
-        tool_count=len(tools),
-        oauth_configured=config.oauth is not None,
-        issues=tuple(all_issues),
+        ok=ok, tool_count=len(tools), oauth_configured=config.oauth is not None, issues=tuple(all_issues)
     )

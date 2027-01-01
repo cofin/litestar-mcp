@@ -28,16 +28,12 @@ from litestar_mcp.utils import (
     render_description,
     strip_docstring_sections,
 )
-from litestar_mcp.utils.handler_signature import (
-    extract_advertised_handler_arguments,
-    parameter_aliases,
-)
+from litestar_mcp.utils.handler_signature import extract_advertised_handler_arguments, parameter_aliases
 from tests.unit.conftest import create_app_with_handler, mcp_post
 
 _LEGACY_PARAMETER: Any = getattr(litestar_params, "Parameter", None)
 _SKIP_WITHOUT_LEGACY_PARAMETER = pytest.mark.skipif(
-    _LEGACY_PARAMETER is None,
-    reason="Litestar 2 Parameter() removed in Litestar 3",
+    _LEGACY_PARAMETER is None, reason="Litestar 2 Parameter() removed in Litestar 3"
 )
 
 pytestmark = pytest.mark.unit
@@ -66,9 +62,7 @@ class TestParameterAliases:
 
     @_SKIP_WITHOUT_LEGACY_PARAMETER
     def test_query_alias_is_included(self) -> "None":
-        def handler(
-            is_paid: "Annotated[bool, _LEGACY_PARAMETER(query='isPaid')]" = False,
-        ) -> "dict[str, Any]":
+        def handler(is_paid: "Annotated[bool, _LEGACY_PARAMETER(query='isPaid')]" = False) -> "dict[str, Any]":
             return {"is_paid": is_paid}
 
         _, h = create_app_with_handler(handler)
@@ -76,9 +70,7 @@ class TestParameterAliases:
 
     @_SKIP_WITHOUT_LEGACY_PARAMETER
     def test_query_matching_python_name_is_omitted(self) -> "None":
-        def handler(
-            page: "Annotated[int, _LEGACY_PARAMETER(query='page')]" = 1,
-        ) -> "dict[str, Any]":
+        def handler(page: "Annotated[int, _LEGACY_PARAMETER(query='page')]" = 1) -> "dict[str, Any]":
             return {"page": page}
 
         _, h = create_app_with_handler(handler)
@@ -86,9 +78,7 @@ class TestParameterAliases:
 
     @_SKIP_WITHOUT_LEGACY_PARAMETER
     def test_header_alias_ignored(self) -> "None":
-        def handler(
-            tenant_id: "Annotated[str, _LEGACY_PARAMETER(header='X-Tenant')]" = "",
-        ) -> "dict[str, Any]":
+        def handler(tenant_id: "Annotated[str, _LEGACY_PARAMETER(header='X-Tenant')]" = "") -> "dict[str, Any]":
             return {"tenant_id": tenant_id}
 
         _, h = create_app_with_handler(handler)
@@ -116,18 +106,14 @@ class TestParameterAliases:
         assert parameter_aliases(h) == {"categoryNameIn": "category_name_in"}
 
     def test_header_parameter_name_alias_ignored(self) -> "None":
-        def handler(
-            tenant_id: "Annotated[str, HeaderParameter(name='X-Tenant')]" = "",
-        ) -> "dict[str, Any]":
+        def handler(tenant_id: "Annotated[str, HeaderParameter(name='X-Tenant')]" = "") -> "dict[str, Any]":
             return {"tenant_id": tenant_id}
 
         _, h = create_app_with_handler(handler)
         assert parameter_aliases(h) == {}
 
     def test_cookie_parameter_name_alias_ignored(self) -> "None":
-        def handler(
-            session_id: "Annotated[str, CookieParameter(name='session_id_cookie')]" = "",
-        ) -> "dict[str, Any]":
+        def handler(session_id: "Annotated[str, CookieParameter(name='session_id_cookie')]" = "") -> "dict[str, Any]":
             return {"session_id": session_id}
 
         _, h = create_app_with_handler(handler)
@@ -173,9 +159,7 @@ class TestParameterAliases:
         assert parameter_aliases(h) == {}
 
     def test_no_query_omitted_even_when_annotated(self) -> "None":
-        def handler(
-            n: "Annotated[int, QueryParameter(description='count')]" = 0,
-        ) -> "dict[str, Any]":
+        def handler(n: "Annotated[int, QueryParameter(description='count')]" = 0) -> "dict[str, Any]":
             return {"n": n}
 
         _, h = create_app_with_handler(handler)
@@ -267,8 +251,7 @@ class TestHandlerSignature:
             sync_to_thread=False,
         )
         def hello(
-            name: "FromQuery[str]",
-            task_service: "NamedDependency[SkipValidation[_IntrospectionTaskService]]",
+            name: "FromQuery[str]", task_service: "NamedDependency[SkipValidation[_IntrospectionTaskService]]"
         ) -> "dict[str, str]":
             return {"hello": name}
 
@@ -456,15 +439,11 @@ class TestToolDescriptionPrecedence:
                 "description": "x" * 1001,
                 "inputSchema": {
                     "type": "object",
-                    "properties": {
-                        "query": {"type": "string", "description": "q" * 751},
-                    },
+                    "properties": {"query": {"type": "string", "description": "q" * 751}},
                 },
                 "outputSchema": {
                     "type": "object",
-                    "properties": {
-                        "summary": {"type": "string", "description": "s" * 301},
-                    },
+                    "properties": {"summary": {"type": "string", "description": "s" * 301}},
                 },
             }
         ]
@@ -481,9 +460,7 @@ class TestToolDescriptionPrecedence:
                 {
                     "type": "object",
                     "properties": {
-                        "opt_field": {
-                            "anyOf": [{"type": "string", "description": "p" * 751}, {"type": "null"}],
-                        }
+                        "opt_field": {"anyOf": [{"type": "string", "description": "p" * 751}, {"type": "null"}]}
                     },
                 },
                 None,
@@ -493,9 +470,7 @@ class TestToolDescriptionPrecedence:
                 {
                     "type": "object",
                     "properties": {
-                        "one_of_field": {
-                            "oneOf": [{"type": "integer"}, {"type": "string", "description": "p" * 751}],
-                        }
+                        "one_of_field": {"oneOf": [{"type": "integer"}, {"type": "string", "description": "p" * 751}]}
                     },
                 },
                 None,
@@ -504,11 +479,7 @@ class TestToolDescriptionPrecedence:
             (
                 {
                     "type": "object",
-                    "properties": {
-                        "all_of_field": {
-                            "allOf": [{"type": "string", "description": "p" * 751}],
-                        }
-                    },
+                    "properties": {"all_of_field": {"allOf": [{"type": "string", "description": "p" * 751}]}},
                 },
                 None,
                 "Tool 't' parameter 'all_of_field' description length 751 exceeds maximum 750",
@@ -540,10 +511,7 @@ class TestToolDescriptionPrecedence:
                 {
                     "type": "object",
                     "properties": {
-                        "ref_items": {
-                            "type": "array",
-                            "items": {"$ref": "#/$defs/ShortNode", "description": "p" * 751},
-                        }
+                        "ref_items": {"type": "array", "items": {"$ref": "#/$defs/ShortNode", "description": "p" * 751}}
                     },
                     "$defs": {"ShortNode": {"type": "object", "properties": {}}},
                 },
@@ -706,9 +674,7 @@ class TestToolDescriptionPrecedence:
             (
                 {
                     "type": "object",
-                    "properties": {
-                        "arr": {"type": "array", "contains": {"type": "string", "description": "p" * 751}},
-                    },
+                    "properties": {"arr": {"type": "array", "contains": {"type": "string", "description": "p" * 751}}},
                 },
                 None,
                 "Tool 't' parameter 'arr.[]' description length 751 exceeds maximum 750",
@@ -717,10 +683,7 @@ class TestToolDescriptionPrecedence:
                 {
                     "type": "object",
                     "properties": {
-                        "dict_keys": {
-                            "type": "object",
-                            "propertyNames": {"type": "string", "description": "p" * 751},
-                        }
+                        "dict_keys": {"type": "object", "propertyNames": {"type": "string", "description": "p" * 751}}
                     },
                 },
                 None,
@@ -748,9 +711,7 @@ class TestToolDescriptionPrecedence:
                 {
                     "type": "object",
                     "properties": {
-                        "opt_out": {
-                            "anyOf": [{"type": "string", "description": "o" * 301}, {"type": "null"}],
-                        }
+                        "opt_out": {"anyOf": [{"type": "string", "description": "o" * 301}, {"type": "null"}]}
                     },
                 },
                 "Tool 't' output field 'opt_out' description length 301 exceeds maximum 300",
@@ -758,10 +719,7 @@ class TestToolDescriptionPrecedence:
         ],
     )
     def test_validate_tool_descriptions_recursive_schema_constructs(
-        self,
-        input_schema: "dict[str, Any] | None",
-        output_schema: "dict[str, Any] | None",
-        expected_violation: "str",
+        self, input_schema: "dict[str, Any] | None", output_schema: "dict[str, Any] | None", expected_violation: "str"
     ) -> "None":
         entry: dict[str, Any] = {"name": "t", "description": "Short."}
         if input_schema is not None:
@@ -783,10 +741,7 @@ class TestToolDescriptionPrecedence:
                     "second": {"$ref": "#/$defs/Shared"},
                 },
                 "$defs": {
-                    "NodeA": {
-                        "type": "object",
-                        "properties": {"b": {"$ref": "#/$defs/NodeB"}},
-                    },
+                    "NodeA": {"type": "object", "properties": {"b": {"$ref": "#/$defs/NodeB"}}},
                     "NodeB": {
                         "type": "object",
                         "properties": {
@@ -794,10 +749,7 @@ class TestToolDescriptionPrecedence:
                             "leaf": {"type": "string", "description": long_param},
                         },
                     },
-                    "Shared": {
-                        "type": "object",
-                        "properties": {"val": {"type": "string", "description": long_param}},
-                    },
+                    "Shared": {"type": "object", "properties": {"val": {"type": "string", "description": long_param}}},
                 },
             },
         }
@@ -864,16 +816,14 @@ class TestToolDescriptionPrecedence:
         assert out_schema is not None
         assert len(out_schema["description"]) > 300
         assert (
-            validate_tool_descriptions(
-                [
-                    {
-                        "name": "valid_long_doc",
-                        "description": "d" * 900,
-                        "inputSchema": in_schema,
-                        "outputSchema": out_schema,
-                    }
-                ]
-            )
+            validate_tool_descriptions([
+                {
+                    "name": "valid_long_doc",
+                    "description": "d" * 900,
+                    "inputSchema": in_schema,
+                    "outputSchema": out_schema,
+                }
+            ])
             == []
         )
 
@@ -903,16 +853,14 @@ class TestToolDescriptionPrecedence:
         def model_tool(payload: FromQuery[NestedPayload], dc_filter: FromQuery[DataclassFilter]) -> TypedOutput:
             raise NotImplementedError
 
-        violations = validate_tool_descriptions(
-            [
-                {
-                    "name": "model_tool",
-                    "description": "Short.",
-                    "inputSchema": generate_schema_for_handler(model_tool),
-                    "outputSchema": generate_output_schema_for_handler(model_tool),
-                }
-            ]
-        )
+        violations = validate_tool_descriptions([
+            {
+                "name": "model_tool",
+                "description": "Short.",
+                "inputSchema": generate_schema_for_handler(model_tool),
+                "outputSchema": generate_output_schema_for_handler(model_tool),
+            }
+        ])
         assert "Tool 'model_tool' parameter 'payload.opt_text' description length 760 exceeds maximum 750" in violations
         assert "Tool 'model_tool' parameter 'payload.doc_leaf' description length 760 exceeds maximum 750" in violations
         assert "Tool 'model_tool' parameter 'payload.labels.*' description length 760 exceeds maximum 750" in violations
@@ -975,12 +923,7 @@ class TestStructuredRendering:
             "required": ["region"],
         }
 
-        @mcp_tool(
-            "regional_task",
-            input_schema=input_schema,
-            task_support="required",
-            task_input_before_start=True,
-        )
+        @mcp_tool("regional_task", input_schema=input_schema, task_support="required", task_input_before_start=True)
         def handler(region: "str") -> "str":
             return region
 
@@ -1104,23 +1047,9 @@ class TestCustomOptKeys:
     def test_renamed_structured_field_opt_keys(self) -> "None":
         from litestar_mcp.mcp.config import MCPOptKeys
 
-        opt_keys = MCPOptKeys(
-            description="x_desc",
-            when_to_use="x_wtu",
-            returns="x_ret",
-            agent_instructions="x_ai",
-        )
+        opt_keys = MCPOptKeys(description="x_desc", when_to_use="x_wtu", returns="x_ret", agent_instructions="x_ai")
 
-        @get(
-            "/",
-            opt={
-                "x_desc": "d",
-                "x_wtu": "wtu",
-                "x_ret": "ret",
-                "x_ai": "ai",
-            },
-            sync_to_thread=False,
-        )
+        @get("/", opt={"x_desc": "d", "x_wtu": "wtu", "x_ret": "ret", "x_ai": "ai"}, sync_to_thread=False)
         def handler() -> "str":
             return ""
 
@@ -1229,11 +1158,7 @@ class TestDescriptionRenderingEndpoints:
             assert "## When to use\nSometimes" in descr
 
     def test_resources_list_opt_form_resource_description_key(self) -> "None":
-        @get(
-            "/y",
-            opt={"mcp_resource": "r", "mcp_resource_description": "opt-res-prose"},
-            sync_to_thread=False,
-        )
+        @get("/y", opt={"mcp_resource": "r", "mcp_resource_description": "opt-res-prose"}, sync_to_thread=False)
         def handler() -> "dict[str, Any]":
             """docstring-prose."""
             return {}
@@ -1258,12 +1183,7 @@ class TestDescriptionRenderingEndpoints:
             assert "## Returns\nr" in tl_descr
 
     @pytest.mark.parametrize(
-        "doc",
-        [
-            "  leading-spaces-and-trailing-spaces.  ",
-            "\nleading newline.",
-            "trailing newline.\n",
-        ],
+        "doc", ["  leading-spaces-and-trailing-spaces.  ", "\nleading newline.", "trailing newline.\n"]
     )
     def test_tools_list_docstring_stripped_like_legacy(self, doc: "str") -> "None":
         """Plain-mode output must equal legacy ``(fn.__doc__ or ...).strip()``."""

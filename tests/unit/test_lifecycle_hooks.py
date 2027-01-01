@@ -468,13 +468,7 @@ def test_hook_execution_order_exception_path() -> "None":
 
     boom = "boom"
 
-    @post(
-        "/x",
-        before_request=before,
-        after_response=after_resp,
-        mcp_tool="x",
-        sync_to_thread=False,
-    )
+    @post("/x", before_request=before, after_response=after_resp, mcp_tool="x", sync_to_thread=False)
     def tool() -> "dict[str, str]":
         events.append("handler")
         raise RuntimeError(boom)

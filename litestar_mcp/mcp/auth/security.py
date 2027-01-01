@@ -32,10 +32,7 @@ _PKCE_MAX_LENGTH = 128
 _PKCE_VERIFIER_RE = re.compile(r"[A-Za-z0-9\-._~]{43,128}")
 _DISALLOWED_REDIRECT_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "blob", "about"})
 _LOOPBACK_REDIRECT_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-_NAT64_NETWORKS = (
-    ipaddress.IPv6Network("64:ff9b::/96"),
-    ipaddress.IPv6Network("64:ff9b:1::/48"),
-)
+_NAT64_NETWORKS = (ipaddress.IPv6Network("64:ff9b::/96"), ipaddress.IPv6Network("64:ff9b:1::/48"))
 
 
 def _contains_control_or_whitespace(value: "str") -> "bool":
@@ -102,10 +99,7 @@ def _pkce_s256_challenge(code_verifier: "str") -> "str":
 
 
 def validate_outbound_url(
-    url: "str",
-    *,
-    allow_insecure_http: "bool" = False,
-    allow_private_networks: "bool" = False,
+    url: "str", *, allow_insecure_http: "bool" = False, allow_private_networks: "bool" = False
 ) -> "str":
     """Validate an outbound OAuth URL against scheme, credential, fragment, and SSRF rules.
 
@@ -162,10 +156,7 @@ def validate_outbound_url(
 
 
 async def resolve_and_validate_url(
-    url: "str",
-    *,
-    allow_insecure_http: "bool" = False,
-    allow_private_networks: "bool" = False,
+    url: "str", *, allow_insecure_http: "bool" = False, allow_private_networks: "bool" = False
 ) -> "str":
     """Validate an outbound URL and verify all DNS-resolved IP addresses are globally routable.
 
@@ -181,9 +172,7 @@ async def resolve_and_validate_url(
         ValueError: If URL validation fails, DNS resolution fails, or any resolved IP is disallowed.
     """
     validated = validate_outbound_url(
-        url,
-        allow_insecure_http=allow_insecure_http,
-        allow_private_networks=allow_private_networks,
+        url, allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks
     )
     if allow_private_networks:
         return validated

@@ -26,14 +26,9 @@ from litestar_mcp.mcp.transports.base import BaseMCPClientTransport
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
+    from typing import Self
 
-    from typing_extensions import Self
-
-__all__ = (
-    "StdioClientTransport",
-    "StdioServerCommandPolicy",
-    "validate_stdio_command",
-)
+__all__ = ("StdioClientTransport", "StdioServerCommandPolicy", "validate_stdio_command")
 
 _logger = logging.getLogger(__name__)
 _DEFAULT_CLIENT_INFO = {"name": "litestar-mcp-client", "version": __version__}
@@ -42,21 +37,19 @@ _STDERR_TAIL_MAX_BYTES = 8192
 _TERMINATE_GRACE_SECONDS = 1.0
 _CRASH_DIAGNOSTIC_WAIT_SECONDS = 0.05
 _MAX_METHOD_REFLECTION_LEN = 128
-_BLOCKED_EXPLICIT_ENV_KEYS = frozenset(
-    {
-        "PATH",
-        "IFS",
-        "BASH_ENV",
-        "ENV",
-        "PYTHONSTARTUP",
-        "PYTHONPATH",
-        "PYTHONHOME",
-        "NODE_OPTIONS",
-        "PERL5OPT",
-        "RUBYOPT",
-        "CLASSPATH",
-    }
-)
+_BLOCKED_EXPLICIT_ENV_KEYS = frozenset({
+    "PATH",
+    "IFS",
+    "BASH_ENV",
+    "ENV",
+    "PYTHONSTARTUP",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "NODE_OPTIONS",
+    "PERL5OPT",
+    "RUBYOPT",
+    "CLASSPATH",
+})
 _BLOCKED_EXPLICIT_ENV_PREFIXES = ("LD_", "DYLD_")
 
 
@@ -122,10 +115,7 @@ def _validate_no_control_breaks(value: "str", *, label: "str") -> "None":
 
 
 def validate_stdio_command(
-    command: "str",
-    args: "Sequence[str]" = (),
-    *,
-    policy: "StdioServerCommandPolicy | None" = None,
+    command: "str", args: "Sequence[str]" = (), *, policy: "StdioServerCommandPolicy | None" = None
 ) -> "tuple[str, tuple[str, ...]]":
     """Validate a local stdio MCP server command and arguments against `StdioServerCommandPolicy`.
 
@@ -401,11 +391,7 @@ class StdioClientTransport(BaseMCPClientTransport):
             raise self._build_process_exit_error(process)
 
         req_id = uuid4().hex
-        message: dict[str, Any] = {
-            "jsonrpc": "2.0",
-            "id": req_id,
-            "method": method,
-        }
+        message: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
         if params is not None:
             message["params"] = dict(params)
 
@@ -415,7 +401,7 @@ class StdioClientTransport(BaseMCPClientTransport):
         try:
             await self._write_message(process, message)
             return await asyncio.wait_for(future, timeout=self.policy.request_timeout)
-        except (asyncio.TimeoutError, TimeoutError) as exc:
+        except TimeoutError as exc:
             msg = f"Stdio MCP request {method!r} timed out after {self.policy.request_timeout}s"
             raise MCPClientError(msg) from exc
         finally:
@@ -587,11 +573,7 @@ class StdioClientTransport(BaseMCPClientTransport):
         except OSError as exc:
             _logger.debug("MCP stdio stderr drain stopped (%s): %s", self.command, exc)
 
-    async def _read_stdout(
-        self,
-        process: "asyncio.subprocess.Process",
-        stdout: "asyncio.StreamReader",
-    ) -> "None":
+    async def _read_stdout(self, process: "asyncio.subprocess.Process", stdout: "asyncio.StreamReader") -> "None":
         """Incrementally read bounded newline-delimited JSON-RPC frames from child stdout."""
         buf = bytearray()
         max_frame = self.policy.max_frame_bytes
@@ -645,11 +627,7 @@ class StdioClientTransport(BaseMCPClientTransport):
             with contextlib.suppress(asyncio.TimeoutError, TimeoutError):
                 await asyncio.wait_for(process.wait(), timeout=_CRASH_DIAGNOSTIC_WAIT_SECONDS)
 
-    async def _abort_oversized_frame(
-        self,
-        process: "asyncio.subprocess.Process",
-        max_frame: "int",
-    ) -> "None":
+    async def _abort_oversized_frame(self, process: "asyncio.subprocess.Process", max_frame: "int") -> "None":
         """Abort the reader on an oversized frame, fail pending calls, and terminate the child."""
         self._terminal_error = BridgeMessageTooLargeError(max_frame)
         self._fail_pending_with_factory(lambda: BridgeMessageTooLargeError(max_frame))
@@ -706,18 +684,12 @@ class StdioClientTransport(BaseMCPClientTransport):
         result = payload["result"]
         if not isinstance(result, dict):
             future.set_exception(
-                MCPClientError(
-                    f"Expected JSON object result for request {msg_id!r}, got {type(result).__name__}",
-                )
+                MCPClientError(f"Expected JSON object result for request {msg_id!r}, got {type(result).__name__}")
             )
             return
         future.set_result(result)
 
-    async def _handle_server_request(
-        self,
-        process: "asyncio.subprocess.Process",
-        payload: "dict[str, Any]",
-    ) -> "None":
+    async def _handle_server_request(self, process: "asyncio.subprocess.Process", payload: "dict[str, Any]") -> "None":
         """Reply `{}` to server-initiated `ping` requests and `METHOD_NOT_FOUND` to unsupported ones."""
         req_id = payload.get("id")
         method = payload.get("method")
@@ -726,19 +698,14 @@ class StdioClientTransport(BaseMCPClientTransport):
         else:
             reflected = str(method)[:_MAX_METHOD_REFLECTION_LEN]
             reply = error_response(
-                req_id,
-                JSONRPCError(code=METHOD_NOT_FOUND, message=f"Method not found: {reflected}"),
+                req_id, JSONRPCError(code=METHOD_NOT_FOUND, message=f"Method not found: {reflected}")
             )
         task = asyncio.create_task(self._send_server_reply(process, reply))
         self._notification_tasks.add(task)
         task.add_done_callback(self._notification_tasks.discard)
         await asyncio.sleep(0)
 
-    async def _send_server_reply(
-        self,
-        process: "asyncio.subprocess.Process",
-        reply: "dict[str, Any]",
-    ) -> "None":
+    async def _send_server_reply(self, process: "asyncio.subprocess.Process", reply: "dict[str, Any]") -> "None":
         """Write a server-request reply asynchronously so `_read_stdout` never blocks on stdin drain."""
         with contextlib.suppress(MCPClientError, OSError):
             await self._write_message(process, reply)
@@ -775,7 +742,7 @@ class StdioClientTransport(BaseMCPClientTransport):
         code = error.code if isinstance(error, MCPClientError) else None
         data = error.data if isinstance(error, MCPClientError) else None
         self._fail_pending_with_factory(
-            lambda: MCPClientError(message, code=code, data=data) if isinstance(error, MCPClientError) else error,
+            lambda: MCPClientError(message, code=code, data=data) if isinstance(error, MCPClientError) else error
         )
 
     def _fail_pending_with_factory(self, factory: "Callable[[], BaseException]") -> "None":
@@ -791,10 +758,7 @@ class StdioClientTransport(BaseMCPClientTransport):
         return bytes(self._stderr_tail).decode("utf-8", errors="replace").strip()
 
     def _build_process_exit_error(
-        self,
-        process: "asyncio.subprocess.Process",
-        *,
-        cause: "BaseException | None" = None,
+        self, process: "asyncio.subprocess.Process", *, cause: "BaseException | None" = None
     ) -> "MCPClientError":
         """Construct an `MCPClientError` carrying process exit status and stderr tail diagnostics."""
         parts = [f"Stdio MCP server {self.command!r} exited unexpectedly"]
@@ -808,10 +772,7 @@ class StdioClientTransport(BaseMCPClientTransport):
         return MCPClientError(" ".join(parts))
 
     async def _terminate_subprocess(
-        self,
-        process: "asyncio.subprocess.Process",
-        *,
-        immediate_terminate: "bool",
+        self, process: "asyncio.subprocess.Process", *, immediate_terminate: "bool"
     ) -> "None":
         """Close stdin, wait or terminate gracefully, and force-kill if the subprocess stays alive."""
         stdin = process.stdin

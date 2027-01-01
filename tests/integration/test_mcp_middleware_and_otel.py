@@ -88,19 +88,13 @@ class _RecordingProvider:
         ({"telemetry": 123}, "telemetry must be a TelemetryConfig instance or None"),
     ],
 )
-def test_mcp_config_rejects_invalid_middleware_and_telemetry(
-    kwargs: dict[str, Any],
-    match_pattern: str,
-) -> None:
+def test_mcp_config_rejects_invalid_middleware_and_telemetry(kwargs: dict[str, Any], match_pattern: str) -> None:
     """MCPConfig.__post_init__ rejects invalid middleware sequences and telemetry objects."""
     with pytest.raises(TypeError, match=match_pattern):
         MCPConfig(**kwargs)
 
 
-@pytest.mark.parametrize(
-    "telemetry",
-    [None, TelemetryConfig(enable_spans=False)],
-)
+@pytest.mark.parametrize("telemetry", [None, TelemetryConfig(enable_spans=False)])
 def test_zero_middleware_and_disabled_telemetry_keeps_otel_lazy(telemetry: TelemetryConfig | None) -> None:
     """Default MCPConfig or disabled TelemetryConfig builds an empty JSONRPCRouter without loading middleware or OTel."""
 
@@ -144,10 +138,7 @@ def test_middleware_pipeline_2026_stateless_and_caching_invalidation() -> None:
     timings: list[tuple[str, float, Exception | None]] = []
 
     def record_timing(
-        request: JSONRPCRequest,
-        context: MCPRequestContext,
-        duration: float,
-        error: Exception | None,
+        request: JSONRPCRequest, context: MCPRequestContext, duration: float, error: Exception | None
     ) -> None:
         timings.append((request.method, duration, error))
 
@@ -195,10 +186,7 @@ async def test_middleware_pipeline_2025_session_mode() -> None:
     timings: list[str] = []
 
     def record_timing(
-        request: JSONRPCRequest,
-        context: MCPRequestContext,
-        duration: float,
-        error: Exception | None,
+        request: JSONRPCRequest, context: MCPRequestContext, duration: float, error: Exception | None
     ) -> None:
         timings.append(request.method)
 
@@ -214,9 +202,7 @@ async def test_middleware_pipeline_2025_session_mode() -> None:
     async with (
         app.lifespan(),
         MCPStreamableHTTPClient(
-            "http://testserver.local/rpc",
-            transport=ASGIStreamingTransport(app),
-            protocol_version="2025-11-25",
+            "http://testserver.local/rpc", transport=ASGIStreamingTransport(app), protocol_version="2025-11-25"
         ) as client,
     ):
         init_result = await client.initialize()
@@ -267,10 +253,7 @@ async def test_middleware_preserves_progress_sse_stream() -> None:
     middleware_logger.addHandler(log_handler)
 
     def record_timing(
-        request: JSONRPCRequest,
-        context: MCPRequestContext,
-        duration: float,
-        error: Exception | None,
+        request: JSONRPCRequest, context: MCPRequestContext, duration: float, error: Exception | None
     ) -> None:
         timings.append(request.method)
 
@@ -289,11 +272,7 @@ async def test_middleware_preserves_progress_sse_stream() -> None:
             "jsonrpc": "2.0",
             "id": msg_id,
             "method": "tools/call",
-            "params": {
-                "name": "progress_work",
-                "arguments": {},
-                "_meta": {"progressToken": token},
-            },
+            "params": {"name": "progress_work", "arguments": {}, "_meta": {"progressToken": token}},
         }
         payload = prepare_mcp_request(raw_message)
         headers = mcp_request_headers(payload)
@@ -320,10 +299,7 @@ async def test_middleware_preserves_progress_sse_stream() -> None:
     finally:
         middleware_logger.removeHandler(log_handler)
 
-    assert [event.get("method") for event in first_events[:-1]] == [
-        "notifications/progress",
-        "notifications/progress",
-    ]
+    assert [event.get("method") for event in first_events[:-1]] == ["notifications/progress", "notifications/progress"]
     assert first_events[0]["params"] == {"progressToken": "tok-a", "progress": 1, "total": 2, "message": "step 1"}
     assert first_events[1]["params"] == {"progressToken": "tok-a", "progress": 2, "total": 2, "message": "step 2"}
     assert first_events[-1]["id"] == 10
@@ -349,8 +325,7 @@ def test_telemetry_config_auto_wires_otel_spans_and_rate_limit_error() -> None:
     clock_time = 50.0
     rate_limiter = RateLimitingMiddleware(rate=1.0, burst=1, clock=lambda: clock_time)
     config = MCPConfig(
-        telemetry=TelemetryConfig(enable_spans=True, provider_factory=lambda: provider),
-        middleware=[rate_limiter],
+        telemetry=TelemetryConfig(enable_spans=True, provider_factory=lambda: provider), middleware=[rate_limiter]
     )
     app = Litestar(route_handlers=[work], plugins=[LitestarMCP(config)])
 
@@ -389,8 +364,7 @@ def test_telemetry_config_does_not_duplicate_explicit_telemetry_middleware() -> 
     telemetry_cfg = TelemetryConfig(enable_spans=True, provider_factory=lambda: provider)
     explicit_mw = TelemetryMiddleware(telemetry=telemetry_cfg)
     app = Litestar(
-        route_handlers=[noop],
-        plugins=[LitestarMCP(MCPConfig(telemetry=telemetry_cfg, middleware=[explicit_mw]))],
+        route_handlers=[noop], plugins=[LitestarMCP(MCPConfig(telemetry=telemetry_cfg, middleware=[explicit_mw]))]
     )
 
     with TestClient(app=app) as client:
@@ -490,8 +464,7 @@ def test_http_rate_limiting_cannot_be_bypassed_by_rotating_client_info_name() ->
 
 @pytest.mark.parametrize(("config_scope", "expected_timings"), [("private", 2), ("public", 1)])
 def test_http_public_caching_middleware_respects_mcp_config_cache_scope(
-    config_scope: Any,
-    expected_timings: int,
+    config_scope: Any, expected_timings: int
 ) -> None:
     """Public ResponseCachingMiddleware respects MCPConfig.cache_scope='private' before _finalize_result."""
 

@@ -55,12 +55,7 @@ def _run_app_server(app: "Litestar") -> "Iterator[tuple[str, uvicorn.Server]]":
     port = _free_port()
     server = uvicorn.Server(
         uvicorn.Config(
-            app,
-            host="127.0.0.1",
-            port=port,
-            log_level="warning",
-            lifespan="on",
-            timeout_graceful_shutdown=1,
+            app, host="127.0.0.1", port=port, log_level="warning", lifespan="on", timeout_graceful_shutdown=1
         )
     )
     thread = threading.Thread(target=server.run, daemon=True)
@@ -110,9 +105,7 @@ def _build_auth_app() -> "Litestar":
 
     backend = build_oauth_backend()
     return Litestar(
-        route_handlers=[session_tool],
-        on_app_init=[backend.on_app_init],
-        plugins=[LitestarMCP(MCPConfig())],
+        route_handlers=[session_tool], on_app_init=[backend.on_app_init], plugins=[LitestarMCP(MCPConfig())]
     )
 
 
@@ -171,12 +164,7 @@ async def test_bridge_calls_litestar_tool_through_custom_endpoint() -> "None":
             _rpc_line("tools/call", {"name": "hello", "arguments": {"name": "Ada"}}, msg_id=3),
         )
 
-        exit_code = await run_stdio_streamable_http_bridge(
-            f"{base_url}/api/mcp",
-            stdin=stdin,
-            stdout=stdout,
-            timeout=5,
-        )
+        exit_code = await run_stdio_streamable_http_bridge(f"{base_url}/api/mcp", stdin=stdin, stdout=stdout, timeout=5)
 
     messages = _parse_stdout(stdout)
     by_id = {message.get("id"): message for message in messages}
@@ -196,12 +184,7 @@ async def test_bridge_surfaces_auth_failure_as_stdio_error() -> "None":
         stdout = BridgeBytesSink()
         stdin = BridgeQueuedBytesSource(_rpc_line("server/discover", msg_id=1))
 
-        exit_code = await run_stdio_streamable_http_bridge(
-            f"{base_url}/mcp",
-            stdin=stdin,
-            stdout=stdout,
-            timeout=5,
-        )
+        exit_code = await run_stdio_streamable_http_bridge(f"{base_url}/mcp", stdin=stdin, stdout=stdout, timeout=5)
 
     messages = _parse_stdout(stdout)
     assert exit_code == 1
@@ -224,16 +207,11 @@ async def test_bridge_stdout_contains_only_json_rpc_when_tool_logs() -> "None":
         stdout = BridgeBytesSink()
         stderr = io.StringIO()
         stdin = BridgeQueuedBytesSource(
-            _rpc_line("server/discover", msg_id=1),
-            _rpc_line("tools/call", {"name": "log", "arguments": {}}, msg_id=2),
+            _rpc_line("server/discover", msg_id=1), _rpc_line("tools/call", {"name": "log", "arguments": {}}, msg_id=2)
         )
 
         exit_code = await run_stdio_streamable_http_bridge(
-            f"{base_url}/mcp",
-            stdin=stdin,
-            stdout=stdout,
-            stderr=stderr,
-            timeout=5,
+            f"{base_url}/mcp", stdin=stdin, stdout=stdout, stderr=stderr, timeout=5
         )
 
     assert exit_code == 0
@@ -269,11 +247,7 @@ async def test_bridge_mid_stream_server_death_exits_non_zero() -> "None":
         async def run_bridge() -> "None":
             try:
                 result["exit_code"] = await run_stdio_streamable_http_bridge(
-                    f"{base_url}/mcp",
-                    stdin=stdin,
-                    stdout=stdout,
-                    stderr=stderr,
-                    timeout=5,
+                    f"{base_url}/mcp", stdin=stdin, stdout=stdout, stderr=stderr, timeout=5
                 )
             finally:
                 bridge_finished.set()
@@ -313,11 +287,7 @@ async def test_bridge_token_provider_refreshes_each_stateless_request() -> "None
         )
 
         exit_code = await run_stdio_streamable_http_bridge(
-            f"{base_url}/mcp",
-            token_provider=token_provider,
-            stdin=stdin,
-            stdout=stdout,
-            timeout=5,
+            f"{base_url}/mcp", token_provider=token_provider, stdin=stdin, stdout=stdout, timeout=5
         )
 
     messages = _parse_stdout(stdout)
@@ -339,12 +309,7 @@ async def test_bridge_real_401_after_retry_exits_non_zero() -> "None":
         stdin = BridgeQueuedBytesSource(_rpc_line("server/discover", msg_id=1))
 
         exit_code = await run_stdio_streamable_http_bridge(
-            f"{base_url}/mcp",
-            token_provider=lambda: FORGED_TOKEN,
-            stdin=stdin,
-            stdout=stdout,
-            stderr=stderr,
-            timeout=5,
+            f"{base_url}/mcp", token_provider=lambda: FORGED_TOKEN, stdin=stdin, stdout=stdout, stderr=stderr, timeout=5
         )
 
     messages = _parse_stdout(stdout)
@@ -367,12 +332,7 @@ async def test_bridge_forwards_skill_methods_with_name_header(tmp_path: "Path") 
             _rpc_line("resources/read", {"uri": "skill://demo/SKILL.md"}, msg_id=5),
         )
 
-        exit_code = await run_stdio_streamable_http_bridge(
-            f"{base_url}/mcp",
-            stdin=stdin,
-            stdout=stdout,
-            timeout=5,
-        )
+        exit_code = await run_stdio_streamable_http_bridge(f"{base_url}/mcp", stdin=stdin, stdout=stdout, timeout=5)
 
     messages = _parse_stdout(stdout)
     by_id = {message.get("id"): message for message in messages}
@@ -428,11 +388,7 @@ async def test_bridge_2025_initialize_subscribe_sse_and_session_termination() ->
 
         with anyio.fail_after(5):
             exit_code = await run_stdio_streamable_http_bridge(
-                f"{base_url}/mcp",
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
-                timeout=5,
+                f"{base_url}/mcp", stdin=stdin, stdout=stdout, stderr=stderr, timeout=5
             )
 
         assert seen_sessions

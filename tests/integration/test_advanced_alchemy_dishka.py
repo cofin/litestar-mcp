@@ -20,10 +20,7 @@ def test_advanced_alchemy_dishka_tool_round_trip(postgres_sqlalchemy_dsn: "str",
         assert any(tool["name"] == "aa_dishka_create_widget" for tool in tools)
 
         result = rpc(
-            client,
-            "tools/call",
-            {"name": "aa_dishka_create_widget", "arguments": {"name": "beta"}},
-            headers=headers,
+            client, "tools/call", {"name": "aa_dishka_create_widget", "arguments": {"name": "beta"}}, headers=headers
         )
         payload = parse_tool_payload(result)
 

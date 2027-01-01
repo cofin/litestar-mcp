@@ -26,20 +26,12 @@ if TYPE_CHECKING:
     from litestar_mcp.agent.runtime import ToolApprovalDecision, ToolApprovalHandler
     from litestar_mcp.mcp.skills import SkillCatalog
 
-__all__ = (
-    "build_approval_handler",
-    "build_available_commands",
-    "synthesize_client_tools",
-    "validate_mcp_servers",
-)
+__all__ = ("build_approval_handler", "build_available_commands", "synthesize_client_tools", "validate_mcp_servers")
 
 _ALLOWED_HTTP_SCHEMES = frozenset({"http", "https"})
 
 
-def validate_mcp_servers(
-    servers: "Sequence[MCPServerSpec]",
-    policy: "ACPMCPServerPolicy",
-) -> "None":
+def validate_mcp_servers(servers: "Sequence[MCPServerSpec]", policy: "ACPMCPServerPolicy") -> "None":
     """Validate client-supplied `mcpServers` against a fail-closed `ACPMCPServerPolicy`.
 
     Args:
@@ -62,37 +54,23 @@ def validate_mcp_servers(
 
         if spec.type in ("http", "sse"):
             if not policy.allow_http:
-                raise ACPError(
-                    INVALID_PARAMS,
-                    f"Client-supplied {spec.type} MCP servers are disabled by policy",
-                )
+                raise ACPError(INVALID_PARAMS, f"Client-supplied {spec.type} MCP servers are disabled by policy")
             if not spec.url or not isinstance(spec.url, str):
-                raise ACPError(
-                    INVALID_PARAMS,
-                    f"MCP server '{spec.name}' must provide a valid HTTP or HTTPS URL",
-                )
+                raise ACPError(INVALID_PARAMS, f"MCP server '{spec.name}' must provide a valid HTTP or HTTPS URL")
             parsed = urlsplit(spec.url)
             hostname = parsed.hostname.lower() if parsed.hostname else ""
             if parsed.scheme.lower() not in _ALLOWED_HTTP_SCHEMES or not hostname:
                 raise ACPError(
-                    INVALID_PARAMS,
-                    f"MCP server '{spec.name}' must use an http or https URL with a valid host",
+                    INVALID_PARAMS, f"MCP server '{spec.name}' must use an http or https URL with a valid host"
                 )
             if not allowed_hosts or hostname not in allowed_hosts:
-                raise ACPError(
-                    INVALID_PARAMS,
-                    f"MCP server host '{hostname}' is not allowed by policy",
-                )
+                raise ACPError(INVALID_PARAMS, f"MCP server host '{hostname}' is not allowed by policy")
             continue
 
         raise ACPError(INVALID_PARAMS, f"Unsupported MCP server transport type: {spec.type!r}")
 
 
-def _synthesize_fs_tools(
-    connection: "ACPPeer",
-    session_id: "str",
-    capabilities: "ClientCapabilities",
-) -> "list[Tool]":
+def _synthesize_fs_tools(connection: "ACPPeer", session_id: "str", capabilities: "ClientCapabilities") -> "list[Tool]":
     """Synthesize client filesystem `fs/*` callback tools."""
     tools: list[Tool] = []
     if capabilities.fs is None:
@@ -100,11 +78,7 @@ def _synthesize_fs_tools(
 
     if capabilities.fs.read_text_file:
 
-        async def acp_fs_read_text_file(
-            path: str,
-            line: int | None = None,
-            limit: int | None = None,
-        ) -> Any:
+        async def acp_fs_read_text_file(path: str, line: int | None = None, limit: int | None = None) -> Any:
             """Read a text file from the ACP client workspace."""
             payload: dict[str, Any] = {"sessionId": session_id, "path": path}
             if line is not None:
@@ -127,8 +101,7 @@ def _synthesize_fs_tools(
         async def acp_fs_write_text_file(path: str, content: str) -> Any:
             """Write text content to a file in the ACP client workspace."""
             return await connection.send_request(
-                "fs/write_text_file",
-                {"sessionId": session_id, "path": path, "content": content},
+                "fs/write_text_file", {"sessionId": session_id, "path": path, "content": content}
             )
 
         tools.append(
@@ -167,31 +140,21 @@ def _synthesize_terminal_tools(connection: "ACPPeer", session_id: "str") -> "lis
 
     async def acp_terminal_output(terminal_id: str) -> Any:
         """Read buffered output from an ACP client terminal."""
-        return await connection.send_request(
-            "terminal/output",
-            {"sessionId": session_id, "terminalId": terminal_id},
-        )
+        return await connection.send_request("terminal/output", {"sessionId": session_id, "terminalId": terminal_id})
 
     async def acp_terminal_wait_for_exit(terminal_id: str) -> Any:
         """Wait for an ACP client terminal process to exit."""
         return await connection.send_request(
-            "terminal/wait_for_exit",
-            {"sessionId": session_id, "terminalId": terminal_id},
+            "terminal/wait_for_exit", {"sessionId": session_id, "terminalId": terminal_id}
         )
 
     async def acp_terminal_kill(terminal_id: str) -> Any:
         """Terminate a running process inside an ACP client terminal."""
-        return await connection.send_request(
-            "terminal/kill",
-            {"sessionId": session_id, "terminalId": terminal_id},
-        )
+        return await connection.send_request("terminal/kill", {"sessionId": session_id, "terminalId": terminal_id})
 
     async def acp_terminal_release(terminal_id: str) -> Any:
         """Release an ACP client terminal and free its resources."""
-        return await connection.send_request(
-            "terminal/release",
-            {"sessionId": session_id, "terminalId": terminal_id},
-        )
+        return await connection.send_request("terminal/release", {"sessionId": session_id, "terminalId": terminal_id})
 
     return [
         Tool(
@@ -227,9 +190,7 @@ def _synthesize_terminal_tools(connection: "ACPPeer", session_id: "str") -> "lis
 
 
 def synthesize_client_tools(
-    connection: "ACPPeer",
-    session_id: "str",
-    capabilities: "ClientCapabilities",
+    connection: "ACPPeer", session_id: "str", capabilities: "ClientCapabilities"
 ) -> "tuple[Tool, ...]":
     """Synthesize per-session `Tool` wrappers for advertised ACP client `fs/*` and `terminal/*` capabilities.
 
@@ -290,10 +251,7 @@ async def build_available_commands(
             cleaned_name = skill.name.strip().lstrip("/")
             if not cleaned_name:
                 continue
-            commands_by_name[cleaned_name] = AvailableCommand(
-                name=cleaned_name,
-                description=skill.description or "",
-            )
+            commands_by_name[cleaned_name] = AvailableCommand(name=cleaned_name, description=skill.description or "")
 
     if prompts is not None:
         for key, entry in prompts.items():
@@ -309,9 +267,7 @@ async def build_available_commands(
             if not cleaned_name:
                 continue
             commands_by_name[cleaned_name] = AvailableCommand(
-                name=cleaned_name,
-                description=description,
-                input=_format_prompt_input_hint(arguments),
+                name=cleaned_name, description=description, input=_format_prompt_input_hint(arguments)
             )
 
     return [commands_by_name[name] for name in sorted(commands_by_name)]
@@ -401,20 +357,13 @@ def build_approval_handler(
         )
 
         try:
-            raw_result = await connection.send_request(
-                "session/request_permission",
-                msgspec.to_builtins(params),
-            )
+            raw_result = await connection.send_request("session/request_permission", msgspec.to_builtins(params))
             result = msgspec.convert(raw_result, RequestPermissionResult)
         except (ACPError, TimeoutError, RuntimeError, msgspec.ValidationError, TypeError):
             return "reject"
 
         return _resolve_permission_decision(
-            result,
-            options_by_id,
-            cached_decisions,
-            tool.name,
-            allow_persistent_approvals=allow_persistent_approvals,
+            result, options_by_id, cached_decisions, tool.name, allow_persistent_approvals=allow_persistent_approvals
         )
 
     return _approval_handler

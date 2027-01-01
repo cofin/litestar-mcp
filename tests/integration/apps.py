@@ -32,12 +32,7 @@ SQLSPEC_TABLE_NAME = "mcp_test_sqlspec_report"
 SQLSPEC_DISHKA_TABLE_NAME = "mcp_test_sqlspec_dishka_report"
 DUCKDB_TABLE_NAME = "mcp_test_duckdb_report"
 
-POSTGRES_TEST_TABLES = (
-    AA_TABLE_NAME,
-    AA_DISHKA_TABLE_NAME,
-    SQLSPEC_TABLE_NAME,
-    SQLSPEC_DISHKA_TABLE_NAME,
-)
+POSTGRES_TEST_TABLES = (AA_TABLE_NAME, AA_DISHKA_TABLE_NAME, SQLSPEC_TABLE_NAME, SQLSPEC_DISHKA_TABLE_NAME)
 
 
 def _mcp_plugin() -> "LitestarMCP":
@@ -157,11 +152,7 @@ def _prepare_sqlspec_duckdb_table(sqlspec: "SQLSpec", config: "DuckDBConfig") ->
         )
 
 
-def build_advanced_alchemy_app(
-    connection_string: "str",
-    *,
-    auth_mode: "AuthMode" = "none",
-) -> "Litestar":
+def build_advanced_alchemy_app(connection_string: "str", *, auth_mode: "AuthMode" = "none") -> "Litestar":
     """Build a Litestar app using Advanced Alchemy against Postgres."""
     alchemy_config = SQLAlchemyAsyncConfig(
         connection_string=connection_string,
@@ -195,17 +186,12 @@ def build_advanced_alchemy_app(
     )
 
 
-def build_sqlspec_asyncpg_app(
-    database_dsn: "str",
-    *,
-    auth_mode: "AuthMode" = "none",
-) -> "Litestar":
+def build_sqlspec_asyncpg_app(database_dsn: "str", *, auth_mode: "AuthMode" = "none") -> "Litestar":
     """Build a Litestar app using SQLSpec AsyncPG against Postgres."""
     sqlspec = SQLSpec()
     config = sqlspec.add_config(
         AsyncpgConfig(
-            connection_config={"dsn": database_dsn},
-            extension_config={"litestar": {"commit_mode": "autocommit"}},
+            connection_config={"dsn": database_dsn}, extension_config={"litestar": {"commit_mode": "autocommit"}}
         )
     )
 
@@ -250,11 +236,7 @@ class AdvancedAlchemyDishkaProvider(Provider):
         return AlchemyDishkaWidgetService(session=db_session)
 
 
-def build_advanced_alchemy_dishka_app(
-    connection_string: "str",
-    *,
-    auth_mode: "AuthMode" = "none",
-) -> "Litestar":
+def build_advanced_alchemy_dishka_app(connection_string: "str", *, auth_mode: "AuthMode" = "none") -> "Litestar":
     """Build a Litestar app using Advanced Alchemy and Dishka against Postgres."""
     alchemy_config = SQLAlchemyAsyncConfig(
         connection_string=connection_string,
@@ -298,17 +280,12 @@ class SQLSpecDishkaProvider(Provider):
         return SQLSpecReportService(db_session, table_name=SQLSPEC_DISHKA_TABLE_NAME, source="sqlspec-dishka")
 
 
-def build_sqlspec_dishka_app(
-    database_dsn: "str",
-    *,
-    auth_mode: "AuthMode" = "none",
-) -> "Litestar":
+def build_sqlspec_dishka_app(database_dsn: "str", *, auth_mode: "AuthMode" = "none") -> "Litestar":
     """Build a Litestar app using SQLSpec and Dishka against Postgres."""
     sqlspec = SQLSpec()
     config = sqlspec.add_config(
         AsyncpgConfig(
-            connection_config={"dsn": database_dsn},
-            extension_config={"litestar": {"commit_mode": "autocommit"}},
+            connection_config={"dsn": database_dsn}, extension_config={"litestar": {"commit_mode": "autocommit"}}
         )
     )
     container = make_async_container(LitestarProvider(), SQLSpecDishkaProvider(sqlspec, config))
@@ -335,17 +312,12 @@ def build_sqlspec_dishka_app(
     return app
 
 
-def build_sqlspec_duckdb_app(
-    database_path: "str",
-    *,
-    auth_mode: "AuthMode" = "none",
-) -> "Litestar":
+def build_sqlspec_duckdb_app(database_path: "str", *, auth_mode: "AuthMode" = "none") -> "Litestar":
     """Build a Litestar app using SQLSpec's sync DuckDB adapter."""
     sqlspec = SQLSpec()
     config = sqlspec.add_config(
         DuckDBConfig(
-            connection_config={"database": database_path},
-            extension_config={"litestar": {"commit_mode": "autocommit"}},
+            connection_config={"database": database_path}, extension_config={"litestar": {"commit_mode": "autocommit"}}
         )
     )
 

@@ -119,12 +119,7 @@ def missing_capability() -> str:
     return "Success"
 
 
-@get(
-    "/conformance/header",
-    mcp_tool="test_custom_header",
-    include_in_schema=False,
-    sync_to_thread=False,
-)
+@get("/conformance/header", mcp_tool="test_custom_header", include_in_schema=False, sync_to_thread=False)
 def custom_header(value: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "Value"})]) -> str:
     return value
 
@@ -162,8 +157,7 @@ async def protocol_error_job() -> None:
 @get("/conformance/confirm")
 @mcp_tool(name="confirm_delete", task_support="optional")
 async def confirm_delete(
-    filename: FromQuery[str],
-    mcp_context: NamedDependency[MCPRequestContext],
+    filename: FromQuery[str], mcp_context: NamedDependency[MCPRequestContext]
 ) -> MCPInputRequiredResult | str:
     if not mcp_context.input_responses:
         return MCPInputRequiredResult(
@@ -227,9 +221,7 @@ def input_required_elicitation(mcp_context: NamedDependency[MCPRequestContext]) 
 
 
 @get("/conformance/mrtr/sampling", mcp_tool="test_input_required_result_sampling", sync_to_thread=False)
-def input_required_sampling(
-    mcp_context: NamedDependency[MCPRequestContext],
-) -> MCPInputRequiredResult | dict[str, Any]:
+def input_required_sampling(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | dict[str, Any]:
     if mcp_context.input_responses:
         return {"sampling": mcp_context.input_responses["capital_question"]}
     return MCPInputRequiredResult(
@@ -238,10 +230,7 @@ def input_required_sampling(
                 "method": "sampling/createMessage",
                 "params": {
                     "messages": [
-                        {
-                            "role": "user",
-                            "content": {"type": "text", "text": "What is the capital of France?"},
-                        }
+                        {"role": "user", "content": {"type": "text", "text": "What is the capital of France?"}}
                     ],
                     "maxTokens": 100,
                 },
@@ -251,18 +240,14 @@ def input_required_sampling(
 
 
 @get("/conformance/mrtr/roots", mcp_tool="test_input_required_result_list_roots", sync_to_thread=False)
-def input_required_roots(
-    mcp_context: NamedDependency[MCPRequestContext],
-) -> MCPInputRequiredResult | dict[str, Any]:
+def input_required_roots(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | dict[str, Any]:
     if mcp_context.input_responses:
         return {"roots": mcp_context.input_responses["client_roots"]}
     return MCPInputRequiredResult(input_requests={"client_roots": {"method": "roots/list", "params": {}}})
 
 
 @get("/conformance/mrtr/state", mcp_tool="test_input_required_result_request_state", sync_to_thread=False)
-def input_required_state(
-    mcp_context: NamedDependency[MCPRequestContext],
-) -> MCPInputRequiredResult | dict[str, Any]:
+def input_required_state(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | dict[str, Any]:
     state = "conformance-state-ok"
     if mcp_context.input_responses:
         if mcp_context.request_state != state:
@@ -287,9 +272,7 @@ def input_required_state(
 
 
 @get("/conformance/mrtr/multiple", mcp_tool="test_input_required_result_multiple_inputs", sync_to_thread=False)
-def input_required_multiple(
-    mcp_context: NamedDependency[MCPRequestContext],
-) -> MCPInputRequiredResult | dict[str, Any]:
+def input_required_multiple(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | dict[str, Any]:
     state = "conformance-multiple-input-state"
     if mcp_context.input_responses:
         if mcp_context.request_state != state:
@@ -311,12 +294,7 @@ def input_required_multiple(
             "greeting": {
                 "method": "sampling/createMessage",
                 "params": {
-                    "messages": [
-                        {
-                            "role": "user",
-                            "content": {"type": "text", "text": "Generate a greeting"},
-                        }
-                    ],
+                    "messages": [{"role": "user", "content": {"type": "text", "text": "Generate a greeting"}}],
                     "maxTokens": 50,
                 },
             },
@@ -455,8 +433,7 @@ async def logging_tool(mcp_context: NamedDependency[MCPRequestContext]) -> str:
 @get("/conformance/interop-task")
 @mcp_tool(name="interop_task_job", task_support="optional")
 async def interop_task_job(
-    mcp_context: NamedDependency[MCPRequestContext],
-    label: FromQuery[str] = "done",
+    mcp_context: NamedDependency[MCPRequestContext], label: FromQuery[str] = "done"
 ) -> dict[str, str]:
     """Run an optional-task tool emitting progress and info logs."""
     if mcp_context.progress_token is not None:
@@ -466,11 +443,7 @@ async def interop_task_job(
     return {"status": "ok", "label": label}
 
 
-@get(
-    "/conformance/quote",
-    type_encoders={_Money: _Money.encode},
-    sync_to_thread=False,
-)
+@get("/conformance/quote", type_encoders={_Money: _Money.encode}, sync_to_thread=False)
 @mcp_tool(
     name="test_structured_quote",
     title="Structured Quote",
@@ -513,9 +486,7 @@ async def trigger_prompt_change() -> str:
 
 @get("/conformance/task-with-input")
 @mcp_tool(name="test_tool_with_task", task_support="required", task_input_before_start=True)
-async def task_with_input(
-    mcp_context: NamedDependency[MCPRequestContext],
-) -> MCPInputRequiredResult | dict[str, Any]:
+async def task_with_input(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | dict[str, Any]:
     if not mcp_context.input_responses:
         return MCPInputRequiredResult(
             input_requests={
@@ -570,9 +541,7 @@ def simple_prompt() -> str:
 
 
 @mcp_prompt(
-    name="test_prompt_with_arguments",
-    title="Prompt With Arguments",
-    description="A parameterized test prompt.",
+    name="test_prompt_with_arguments", title="Prompt With Arguments", description="A parameterized test prompt."
 )
 def prompt_with_arguments(arg1: str, arg2: str) -> str:
     return f"Prompt with arguments: arg1='{arg1}', arg2='{arg2}'"
@@ -613,24 +582,15 @@ def prompt_with_embedded_resource(resourceUri: str) -> list[dict[str, Any]]:  # 
                 },
             },
         },
-        {
-            "role": "user",
-            "content": {"type": "text", "text": "Please process the embedded resource above."},
-        },
+        {"role": "user", "content": {"type": "text", "text": "Please process the embedded resource above."}},
     ]
 
 
 @mcp_prompt(name="test_prompt_with_image", description="A prompt with image content.")
 def prompt_with_image() -> list[dict[str, Any]]:
     return [
-        {
-            "role": "user",
-            "content": {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"},
-        },
-        {
-            "role": "user",
-            "content": {"type": "text", "text": "Please analyze the image above."},
-        },
+        {"role": "user", "content": {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}},
+        {"role": "user", "content": {"type": "text", "text": "Please analyze the image above."}},
     ]
 
 
@@ -640,7 +600,7 @@ if _TASK_EXECUTOR == "queue":
     from litestar_queues.config import WorkerConfig
 
     queue_plugins = [
-        QueuePlugin(QueueConfig(queue_backend="memory", worker=WorkerConfig(placement="asgi", poll_interval=0.05))),
+        QueuePlugin(QueueConfig(queue_backend="memory", worker=WorkerConfig(placement="asgi", poll_interval=0.05)))
     ]
 
 plugin = LitestarMCP(
@@ -648,11 +608,7 @@ plugin = LitestarMCP(
         name="litestar-mcp-conformance",
         cache_ttl_ms=0,
         cache_scope="private",
-        tasks=MCPTaskConfig(
-            default_ttl_ms=300_000,
-            max_ttl_ms=3_600_000,
-            poll_interval_ms=50,
-        ),
+        tasks=MCPTaskConfig(default_ttl_ms=300_000, max_ttl_ms=3_600_000, poll_interval_ms=50),
     ),
     prompts=[
         simple_prompt,

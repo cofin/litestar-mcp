@@ -15,12 +15,7 @@ import yaml
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCErrorException
 from litestar_mcp.mcp import openapi_import as openapi_import_module
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError
-from litestar_mcp.mcp.openapi_import import (
-    OpenAPIImportConfig,
-    OpenAPIProvider,
-    import_openapi,
-    resolve_openapi_refs,
-)
+from litestar_mcp.mcp.openapi_import import OpenAPIImportConfig, OpenAPIProvider, import_openapi, resolve_openapi_refs
 from litestar_mcp.mcp.providers import Provider
 
 
@@ -50,22 +45,15 @@ def _petstore_v30_spec() -> dict[str, Any]:
             "schemas": {
                 "PetInput": {
                     "type": "object",
-                    "properties": {
-                        "name": {"type": "string"},
-                        "tag": {"type": "string", "nullable": True},
-                    },
+                    "properties": {"name": {"type": "string"}, "tag": {"type": "string", "nullable": True}},
                     "required": ["name"],
-                },
+                }
             },
             "requestBodies": {
                 "CreatePetBody": {
                     "description": "Pet creation payload",
                     "required": True,
-                    "content": {
-                        "application/json": {
-                            "schema": {"$ref": "#/components/schemas/PetInput"},
-                        }
-                    },
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PetInput"}}},
                 }
             },
         },
@@ -111,20 +99,14 @@ def _petstore_v30_spec() -> dict[str, Any]:
                         "required": True,
                         "content": {
                             "application/vnd.petstore+json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {"filter": {"type": "string"}},
-                                }
+                                "schema": {"type": "object", "properties": {"filter": {"type": "string"}}}
                             }
                         },
                     },
                 },
             },
             "/pets/{pet_id}": {
-                "head": {
-                    "operationId": "headPet",
-                    "tags": ["pets"],
-                },
+                "head": {"operationId": "headPet", "tags": ["pets"]},
                 "put": {
                     "operationId": "replacePet",
                     "tags": ["pets", "write"],
@@ -136,26 +118,12 @@ def _petstore_v30_spec() -> dict[str, Any]:
                             "description": "Pet identifier",
                             "schema": {"type": "string"},
                         },
-                        {
-                            "name": "pet_id",
-                            "in": "query",
-                            "required": False,
-                            "schema": {"type": "string"},
-                        },
-                        {
-                            "name": "pet_id",
-                            "in": "header",
-                            "required": False,
-                            "schema": {"type": "string"},
-                        },
+                        {"name": "pet_id", "in": "query", "required": False, "schema": {"type": "string"}},
+                        {"name": "pet_id", "in": "header", "required": False, "schema": {"type": "string"}},
                     ],
                     "requestBody": {
                         "required": True,
-                        "content": {
-                            "application/json": {
-                                "schema": {"$ref": "#/components/schemas/PetInput"},
-                            }
-                        },
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PetInput"}}},
                     },
                 },
                 "patch": {
@@ -165,18 +133,12 @@ def _petstore_v30_spec() -> dict[str, Any]:
                         "required": False,
                         "content": {
                             "application/merge-patch+json": {
-                                "schema": {
-                                    "type": "object",
-                                    "properties": {"name": {"type": "string"}},
-                                }
+                                "schema": {"type": "object", "properties": {"name": {"type": "string"}}}
                             }
                         },
                     },
                 },
-                "delete": {
-                    "operationId": "deletePet",
-                    "tags": ["pets", "admin"],
-                },
+                "delete": {"operationId": "deletePet", "tags": ["pets", "admin"]},
             },
         },
     }
@@ -190,10 +152,7 @@ def _petstore_v31_yaml() -> str:
         "servers": [
             {
                 "url": "https://{env}.catalog.example.test/{stage}",
-                "variables": {
-                    "env": {"default": "prod"},
-                    "stage": {"default": "v2"},
-                },
+                "variables": {"env": {"default": "prod"}, "stage": {"default": "v2"}},
             }
         ],
         "components": {
@@ -201,17 +160,12 @@ def _petstore_v31_yaml() -> str:
                 "ItemBase": {
                     "type": "object",
                     "description": "Original base description",
-                    "properties": {
-                        "sku": {"type": ["string", "null"]},
-                    },
+                    "properties": {"sku": {"type": ["string", "null"]}},
                 }
             },
             "pathItems": {
                 "ItemsCollection": {
-                    "get": {
-                        "summary": "Fetch catalog items",
-                        "tags": ["catalog"],
-                    },
+                    "get": {"summary": "Fetch catalog items", "tags": ["catalog"]},
                     "post": {
                         "operationId": "upsertItem",
                         "tags": ["catalog"],
@@ -230,9 +184,7 @@ def _petstore_v31_yaml() -> str:
                 }
             },
         },
-        "paths": {
-            "/items": {"$ref": "#/components/pathItems/ItemsCollection"},
-        },
+        "paths": {"/items": {"$ref": "#/components/pathItems/ItemsCollection"}},
     }
     return str(yaml.safe_dump(doc, sort_keys=False))
 
@@ -250,8 +202,7 @@ class _ChunkedAsyncStream(httpx2.AsyncByteStream):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "source_kind",
-    ["dict", "json_str", "json_bytes", "yaml_str", "yaml_bytes", "json_path", "yaml_path"],
+    "source_kind", ["dict", "json_str", "json_bytes", "yaml_str", "yaml_bytes", "json_path", "yaml_path"]
 )
 async def test_import_openapi_parses_all_input_formats(source_kind: str, tmp_path: Path) -> None:
     """Verify `import_openapi` loads dicts, JSON/YAML strings and bytes, and local files."""
@@ -284,15 +235,7 @@ async def test_import_openapi_parses_all_input_formats(source_kind: str, tmp_pat
 
     tools = await provider.list_tools()
     tool_map = {tool.name: tool for tool in tools}
-    assert set(tool_map) == {
-        "listPets",
-        "createPet",
-        "queryPets",
-        "headPet",
-        "replacePet",
-        "patchPet",
-        "deletePet",
-    }
+    assert set(tool_map) == {"listPets", "createPet", "queryPets", "headPet", "replacePet", "patchPet", "deletePet"}
 
     list_pets = tool_map["listPets"]
     assert list_pets.description == "Return all registered pets."
@@ -317,11 +260,7 @@ async def test_import_openapi_parses_all_input_formats(source_kind: str, tmp_pat
 @pytest.mark.asyncio
 async def test_import_openapi_31_yaml_server_vars_path_item_ref_and_siblings() -> None:
     """Verify OpenAPI 3.1 YAML variable substitution, pathItem `$ref`, fallback names, and siblings."""
-    provider = import_openapi(
-        _petstore_v31_yaml(),
-        name="catalog",
-        allowed_hosts=("prod.catalog.example.test",),
-    )
+    provider = import_openapi(_petstore_v31_yaml(), name="catalog", allowed_hosts=("prod.catalog.example.test",))
     assert provider.name == "catalog"
     assert provider.base_url == "https://prod.catalog.example.test/v2"
 
@@ -350,10 +289,7 @@ async def test_import_openapi_31_yaml_server_vars_path_item_ref_and_siblings() -
         ("deletePet", {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True}),
     ],
 )
-async def test_method_annotations_match_http_semantics(
-    tool_name: str,
-    expected_annotations: dict[str, bool],
-) -> None:
+async def test_method_annotations_match_http_semantics(tool_name: str, expected_annotations: dict[str, bool]) -> None:
     """Verify HTTP methods infer exact MCP `ToolAnnotations` hints."""
     provider = import_openapi(_petstore_v30_spec(), allowed_hosts=("api.example.test",))
     tools = {tool.name: tool for tool in await provider.list_tools()}
@@ -375,10 +311,7 @@ async def test_method_annotations_match_http_semantics(
         ({"include_operations": ()}, set()),
     ],
 )
-async def test_operation_and_tag_filtering(
-    filter_kwargs: dict[str, Any],
-    expected_names: set[str],
-) -> None:
+async def test_operation_and_tag_filtering(filter_kwargs: dict[str, Any], expected_names: set[str]) -> None:
     """Verify operation allowlists/denylists and tag allowlists/denylists filter tools."""
     provider = import_openapi(_petstore_v30_spec(), allowed_hosts=("api.example.test",), **filter_kwargs)
     names = {tool.name for tool in await provider.list_tools()}
@@ -392,19 +325,12 @@ async def test_include_methods_and_duplicate_operation_names() -> None:
         "openapi": "3.0.3",
         "servers": [{"url": "https://api.example.test"}],
         "paths": {
-            "/alpha": {
-                "get": {"operationId": "dupOp"},
-                "options": {"operationId": "alphaOptions"},
-            },
-            "/beta": {
-                "get": {"operationId": "dupOp"},
-                "post": {"operationId": "createBeta"},
-            },
+            "/alpha": {"get": {"operationId": "dupOp"}, "options": {"operationId": "alphaOptions"}},
+            "/beta": {"get": {"operationId": "dupOp"}, "post": {"operationId": "createBeta"}},
         },
     }
     config = OpenAPIImportConfig(
-        url_policy=OutboundURLPolicy(allowed_hosts=("api.example.test",)),
-        include_methods=("GET", "OPTIONS"),
+        url_policy=OutboundURLPolicy(allowed_hosts=("api.example.test",)), include_methods=("GET", "OPTIONS")
     )
     provider = import_openapi(spec, config=config)
     tools = {tool.name: tool for tool in await provider.list_tools()}
@@ -438,9 +364,7 @@ def test_import_openapi_rejects_invalid_specs(invalid_spec: Any, expected_exc: t
 
 @pytest.mark.parametrize("kind", ["str", "bytes", "path"])
 def test_import_openapi_enforces_max_spec_bytes_before_parsing(
-    kind: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    kind: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Verify `max_spec_bytes` rejects oversized payloads before decoding or reading local files."""
     payload = "x" * 128
@@ -476,10 +400,7 @@ def test_resolve_openapi_refs_local_rfc6901_and_siblings() -> None:
                 "pet/cat~v1": {
                     "type": "object",
                     "description": "Base cat",
-                    "properties": {
-                        "name": {"type": "string"},
-                        "$ref": {"type": "string"},
-                    },
+                    "properties": {"name": {"type": "string"}, "$ref": {"type": "string"}},
                 },
                 "tilde~1key": {"type": "integer"},
             },
@@ -488,11 +409,7 @@ def test_resolve_openapi_refs_local_rfc6901_and_siblings() -> None:
     }
     snapshot = copy.deepcopy(document)
     node = {
-        "cat": {
-            "$ref": "#/components/schemas/pet~1cat~0v1",
-            "description": "Sibling override",
-            "deprecated": True,
-        },
+        "cat": {"$ref": "#/components/schemas/pet~1cat~0v1", "description": "Sibling override", "deprecated": True},
         "tilde": {"$ref": "#/components/schemas/tilde~01key"},
         "example": {"$ref": "#/components/examples/1"},
     }
@@ -512,10 +429,7 @@ def test_resolve_openapi_refs_breaks_cycles_and_max_depth() -> None:
             "schemas": {
                 "TreeNode": {
                     "type": "object",
-                    "properties": {
-                        "label": {"type": "string"},
-                        "child": {"$ref": "#/components/schemas/TreeNode"},
-                    },
+                    "properties": {"label": {"type": "string"}, "child": {"$ref": "#/components/schemas/TreeNode"}},
                 },
                 "A": {"type": "object", "properties": {"b": {"$ref": "#/components/schemas/B"}}},
                 "B": {"type": "object", "properties": {"c": {"$ref": "#/components/schemas/C"}}},
@@ -524,23 +438,12 @@ def test_resolve_openapi_refs_breaks_cycles_and_max_depth() -> None:
         }
     }
     resolved_tree = resolve_openapi_refs({"$ref": "#/components/schemas/TreeNode"}, cyclic_doc)
-    assert resolved_tree == {
-        "type": "object",
-        "properties": {
-            "label": {"type": "string"},
-            "child": {"type": "object"},
-        },
-    }
+    assert resolved_tree == {"type": "object", "properties": {"label": {"type": "string"}, "child": {"type": "object"}}}
 
     resolved_depth = resolve_openapi_refs({"$ref": "#/components/schemas/A"}, cyclic_doc, max_depth=2)
     assert resolved_depth == {
         "type": "object",
-        "properties": {
-            "b": {
-                "type": "object",
-                "properties": {"c": {"type": "object"}},
-            }
-        },
+        "properties": {"b": {"type": "object", "properties": {"c": {"type": "object"}}}},
     }
 
     mutual_doc: dict[str, Any] = {
@@ -554,12 +457,7 @@ def test_resolve_openapi_refs_breaks_cycles_and_max_depth() -> None:
     resolved_mutual = resolve_openapi_refs({"$ref": "#/components/schemas/Left"}, mutual_doc)
     assert resolved_mutual == {
         "type": "object",
-        "properties": {
-            "right": {
-                "type": "object",
-                "properties": {"left": {"type": "object"}},
-            }
-        },
+        "properties": {"right": {"type": "object", "properties": {"left": {"type": "object"}}}},
     }
 
 
@@ -590,11 +488,7 @@ def test_resolve_openapi_refs_enforces_max_resolutions_limit() -> None:
     doc: dict[str, Any] = {
         "openapi": "3.1.0",
         "servers": [{"url": "https://api.example.test"}],
-        "components": {
-            "schemas": {
-                "S": {"type": "string"},
-            }
-        },
+        "components": {"schemas": {"S": {"type": "string"}}},
         "paths": {
             "/items": {
                 "post": {
@@ -623,8 +517,7 @@ def test_resolve_openapi_refs_enforces_max_resolutions_limit() -> None:
         resolve_openapi_refs(schema_node, doc, max_resolutions=2)
 
     config = OpenAPIImportConfig(
-        url_policy=OutboundURLPolicy(allowed_hosts=("api.example.test",)),
-        max_ref_resolutions=2,
+        url_policy=OutboundURLPolicy(allowed_hosts=("api.example.test",)), max_ref_resolutions=2
     )
     with pytest.raises(ValueError, match="exceeded limit"):
         import_openapi(doc, config=config)
@@ -646,27 +539,16 @@ def test_resolve_openapi_refs_enforces_max_resolutions_limit() -> None:
 )
 def test_ssrf_base_url_validation_fails_closed(server_url: str, kwargs: dict[str, Any]) -> None:
     """Verify SSRF policy rejects empty allowlists, private IPs, insecure HTTP, and relative URLs."""
-    spec: dict[str, Any] = {
-        "openapi": "3.0.3",
-        "servers": [{"url": server_url}],
-        "paths": {},
-    }
+    spec: dict[str, Any] = {"openapi": "3.0.3", "servers": [{"url": server_url}], "paths": {}}
     with pytest.raises(URLPolicyError):
         import_openapi(spec, **kwargs)
 
 
 def test_ssrf_opt_ins_and_unresolved_server_variables() -> None:
     """Verify explicit opt-ins work and unresolved server variables fail closed."""
-    spec: dict[str, Any] = {
-        "openapi": "3.0.3",
-        "servers": [{"url": "http://127.0.0.1:8080/api"}],
-        "paths": {},
-    }
+    spec: dict[str, Any] = {"openapi": "3.0.3", "servers": [{"url": "http://127.0.0.1:8080/api"}], "paths": {}}
     provider = import_openapi(
-        spec,
-        allowed_hosts=("127.0.0.1:8080",),
-        allow_insecure_http=True,
-        allow_private_networks=True,
+        spec, allowed_hosts=("127.0.0.1:8080",), allow_insecure_http=True, allow_private_networks=True
     )
     assert provider.base_url == "http://127.0.0.1:8080/api"
 
@@ -689,10 +571,7 @@ def test_ssrf_opt_ins_and_unresolved_server_variables() -> None:
         ("./secret", b"%2E%2Fsecret"),
     ],
 )
-async def test_path_parameter_traversal_is_percent_encoded(
-    bad_path_id: str,
-    expected_fragment: bytes,
-) -> None:
+async def test_path_parameter_traversal_is_percent_encoded(bad_path_id: str, expected_fragment: bytes) -> None:
     """Verify path parameters containing `/` or `..` are percent-encoded (`%2F` / `%2E`)."""
     captured_raw_paths: list[bytes] = []
 
@@ -701,11 +580,7 @@ async def test_path_parameter_traversal_is_percent_encoded(
         return httpx2.Response(200, json={"ok": True})
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(_handler)) as client:
-        provider = import_openapi(
-            _petstore_v30_spec(),
-            allowed_hosts=("api.example.test",),
-            client=client,
-        )
+        provider = import_openapi(_petstore_v30_spec(), allowed_hosts=("api.example.test",), client=client)
         result = await provider.call_tool("deletePet", {"pet_id": bad_path_id})
 
     assert result["isError"] is False
@@ -735,12 +610,10 @@ async def test_live_dispatch_path_query_header_body_and_forbidden_headers() -> N
         return httpx2.Response(200, json=["cat", "dog"])
 
     spec = _petstore_v30_spec()
-    spec["paths"]["/pets/{pet_id}"]["put"]["parameters"].extend(
-        [
-            {"name": "Cookie", "in": "header", "required": False, "schema": {"type": "string"}},
-            {"name": "Host", "in": "header", "required": False, "schema": {"type": "string"}},
-        ]
-    )
+    spec["paths"]["/pets/{pet_id}"]["put"]["parameters"].extend([
+        {"name": "Cookie", "in": "header", "required": False, "schema": {"type": "string"}},
+        {"name": "Host", "in": "header", "required": False, "schema": {"type": "string"}},
+    ])
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(_handler)) as client:
         provider = import_openapi(
@@ -805,10 +678,7 @@ async def test_live_dispatch_path_query_header_body_and_forbidden_headers() -> N
     ],
 )
 async def test_http_status_mapping_and_redirect_blocking(
-    status_code: int,
-    response_kwargs: dict[str, Any],
-    expected_error: bool,
-    expected_substring: str,
+    status_code: int, response_kwargs: dict[str, Any], expected_error: bool, expected_substring: str
 ) -> None:
     """Verify `2xx`, `3xx` redirect blocking, and `4xx`/`5xx` mapping to MCP `CallToolResult`."""
     call_count = 0
@@ -819,11 +689,7 @@ async def test_http_status_mapping_and_redirect_blocking(
         return httpx2.Response(status_code, **response_kwargs)
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(_handler), follow_redirects=True) as client:
-        provider = import_openapi(
-            _petstore_v30_spec(),
-            allowed_hosts=("api.example.test",),
-            client=client,
-        )
+        provider = import_openapi(_petstore_v30_spec(), allowed_hosts=("api.example.test",), client=client)
         result = await provider.call_tool("deletePet", {"pet_id": "7"})
 
     assert call_count == 1
@@ -840,14 +706,11 @@ async def test_max_response_bytes_truncation_returns_error(mode: str) -> None:
         if mode == "content_length":
             return httpx2.Response(200, content=b"a" * 128, headers={"content-type": "text/plain"})
         return httpx2.Response(
-            200,
-            stream=_ChunkedAsyncStream([b"a" * 40, b"b" * 40, b"c" * 40]),
-            headers={"content-type": "text/plain"},
+            200, stream=_ChunkedAsyncStream([b"a" * 40, b"b" * 40, b"c" * 40]), headers={"content-type": "text/plain"}
         )
 
     config = OpenAPIImportConfig(
-        url_policy=OutboundURLPolicy(allowed_hosts=("api.example.test",)),
-        max_response_bytes=64,
+        url_policy=OutboundURLPolicy(allowed_hosts=("api.example.test",)), max_response_bytes=64
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(_handler)) as client:
         provider = import_openapi(_petstore_v30_spec(), config=config, client=client)
@@ -858,9 +721,7 @@ async def test_max_response_bytes_truncation_returns_error(mode: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_live_mode_runs_dns_ssrf_check_and_closes_owned_client(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_live_mode_runs_dns_ssrf_check_and_closes_owned_client(monkeypatch: pytest.MonkeyPatch) -> None:
     """Verify `client is None` invokes `resolve_and_validate_url` and creates a non-redirecting client."""
     dns_calls: list[str] = []
 
@@ -961,9 +822,7 @@ def test_static_headers_reject_crlf_injection() -> None:
     """Verify CRLF characters in static `headers` fail closed at import time."""
     with pytest.raises(ValueError, match="control characters"):
         import_openapi(
-            _petstore_v30_spec(),
-            allowed_hosts=("api.example.test",),
-            headers={"X-Custom": "good\r\nInjected: yes"},
+            _petstore_v30_spec(), allowed_hosts=("api.example.test",), headers={"X-Custom": "good\r\nInjected: yes"}
         )
 
 
@@ -992,9 +851,7 @@ async def test_config_override_and_query_list_bool_serialization() -> None:
         },
     }
     base_cfg = OpenAPIImportConfig(
-        url_policy=OutboundURLPolicy(allowed_hosts=("search.example.test",)),
-        headers={"X-Base": "one"},
-        timeout=12.0,
+        url_policy=OutboundURLPolicy(allowed_hosts=("search.example.test",)), headers={"X-Base": "one"}, timeout=12.0
     )
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(_handler)) as client:
         provider = import_openapi(
@@ -1069,15 +926,7 @@ async def test_owned_client_attaches_cookie_stripping_and_clearing_hooks() -> No
 
 
 @pytest.mark.parametrize(
-    "bad_path",
-    [
-        "/v1/../admin",
-        "/pets/%2e%2e/admin",
-        "/pets/.",
-        "/pets?admin=true",
-        "/pets#fragment",
-        "/pets\\admin",
-    ],
+    "bad_path", ["/v1/../admin", "/pets/%2e%2e/admin", "/pets/.", "/pets?admin=true", "/pets#fragment", "/pets\\admin"]
 )
 def test_import_openapi_rejects_unsafe_path_templates(bad_path: str) -> None:
     r"""OpenAPI `path_template` rejects `..`/`.` segments, `?`, `#`, and `\\` at compile time."""
@@ -1119,8 +968,7 @@ def test_validate_header_pair_rejects_invalid_header_names_and_values(bad_name: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "hop_header",
-    ["Connection", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "TE", "Trailers", "Upgrade"],
+    "hop_header", ["Connection", "Keep-Alive", "Proxy-Authorization", "Proxy-Authenticate", "TE", "Trailers", "Upgrade"]
 )
 async def test_openapi_strips_all_hop_by_hop_headers(hop_header: str) -> None:
     """OpenAPI dispatch strips RFC 9110 hop-by-hop headers from static and parameter headers."""
@@ -1146,10 +994,7 @@ async def test_openapi_strips_all_hop_by_hop_headers(hop_header: str) -> None:
     }
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(_handler)) as client:
         provider = import_openapi(
-            spec,
-            allowed_hosts=("api.example.test",),
-            headers={hop_header: "spoofed"},
-            client=client,
+            spec, allowed_hosts=("api.example.test",), headers={hop_header: "spoofed"}, client=client
         )
         await provider.call_tool("ping", {hop_header: "injected"})
 

@@ -10,8 +10,5 @@ class DummyPlugin:
 
 plugin = DummyPlugin()
 
-mcp = MCP(
-    name="my-mcp-server",
-    plugins=[plugin],
-)
+mcp = MCP(name="my-mcp-server", plugins=[plugin])
 # --8<-- [end:example]

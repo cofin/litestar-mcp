@@ -328,9 +328,7 @@ class Skill:
 
     @classmethod
     def from_content(
-        cls,
-        skill_md: "str | bytes",
-        files: "Mapping[str, str | bytes | SkillFile] | None" = None,
+        cls, skill_md: "str | bytes", files: "Mapping[str, str | bytes | SkillFile] | None" = None
     ) -> "Skill":
         """Construct an in-memory ``Skill`` from ``SKILL.md`` content and optional auxiliary files."""
         if isinstance(skill_md, bytes):
@@ -462,11 +460,7 @@ class Skill:
                 subdirectories.add(first_segment)
 
         directory_entries: list[dict[str, Any]] = [
-            {
-                "uri": f"{SKILL_URI_PREFIX}{self.name}/{prefix}{subdir}",
-                "name": subdir,
-                "mimeType": "inode/directory",
-            }
+            {"uri": f"{SKILL_URI_PREFIX}{self.name}/{prefix}{subdir}", "name": subdir, "mimeType": "inode/directory"}
             for subdir in sorted(subdirectories)
         ]
 
@@ -497,10 +491,7 @@ class Skill:
 
 
 def filter_skills(
-    skills: "Sequence[Skill]",
-    *,
-    tags: "Sequence[str] | None" = None,
-    query: "str | None" = None,
+    skills: "Sequence[Skill]", *, tags: "Sequence[str] | None" = None, query: "str | None" = None
 ) -> "list[Skill]":
     """Filter ``skills`` by tag intersection and case-insensitive substring ``query``."""
     tag_filter = {tag for tag in tags if isinstance(tag, str) and tag} if tags else set()
@@ -593,11 +584,7 @@ class FilesystemSkillSource:
                 if not skill_md.is_file():
                     continue
 
-                skill = load_skill(
-                    child,
-                    max_files=max_files_per_skill,
-                    max_bytes=max_bytes_per_skill,
-                )
+                skill = load_skill(child, max_files=max_files_per_skill, max_bytes=max_bytes_per_skill)
                 if skill.name in skills_by_name:
                     _, first_dir = skills_by_name[skill.name]
                     msg = f"Duplicate skill name '{skill.name}' found in {first_dir} and {child}"
@@ -704,8 +691,7 @@ class SkillCatalog:
         if registry is not None:
             self._registry = registry
             registry.configure_skill_notifications(
-                list_changed=self.list_changed,
-                expose_as_prompts=self.expose_as_prompts,
+                list_changed=self.list_changed, expose_as_prompts=self.expose_as_prompts
             )
 
     def preloaded_skills(self) -> "tuple[Skill, ...]":
@@ -721,8 +707,7 @@ class SkillCatalog:
         """Emit skill list-changed (and prompt list-changed when ``expose_as_prompts`` is enabled) notifications."""
         if self._registry is not None:
             self._registry.configure_skill_notifications(
-                list_changed=self.list_changed,
-                expose_as_prompts=self.expose_as_prompts,
+                list_changed=self.list_changed, expose_as_prompts=self.expose_as_prompts
             )
             await self._registry.notify_skills_list_changed()
 
@@ -758,56 +743,28 @@ class SkillCatalog:
         return sorted_skills
 
     @overload
-    async def get_skill(
-        self,
-        request: "Request[Any, Any, Any] | None",
-        name: "str",
-    ) -> "Skill | None": ...
+    async def get_skill(self, request: "Request[Any, Any, Any] | None", name: "str") -> "Skill | None": ...
 
     @overload
-    async def get_skill(
-        self,
-        name: "str",
-        *,
-        request: "Request[Any, Any, Any] | None" = None,
-    ) -> "Skill | None": ...
+    async def get_skill(self, name: "str", *, request: "Request[Any, Any, Any] | None" = None) -> "Skill | None": ...
 
     async def get_skill(self, *args: "Any", **kwargs: "Any") -> "Skill | None":
         """Return the skill named ``name`` visible to ``request``, or ``None``."""
         req, name = self._resolve_request_and_target(
-            args,
-            kwargs,
-            target_name="name",
-            target_type=str,
-            method_name="get_skill",
+            args, kwargs, target_name="name", target_type=str, method_name="get_skill"
         )
         resolved = await self._resolve_skill_with_source(req, name)
         return resolved[1] if resolved is not None else None
 
     @overload
-    async def get(
-        self,
-        request: "Request[Any, Any, Any] | None",
-        uri: "str",
-    ) -> "Skill | None": ...
+    async def get(self, request: "Request[Any, Any, Any] | None", uri: "str") -> "Skill | None": ...
 
     @overload
-    async def get(
-        self,
-        uri: "str",
-        *,
-        request: "Request[Any, Any, Any] | None" = None,
-    ) -> "Skill | None": ...
+    async def get(self, uri: "str", *, request: "Request[Any, Any, Any] | None" = None) -> "Skill | None": ...
 
     async def get(self, *args: "Any", **kwargs: "Any") -> "Skill | None":
         """Return the skill whose canonical ``skill://<name>/SKILL.md`` or shorthand ``skill://<name>`` URI matches."""
-        req, uri = self._resolve_request_and_target(
-            args,
-            kwargs,
-            target_name="uri",
-            target_type=str,
-            method_name="get",
-        )
+        req, uri = self._resolve_request_and_target(args, kwargs, target_name="uri", target_type=str, method_name="get")
         parsed = parse_skill_uri(uri)
         if parsed is None:
             return None
@@ -817,28 +774,17 @@ class SkillCatalog:
         return await self.get_skill(req, name)
 
     @overload
-    async def get_file(
-        self,
-        request: "Request[Any, Any, Any] | None",
-        uri: "str",
-    ) -> "SkillFileMatch | None": ...
+    async def get_file(self, request: "Request[Any, Any, Any] | None", uri: "str") -> "SkillFileMatch | None": ...
 
     @overload
     async def get_file(
-        self,
-        uri: "str",
-        *,
-        request: "Request[Any, Any, Any] | None" = None,
+        self, uri: "str", *, request: "Request[Any, Any, Any] | None" = None
     ) -> "SkillFileMatch | None": ...
 
     async def get_file(self, *args: "Any", **kwargs: "Any") -> "SkillFileMatch | None":
         """Resolve ``uri`` to a `SkillFileMatch` visible to ``request``, or ``None``."""
         req, uri = self._resolve_request_and_target(
-            args,
-            kwargs,
-            target_name="uri",
-            target_type=str,
-            method_name="get_file",
+            args, kwargs, target_name="uri", target_type=str, method_name="get_file"
         )
         parsed = parse_skill_uri(uri)
         if parsed is None:
@@ -857,27 +803,18 @@ class SkillCatalog:
 
     @overload
     async def list_directory(
-        self,
-        request: "Request[Any, Any, Any] | None",
-        uri: "str",
+        self, request: "Request[Any, Any, Any] | None", uri: "str"
     ) -> "list[dict[str, Any]] | None": ...
 
     @overload
     async def list_directory(
-        self,
-        uri: "str",
-        *,
-        request: "Request[Any, Any, Any] | None" = None,
+        self, uri: "str", *, request: "Request[Any, Any, Any] | None" = None
     ) -> "list[dict[str, Any]] | None": ...
 
     async def list_directory(self, *args: "Any", **kwargs: "Any") -> "list[dict[str, Any]] | None":
         """List direct file and directory children under ``uri``, or ``None`` if not a visible directory."""
         req, uri = self._resolve_request_and_target(
-            args,
-            kwargs,
-            target_name="uri",
-            target_type=str,
-            method_name="list_directory",
+            args, kwargs, target_name="uri", target_type=str, method_name="list_directory"
         )
         parsed = parse_skill_uri(uri)
         if parsed is None:
@@ -888,10 +825,7 @@ class SkillCatalog:
             return None
         return skill.list_directory(relative_path)
 
-    async def resource_entries(
-        self,
-        request: "Request[Any, Any, Any] | None" = None,
-    ) -> "list[dict[str, Any]]":
+    async def resource_entries(self, request: "Request[Any, Any, Any] | None" = None) -> "list[dict[str, Any]]":
         """Return ``resources/list`` entries for every file in every visible skill."""
         resolved_request = self._resolve_request(request)
         entries: list[dict[str, Any]] = []
@@ -900,28 +834,17 @@ class SkillCatalog:
         return entries
 
     @overload
-    async def read_file(
-        self,
-        request: "Request[Any, Any, Any] | None",
-        match: "SkillFileMatch",
-    ) -> "bytes": ...
+    async def read_file(self, request: "Request[Any, Any, Any] | None", match: "SkillFileMatch") -> "bytes": ...
 
     @overload
     async def read_file(
-        self,
-        match: "SkillFileMatch",
-        *,
-        request: "Request[Any, Any, Any] | None" = None,
+        self, match: "SkillFileMatch", *, request: "Request[Any, Any, Any] | None" = None
     ) -> "bytes": ...
 
     async def read_file(self, *args: "Any", **kwargs: "Any") -> "bytes":
         """Read ``match.file`` (inline or via ``match.source.read_file``) and verify size and digest."""
         req, match = self._resolve_request_and_target(
-            args,
-            kwargs,
-            target_name="match",
-            target_type=SkillFileMatch,
-            method_name="read_file",
+            args, kwargs, target_name="match", target_type=SkillFileMatch, method_name="read_file"
         )
         if match.file.content is not None:
             data = match.file.content
@@ -930,9 +853,7 @@ class SkillCatalog:
         return await anyio.to_thread.run_sync(verify_skill_file, match.file, data)
 
     async def _resolve_skill_with_source(
-        self,
-        request: "Request[Any, Any, Any]",
-        name: "str",
+        self, request: "Request[Any, Any, Any]", name: "str"
     ) -> "tuple[SkillSource, Skill] | None":
         for source in self._sources:
             skill = await source.get_skill(request, name)
@@ -1129,12 +1050,7 @@ def _collect_skill_paths(skill_dir: "Path", resolved_root: "Path", *, max_files:
     return resolved_entries
 
 
-def load_skill(
-    skill_dir: "Path",
-    *,
-    max_files: "int",
-    max_bytes: "int",
-) -> "Skill":
+def load_skill(skill_dir: "Path", *, max_files: "int", max_bytes: "int") -> "Skill":
     """Load and validate a single skill directory without following symlinks."""
     if skill_dir.is_symlink():
         msg = f"Skill directory {skill_dir} must not be a symlink"
@@ -1175,10 +1091,7 @@ def load_skill(
             data = skill_md_bytes
         else:
             data = _read_bounded_skill_bytes(
-                resolved_path,
-                skill_name=skill_dir.name,
-                remaining=max_bytes - total_bytes,
-                max_bytes=max_bytes,
+                resolved_path, skill_name=skill_dir.name, remaining=max_bytes - total_bytes, max_bytes=max_bytes
             )
         file_size = len(data)
         total_bytes += file_size
@@ -1222,10 +1135,7 @@ def load_skill_from_markdown(
             msg = f"Skill markdown file {raw_source} must not be a symlink"
             raise ImproperlyConfiguredException(msg)
         data = _read_bounded_skill_bytes(
-            raw_source,
-            skill_name=raw_source.stem,
-            remaining=max_bytes,
-            max_bytes=max_bytes,
+            raw_source, skill_name=raw_source.stem, remaining=max_bytes, max_bytes=max_bytes
         )
         return Skill.from_content(data, files=files)
 

@@ -28,12 +28,7 @@ from a2a.types import (
     TaskStatusUpdateEvent,
 )
 
-from litestar_mcp.a2a import (
-    BoundedInMemoryTaskStore,
-    FileUriPolicy,
-    FileUriPolicyError,
-    LitestarA2A,
-)
+from litestar_mcp.a2a import BoundedInMemoryTaskStore, FileUriPolicy, FileUriPolicyError, LitestarA2A
 from litestar_mcp.agent.bridges import a2a_to_tools, agent_to_a2a
 from litestar_mcp.agent.models import GenerationOptions, MockModelClient, ModelCapabilities, ModelDelta
 from litestar_mcp.agent.spec import Agent, AgentMessage
@@ -101,11 +96,7 @@ class _SlowCancelModelClient:
 
 
 def _make_request_context(prompt: str, *, task_id: str = "t-123", context_id: str = "ctx-456") -> RequestContext:
-    ctx = RequestContext(
-        call_context=ServerCallContext(),
-        task_id=task_id,
-        context_id=context_id,
-    )
+    ctx = RequestContext(call_context=ServerCallContext(), task_id=task_id, context_id=context_id)
     setattr(ctx, "get_user_input", lambda: prompt)
     return ctx
 
@@ -296,10 +287,7 @@ async def test_a2a_to_tools_roundtrip_over_asgi_and_url_policy(streaming: bool) 
     transport = httpx2.ASGITransport(app=cast("Any", app))
     async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as async_client:
         tools = await a2a_to_tools(
-            "http://testserver/a2a",
-            streaming=streaming,
-            httpx_client=async_client,
-            on_event=_on_event,
+            "http://testserver/a2a", streaming=streaming, httpx_client=async_client, on_event=_on_event
         )
         assert len(tools) == 1
         tool = tools[0]
@@ -326,11 +314,7 @@ async def test_a2a_to_tools_roundtrip_over_asgi_and_url_policy(streaming: bool) 
         version="1.0.0",
         capabilities=AgentCapabilities(streaming=True),
         supported_interfaces=[
-            AgentInterface(
-                url="http://127.0.0.1:8080/a2a",
-                protocol_binding="JSONRPC",
-                protocol_version="1.0",
-            )
+            AgentInterface(url="http://127.0.0.1:8080/a2a", protocol_binding="JSONRPC", protocol_version="1.0")
         ],
     )
     with pytest.raises(URLPolicyError):
@@ -354,25 +338,17 @@ async def test_a2a_to_tools_supports_custom_card_path_client_reuse_and_type_erro
             "defaultOutputModes": ["text/plain"],
             "capabilities": {"streaming": True},
             "supportedInterfaces": [
-                {
-                    "url": "http://testserver/a2a",
-                    "protocolBinding": "JSONRPC",
-                    "protocolVersion": "1.0",
-                }
+                {"url": "http://testserver/a2a", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}
             ],
         }
 
     app = Litestar(route_handlers=[custom_card], plugins=[plugin])
     transport = httpx2.ASGITransport(app=cast("Any", app))
     async with httpx2.AsyncClient(
-        transport=transport,
-        base_url="http://testserver",
-        headers={"A2A-Version": "1.0"},
+        transport=transport, base_url="http://testserver", headers={"A2A-Version": "1.0"}
     ) as async_client:
         tools_from_custom = await a2a_to_tools(
-            "http://testserver/a2a",
-            relative_card_path="custom-card.json",
-            httpx_client=async_client,
+            "http://testserver/a2a", relative_card_path="custom-card.json", httpx_client=async_client
         )
         custom_res = await tools_from_custom[0].execute({"prompt": "Hello"})
         assert custom_res["text"] == "Custom card reply"
@@ -383,10 +359,7 @@ async def test_a2a_to_tools_supports_custom_card_path_client_reuse_and_type_erro
         )
         sync_events: list[Any] = []
         prebuilt_tools = await a2a_to_tools(
-            prebuilt,
-            name="wrapped_client",
-            description="Wrapped pre-built client",
-            on_event=sync_events.append,
+            prebuilt, name="wrapped_client", description="Wrapped pre-built client", on_event=sync_events.append
         )
         assert prebuilt_tools[0].name == "wrapped_client"
         assert prebuilt_tools[0].description == "Wrapped pre-built client"
@@ -418,28 +391,17 @@ async def test_a2a_to_tools_extracts_message_payload_from_client() -> None:
 
     tools = await a2a_to_tools(cast("Any", _MessageClient()), context_id="ctx-default")
     result = await tools[0].execute({"prompt": "Hi"})
-    assert result == {
-        "task_id": "task-msg",
-        "context_id": "ctx-msg",
-        "state": None,
-        "text": "Direct message reply",
-    }
+    assert result == {"task_id": "task-msg", "context_id": "ctx-msg", "state": None, "text": "Direct message reply"}
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("interfaces", "sent_version"),
-    [
-        ([("JSONRPC", "1.0")], "1.0"),
-        ([("JSONRPC", "0.3")], "0.3"),
-        ([("HTTP+JSON", "1.0"), ("JSONRPC", "0.3")], "0.3"),
-    ],
+    [([("JSONRPC", "1.0")], "1.0"), ([("JSONRPC", "0.3")], "0.3"), ([("HTTP+JSON", "1.0"), ("JSONRPC", "0.3")], "0.3")],
 )
 @pytest.mark.parametrize("streaming", [True, False])
 async def test_a2a_to_tools_calls_either_protocol_version_over_a_shared_client(
-    interfaces: list[tuple[str, str]],
-    sent_version: str,
-    streaming: bool,
+    interfaces: list[tuple[str, str]], sent_version: str, streaming: bool
 ) -> None:
     """A shared HTTP client sends the version of the interface that the SDK picks from the card."""
     model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="Versioned reply")]])
@@ -462,9 +424,7 @@ async def test_a2a_to_tools_calls_either_protocol_version_over_a_shared_client(
 
     transport = httpx2.ASGITransport(app=cast("Any", app))
     async with httpx2.AsyncClient(
-        transport=transport,
-        base_url="http://testserver",
-        event_hooks={"request": [_record_version]},
+        transport=transport, base_url="http://testserver", event_hooks={"request": [_record_version]}
     ) as shared:
         tools = await a2a_to_tools(card, streaming=streaming, httpx_client=shared)
         result = await tools[0].execute({"prompt": "Hello", "context_id": "ctx-version"})
@@ -486,8 +446,7 @@ async def test_a2a_to_tools_uses_client_config_httpx_client_for_discovery() -> N
     transport = httpx2.ASGITransport(app=cast("Any", app))
     async with httpx2.AsyncClient(transport=transport, base_url="http://testserver") as custom:
         tools = await a2a_to_tools(
-            "http://testserver/a2a",
-            client_config=ClientConfig(httpx_client=cast("Any", custom)),
+            "http://testserver/a2a", client_config=ClientConfig(httpx_client=cast("Any", custom))
         )
         assert len(tools) == 1
         result = await tools[0].execute({"prompt": "Ping"})

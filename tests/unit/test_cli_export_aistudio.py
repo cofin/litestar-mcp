@@ -40,9 +40,7 @@ def _build_demo_env() -> LitestarEnv:
 
     plugin = LitestarMCP(MCPConfig(a2ui=A2UIConfig(enabled=True)), prompts=[summarize_items])
     surface = UISurface(
-        surface_id="demo-panel",
-        title="Demo Panel",
-        root=Text(id="heading", text="Demo Studio", variant="h1"),
+        surface_id="demo-panel", title="Demo Panel", root=Text(id="heading", text="Demo Studio", variant="h1")
     )
     dual_meta = register_dual_ui_surface(plugin, surface)
 
@@ -105,17 +103,13 @@ def test_export_aistudio_cli_writes_directory_project(tmp_path: Path) -> None:
     assert metadata["description"] == "Exported studio workspace"
 
     non_empty_conflict = runner.invoke(
-        mcp_group,
-        ["export-aistudio", "--output", str(output_dir), "--app-name", "Demo Studio"],
-        obj=env,
+        mcp_group, ["export-aistudio", "--output", str(output_dir), "--app-name", "Demo Studio"], obj=env
     )
     assert non_empty_conflict.exit_code == 1
     assert "already exists" in non_empty_conflict.output
 
     overwrite_dir_result = runner.invoke(
-        mcp_group,
-        ["export-aistudio", "--output", str(output_dir), "--overwrite"],
-        obj=env,
+        mcp_group, ["export-aistudio", "--output", str(output_dir), "--overwrite"], obj=env
     )
     assert overwrite_dir_result.exit_code == 0, overwrite_dir_result.output
 
@@ -138,9 +132,7 @@ def test_export_aistudio_cli_writes_zip_and_enforces_overwrite(tmp_path: Path) -
     assert "already exists" in conflict_result.output
 
     overwrite_result = runner.invoke(
-        mcp_group,
-        ["export-aistudio", "-o", str(zip_path), "--format", "zip", "--overwrite"],
-        obj=env,
+        mcp_group, ["export-aistudio", "-o", str(zip_path), "--format", "zip", "--overwrite"], obj=env
     )
     assert overwrite_result.exit_code == 0, overwrite_result.output
 
@@ -152,11 +144,7 @@ def test_export_aistudio_cli_converts_export_errors_to_click_exception(tmp_path:
     existing_dir.mkdir()
     env = _build_demo_env()
 
-    result = runner.invoke(
-        mcp_group,
-        ["export-aistudio", "-o", str(existing_dir), "--format", "zip"],
-        obj=env,
-    )
+    result = runner.invoke(mcp_group, ["export-aistudio", "-o", str(existing_dir), "--format", "zip"], obj=env)
     assert result.exit_code == 1
     assert "Error" in result.output
     assert "Output path exists" in result.output
@@ -188,14 +176,7 @@ def test_root_package_exposes_a2ui_and_aistudio_symbols(symbol_name: str, expect
     assert export_aistudio_project is aistudio_mod.export_aistudio_project
 
 
-@pytest.mark.parametrize(
-    "symbol_name",
-    [
-        *a2ui_mod.__all__,
-        *builder_mod.__all__,
-        *aistudio_mod.__all__,
-    ],
-)
+@pytest.mark.parametrize("symbol_name", [*a2ui_mod.__all__, *builder_mod.__all__, *aistudio_mod.__all__])
 def test_ui_package_exposes_all_a2ui_builder_and_aistudio_symbols(symbol_name: str) -> None:
     """`litestar_mcp.mcp.ui` exposes all symbols from a2ui, builder, and aistudio cleanly."""
     assert symbol_name in ui_pkg.__all__

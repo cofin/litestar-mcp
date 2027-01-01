@@ -70,18 +70,16 @@ SCENARIOS = (
     "input-required-result-validate-input",
 )
 KNOWN_VALIDATOR_DEFECT_CHECK = "wire-schema-valid"
-KNOWN_VALIDATOR_DEFECT_SCENARIOS = frozenset(
-    {
-        "tasks-lifecycle",
-        "tasks-capability-negotiation",
-        "tasks-wire-fields",
-        "tasks-request-state-removal",
-        "tasks-mrtr-input",
-        "tasks-request-headers",
-        "tasks-dispatch-and-envelope",
-        "tasks-mrtr-composition",
-    }
-)
+KNOWN_VALIDATOR_DEFECT_SCENARIOS = frozenset({
+    "tasks-lifecycle",
+    "tasks-capability-negotiation",
+    "tasks-wire-fields",
+    "tasks-request-state-removal",
+    "tasks-mrtr-input",
+    "tasks-request-headers",
+    "tasks-dispatch-and-envelope",
+    "tasks-mrtr-composition",
+})
 
 
 def _free_port() -> int:

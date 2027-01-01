@@ -39,12 +39,7 @@ def square(n: int) -> int:
 @pytest.mark.anyio
 async def test_stream_deadline_never_cancels_consumer() -> None:
     """Consumer processing time never counts against the turn deadline."""
-    mock_responses = [
-        [
-            ModelDelta(event_type="delta", text="part 1"),
-            ModelDelta(event_type="delta", text="part 2"),
-        ]
-    ]
+    mock_responses = [[ModelDelta(event_type="delta", text="part 1"), ModelDelta(event_type="delta", text="part 2")]]
     model = MockModelClient(responses=mock_responses)
     agent = Agent(name="fast_bot", model=model)
     runtime = AgentRuntime(target=agent, budget=TurnBudget(timeout_seconds=0.2))
@@ -95,9 +90,7 @@ async def test_tool_loop_and_frames() -> None:
             ModelDelta(event_type="thought", text="Need square"),
             ModelDelta(event_type="tool_call", tool_name="square", call_id="c1", arguments={"n": 5}),
         ],
-        [
-            ModelDelta(event_type="delta", text="The square is 25."),
-        ],
+        [ModelDelta(event_type="delta", text="The square is 25.")],
     ]
     model = MockModelClient(responses=mock_responses)
     agent = Agent(name="math_bot", tools=[square], model=model)
@@ -124,11 +117,9 @@ async def test_delegation_emits_agent_transfer(single_turn: bool) -> None:
                 tool_name="transfer_to_agent",
                 call_id="trans_1",
                 arguments={"target_agent": "specialist", "reason": "Needs expert"},
-            ),
+            )
         ],
-        [
-            ModelDelta(event_type="delta", text="Specialist handled the query."),
-        ],
+        [ModelDelta(event_type="delta", text="Specialist handled the query.")],
     ]
     model = MockModelClient(responses=coordinator_responses)
     coordinator = Agent(name="coordinator", model=model)
@@ -183,10 +174,7 @@ async def test_compaction_hook_invoked() -> None:
 async def test_concurrent_turns_same_session_serialize() -> None:
     """Concurrent turns for the same session serialize via lock without lost messages."""
     model = MockModelClient(
-        responses=[
-            [ModelDelta(event_type="delta", text="reply 1")],
-            [ModelDelta(event_type="delta", text="reply 2")],
-        ]
+        responses=[[ModelDelta(event_type="delta", text="reply 1")], [ModelDelta(event_type="delta", text="reply 2")]]
     )
     agent = Agent(name="serial_bot", model=model)
     runtime = AgentRuntime(target=agent)
@@ -196,10 +184,7 @@ async def test_concurrent_turns_same_session_serialize() -> None:
     req1 = TurnRequest(session_id="shared_sess", user_message="msg1", context=ctx)
     req2 = TurnRequest(session_id="shared_sess", user_message="msg2", context=ctx)
 
-    _res1, _res2 = await asyncio.gather(
-        runtime.run_turn(req1),
-        runtime.run_turn(req2),
-    )
+    _res1, _res2 = await asyncio.gather(runtime.run_turn(req1), runtime.run_turn(req2))
 
     history = await runtime.get_history(ctx, "shared_sess")
     assert history is not None
@@ -331,7 +316,7 @@ async def test_specialist_transfer_to_agent_is_ignored() -> None:
                     tool_name="transfer_to_agent",
                     call_id="t1",
                     arguments={"target_agent": "spec_a", "reason": "initial"},
-                ),
+                )
             ],
             [
                 ModelDelta(
@@ -339,11 +324,9 @@ async def test_specialist_transfer_to_agent_is_ignored() -> None:
                     tool_name="transfer_to_agent",
                     call_id="t2",
                     arguments={"target_agent": "spec_b", "reason": "lateral"},
-                ),
+                )
             ],
-            [
-                ModelDelta(event_type="delta", text="still spec_a"),
-            ],
+            [ModelDelta(event_type="delta", text="still spec_a")],
         ]
     )
     coordinator = Agent(name="coordinator", model=model)
@@ -390,8 +373,7 @@ async def test_runtime_sanitizes_unexpected_error_frame_and_suppresses_excess_to
         ]
     )
     budget_runtime = AgentRuntime(
-        target=Agent(name="capped", tools=[square], model=excess_model),
-        budget=TurnBudget(max_tool_calls=1),
+        target=Agent(name="capped", tools=[square], model=excess_model), budget=TurnBudget(max_tool_calls=1)
     )
     budget_frames: list[AgentStreamFrame] = []
     async with budget_runtime.open_stream(TurnRequest(user_message="go")) as stream:
@@ -486,16 +468,9 @@ async def test_turn_extra_tools_are_callable_without_mutating_agent() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("extra_names", "match"),
-    [
-        (["square"], "collides"),
-        ([TRANSFER_TOOL_NAME], "reserved"),
-        (["dup_tool", "dup_tool"], "collides"),
-    ],
+    [(["square"], "collides"), ([TRANSFER_TOOL_NAME], "reserved"), (["dup_tool", "dup_tool"], "collides")],
 )
-async def test_turn_extra_tools_rejects_collisions_and_reserved_name(
-    extra_names: list[str],
-    match: str,
-) -> None:
+async def test_turn_extra_tools_rejects_collisions_and_reserved_name(extra_names: list[str], match: str) -> None:
     """extra_tools rejects collisions with existing tools, duplicate names, and transfer_to_agent."""
     stream_called = False
 
@@ -556,14 +531,10 @@ async def test_turn_agent_name_selects_group_specialist_and_rejects_unknown() ->
             yield ModelDelta(event_type="delta", text=self._reply)
 
     coordinator = Agent(
-        name="coordinator",
-        instructions="Coordinator instructions",
-        model=RecordingModelClient("from coordinator"),
+        name="coordinator", instructions="Coordinator instructions", model=RecordingModelClient("from coordinator")
     )
     specialist = Agent(
-        name="specialist",
-        instructions="Specialist instructions",
-        model=RecordingModelClient("from specialist"),
+        name="specialist", instructions="Specialist instructions", model=RecordingModelClient("from specialist")
     )
     group = AgentGroup(coordinator=coordinator, specialists=[specialist])
     runtime = AgentRuntime(target=group)
@@ -646,9 +617,7 @@ async def test_turn_approval_handler_cancel_raises_turn_cancelled() -> None:
         return "cancel"
 
     model = MockModelClient(
-        responses=[
-            [ModelDelta(event_type="tool_call", tool_name="tracked_square", call_id="c1", arguments={"n": 4})],
-        ]
+        responses=[[ModelDelta(event_type="tool_call", tool_name="tracked_square", call_id="c1", arguments={"n": 4})]]
     )
     runtime = AgentRuntime(target=Agent(name="guarded_bot", tools=[tracked_square], model=model))
 
@@ -674,9 +643,7 @@ async def test_turn_approval_handler_invalid_decision_raises_value_error() -> No
         return cast("ToolApprovalDecision", "maybe")
 
     model = MockModelClient(
-        responses=[
-            [ModelDelta(event_type="tool_call", tool_name="tracked_square", call_id="c1", arguments={"n": 4})],
-        ]
+        responses=[[ModelDelta(event_type="tool_call", tool_name="tracked_square", call_id="c1", arguments={"n": 4})]]
     )
     runtime = AgentRuntime(target=Agent(name="guarded_bot", tools=[tracked_square], model=model))
 
@@ -765,10 +732,7 @@ async def test_turn_cooperative_cancellation_aborts_streaming_turn() -> None:
 
     model = SlowModelClient()
     agent = Agent(name="slow_bot", model=model)
-    runtime = AgentRuntime(
-        target=agent,
-        span_manager=cast("Any", TrackingSpanManager()),
-    )
+    runtime = AgentRuntime(target=agent, span_manager=cast("Any", TrackingSpanManager()))
     ctx = ToolContext(state={"user": "alice", "tenant": "acme"})
     cancel_event = anyio.Event()
 
@@ -780,12 +744,7 @@ async def test_turn_cooperative_cancellation_aborts_streaming_turn() -> None:
         tg.start_soon(trigger_cancel)
         with pytest.raises(TurnCancelledError):
             await runtime.run_turn(
-                TurnRequest(
-                    session_id="s-cancel",
-                    user_message="long task",
-                    context=ctx,
-                    cancel_event=cancel_event,
-                )
+                TurnRequest(session_id="s-cancel", user_message="long task", context=ctx, cancel_event=cancel_event)
             )
 
     assert len(ended_spans) == 1
@@ -884,9 +843,7 @@ async def test_turn_cooperative_cancellation_interrupts_approval_and_tool_execut
             with pytest.raises(TurnCancelledError):
                 await runtime.run_turn(
                     TurnRequest(
-                        user_message="run slow tool",
-                        approval_handler=blocking_approval,
-                        cancel_event=cancel_event,
+                        user_message="run slow tool", approval_handler=blocking_approval, cancel_event=cancel_event
                     )
                 )
 
@@ -954,32 +911,18 @@ async def test_runtime_hook_lifecycle_ordering_and_dynamic_context(dynamic_conte
             return None
 
         def after_model(
-            self,
-            ctx: HookContext,
-            messages: list[AgentMessage],
-            tool_calls: list[ToolCall],
-            text: str,
+            self, ctx: HookContext, messages: list[AgentMessage], tool_calls: list[ToolCall], text: str
         ) -> str | None:
             del ctx, messages, tool_calls
             events.append("runtime:after_model")
             return text.replace("secret", "[REDACTED]") if "secret" in text else None
 
-        def before_tool(
-            self,
-            ctx: HookContext,
-            call: ToolCall,
-            tool: Tool | None,
-        ) -> ToolCall | ToolResult | None:
+        def before_tool(self, ctx: HookContext, call: ToolCall, tool: Tool | None) -> ToolCall | ToolResult | None:
             del ctx, tool
             events.append(f"runtime:before_tool:{call.name}")
             return None
 
-        async def after_tool(
-            self,
-            ctx: HookContext,
-            call: ToolCall,
-            result: ToolResult,
-        ) -> ToolResult | None:
+        async def after_tool(self, ctx: HookContext, call: ToolCall, result: ToolResult) -> ToolResult | None:
             del ctx
             events.append(f"runtime:after_tool:{call.name}:{result.content}")
             return None
@@ -995,16 +938,10 @@ async def test_runtime_hook_lifecycle_ordering_and_dynamic_context(dynamic_conte
             return None
 
     agent = Agent(name="hook_bot", instructions="Base rules", tools=[square], model=RecordingModelClient())
-    runtime = AgentRuntime(
-        target=agent,
-        compaction_hook=legacy_compaction,
-        hooks=[RuntimeLifecycleHook()],
-    )
+    runtime = AgentRuntime(target=agent, compaction_hook=legacy_compaction, hooks=[RuntimeLifecycleHook()])
     response = await runtime.run_turn(
         TurnRequest(
-            user_message="compute",
-            dynamic_context="DYNAMIC_CTX",
-            hooks=(cast("RuntimeHook", PartialTurnHook()),),
+            user_message="compute", dynamic_context="DYNAMIC_CTX", hooks=(cast("RuntimeHook", PartialTurnHook()),)
         )
     )
 
@@ -1042,12 +979,7 @@ async def test_runtime_hook_before_tool_short_circuit_and_rewrite(hook_action: s
         return n * n
 
     class ToolHook(RuntimeHook):
-        def before_tool(
-            self,
-            ctx: HookContext,
-            call: ToolCall,
-            tool: Tool | None,
-        ) -> ToolCall | ToolResult | None:
+        def before_tool(self, ctx: HookContext, call: ToolCall, tool: Tool | None) -> ToolCall | ToolResult | None:
             del ctx, tool
             if hook_action == "short_circuit":
                 return ToolResult(call_id=call.call_id, name=call.name, content="cached-99", is_error=False)
@@ -1084,9 +1016,7 @@ async def test_runtime_hook_on_event_modes(mode: str) -> None:
 
     class PrimaryEventHook(RuntimeHook):
         def on_event(
-            self,
-            ctx: HookContext,
-            frame: AgentStreamFrame,
+            self, ctx: HookContext, frame: AgentStreamFrame
         ) -> Sequence[AgentStreamFrame] | AgentStreamFrame | HookSuppress | None:
             if mode == "transform" and frame.event_type == "delta":
                 return msgspec.structs.replace(frame, text="CLEAN")
@@ -1112,16 +1042,10 @@ async def test_runtime_hook_on_event_modes(mode: str) -> None:
             downstream_seen.append(f"{frame.event_type}:{frame.text or ''}")
 
     model = MockModelClient(
-        responses=[
-            [
-                ModelDelta(event_type="delta", text="raw"),
-                ModelDelta(event_type="delta", text="-tail"),
-            ]
-        ]
+        responses=[[ModelDelta(event_type="delta", text="raw"), ModelDelta(event_type="delta", text="-tail")]]
     )
     runtime = AgentRuntime(
-        target=Agent(name="stream_bot", model=model),
-        hooks=[PrimaryEventHook(), DownstreamObserverHook()],
+        target=Agent(name="stream_bot", model=model), hooks=[PrimaryEventHook(), DownstreamObserverHook()]
     )
     frames = [frame async for frame in runtime.stream(TurnRequest(user_message="hi"))]
 
@@ -1213,10 +1137,7 @@ async def test_agent_mode_single_turn_stops_after_one_model_step() -> None:
         ("never_finished", None),
     ],
 )
-async def test_agent_mode_task_completion_and_budget_failure(
-    scenario: str,
-    expected_output: str | None,
-) -> None:
+async def test_agent_mode_task_completion_and_budget_failure(scenario: str, expected_output: str | None) -> None:
     """Agent(mode='task') nudges until finish_task succeeds, populates output, or fails BudgetExceededError."""
     if scenario == "str_result":
         responses = [
@@ -1240,7 +1161,7 @@ async def test_agent_mode_task_completion_and_budget_failure(
                     call_id="f1",
                     arguments={"answer": 42, "summary": "ok"},
                 )
-            ],
+            ]
         ]
         agent = Agent(
             name="struct_task_bot",
@@ -1258,7 +1179,7 @@ async def test_agent_mode_task_completion_and_budget_failure(
                     call_id="f1",
                     arguments={"result": "ignored"},
                 ),
-            ],
+            ]
         ]
         agent = Agent(name="delta_task_bot", mode="task", model=MockModelClient(responses=responses))
     else:
@@ -1290,15 +1211,13 @@ async def test_generation_options_forwarding_and_three_kwarg_compatibility(clien
 
         class LegacyThreeKwargClient:
             async def stream_turn(
-                self,
-                *,
-                system_instruction: str | None,
-                messages: Sequence[AgentMessage],
-                tools: Sequence[Tool],
+                self, *, system_instruction: str | None, messages: Sequence[AgentMessage], tools: Sequence[Tool]
             ) -> AsyncIterator[ModelDelta]:
-                seen_kwargs.append(
-                    {"system_instruction": system_instruction, "messages": list(messages), "tools": list(tools)}
-                )
+                seen_kwargs.append({
+                    "system_instruction": system_instruction,
+                    "messages": list(messages),
+                    "tools": list(tools),
+                })
                 yield ModelDelta(event_type="delta", text="legacy ok")
 
         agent = Agent(name="legacy_bot", model=LegacyThreeKwargClient(), generation_options=agent_opts)
@@ -1324,16 +1243,9 @@ async def test_deferred_service_tier_fails_closed_with_streaming(source: str) ->
     """AgentRuntime.stream and open_stream fail closed with ValueError for service_tier='deferred'."""
     deferred_opts = GenerationOptions(service_tier="deferred")
     model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="non-streaming ok")]])
-    agent = Agent(
-        name="deferred_bot",
-        model=model,
-        generation_options=deferred_opts if source == "agent" else None,
-    )
+    agent = Agent(name="deferred_bot", model=model, generation_options=deferred_opts if source == "agent" else None)
     runtime = AgentRuntime(target=agent)
-    turn_req = TurnRequest(
-        user_message="hi",
-        generation_options=deferred_opts if source == "turn" else None,
-    )
+    turn_req = TurnRequest(user_message="hi", generation_options=deferred_opts if source == "turn" else None)
 
     with pytest.raises(ValueError, match="deferred"):
         async with runtime.open_stream(turn_req):
@@ -1392,11 +1304,7 @@ async def test_cancelled_tool_batch_sealing(cancel_mode: str) -> None:
 
         class PreExecCancelHook(RuntimeHook):
             def after_model(
-                self,
-                ctx: HookContext,
-                messages: list[AgentMessage],
-                tool_calls: list[ToolCall],
-                text: str,
+                self, ctx: HookContext, messages: list[AgentMessage], tool_calls: list[ToolCall], text: str
             ) -> str | None:
                 del ctx, messages, tool_calls, text
                 cancel_event.set()

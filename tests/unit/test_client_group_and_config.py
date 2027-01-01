@@ -6,10 +6,9 @@ import logging
 import sys
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Self
 
 import pytest
-from typing_extensions import Self
 
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, METHOD_NOT_FOUND
@@ -150,10 +149,7 @@ class _FakeTransport(BaseMCPClientTransport):
                     "messages": [
                         {
                             "role": "user",
-                            "content": {
-                                "type": "text",
-                                "text": f"{self._label}:{name}:{payload.get('arguments', {})}",
-                            },
+                            "content": {"type": "text", "text": f"{self._label}:{name}:{payload.get('arguments', {})}"},
                         }
                     ]
                 }
@@ -176,10 +172,7 @@ def _build_in_process_server(label: str) -> MCP:
     @server.tool("fail_soft")
     async def fail_soft(reason: str) -> MCPToolResult:
         """Return an MCP `isError: true` payload to test raw vs extracted tool results."""
-        return MCPToolResult(
-            content=[{"type": "text", "text": f"{label} failed: {reason}"}],
-            is_error=True,
-        )
+        return MCPToolResult(content=[{"type": "text", "text": f"{label} failed: {reason}"}], is_error=True)
 
     @server.resource("demo://status", name="status", mime_type="application/json")
     async def status_resource() -> dict[str, Any]:
@@ -211,10 +204,7 @@ def _permissive_policy() -> MCPClientConfigPolicy:
             allow_insecure_http=False,
             allow_private_networks=False,
         ),
-        stdio_policy=StdioServerCommandPolicy(
-            allowed_commands=(sys.executable, "uvx"),
-            require_allowlist=True,
-        ),
+        stdio_policy=StdioServerCommandPolicy(allowed_commands=(sys.executable, "uvx"), require_allowlist=True),
     )
 
 
@@ -275,10 +265,7 @@ async def test_client_group_empty_lifecycle_and_direct_list_requests() -> None:
     ],
 )
 def test_client_group_constructor_validation(
-    bad_clients: Any,
-    separator: Any,
-    strict: Any,
-    exc_type: type[Exception],
+    bad_clients: Any, separator: Any, strict: Any, exc_type: type[Exception]
 ) -> None:
     """`ClientGroup` rejects invalid server names, separators, non-transport clients, and bad flags."""
     with pytest.raises(exc_type):
@@ -291,13 +278,9 @@ async def test_client_group_live_in_process_aggregation_and_proxy_compatibility(
     alpha_server = _build_in_process_server("alpha")
     beta_server = _build_in_process_server("beta")
     alpha_transport = StreamableHTTPTransport(
-        "https://alpha.test/mcp",
-        transport=ASGIStreamingTransport(alpha_server.app),
+        "https://alpha.test/mcp", transport=ASGIStreamingTransport(alpha_server.app)
     )
-    beta_transport = StreamableHTTPTransport(
-        "https://beta.test/mcp",
-        transport=ASGIStreamingTransport(beta_server.app),
-    )
+    beta_transport = StreamableHTTPTransport("https://beta.test/mcp", transport=ASGIStreamingTransport(beta_server.app))
 
     group = ClientGroup({"alpha": alpha_transport, "beta": beta_transport})
     async with group:
@@ -308,12 +291,7 @@ async def test_client_group_live_in_process_aggregation_and_proxy_compatibility(
         assert group.protocol_version == "2026-07-28"
 
         tools = await group.list_tools()
-        assert {tool["name"] for tool in tools} == {
-            "alpha_ping",
-            "alpha_fail_soft",
-            "beta_ping",
-            "beta_fail_soft",
-        }
+        assert {tool["name"] for tool in tools} == {"alpha_ping", "alpha_fail_soft", "beta_ping", "beta_fail_soft"}
         assert {tool["name"] for tool in group.tools} == {tool["name"] for tool in tools}
 
         assert await group.call_tool("alpha_ping", {"value": "hi"}) == {"server": "alpha", "value": "hi"}
@@ -323,15 +301,13 @@ async def test_client_group_live_in_process_aggregation_and_proxy_compatibility(
             await group.call_tool("alpha_fail_soft", {"reason": "bad input"})
 
         raw_error_result = await group.request(
-            "tools/call",
-            {"name": "alpha_fail_soft", "arguments": {"reason": "raw check"}},
+            "tools/call", {"name": "alpha_fail_soft", "arguments": {"reason": "raw check"}}
         )
         assert raw_error_result["isError"] is True
         assert raw_error_result["content"][0]["text"] == "alpha failed: raw check"
 
         raw_structured_result = await group.request(
-            "tools/call",
-            {"name": "beta_ping", "arguments": {"value": "structured"}},
+            "tools/call", {"name": "beta_ping", "arguments": {"value": "structured"}}
         )
         assert raw_structured_result["structuredContent"] == {"server": "beta", "value": "structured"}
 
@@ -355,12 +331,7 @@ async def test_client_group_live_in_process_aggregation_and_proxy_compatibility(
 
         proxy = create_proxy(group, name="aggregated")
         proxy_tools = await proxy.list_tools()
-        assert {tool.name for tool in proxy_tools} == {
-            "alpha_ping",
-            "alpha_fail_soft",
-            "beta_ping",
-            "beta_fail_soft",
-        }
+        assert {tool.name for tool in proxy_tools} == {"alpha_ping", "alpha_fail_soft", "beta_ping", "beta_fail_soft"}
         proxy_call = await proxy.call_tool("alpha_ping", {"value": "via-proxy"})
         assert proxy_call["structuredContent"] == {"server": "alpha", "value": "via-proxy"}
         proxy_err = await proxy.call_tool("beta_fail_soft", {"reason": "proxy-err"})
@@ -396,10 +367,7 @@ async def test_client_group_auto_populates_once_and_round_trips_schemeless_and_f
     alpha = _FakeTransport(
         label="alpha",
         tools=[{"name": "echo", "description": "Echo"}],
-        resources=[
-            {"uri": "docs/readme.md", "name": "readme"},
-            {"uri": "file:///etc/config.json", "name": "cfg"},
-        ],
+        resources=[{"uri": "docs/readme.md", "name": "readme"}, {"uri": "file:///etc/config.json", "name": "cfg"}],
         templates=[
             {"uriTemplate": "notes/{slug}", "name": "note"},
             {"uriTemplate": "file:///data/{filename}", "name": "datafile"},
@@ -451,9 +419,7 @@ async def test_client_group_auto_populates_once_and_round_trips_schemeless_and_f
     ],
 )
 async def test_client_group_request_rejects_unsupported_methods_and_bad_params(
-    method: str,
-    params: dict[str, Any],
-    expected_code: int,
+    method: str, params: dict[str, Any], expected_code: int
 ) -> None:
     """`ClientGroup.request` raises `MCPClientError` for unsupported methods and invalid routing params."""
     group = ClientGroup({"alpha": _FakeTransport(label="alpha")})
@@ -465,8 +431,7 @@ async def test_client_group_request_rejects_unsupported_methods_and_bad_params(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["tool", "prompt"])
 async def test_client_group_cross_boundary_collision_strict_and_non_strict(
-    kind: str,
-    caplog: pytest.LogCaptureFixture,
+    kind: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     """Server `'a'` + `'b_c'` colliding with `'a_b'` + `'c'` raises under strict mode and warns when relaxed."""
     server_a = _FakeTransport(
@@ -521,10 +486,7 @@ async def test_client_group_resource_and_template_uri_collision_detection() -> N
     """`ClientGroup` catches resource and template URI collisions including schemeless vs `mcp-group://`."""
     colliding = _FakeTransport(
         label="a",
-        resources=[
-            {"uri": "mcp-group://doc", "name": "explicit"},
-            {"uri": "doc", "name": "schemeless"},
-        ],
+        resources=[{"uri": "mcp-group://doc", "name": "explicit"}, {"uri": "doc", "name": "schemeless"}],
         templates=[
             {"uriTemplate": "mcp-group://items/{id}", "name": "explicit_tpl"},
             {"uriTemplate": "items/{id}", "name": "schemeless_tpl"},
@@ -621,22 +583,15 @@ def test_load_mcp_servers_config_nested_url_and_stdio_policies_fail_closed() -> 
     with pytest.raises(URLPolicyError, match=r"disallowed IP address|allowed_hosts|https"):
         load_mcp_servers_config(
             {"mcpServers": {"api": {"url": "http://127.0.0.1:8000/mcp"}}},
-            policy=MCPClientConfigPolicy(
-                allow_http=True,
-                url_policy=OutboundURLPolicy(allowed_hosts=("127.0.0.1",)),
-            ),
+            policy=MCPClientConfigPolicy(allow_http=True, url_policy=OutboundURLPolicy(allowed_hosts=("127.0.0.1",))),
         )
     with pytest.raises(ValueError, match="allowed_commands is empty"):
         load_mcp_servers_config(
-            {"mcpServers": {"local": {"command": "python3"}}},
-            policy=MCPClientConfigPolicy(allow_stdio=True),
+            {"mcpServers": {"local": {"command": "python3"}}}, policy=MCPClientConfigPolicy(allow_stdio=True)
         )
 
 
-def test_load_mcp_servers_config_enforces_size_and_server_caps(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_load_mcp_servers_config_enforces_size_and_server_caps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`max_config_bytes` rejects oversized str, bytes, and `Path` (before opening), and `max_servers` caps count."""
     policy = MCPClientConfigPolicy(
         allow_http=True,
@@ -718,11 +673,7 @@ def test_load_mcp_servers_config_enforces_size_and_server_caps(
         {"mcpServers": {"api": {"url": "https://api.example.com/mcp", "oauth_scopes": "mcp:read"}}},
         {
             "mcpServers": {
-                "api": {
-                    "url": "https://api.example.com/mcp",
-                    "oauth": {"enabled": True},
-                    "oauth_enabled": False,
-                }
+                "api": {"url": "https://api.example.com/mcp", "oauth": {"enabled": True}, "oauth_enabled": False}
             }
         },
     ],
@@ -742,11 +693,7 @@ def test_load_mcp_servers_config_loads_dict_str_bytes_and_path(tmp_path: Path) -
                 "headers": {"X-Tenant": "acme"},
                 "oauth": {"enabled": True, "scopes": ["mcp:read", "mcp:write"]},
             },
-            "legacy_feed": {
-                "type": "sse",
-                "url": "https://legacy.example.com/sse",
-                "headers": {"X-Mode": "legacy"},
-            },
+            "legacy_feed": {"type": "sse", "url": "https://legacy.example.com/sse", "headers": {"X-Mode": "legacy"}},
             "local_tool": {
                 "command": sys.executable,
                 "args": ["-u", "worker.py"],
@@ -813,11 +760,7 @@ def test_build_transports_and_load_client_group_with_oauth_factory_and_protocol_
                 "oauth_enabled": True,
                 "oauth_scopes": ["mcp:events"],
             },
-            "local_stdio": {
-                "command": sys.executable,
-                "args": ["-c", "print('ok')"],
-                "cwd": str(tmp_path),
-            },
+            "local_stdio": {"command": sys.executable, "args": ["-c", "print('ok')"], "cwd": str(tmp_path)},
         }
     }
     policy = _permissive_policy()
@@ -830,20 +773,14 @@ def test_build_transports_and_load_client_group_with_oauth_factory_and_protocol_
     def _oauth_factory(server: MCPClientServerConfig) -> OAuthClientProvider:
         provider = OAuthClientProvider(
             OAuthClientConfig(
-                client_id=f"client-{server.name}",
-                scopes=server.oauth_scopes,
-                url_policy=policy.url_policy,
+                client_id=f"client-{server.name}", scopes=server.oauth_scopes, url_policy=policy.url_policy
             )
         )
         created_providers[server.name] = provider
         return provider
 
     group = load_client_group(
-        raw_config,
-        policy=policy,
-        oauth_factory=_oauth_factory,
-        separator="::",
-        strict_collisions=False,
+        raw_config, policy=policy, oauth_factory=_oauth_factory, separator="::", strict_collisions=False
     )
     assert isinstance(group, ClientGroup)
     assert isinstance(group, MCPClientTransport)
@@ -902,10 +839,7 @@ def test_build_transports_from_config_validates_direct_config_and_factory_types(
     direct_config = MCPServersConfig(
         servers={
             "api": MCPClientServerConfig(
-                name="api",
-                transport="streamable_http",
-                url="https://api.example.com/mcp",
-                oauth_enabled=True,
+                name="api", transport="streamable_http", url="https://api.example.com/mcp", oauth_enabled=True
             )
         }
     )
@@ -935,11 +869,7 @@ def test_build_transports_from_config_validates_direct_config_and_factory_types(
     with pytest.raises(TypeError, match="oauth_factory must be callable"):
         build_transports_from_config(direct_config, policy=policy, oauth_factory=bad_factory_obj)
 
-    tight_policy = MCPClientConfigPolicy(
-        allow_http=True,
-        url_policy=policy.url_policy,
-        max_servers=1,
-    )
+    tight_policy = MCPClientConfigPolicy(allow_http=True, url_policy=policy.url_policy, max_servers=1)
     two_servers = MCPServersConfig(
         servers={
             "s1": MCPClientServerConfig(name="s1", transport="streamable_http", url="https://api.example.com/1"),
@@ -1022,15 +952,7 @@ def test_transports_group_and_config_loader_have_zero_acp_imports(filename: str)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "fanout_method",
-    [
-        "initialize",
-        "notify",
-        "list_tools",
-        "list_resources",
-        "list_resource_templates",
-        "list_prompts",
-    ],
+    "fanout_method", ["initialize", "notify", "list_tools", "list_resources", "list_resource_templates", "list_prompts"]
 )
 async def test_client_group_cancels_and_drains_siblings_on_first_failure(fanout_method: str) -> None:
     """`_gather_children` cancels and drains sibling tasks before re-raising the first child exception."""
@@ -1079,9 +1001,10 @@ async def test_client_group_cancels_and_drains_siblings_on_first_failure(fanout_
             await self._act()
             return []
 
-    group = ClientGroup(
-        {"fast_fail": _FanoutTransport(fail_fast=True), "slow_sibling": _FanoutTransport(fail_fast=False)}
-    )
+    group = ClientGroup({
+        "fast_fail": _FanoutTransport(fail_fast=True),
+        "slow_sibling": _FanoutTransport(fail_fast=False),
+    })
     with pytest.raises(MCPClientError, match=f"{fanout_method} failed"):
         if fanout_method == "initialize":
             await group.initialize()
@@ -1113,9 +1036,7 @@ async def test_load_client_group_closes_oauth_factory_providers_on_close() -> No
     opened_clients: list[Any] = []
 
     def _oauth_factory(server: MCPClientServerConfig) -> OAuthClientProvider:
-        provider = OAuthClientProvider(
-            OAuthClientConfig(client_id=f"c-{server.name}", url_policy=policy.url_policy),
-        )
+        provider = OAuthClientProvider(OAuthClientConfig(client_id=f"c-{server.name}", url_policy=policy.url_policy))
         opened_clients.append(provider._get_http_client())
         created_providers.append(provider)
         return provider

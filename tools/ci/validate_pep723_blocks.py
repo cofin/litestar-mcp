@@ -39,9 +39,7 @@ EXAMPLES: "tuple[Path, ...]" = (
     ROOT / "docs/examples/notes/sqlspec/cloud_run_jwt.py",
 )
 
-_BLOCK_RE = re.compile(
-    r"(?ms)^# /// script\s*\n(?P<body>(?:^#(?: .*|)\n)+?)^# ///\s*$",
-)
+_BLOCK_RE = re.compile(r"(?ms)^# /// script\s*\n(?P<body>(?:^#(?: .*|)\n)+?)^# ///\s*$")
 
 
 def extract_block(source: "str") -> "str | None":

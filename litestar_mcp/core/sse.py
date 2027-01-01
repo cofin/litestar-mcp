@@ -175,12 +175,7 @@ class SubscriptionManager:
             self._session_log_levels[session_id] = validated
         return validated
 
-    def get_session_log_level(
-        self,
-        session_id: "str | None",
-        *,
-        default: "str | None" = None,
-    ) -> "MCPLogLevel":
+    def get_session_log_level(self, session_id: "str | None", *, default: "str | None" = None) -> "MCPLogLevel":
         """Return the active log severity threshold for `session_id`, or the fallback level."""
         fallback = validate_log_level(default) if default is not None else self._default_log_level
         if session_id is None:
@@ -409,11 +404,7 @@ class SubscriptionManager:
             else:
                 self._close(state)
 
-    async def _stream_events(
-        self,
-        stream_id: "str",
-        state: "_Subscription",
-    ) -> "AsyncGenerator[dict[str, Any], None]":
+    async def _stream_events(self, stream_id: "str", state: "_Subscription") -> "AsyncGenerator[dict[str, Any], None]":
         try:
             while True:
                 if state.closed and state.queue.empty():
@@ -446,21 +437,13 @@ class SubscriptionManager:
             elif target_owner_id is not None and state.owner_id != target_owner_id:
                 continue
             if not self._matches_stream(
-                state,
-                method,
-                params,
-                target_session_id=session_id,
-                strict_session=strict_session,
+                state, method, params, target_session_id=session_id, strict_session=strict_session
             ):
                 continue
             if not await self._is_authorized(state, method, params):
                 continue
             if state.closed or not self._matches_stream(
-                state,
-                method,
-                params,
-                target_session_id=session_id,
-                strict_session=strict_session,
+                state, method, params, target_session_id=session_id, strict_session=strict_session
             ):
                 continue
             tagged_params = self._format_params(state, params)
@@ -490,10 +473,7 @@ class SubscriptionManager:
             )
         if method == "notifications/message":
             return self._matches_log_stream(
-                state,
-                params,
-                target_session_id=target_session_id,
-                strict_session=strict_session,
+                state, params, target_session_id=target_session_id, strict_session=strict_session
             )
         if strict_session and state.is_session_stream:
             if target_session_id is None or state.session_id != target_session_id:

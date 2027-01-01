@@ -5,14 +5,13 @@ import json
 import threading
 from collections.abc import AsyncIterator, Callable
 from types import TracebackType
-from typing import Any
+from typing import Any, Self
 
 import anyio
 import httpx2
 import pytest
 from litestar import Litestar, get
 from litestar.connection import Request
-from typing_extensions import Self
 
 from litestar_mcp import LitestarMCP, MCPConfig
 from litestar_mcp.core.serialization import decode_json, encode_json
@@ -41,11 +40,7 @@ def _patch_async_client(monkeypatch: pytest.MonkeyPatch, handler: Callable[[http
 
 
 def _assert_bridge_jsonrpc_error(stdout: BridgeBytesSink, message: str) -> None:
-    assert json.loads(stdout.buffer) == {
-        "jsonrpc": "2.0",
-        "id": None,
-        "error": {"code": -32001, "message": message},
-    }
+    assert json.loads(stdout.buffer) == {"jsonrpc": "2.0", "id": None, "error": {"code": -32001, "message": message}}
 
 
 @pytest.mark.anyio
@@ -72,12 +67,7 @@ async def test_token_provider_auth_resolves_fresh_token_and_retries_one_401() ->
 
     assert first_response.status_code == 200
     assert second_response.status_code == 401
-    assert seen_auth == [
-        "Bearer first",
-        "Bearer second",
-        "Bearer third",
-        "Bearer fourth",
-    ]
+    assert seen_auth == ["Bearer first", "Bearer second", "Bearer third", "Bearer fourth"]
 
 
 @pytest.mark.anyio
@@ -115,9 +105,7 @@ async def test_bridge_never_uses_legacy_get_or_delete(monkeypatch: pytest.Monkey
         requests.append((request.method, str(request.url)))
         payload = json.loads(request.content)
         return httpx2.Response(
-            200,
-            json={"jsonrpc": "2.0", "id": payload.get("id"), "result": {"ok": True}},
-            request=request,
+            200, json={"jsonrpc": "2.0", "id": payload.get("id"), "result": {"ok": True}}, request=request
         )
 
     _patch_async_client(monkeypatch, handler)
@@ -150,9 +138,7 @@ async def test_bridge_uses_exact_custom_endpoint_for_all_requests(monkeypatch: p
         requests.append((request.method, str(request.url)))
         payload = json.loads(request.content)
         return httpx2.Response(
-            200,
-            json={"jsonrpc": "2.0", "id": payload.get("id"), "result": {"ok": True}},
-            request=request,
+            200, json={"jsonrpc": "2.0", "id": payload.get("id"), "result": {"ok": True}}, request=request
         )
 
     _patch_async_client(monkeypatch, handler)
@@ -212,9 +198,7 @@ async def test_bridge_adds_modern_metadata_and_lazy_custom_headers(monkeypatch: 
                         "name": "greet",
                         "inputSchema": {
                             "type": "object",
-                            "properties": {
-                                "tenant": {"type": "string", "x-mcp-header": "Tenant"},
-                            },
+                            "properties": {"tenant": {"type": "string", "x-mcp-header": "Tenant"}},
                         },
                     }
                 ]
@@ -254,9 +238,7 @@ async def test_bridge_forwards_independent_requests_concurrently(monkeypatch: py
         if payload["id"] == 1:
             await anyio.sleep(0.05)
         return httpx2.Response(
-            200,
-            json={"jsonrpc": "2.0", "id": payload["id"], "result": {"ok": True}},
-            request=request,
+            200, json={"jsonrpc": "2.0", "id": payload["id"], "result": {"ok": True}}, request=request
         )
 
     _patch_async_client(monkeypatch, handler)
@@ -264,8 +246,7 @@ async def test_bridge_forwards_independent_requests_concurrently(monkeypatch: py
     exit_code = await bridge.run_stdio_streamable_http_bridge(
         ENDPOINT,
         stdin=BridgeQueuedBytesSource(
-            b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n',
-            b'{"jsonrpc":"2.0","id":2,"method":"resources/list"}\n',
+            b'{"jsonrpc":"2.0","id":1,"method":"tools/list"}\n', b'{"jsonrpc":"2.0","id":2,"method":"resources/list"}\n'
         ),
         stdout=stdout,
         stderr=io.StringIO(),
@@ -333,9 +314,7 @@ async def test_bridge_max_message_size_minus_one_disables_limit(monkeypatch: pyt
     async def handler(request: httpx2.Request) -> httpx2.Response:
         requests.append(json.loads(request.content))
         return httpx2.Response(
-            200,
-            json={"jsonrpc": "2.0", "id": requests[-1].get("id"), "result": {"ok": True}},
-            request=request,
+            200, json={"jsonrpc": "2.0", "id": requests[-1].get("id"), "result": {"ok": True}}, request=request
         )
 
     _patch_async_client(monkeypatch, handler)
@@ -344,7 +323,7 @@ async def test_bridge_max_message_size_minus_one_disables_limit(monkeypatch: pyt
     exit_code = await bridge.run_stdio_streamable_http_bridge(
         ENDPOINT,
         stdin=BridgeQueuedBytesSource(
-            b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"payload":"larger-than-limit"}}\n',
+            b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"payload":"larger-than-limit"}}\n'
         ),
         stdout=stdout,
         stderr=io.StringIO(),
@@ -361,10 +340,7 @@ def _sse_result_handler(payload: str) -> Callable[[httpx2.Request], httpx2.Respo
         request_id = json.loads(request.content)["id"]
         event = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {"payload": payload}})
         return httpx2.Response(
-            200,
-            content=f"data: {event}\n\n".encode(),
-            headers={"content-type": "text/event-stream"},
-            request=request,
+            200, content=f"data: {event}\n\n".encode(), headers={"content-type": "text/event-stream"}, request=request
         )
 
     return handler
@@ -419,10 +395,7 @@ async def test_bridge_clean_eof_exits_zero_without_error() -> None:
 
     with anyio.fail_after(1):
         exit_code = await run_stdio_streamable_http_bridge(
-            ENDPOINT,
-            stdin=BridgeQueuedBytesSource(),
-            stdout=stdout,
-            stderr=stderr,
+            ENDPOINT, stdin=BridgeQueuedBytesSource(), stdout=stdout, stderr=stderr
         )
 
     assert exit_code == 0
@@ -456,15 +429,10 @@ async def test_bridge_close_does_not_issue_http_request(monkeypatch: pytest.Monk
 
 
 @pytest.mark.anyio
-async def test_bridge_reports_post_exception_and_cancels_stdin_pump(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_bridge_reports_post_exception_and_cancels_stdin_pump(monkeypatch: pytest.MonkeyPatch) -> None:
     from litestar_mcp.mcp import bridge
 
-    stdin = BridgeQueuedBytesSource(
-        b'{"jsonrpc":"2.0","id":1,"method":"server/discover"}\n',
-        block_after_chunks=True,
-    )
+    stdin = BridgeQueuedBytesSource(b'{"jsonrpc":"2.0","id":1,"method":"server/discover"}\n', block_after_chunks=True)
     stdout = BridgeBytesSink()
     stderr = io.StringIO()
 
@@ -476,10 +444,7 @@ async def test_bridge_reports_post_exception_and_cancels_stdin_pump(
             return self
 
         async def __aexit__(
-            self,
-            exc_type: type[BaseException] | None,
-            exc_val: BaseException | None,
-            exc_tb: TracebackType | None,
+            self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None
         ) -> None:
             return None
 
@@ -493,12 +458,7 @@ async def test_bridge_reports_post_exception_and_cancels_stdin_pump(
     monkeypatch.setattr(bridge, "_StreamableHTTPBridgeClient", FailingBridgeClient)
 
     with anyio.fail_after(1):
-        exit_code = await bridge.run_stdio_streamable_http_bridge(
-            ENDPOINT,
-            stdin=stdin,
-            stdout=stdout,
-            stderr=stderr,
-        )
+        exit_code = await bridge.run_stdio_streamable_http_bridge(ENDPOINT, stdin=stdin, stdout=stdout, stderr=stderr)
 
     assert exit_code == 1
     assert stdin.receive_started.is_set()
@@ -693,12 +653,7 @@ async def test_bridge_undecodable_json_error_body_reports_http_status(
     assert str(status) in lines[-1]["error"]["message"]
 
 
-def _bridge_rpc_line(
-    method: str,
-    params: dict[str, Any] | None = None,
-    *,
-    msg_id: int | None = None,
-) -> bytes:
+def _bridge_rpc_line(method: str, params: dict[str, Any] | None = None, *, msg_id: int | None = None) -> bytes:
     payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
     if msg_id is not None:
         payload["id"] = msg_id
@@ -729,12 +684,7 @@ class _PhasedAckGatedSource(_AckGatedSource):
     """Deliver phase-1 chunks, wait for `phase1_gate`, deliver phase-2 chunks, then hold EOF until `eof_gate`."""
 
     def __init__(
-        self,
-        phase1: tuple[bytes, ...],
-        phase2: tuple[bytes, ...],
-        *,
-        phase1_gate: anyio.Event,
-        eof_gate: anyio.Event,
+        self, phase1: tuple[bytes, ...], phase2: tuple[bytes, ...], *, phase1_gate: anyio.Event, eof_gate: anyio.Event
     ) -> None:
         super().__init__(*phase1, gate=eof_gate)
         self._phase2 = b"".join(phase2)
@@ -816,11 +766,7 @@ async def test_bridge_2025_sse_readiness_sequential_subscribe_and_session_delete
     async with app.lifespan():
         with anyio.fail_after(5):
             exit_code = await run_stdio_streamable_http_bridge(
-                "http://mcp-stdio/mcp",
-                transport=transport,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
+                "http://mcp-stdio/mcp", transport=transport, stdin=stdin, stdout=stdout, stderr=stderr
             )
         assert transport.session_ids
         created_sid = transport.session_ids[0]
@@ -873,11 +819,7 @@ async def test_bridge_2025_ignores_405_when_server_disables_get_sse() -> None:
                 "http://mcp-stdio/mcp",
                 transport=transport,
                 stdin=BridgeQueuedBytesSource(
-                    _bridge_rpc_line(
-                        "initialize",
-                        {"protocolVersion": "2025-11-25", "capabilities": {}},
-                        msg_id=1,
-                    ),
+                    _bridge_rpc_line("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}}, msg_id=1),
                     _bridge_rpc_line("notifications/initialized"),
                     _bridge_rpc_line("ping", {}, msg_id=2),
                     _bridge_rpc_line("tools/list", {}, msg_id=3),
@@ -918,11 +860,7 @@ async def test_bridge_terminates_empty_next_cursor_and_sequences_set_logging_lev
                 "http://mcp-stdio/mcp",
                 transport=transport,
                 stdin=BridgeQueuedBytesSource(
-                    _bridge_rpc_line(
-                        "initialize",
-                        {"protocolVersion": "2025-11-25", "capabilities": {}},
-                        msg_id=1,
-                    ),
+                    _bridge_rpc_line("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}}, msg_id=1),
                     _bridge_rpc_line("notifications/initialized"),
                     _bridge_rpc_line("logging/setLevel", {"level": "error"}, msg_id=2),
                     _bridge_rpc_line("tools/call", {"name": "bridge_log", "arguments": {}}, msg_id=3),
@@ -951,25 +889,17 @@ async def test_bridge_empty_next_cursor_stops_tool_header_pagination(monkeypatch
             return httpx2.Response(
                 200,
                 headers={"content-type": "application/json"},
-                content=encode_json(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": body["id"],
-                        "result": {"tools": [], "nextCursor": ""},
-                    }
-                ),
+                content=encode_json({"jsonrpc": "2.0", "id": body["id"], "result": {"tools": [], "nextCursor": ""}}),
                 request=request,
             )
         return httpx2.Response(
             200,
             headers={"content-type": "application/json"},
-            content=encode_json(
-                {
-                    "jsonrpc": "2.0",
-                    "id": body["id"],
-                    "result": {"content": [{"type": "text", "text": "ok"}], "isError": False},
-                }
-            ),
+            content=encode_json({
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {"content": [{"type": "text", "text": "ok"}], "isError": False},
+            }),
             request=request,
         )
 
@@ -979,7 +909,7 @@ async def test_bridge_empty_next_cursor_stops_tool_header_pagination(monkeypatch
         exit_code = await run_stdio_streamable_http_bridge(
             ENDPOINT,
             stdin=BridgeQueuedBytesSource(
-                _bridge_rpc_line("tools/call", {"name": "demo", "arguments": {"x": "1"}}, msg_id=1),
+                _bridge_rpc_line("tools/call", {"name": "demo", "arguments": {"x": "1"}}, msg_id=1)
             ),
             stdout=stdout,
             stderr=io.StringIO(),
@@ -1006,40 +936,36 @@ async def test_bridge_disables_redirects_stops_duplicate_cursors_and_filters_inv
             return httpx2.Response(
                 200,
                 headers={"content-type": "application/json"},
-                content=encode_json(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": body["id"],
-                        "result": {
-                            "tools": [
-                                {
-                                    "name": "demo",
-                                    "inputSchema": {
-                                        "type": "object",
-                                        "properties": {
-                                            "ok": {"type": "string", "x-mcp-header": "Tenant"},
-                                            "bad": {"type": "string", "x-mcp-header": "Bad Header\r\nX-Inj: 1"},
-                                        },
+                content=encode_json({
+                    "jsonrpc": "2.0",
+                    "id": body["id"],
+                    "result": {
+                        "tools": [
+                            {
+                                "name": "demo",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "ok": {"type": "string", "x-mcp-header": "Tenant"},
+                                        "bad": {"type": "string", "x-mcp-header": "Bad Header\r\nX-Inj: 1"},
                                     },
-                                }
-                            ],
-                            "nextCursor": "repeat-cursor",
-                        },
-                    }
-                ),
+                                },
+                            }
+                        ],
+                        "nextCursor": "repeat-cursor",
+                    },
+                }),
                 request=request,
             )
         captured_call_headers.update({k.lower(): v for k, v in request.headers.items()})
         return httpx2.Response(
             200,
             headers={"content-type": "application/json"},
-            content=encode_json(
-                {
-                    "jsonrpc": "2.0",
-                    "id": body["id"],
-                    "result": {"content": [{"type": "text", "text": "ok"}], "isError": False},
-                }
-            ),
+            content=encode_json({
+                "jsonrpc": "2.0",
+                "id": body["id"],
+                "result": {"content": [{"type": "text", "text": "ok"}], "isError": False},
+            }),
             request=request,
         )
 
@@ -1059,7 +985,7 @@ async def test_bridge_disables_redirects_stops_duplicate_cursors_and_filters_inv
         exit_code = await run_stdio_streamable_http_bridge(
             ENDPOINT,
             stdin=BridgeQueuedBytesSource(
-                _bridge_rpc_line("tools/call", {"name": "demo", "arguments": {"ok": "acme", "bad": "x"}}, msg_id=1),
+                _bridge_rpc_line("tools/call", {"name": "demo", "arguments": {"ok": "acme", "bad": "x"}}, msg_id=1)
             ),
             stdout=stdout,
             stderr=io.StringIO(),
@@ -1107,20 +1033,12 @@ async def test_bridge_reinitialize_across_protocol_versions(second_version: str)
 
     stdin = _PhasedAckGatedSource(
         phase1=(
-            _bridge_rpc_line(
-                "initialize",
-                {"protocolVersion": "2025-11-25", "capabilities": {}},
-                msg_id=1,
-            ),
+            _bridge_rpc_line("initialize", {"protocolVersion": "2025-11-25", "capabilities": {}}, msg_id=1),
             _bridge_rpc_line("notifications/initialized"),
             _bridge_rpc_line("ping", {}, msg_id=2),
         ),
         phase2=(
-            _bridge_rpc_line(
-                "initialize",
-                {"protocolVersion": second_version, "capabilities": {}},
-                msg_id=3,
-            ),
+            _bridge_rpc_line("initialize", {"protocolVersion": second_version, "capabilities": {}}, msg_id=3),
             _bridge_rpc_line("tools/list", {}, msg_id=4),
         ),
         phase1_gate=stdout.ready,
@@ -1131,11 +1049,7 @@ async def test_bridge_reinitialize_across_protocol_versions(second_version: str)
     async with app.lifespan():
         with anyio.fail_after(5):
             exit_code = await run_stdio_streamable_http_bridge(
-                "http://mcp-stdio/mcp",
-                transport=transport,
-                stdin=stdin,
-                stdout=stdout,
-                stderr=stderr,
+                "http://mcp-stdio/mcp", transport=transport, stdin=stdin, stdout=stdout, stderr=stderr
             )
 
     assert exit_code == 0
@@ -1175,8 +1089,7 @@ async def test_bridge_reinitialize_across_protocol_versions(second_version: str)
 @pytest.mark.anyio
 @pytest.mark.parametrize("failure_mode", ["http_error", "jsonrpc_error"])
 async def test_bridge_failed_reinitialize_clears_prior_session_state(
-    monkeypatch: pytest.MonkeyPatch,
-    failure_mode: str,
+    monkeypatch: pytest.MonkeyPatch, failure_mode: str
 ) -> None:
     requests: list[httpx2.Request] = []
     call_count = 0
@@ -1222,9 +1135,12 @@ async def test_bridge_failed_reinitialize_clears_prior_session_state(
         stderr=io.StringIO(),
         max_event_size=None,
     ) as client:
-        await client.post_message(
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}
-        )
+        await client.post_message({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"},
+        })
         initial_session_id = client._session_id
         initial_version = client._negotiated_version
         assert initial_session_id == "sid-1"
@@ -1275,7 +1191,7 @@ async def test_bridge_sends_initialize_with_mcp_meta_as_a_2025_handshake() -> No
                             "_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"},
                         },
                         msg_id=1,
-                    ),
+                    )
                 ),
                 stdout=stdout,
                 stderr=io.StringIO(),
@@ -1292,15 +1208,10 @@ async def test_bridge_sends_initialize_with_mcp_meta_as_a_2025_handshake() -> No
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("requested_version", "expected_version", "expects_session"),
-    [
-        ("2026-07-28", "2026-07-28", False),
-        ("2027-01-01", "2025-11-25", True),
-    ],
+    [("2026-07-28", "2026-07-28", False), ("2027-01-01", "2025-11-25", True)],
 )
 async def test_bridge_legacy_initialize_omits_protocol_header_and_negotiates(
-    requested_version: str,
-    expected_version: str,
-    expects_session: bool,
+    requested_version: str, expected_version: str, expects_session: bool
 ) -> None:
     @get("/echo", mcp_tool="echo")
     async def echo() -> dict[str, str]:
@@ -1319,9 +1230,7 @@ async def test_bridge_legacy_initialize_omits_protocol_header_and_negotiates(
                 transport=transport,
                 stdin=BridgeQueuedBytesSource(
                     _bridge_rpc_line(
-                        "initialize",
-                        {"protocolVersion": requested_version, "capabilities": {}},
-                        msg_id=1,
+                        "initialize", {"protocolVersion": requested_version, "capabilities": {}}, msg_id=1
                     ),
                     _bridge_rpc_line("tools/list", {}, msg_id=2),
                 ),
@@ -1345,8 +1254,7 @@ async def test_bridge_legacy_initialize_omits_protocol_header_and_negotiates(
 @pytest.mark.anyio
 @pytest.mark.parametrize("bad_payload", [{}, ["bad"], "text", {"result": {}}])
 async def test_bridge_rejects_non_jsonrpc_2xx_application_json_response(
-    monkeypatch: pytest.MonkeyPatch,
-    bad_payload: Any,
+    monkeypatch: pytest.MonkeyPatch, bad_payload: Any
 ) -> None:
     async def handler(request: httpx2.Request) -> httpx2.Response:
         return httpx2.Response(200, json=bad_payload, request=request)
@@ -1356,10 +1264,7 @@ async def test_bridge_rejects_non_jsonrpc_2xx_application_json_response(
     stderr = io.StringIO()
 
     exit_code = await run_stdio_streamable_http_bridge(
-        ENDPOINT,
-        stdin=BridgeQueuedBytesSource(_bridge_rpc_line("ping", {}, msg_id=1)),
-        stdout=stdout,
-        stderr=stderr,
+        ENDPOINT, stdin=BridgeQueuedBytesSource(_bridge_rpc_line("ping", {}, msg_id=1)), stdout=stdout, stderr=stderr
     )
 
     assert exit_code == 1
@@ -1376,14 +1281,10 @@ async def test_bridge_skips_stdout_for_notification_responses(monkeypatch: pytes
         body = decode_json(request.content)
         if body.get("method") == "notifications/initialized":
             return httpx2.Response(
-                200,
-                json={"jsonrpc": "2.0", "id": None, "result": {"ignored": True}},
-                request=request,
+                200, json={"jsonrpc": "2.0", "id": None, "result": {"ignored": True}}, request=request
             )
         return httpx2.Response(
-            200,
-            json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"ok": True}},
-            request=request,
+            200, json={"jsonrpc": "2.0", "id": body.get("id"), "result": {"ok": True}}, request=request
         )
 
     _patch_async_client(monkeypatch, handler)
@@ -1393,8 +1294,7 @@ async def test_bridge_skips_stdout_for_notification_responses(monkeypatch: pytes
     exit_code = await run_stdio_streamable_http_bridge(
         ENDPOINT,
         stdin=BridgeQueuedBytesSource(
-            _bridge_rpc_line("notifications/initialized"),
-            _bridge_rpc_line("ping", {}, msg_id=1),
+            _bridge_rpc_line("notifications/initialized"), _bridge_rpc_line("ping", {}, msg_id=1)
         ),
         stdout=stdout,
         stderr=stderr,
@@ -1413,12 +1313,7 @@ async def test_bridge_skips_stdout_for_sse_notification_response_envelopes(monke
             b'data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed","params":{}}\n\n'
             b'data: {"jsonrpc":"2.0","id":null,"result":{"ignored":true}}\n\n'
         )
-        return httpx2.Response(
-            200,
-            content=sse_body,
-            headers={"content-type": "text/event-stream"},
-            request=request,
-        )
+        return httpx2.Response(200, content=sse_body, headers={"content-type": "text/event-stream"}, request=request)
 
     _patch_async_client(monkeypatch, handler)
     stdout = BridgeBytesSink()

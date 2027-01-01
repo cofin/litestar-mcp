@@ -69,23 +69,16 @@ def test_plugin_completions_config_init_and_post_startup_invalidation() -> None:
             invalidations.append("invalidated")
 
         async def __call__(
-            self,
-            request: Any,
-            context: Any,
-            call_next: Callable[[Any, Any], Awaitable[dict[str, Any] | None]],
+            self, request: Any, context: Any, call_next: Callable[[Any, Any], Awaitable[dict[str, Any] | None]]
         ) -> dict[str, Any] | None:
             return await call_next(request, context)
 
     plugin = LitestarMCP(
-        config=MCPConfig(completions=[config_complete], middleware=[_StubMiddleware()]),
-        completions=[init_complete],
+        config=MCPConfig(completions=[config_complete], middleware=[_StubMiddleware()]), completions=[init_complete]
     )
     assert plugin.registry.completions.resolve(CompletionRef(type="ref/prompt", name="review"), "target") is not None
     assert (
-        plugin.registry.completions.resolve(
-            CompletionRef(type="ref/resource", uri="repo://{owner}/{name}"),
-            "owner",
-        )
+        plugin.registry.completions.resolve(CompletionRef(type="ref/resource", uri="repo://{owner}/{name}"), "owner")
         is not None
     )
 
@@ -170,9 +163,7 @@ def test_elicitation_route_preserves_explicit_user_dependency() -> None:
         },
         sync_to_thread=False,
     )
-    def explicit_deploy(
-        approval: Annotated[_ApprovalPayload, Elicit("Approve?")],
-    ) -> dict[str, Any]:
+    def explicit_deploy(approval: Annotated[_ApprovalPayload, Elicit("Approve?")]) -> dict[str, Any]:
         return {"approved": approval.approved, "reason": approval.reason}
 
     app = Litestar(route_handlers=[explicit_deploy], plugins=[LitestarMCP()])
@@ -190,16 +181,11 @@ def test_elicitation_controller_and_dynamic_handler_mount_cleanly() -> None:
 
         @mcp_tool(name="ctrl_deploy")
         @get("/deploy", sync_to_thread=False)
-        def deploy(
-            self,
-            approval: Annotated[_ApprovalPayload, Elicit("Approve controller deploy?")],
-        ) -> dict[str, Any]:
+        def deploy(self, approval: Annotated[_ApprovalPayload, Elicit("Approve controller deploy?")]) -> dict[str, Any]:
             return {"approved": approval.approved}
 
     @get("/dyn-deploy", mcp_tool="dyn_deploy", sync_to_thread=False)
-    def dyn_deploy(
-        approval: Annotated[_ApprovalPayload, Elicit("Approve dynamic deploy?")],
-    ) -> dict[str, Any]:
+    def dyn_deploy(approval: Annotated[_ApprovalPayload, Elicit("Approve dynamic deploy?")]) -> dict[str, Any]:
         return {"approved": approval.approved}
 
     plugin = LitestarMCP()
@@ -268,9 +254,7 @@ def test_attach_elicitation_dependencies_skips_synthesized_tool_handlers() -> No
     """Synthesized `@mcp.tool` / `Tool` endpoints skip `Provide` attachment."""
 
     @get("/synth", opt={"_mcp_synthesized_tool": True}, sync_to_thread=False)
-    def synth_endpoint(
-        approval: Annotated[_ApprovalPayload, Elicit("Approve?")],
-    ) -> dict[str, Any]:
+    def synth_endpoint(approval: Annotated[_ApprovalPayload, Elicit("Approve?")]) -> dict[str, Any]:
         return {"approved": approval.approved}
 
     initial_deps = synth_endpoint.dependencies

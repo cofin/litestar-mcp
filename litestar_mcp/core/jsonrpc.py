@@ -89,10 +89,7 @@ class JSONRPCMiddleware(Protocol):
     """Async middleware wrapping `JSONRPCRouter.dispatch`."""
 
     async def __call__(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Intercept a JSON-RPC request and delegate to `call_next`."""
         ...
@@ -186,11 +183,7 @@ class JSONRPCRouter:
                 return None
             return _error_response(
                 request.id,
-                JSONRPCError(
-                    code=INTERNAL_ERROR,
-                    message="Internal error",
-                    data={"error": type(exc).__name__},
-                ),
+                JSONRPCError(code=INTERNAL_ERROR, message="Internal error", data={"error": type(exc).__name__}),
             )
 
 

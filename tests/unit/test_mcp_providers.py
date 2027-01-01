@@ -18,12 +18,7 @@ import pytest
 from litestar import Litestar, get
 
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCErrorException
-from litestar_mcp.mcp._network import (
-    OutboundURLPolicy,
-    URLPolicyError,
-    resolve_and_validate_url,
-    validate_outbound_url,
-)
+from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
 from litestar_mcp.mcp.app import MCP
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.plugin import LitestarMCP
@@ -48,10 +43,7 @@ _UNSPECIFIED_IPV4 = str(ipaddress.IPv4Address(0))
 class _FakeRemoteClient:
     """In-memory fake `RemoteMCPClient` recording calls and returning scripted responses."""
 
-    def __init__(
-        self,
-        handler: Callable[[str, dict[str, Any]], dict[str, Any]],
-    ) -> None:
+    def __init__(self, handler: Callable[[str, dict[str, Any]], dict[str, Any]]) -> None:
         self._handler = handler
         self.calls: list[tuple[str, dict[str, Any]]] = []
 
@@ -97,18 +89,12 @@ class _SimpleProvider:
     ) -> Sequence[ResourceTemplateDescriptor]:
         return [
             ResourceTemplateDescriptor(
-                uri_template="simple://items/{item_id}",
-                name="item_tpl",
-                source_provider=self._name,
+                uri_template="simple://items/{item_id}", name="item_tpl", source_provider=self._name
             )
         ]
 
     async def read_resource(
-        self,
-        uri: str,
-        context: MCPRequestContext | None = None,
-        *,
-        version: str | None = None,
+        self, uri: str, context: MCPRequestContext | None = None, *, version: str | None = None
     ) -> dict[str, Any]:
         self.resource_reads.append((uri, version))
         return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": f"read:{uri}:{version}"}]}
@@ -187,10 +173,7 @@ class _SimpleProvider:
         ("https://api.example.com:99999/mcp", OutboundURLPolicy(allowed_hosts=("api.example.com",))),
     ],
 )
-def test_validate_outbound_url_rejects_disallowed_targets(
-    url: str,
-    policy: OutboundURLPolicy | None,
-) -> None:
+def test_validate_outbound_url_rejects_disallowed_targets(url: str, policy: OutboundURLPolicy | None) -> None:
     """`validate_outbound_url` fails closed on invalid syntax, scheme, allowlist, and SSRF targets."""
     with pytest.raises(URLPolicyError):
         validate_outbound_url(url, policy=policy)
@@ -199,48 +182,23 @@ def test_validate_outbound_url_rejects_disallowed_targets(
 @pytest.mark.parametrize(
     ("url", "policy"),
     [
-        (
-            "https://api.example.com/mcp",
-            OutboundURLPolicy(allowed_hosts=("api.example.com",)),
-        ),
-        (
-            "HTTPS://API.Example.COM:443/mcp?foo=bar",
-            OutboundURLPolicy(allowed_hosts=("api.example.com:443",)),
-        ),
-        (
-            "https://api.example.com:8443/mcp",
-            OutboundURLPolicy(allowed_hosts=("api.example.com:8443",)),
-        ),
-        (
-            "http://api.example.com/mcp",
-            OutboundURLPolicy(allowed_hosts=("api.example.com",), allow_insecure_http=True),
-        ),
-        (
-            "https://93.184.216.34/mcp",
-            OutboundURLPolicy(allowed_hosts=("93.184.216.34",)),
-        ),
+        ("https://api.example.com/mcp", OutboundURLPolicy(allowed_hosts=("api.example.com",))),
+        ("HTTPS://API.Example.COM:443/mcp?foo=bar", OutboundURLPolicy(allowed_hosts=("api.example.com:443",))),
+        ("https://api.example.com:8443/mcp", OutboundURLPolicy(allowed_hosts=("api.example.com:8443",))),
+        ("http://api.example.com/mcp", OutboundURLPolicy(allowed_hosts=("api.example.com",), allow_insecure_http=True)),
+        ("https://93.184.216.34/mcp", OutboundURLPolicy(allowed_hosts=("93.184.216.34",))),
         (
             "https://[2606:2800:220:1:248:1893:25c8:1946]/mcp",
             OutboundURLPolicy(allowed_hosts=("[2606:2800:220:1:248:1893:25c8:1946]:443",)),
         ),
         (
             "http://127.0.0.1:8000/mcp",
-            OutboundURLPolicy(
-                allowed_hosts=("127.0.0.1:8000",),
-                allow_insecure_http=True,
-                allow_private_networks=True,
-            ),
+            OutboundURLPolicy(allowed_hosts=("127.0.0.1:8000",), allow_insecure_http=True, allow_private_networks=True),
         ),
-        (
-            "https://api.example.com/mcp",
-            OutboundURLPolicy(require_host_allowlist=False),
-        ),
+        ("https://api.example.com/mcp", OutboundURLPolicy(require_host_allowlist=False)),
     ],
 )
-def test_validate_outbound_url_accepts_permitted_targets(
-    url: str,
-    policy: OutboundURLPolicy,
-) -> None:
+def test_validate_outbound_url_accepts_permitted_targets(url: str, policy: OutboundURLPolicy) -> None:
     """`validate_outbound_url` returns valid allowlisted URLs unchanged."""
     assert validate_outbound_url(url, policy=policy) == url
 
@@ -260,16 +218,12 @@ def test_validate_outbound_url_accepts_permitted_targets(
     ],
 )
 async def test_resolve_and_validate_url_rejects_private_dns_results(
-    monkeypatch: pytest.MonkeyPatch,
-    resolved_ips: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch, resolved_ips: tuple[str, ...]
 ) -> None:
     """`resolve_and_validate_url` blocks DNS responses containing any non-global address."""
 
     def fake_getaddrinfo(
-        host: str,
-        port: int,
-        family: int = 0,
-        socktype: int = 0,
+        host: str, port: int, family: int = 0, socktype: int = 0
     ) -> list[tuple[int, int, int, str, tuple[Any, ...]]]:
         entries: list[tuple[int, int, int, str, tuple[Any, ...]]] = []
         for ip in resolved_ips:
@@ -293,10 +247,7 @@ async def test_resolve_and_validate_url_accepts_global_dns_and_handles_dns_error
     recorded: list[tuple[str, int, int, int]] = []
 
     def fake_global(
-        host: str,
-        port: int,
-        family: int = 0,
-        socktype: int = 0,
+        host: str, port: int, family: int = 0, socktype: int = 0
     ) -> list[tuple[int, int, int, str, tuple[str, int]]]:
         recorded.append((host, port, family, socktype))
         return [(socket.AF_INET, socket.SOCK_STREAM, 0, "", ("93.184.216.34", port))]
@@ -419,11 +370,7 @@ def test_resource_template_and_prompt_descriptors_to_mcp_dict() -> None:
         "mimeType": "application/json",
     }
 
-    template = ResourceTemplateDescriptor(
-        uri_template="app://items/{item_id}",
-        name="item",
-        version="1.2.0",
-    )
+    template = ResourceTemplateDescriptor(uri_template="app://items/{item_id}", name="item", version="1.2.0")
     assert template.to_mcp_dict() == {
         "uriTemplate": "app://items/{item_id}",
         "name": "item",
@@ -434,11 +381,7 @@ def test_resource_template_and_prompt_descriptors_to_mcp_dict() -> None:
 
     prompt_args = [{"name": "topic", "required": True}]
     prompt = PromptDescriptor(
-        name="summarize",
-        title="Summarize",
-        description="Summarize text",
-        arguments=prompt_args,
-        version="3.0.0",
+        name="summarize", title="Summarize", description="Summarize text", arguments=prompt_args, version="3.0.0"
     )
     prompt_dict = prompt.to_mcp_dict()
     assert prompt_dict == {
@@ -471,11 +414,7 @@ async def test_local_provider_delegates_callbacks_and_exact_version() -> None:
         return [tool_desc]
 
     async def call_tool(
-        name: str,
-        arguments: dict[str, Any],
-        ctx: MCPRequestContext | None,
-        version: str | None,
-        exact_version: bool,
+        name: str, arguments: dict[str, Any], ctx: MCPRequestContext | None, version: str | None, exact_version: bool
     ) -> dict[str, Any]:
         recorded_tool_calls.append((name, arguments, ctx, version, exact_version))
         return {"content": [{"type": "text", "text": f"{name}@{version}:{exact_version}"}], "isError": False}
@@ -487,10 +426,7 @@ async def test_local_provider_delegates_callbacks_and_exact_version() -> None:
         return [tpl_desc]
 
     async def read_resource(
-        uri: str,
-        ctx: MCPRequestContext | None,
-        version: str | None,
-        exact_version: bool,
+        uri: str, ctx: MCPRequestContext | None, version: str | None, exact_version: bool
     ) -> dict[str, Any]:
         recorded_resource_reads.append((uri, ctx, version, exact_version))
         return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": f"{version}:{exact_version}"}]}
@@ -499,11 +435,7 @@ async def test_local_provider_delegates_callbacks_and_exact_version() -> None:
         return [prompt_desc]
 
     async def get_prompt(
-        name: str,
-        arguments: dict[str, str],
-        ctx: MCPRequestContext | None,
-        version: str | None,
-        exact_version: bool,
+        name: str, arguments: dict[str, str], ctx: MCPRequestContext | None, version: str | None, exact_version: bool
     ) -> dict[str, Any]:
         recorded_prompt_gets.append((name, arguments, ctx, version, exact_version))
         return {
@@ -533,10 +465,7 @@ async def test_local_provider_delegates_callbacks_and_exact_version() -> None:
     assert tool_res["content"][0]["text"] == "search@1.0.0:True"
     unversioned_res = await provider.call_tool("search", {}, ctx, version=None, exact_version=True)
     assert unversioned_res["content"][0]["text"] == "search@None:True"
-    assert recorded_tool_calls == [
-        ("search", {"q": "mcp"}, ctx, "1.0.0", True),
-        ("search", {}, ctx, None, True),
-    ]
+    assert recorded_tool_calls == [("search", {"q": "mcp"}, ctx, "1.0.0", True), ("search", {}, ctx, None, True)]
 
     res_out = await provider.read_resource("local://doc", ctx, version=None, exact_version=True)
     assert res_out["contents"][0]["text"] == "None:True"
@@ -637,8 +566,7 @@ class _ClosableChildProvider:
         return []
 
     async def list_resource_templates(
-        self,
-        context: MCPRequestContext | None = None,
+        self, context: MCPRequestContext | None = None
     ) -> list[ResourceTemplateDescriptor]:
         return []
 
@@ -656,11 +584,7 @@ class _ClosableChildProvider:
         return {}
 
     async def read_resource(
-        self,
-        uri: str,
-        context: MCPRequestContext | None = None,
-        *,
-        version: str | None = None,
+        self, uri: str, context: MCPRequestContext | None = None, *, version: str | None = None
     ) -> dict[str, Any]:
         return {}
 
@@ -682,9 +606,7 @@ class _ClosableChildProvider:
 
 
 @pytest.mark.asyncio
-async def test_mounted_server_provider_collectors_version_meta_and_close(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_mounted_server_provider_collectors_version_meta_and_close(monkeypatch: pytest.MonkeyPatch) -> None:
     """`MountedServerProvider` uses `collect_*_descriptors`, injects frozen version meta, and closes child providers."""
     captured_calls: list[tuple[str, dict[str, Any], MCPRequestContext]] = []
 
@@ -732,22 +654,18 @@ async def test_mounted_server_provider_collectors_version_meta_and_close(
     ]
     resources = await provider.list_resources()
     assert [(r.uri, r.tags, r.version, r.source_provider) for r in resources] == [
-        ("child://r1", ("docs",), "1.1.0", "mounted_nested"),
+        ("child://r1", ("docs",), "1.1.0", "mounted_nested")
     ]
     templates = await provider.list_resource_templates()
     assert [(t.uri_template, t.tags, t.source_provider) for t in templates] == [
-        ("child://r/{item_id}", ("docs",), "mounted_nested"),
+        ("child://r/{item_id}", ("docs",), "mounted_nested")
     ]
     prompts = await provider.list_prompts()
     assert [(p.name, p.tags, p.version, p.source_provider) for p in prompts] == [
-        ("p1", ("ops",), "3.0.0", "mounted_nested"),
+        ("p1", ("ops",), "3.0.0", "mounted_nested")
     ]
 
-    caller_ctx = MCPRequestContext(
-        client_id="client-7",
-        owner_id="user:7",
-        meta=MappingProxyType({"trace": "abc"}),
-    )
+    caller_ctx = MCPRequestContext(client_id="client-7", owner_id="user:7", meta=MappingProxyType({"trace": "abc"}))
     await provider.call_tool("t1", {"x": 1}, caller_ctx, version="1.0.0")
     await provider.read_resource("child://r1", caller_ctx, version="1.1.0")
     await provider.get_prompt("p1", {"k": "v"}, caller_ctx, version="3.0.0")
@@ -819,11 +737,7 @@ def _build_proxy_rpc_handler() -> Callable[[str, dict[str, Any]], dict[str, Any]
             }
         return {
             "tools": [
-                {
-                    "name": "summarize",
-                    "description": "Summarize",
-                    "inputSchema": {"type": "object", "properties": {}},
-                }
+                {"name": "summarize", "description": "Summarize", "inputSchema": {"type": "object", "properties": {}}}
             ],
             "nextCursor": "page-2",
         }
@@ -832,12 +746,7 @@ def _build_proxy_rpc_handler() -> Callable[[str, dict[str, Any]], dict[str, Any]
         if params.get("cursor") is None:
             return {
                 "resources": [
-                    {
-                        "uri": "remote://a",
-                        "name": "a",
-                        "mimeType": "text/plain",
-                        "_meta": {VERSION_META_KEY: "1.0.0"},
-                    }
+                    {"uri": "remote://a", "name": "a", "mimeType": "text/plain", "_meta": {VERSION_META_KEY: "1.0.0"}}
                 ],
                 "nextCursor": "r-2",
             }
@@ -864,11 +773,7 @@ def _build_proxy_rpc_handler() -> Callable[[str, dict[str, Any]], dict[str, Any]
         "resources/list": list_resources,
         "resources/templates/list": lambda _params: {
             "resourceTemplates": [
-                {
-                    "uriTemplate": "remote://items/{item_id}",
-                    "name": "item_tpl",
-                    "_meta": {VERSION_META_KEY: "1.5.0"},
-                }
+                {"uriTemplate": "remote://items/{item_id}", "name": "item_tpl", "_meta": {VERSION_META_KEY: "1.5.0"}}
             ]
         },
         "prompts/list": lambda _params: {
@@ -988,10 +893,7 @@ async def test_proxy_provider_factory_lifecycle_and_page_cap() -> None:
     def infinite_pages(method: str, params: dict[str, Any]) -> dict[str, Any]:
         nonlocal page_counter
         page_counter += 1
-        return {
-            "tools": [{"name": f"tool_{page_counter}"}],
-            "nextCursor": f"cursor-{page_counter}",
-        }
+        return {"tools": [{"name": f"tool_{page_counter}"}], "nextCursor": f"cursor-{page_counter}"}
 
     @contextlib.asynccontextmanager
     async def client_factory(ctx: MCPRequestContext | None) -> AsyncIterator[RemoteMCPClient]:
@@ -1123,9 +1025,7 @@ def _make_fake_transforms_module(pipeline_events: list[str]) -> types.ModuleType
 
 
 @pytest.mark.asyncio
-async def test_scoped_provider_lazy_transform_dispatch(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_scoped_provider_lazy_transform_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     """`ScopedProvider` lazily invokes `litestar_mcp.mcp.transforms` helpers and forwards version selection."""
     recorded_local: list[tuple[str, str, str | None, bool]] = []
 
@@ -1133,30 +1033,19 @@ async def test_scoped_provider_lazy_transform_dispatch(
         return [ToolDescriptor(name="search")]
 
     async def local_call_tool(
-        name: str,
-        arguments: dict[str, Any],
-        ctx: MCPRequestContext | None,
-        version: str | None,
-        exact_version: bool,
+        name: str, arguments: dict[str, Any], ctx: MCPRequestContext | None, version: str | None, exact_version: bool
     ) -> dict[str, Any]:
         recorded_local.append(("tool", name, version, exact_version))
         return {"content": [{"type": "text", "text": f"{name}:{version}:{exact_version}"}], "isError": False}
 
     async def local_read_resource(
-        uri: str,
-        ctx: MCPRequestContext | None,
-        version: str | None,
-        exact_version: bool,
+        uri: str, ctx: MCPRequestContext | None, version: str | None, exact_version: bool
     ) -> dict[str, Any]:
         recorded_local.append(("resource", uri, version, exact_version))
         return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": f"{version}:{exact_version}"}]}
 
     async def local_get_prompt(
-        name: str,
-        arguments: dict[str, str],
-        ctx: MCPRequestContext | None,
-        version: str | None,
-        exact_version: bool,
+        name: str, arguments: dict[str, str], ctx: MCPRequestContext | None, version: str | None, exact_version: bool
     ) -> dict[str, Any]:
         recorded_local.append(("prompt", name, version, exact_version))
         return {"messages": [{"role": "user", "content": {"type": "text", "text": f"{version}:{exact_version}"}}]}
@@ -1299,9 +1188,7 @@ def _build_exact_version_child(*, include_unversioned: bool) -> MCP:
 
 
 async def _invoke_mounted_exact_unversioned(
-    provider: MountedServerProvider,
-    kind: str,
-    caller_ctx: MCPRequestContext,
+    provider: MountedServerProvider, kind: str, caller_ctx: MCPRequestContext
 ) -> dict[str, Any]:
     if kind == "tool":
         return await provider.call_tool("op", {}, caller_ctx, version=None, exact_version=True)

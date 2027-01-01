@@ -96,14 +96,7 @@ async def test_queued_turn_manager_enqueue() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "dynamic_context",
-    [
-        None,
-        "extra system rules",
-        {"region": "us-central1"},
-    ],
-)
+@pytest.mark.parametrize("dynamic_context", [None, "extra system rules", {"region": "us-central1"}])
 async def test_run_agent_turn_body_forwards_dynamic_context_and_principal_roles_scopes(
     dynamic_context: dict[str, Any] | str | None,
 ) -> None:
@@ -127,12 +120,7 @@ async def test_run_agent_turn_body_forwards_dynamic_context_and_principal_roles_
         "user_message": "Check context",
         "agent_name": "worker",
         "dynamic_context": dynamic_context,
-        "principal": {
-            "user_id": "user-7",
-            "tenant": "acme",
-            "roles": ["admin", "ops"],
-            "scopes": ["read", "write"],
-        },
+        "principal": {"user_id": "user-7", "tenant": "acme", "roles": ["admin", "ops"], "scopes": ["read", "write"]},
     }
 
     await _run_agent_turn_body(envelope)
@@ -177,23 +165,19 @@ async def test_run_agent_turn_body_reports_failed_on_error_frame() -> None:
     mock_channels = AsyncMock()
     set_channels_service(mock_channels)
 
-    res = await _run_agent_turn_body(
-        {
-            "session_id": "s-err",
-            "turn_id": "t-err",
-            "user_message": "fail",
-            "agent_name": "worker",
-        }
-    )
+    res = await _run_agent_turn_body({
+        "session_id": "s-err",
+        "turn_id": "t-err",
+        "user_message": "fail",
+        "agent_name": "worker",
+    })
     assert res["status"] == "failed"
     assert mock_channels.wait_published.await_args.kwargs["channels"] == ["litestar_mcp:agent:anonymous:t-err"]
     set_channels_service(None)
 
 
 @pytest.mark.anyio
-async def test_queued_turn_manager_raises_without_queue_service_or_enqueue(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_queued_turn_manager_raises_without_queue_service_or_enqueue(monkeypatch: pytest.MonkeyPatch) -> None:
     """QueuedTurnManager.enqueue_turn raises ImproperlyConfiguredException when no backend is available."""
     monkeypatch.setattr(tasks_mod, "run_agent_turn", object())
     manager = QueuedTurnManager(queue_service=None)

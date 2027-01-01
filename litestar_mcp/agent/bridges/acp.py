@@ -29,11 +29,7 @@ if TYPE_CHECKING:
     from litestar_mcp.agent.spec import Agent, AgentGroup
     from litestar_mcp.core.observability import TelemetryConfig
 
-__all__ = (
-    "acp_to_a2a",
-    "acp_to_tools",
-    "agent_to_acp",
-)
+__all__ = ("acp_to_a2a", "acp_to_tools", "agent_to_acp")
 
 _DEFAULT_MAX_CACHED_SESSIONS = 1024
 
@@ -148,23 +144,14 @@ def acp_to_tools(
     parameters: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "prompt": {
-                "type": "string",
-                "description": "Prompt text to send to the ACP agent.",
-            },
-            "session_id": {
-                "type": "string",
-                "description": "Optional ACP session identifier.",
-            },
+            "prompt": {"type": "string", "description": "Prompt text to send to the ACP agent."},
+            "session_id": {"type": "string", "description": "Optional ACP session identifier."},
         },
         "required": ["prompt"],
     }
 
     async def _invoke_acp_prompt(
-        prompt: str,
-        session_id: str | None = None,
-        *,
-        _tool_context: ToolContext | None = None,
+        prompt: str, session_id: str | None = None, *, _tool_context: ToolContext | None = None
     ) -> dict[str, Any]:
         active_session_id = session_id or pinned_session_id
         if not active_session_id:
@@ -184,20 +171,9 @@ def acp_to_tools(
 
         async with pool.prompt_lock(active_session_id):
             result = await client.prompt(active_session_id, prompt, on_update=_collect_update)
-        return {
-            "session_id": active_session_id,
-            "stop_reason": result.get("stopReason"),
-            "text": "".join(chunks),
-        }
+        return {"session_id": active_session_id, "stop_reason": result.get("stopReason"), "text": "".join(chunks)}
 
-    return [
-        Tool.from_schema(
-            name=name,
-            description=description,
-            parameters=parameters,
-            call=_invoke_acp_prompt,
-        )
-    ]
+    return [Tool.from_schema(name=name, description=description, parameters=parameters, call=_invoke_acp_prompt)]
 
 
 async def _create_acp_session(client: "ACPClient", cwd: str) -> str:
@@ -218,10 +194,7 @@ def _resolve_a2a_endpoint(path: str, base_url: str) -> tuple[str, str]:
     return route_path, f"{base_url.rstrip('/')}{route_path}"
 
 
-def _resolve_context_owner(
-    call_context: Any,
-    owner_resolver: "Callable[[Any], str]",
-) -> str:
+def _resolve_context_owner(call_context: Any, owner_resolver: "Callable[[Any], str]") -> str:
     """Resolve an owner key from an A2A `ServerCallContext`, defaulting to `ANONYMOUS_OWNER`."""
     if call_context is None:
         return ANONYMOUS_OWNER
@@ -320,34 +293,17 @@ class _ACPSessionPool:
 
 
 def _build_acp_a2a_executor(
-    client: "ACPClient",
-    cwd: str,
-    *,
-    owner_resolver: "Callable[[Any], str]",
+    client: "ACPClient", cwd: str, *, owner_resolver: "Callable[[Any], str]"
 ) -> "AgentExecutor":
     """Create an `AgentExecutor` subclass bridging owner-isolated A2A contexts onto an `ACPClient`."""
     from a2a.server.agent_execution import AgentExecutor, RequestContext
     from a2a.server.events import EventQueue
-    from a2a.types import (
-        Artifact,
-        Part,
-        Task,
-        TaskArtifactUpdateEvent,
-        TaskState,
-        TaskStatus,
-        TaskStatusUpdateEvent,
-    )
+    from a2a.types import Artifact, Part, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus, TaskStatusUpdateEvent
 
     pool = _ACPSessionPool(client, cwd)
 
     async def _emit_artifact(
-        event_queue: EventQueue,
-        task_key: str,
-        context_id: str,
-        text: str,
-        *,
-        append: bool,
-        last_chunk: bool,
+        event_queue: EventQueue, task_key: str, context_id: str, text: str, *, append: bool, last_chunk: bool
     ) -> None:
         await event_queue.enqueue_event(
             TaskArtifactUpdateEvent(
@@ -395,9 +351,7 @@ def _build_acp_a2a_executor(
             try:
                 async with pool.prompt_lock(acp_session_id):
                     prompt_result = await client.prompt(
-                        acp_session_id,
-                        context.get_user_input(),
-                        on_update=_on_acp_update,
+                        acp_session_id, context.get_user_input(), on_update=_on_acp_update
                     )
             finally:
                 pool.unbind_task(owner, task_key)
@@ -482,20 +436,10 @@ def acp_to_a2a(
     effective_task_store = task_store or InMemoryTaskStore(owner_resolver=effective_resolver)
     route_path, interface_url = _resolve_a2a_endpoint(path, base_url)
 
-    supported_interfaces = [
-        AgentInterface(
-            url=interface_url,
-            protocol_binding="JSONRPC",
-            protocol_version="1.0",
-        )
-    ]
+    supported_interfaces = [AgentInterface(url=interface_url, protocol_binding="JSONRPC", protocol_version="1.0")]
     if enable_http_json:
         supported_interfaces.append(
-            AgentInterface(
-                url=interface_url,
-                protocol_binding="HTTP+JSON",
-                protocol_version="1.0",
-            )
+            AgentInterface(url=interface_url, protocol_binding="HTTP+JSON", protocol_version="1.0")
         )
 
     card = AgentCard(
@@ -522,8 +466,4 @@ def acp_to_a2a(
         route_opt=dict(route_opt) if route_opt is not None else {},
         enable_http_json=enable_http_json,
     )
-    return LitestarA2A(
-        agent_card=card,
-        request_handler=request_handler,
-        config=config,
-    )
+    return LitestarA2A(agent_card=card, request_handler=request_handler, config=config)

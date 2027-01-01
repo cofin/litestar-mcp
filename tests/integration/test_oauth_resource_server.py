@@ -44,38 +44,31 @@ _PROXY_ISSUED_TOKEN = "test-proxy-issued-token-placeholder"
 
 
 def _make_static_oauth_config(
-    *,
-    required_scopes: tuple[str, ...] = ("mcp:read",),
-    realm: str | None = None,
+    *, required_scopes: tuple[str, ...] = ("mcp:read",), realm: str | None = None
 ) -> OAuthAuthConfig:
-    verifier = StaticTokenVerifier(
-        {
-            _ADMIN_TOKEN: VerifiedToken(
-                subject="alice",
-                client_id="cli-admin",
-                scopes=("mcp:read", "mcp:write"),
-                claims={"sub": "alice", "roles": ["admin"]},
-            ),
-            _USER_TOKEN: VerifiedToken(
-                subject="carol",
-                client_id="cli-user",
-                scopes=("mcp:read", "mcp:write"),
-                claims={"sub": "carol", "roles": ["user"]},
-            ),
-            _READ_ONLY_TOKEN: VerifiedToken(
-                subject="dave",
-                client_id="cli-readonly",
-                scopes=("mcp:read",),
-                claims={"sub": "dave", "roles": ["admin"]},
-            ),
-            _BOB_TOKEN: VerifiedToken(
-                subject="bob",
-                client_id="cli-bob",
-                scopes=("mcp:read", "mcp:write"),
-                claims={"sub": "bob", "roles": ["admin"]},
-            ),
-        }
-    )
+    verifier = StaticTokenVerifier({
+        _ADMIN_TOKEN: VerifiedToken(
+            subject="alice",
+            client_id="cli-admin",
+            scopes=("mcp:read", "mcp:write"),
+            claims={"sub": "alice", "roles": ["admin"]},
+        ),
+        _USER_TOKEN: VerifiedToken(
+            subject="carol",
+            client_id="cli-user",
+            scopes=("mcp:read", "mcp:write"),
+            claims={"sub": "carol", "roles": ["user"]},
+        ),
+        _READ_ONLY_TOKEN: VerifiedToken(
+            subject="dave", client_id="cli-readonly", scopes=("mcp:read",), claims={"sub": "dave", "roles": ["admin"]}
+        ),
+        _BOB_TOKEN: VerifiedToken(
+            subject="bob",
+            client_id="cli-bob",
+            scopes=("mcp:read", "mcp:write"),
+            claims={"sub": "bob", "roles": ["admin"]},
+        ),
+    })
     metadata = OAuthMetadataConfig(
         resource="https://mcp.example.com/mcp",
         authorization_servers=("https://idp.example.com",),
@@ -83,20 +76,11 @@ def _make_static_oauth_config(
         required_scopes=required_scopes,
         resource_name="Integration MCP Resource",
     )
-    return OAuthAuthConfig(
-        verifier=verifier,
-        metadata=metadata,
-        realm=realm,
-    )
+    return OAuthAuthConfig(verifier=verifier, metadata=metadata, realm=realm)
 
 
 def _rpc_payload(method: str, params: dict[str, Any] | None = None, request_id: int = 1) -> dict[str, Any]:
-    return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "method": method,
-        "params": params if params is not None else {},
-    }
+    return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params if params is not None else {}}
 
 
 def test_mcp_config_rejects_invalid_oauth_type() -> None:
@@ -109,18 +93,12 @@ def test_mcp_config_rejects_invalid_oauth_type() -> None:
     ("method", "headers", "json_payload"),
     [
         ("POST", {}, _rpc_payload("tools/list")),
-        (
-            "GET",
-            {"Accept": "text/event-stream", MCP_PROTOCOL_VERSION_HEADER: "2025-11-25"},
-            None,
-        ),
+        ("GET", {"Accept": "text/event-stream", MCP_PROTOCOL_VERSION_HEADER: "2025-11-25"}, None),
         ("DELETE", {MCP_PROTOCOL_VERSION_HEADER: "2025-11-25"}, None),
     ],
 )
 def test_oauth_resource_server_discovery_and_bearer_challenge(
-    method: str,
-    headers: dict[str, str],
-    json_payload: dict[str, Any] | None,
+    method: str, headers: dict[str, str], json_payload: dict[str, Any] | None
 ) -> None:
     """Verify RFC 9728 discovery, route isolation, OPTIONS passthrough, and 401 Bearer challenges."""
 
@@ -173,9 +151,7 @@ def test_oauth_resource_server_discovery_and_bearer_challenge(
         assert body["error"] == "unauthorized"
 
         invalid = client.post(
-            "/mcp",
-            headers={"Authorization": f"Bearer {_INVALID_TOKEN}"},
-            json=_rpc_payload("tools/list"),
+            "/mcp", headers={"Authorization": f"Bearer {_INVALID_TOKEN}"}, json=_rpc_payload("tools/list")
         )
         assert invalid.status_code == 401
         invalid_www = invalid.headers.get("www-authenticate", "")
@@ -188,10 +164,7 @@ def test_oauth_with_mcp_guards_enforces_401_before_guard_and_binds_principal() -
     """Verify Host/Origin rejection and OAuth 401 precede MCPConfig.guards, and guards observe bound principal."""
     guard_observations: list[tuple[str | None, list[str]]] = []
 
-    async def admin_guard(
-        connection: ASGIConnection[Any, Any, Any, Any],
-        _: BaseRouteHandler,
-    ) -> None:
+    async def admin_guard(connection: ASGIConnection[Any, Any, Any, Any], _: BaseRouteHandler) -> None:
         user = connection.user
         auth = connection.auth
         subject = auth.subject if isinstance(auth, VerifiedToken) else None
@@ -206,11 +179,7 @@ def test_oauth_with_mcp_guards_enforces_401_before_guard_and_binds_principal() -
         return [{"id": "1", "name": "widget"}]
 
     plugin = LitestarMCP(
-        MCPConfig(
-            oauth=_make_static_oauth_config(),
-            guards=[admin_guard],
-            allowed_hosts=["testserver.local"],
-        )
+        MCPConfig(oauth=_make_static_oauth_config(), guards=[admin_guard], allowed_hosts=["testserver.local"])
     )
     app = Litestar(plugins=[plugin], route_handlers=[list_items])
 
@@ -241,17 +210,13 @@ def test_oauth_with_mcp_guards_enforces_401_before_guard_and_binds_principal() -
         assert guard_observations == []
 
         forbidden_user = client.post(
-            "/mcp",
-            headers={"Authorization": f"Bearer {_USER_TOKEN}"},
-            json=_rpc_payload("tools/list"),
+            "/mcp", headers={"Authorization": f"Bearer {_USER_TOKEN}"}, json=_rpc_payload("tools/list")
         )
         assert forbidden_user.status_code == 403
         assert guard_observations == [("carol", ["user"])]
 
         ok_list = client.post(
-            "/mcp",
-            headers={"Authorization": f"Bearer {_ADMIN_TOKEN}"},
-            json=_rpc_payload("tools/list"),
+            "/mcp", headers={"Authorization": f"Bearer {_ADMIN_TOKEN}"}, json=_rpc_payload("tools/list")
         )
         assert ok_list.status_code == 200
         assert "result" in ok_list.json()
@@ -272,29 +237,18 @@ async def test_oauth_scope_enforcement_and_tool_identity_propagation() -> None:
 
     @get("/whoami", opt={"mcp_tool": "whoami"})
     async def whoami(
-        request: Request[Any, Any, Any],
-        mcp_context: NamedDependency[MCPRequestContext],
+        request: Request[Any, Any, Any], mcp_context: NamedDependency[MCPRequestContext]
     ) -> dict[str, Any]:
         auth_obj = request.auth
         assert isinstance(auth_obj, VerifiedToken)
-        return {
-            "subject": auth_obj.subject,
-            "scopes": list(auth_obj.scopes),
-            "owner_id": mcp_context.owner_id,
-        }
+        return {"subject": auth_obj.subject, "scopes": list(auth_obj.scopes), "owner_id": mcp_context.owner_id}
 
-    plugin = LitestarMCP(
-        MCPConfig(
-            oauth=_make_static_oauth_config(required_scopes=("mcp:read", "mcp:write")),
-        )
-    )
+    plugin = LitestarMCP(MCPConfig(oauth=_make_static_oauth_config(required_scopes=("mcp:read", "mcp:write"))))
     app = Litestar(plugins=[plugin], route_handlers=[whoami])
 
     with TestClient(app=app) as client:
         insufficient = client.post(
-            "/mcp",
-            headers={"Authorization": f"Bearer {_READ_ONLY_TOKEN}"},
-            json=_rpc_payload("tools/list"),
+            "/mcp", headers={"Authorization": f"Bearer {_READ_ONLY_TOKEN}"}, json=_rpc_payload("tools/list")
         )
         assert insufficient.status_code == 403
         assert insufficient.json()["error"] == "insufficient_scope"
@@ -333,11 +287,7 @@ async def test_oauth_scope_enforcement_and_tool_identity_propagation() -> None:
             assert [tool["name"] for tool in tools] == ["whoami"]
 
             identity = await alice_client.call_tool("whoami", {})
-            assert identity == {
-                "subject": "alice",
-                "scopes": ["mcp:read", "mcp:write"],
-                "owner_id": "user:alice",
-            }
+            assert identity == {"subject": "alice", "scopes": ["mcp:read", "mcp:write"], "owner_id": "user:alice"}
 
             async with httpx2.AsyncClient(transport=ASGIStreamingTransport(app)) as bob_http:
                 bob_post = await bob_http.post(
@@ -404,16 +354,11 @@ async def test_oauth_jwt_verifier_end_to_end(monkeypatch: pytest.MonkeyPatch) ->
 
         @get("/profile", opt={"mcp_tool": "profile"})
         async def profile(
-            request: Request[Any, Any, Any],
-            mcp_context: NamedDependency[MCPRequestContext],
+            request: Request[Any, Any, Any], mcp_context: NamedDependency[MCPRequestContext]
         ) -> dict[str, Any]:
             auth_obj = request.auth
             assert isinstance(auth_obj, VerifiedToken)
-            return {
-                "subject": auth_obj.subject,
-                "issuer": auth_obj.issuer,
-                "owner_id": mcp_context.owner_id,
-            }
+            return {"subject": auth_obj.subject, "issuer": auth_obj.issuer, "owner_id": mcp_context.owner_id}
 
         plugin = LitestarMCP(MCPConfig(oauth=oauth_config))
         app = Litestar(plugins=[plugin], route_handlers=[profile])
@@ -445,11 +390,7 @@ async def test_oauth_jwt_verifier_end_to_end(monkeypatch: pytest.MonkeyPatch) ->
             assert [tool["name"] for tool in tools] == ["profile"]
 
             result = await client.call_tool("profile", {})
-            assert result == {
-                "subject": "alice",
-                "issuer": "https://idp.example.com",
-                "owner_id": "user:alice",
-            }
+            assert result == {"subject": "alice", "issuer": "https://idp.example.com", "owner_id": "user:alice"}
 
 
 def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
@@ -489,15 +430,11 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
         http_client=upstream_http,
     )
     oauth_config = OAuthAuthConfig(
-        verifier=StaticTokenVerifier(
-            {
-                _PROXY_ISSUED_TOKEN: VerifiedToken(
-                    subject="proxy-user",
-                    scopes=("mcp:read", "mcp:write"),
-                    claims={"sub": "proxy-user"},
-                )
-            }
-        ),
+        verifier=StaticTokenVerifier({
+            _PROXY_ISSUED_TOKEN: VerifiedToken(
+                subject="proxy-user", scopes=("mcp:read", "mcp:write"), claims={"sub": "proxy-user"}
+            )
+        }),
         metadata=OAuthMetadataConfig(
             resource="https://mcp.example.com/mcp",
             authorization_servers=("https://mcp.example.com",),
@@ -513,11 +450,7 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
         mcp_context: NamedDependency[MCPRequestContext],
         message: FromQuery[str] = "hello",
     ) -> dict[str, Any]:
-        return {
-            "message": message,
-            "owner_id": mcp_context.owner_id,
-            "subject": request.auth.subject,
-        }
+        return {"message": message, "owner_id": mcp_context.owner_id, "subject": request.auth.subject}
 
     plugin = LitestarMCP(MCPConfig(oauth=oauth_config))
     app = Litestar(plugins=[plugin], route_handlers=[echo])
@@ -564,9 +497,7 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
         txn_state = upstream_query["state"][0]
 
         cb = client.get(
-            "/oauth/callback",
-            params={"state": txn_state, "code": "upstream-code-123"},
-            follow_redirects=False,
+            "/oauth/callback", params={"state": txn_state, "code": "upstream-code-123"}, follow_redirects=False
         )
         assert cb.status_code == 302
         client_query = parse_qs(urlsplit(cb.headers["location"]).query)
@@ -594,19 +525,13 @@ def test_oauth_proxy_mounted_by_plugin_end_to_end() -> None:
 
         good_refresh = client.post(
             "/oauth/token",
-            data={
-                "grant_type": "refresh_token",
-                "client_id": client_id,
-                "refresh_token": proxy_refresh_token,
-            },
+            data={"grant_type": "refresh_token", "client_id": client_id, "refresh_token": proxy_refresh_token},
         )
         assert good_refresh.status_code == 200
         assert good_refresh.json()["access_token"] == _PROXY_ISSUED_TOKEN
 
         list_resp = client.post(
-            "/mcp",
-            headers={"Authorization": f"Bearer {access_token}"},
-            json=_rpc_payload("tools/list"),
+            "/mcp", headers={"Authorization": f"Bearer {access_token}"}, json=_rpc_payload("tools/list")
         )
         assert list_resp.status_code == 200
         assert [t["name"] for t in list_resp.json()["result"]["tools"]] == ["echo"]

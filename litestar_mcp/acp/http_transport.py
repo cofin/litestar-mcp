@@ -147,13 +147,7 @@ class ACPHTTPConnection:
             payload["params"] = self._normalize_params(params)
         await self._publisher(self.connection_id, payload)
 
-    async def send_request(
-        self,
-        method: "str",
-        params: "Any" = None,
-        *,
-        timeout: "float | None" = None,
-    ) -> "Any":
+    async def send_request(self, method: "str", params: "Any" = None, *, timeout: "float | None" = None) -> "Any":
         """Publish an outbound JSON-RPC 2.0 request and await the client response.
 
         Args:
@@ -188,7 +182,7 @@ class ACPHTTPConnection:
         try:
             await self._publisher(self.connection_id, payload)
             return await asyncio.wait_for(future, timeout=effective_timeout)
-        except asyncio.TimeoutError as exc:
+        except TimeoutError as exc:
             msg = f"ACP outbound request {method!r} timed out after {effective_timeout}s"
             raise TimeoutError(msg) from exc
         finally:
@@ -298,10 +292,7 @@ class ACPHTTPConnectionManager:
         return len(self._connections)
 
     async def create_connection(
-        self,
-        *,
-        owner_id: "str",
-        state: "ACPConnectionState | None" = None,
+        self, *, owner_id: "str", state: "ACPConnectionState | None" = None
     ) -> "ACPHTTPConnection":
         """Register and return a new owner-scoped ACP Streamable HTTP connection.
 
@@ -361,10 +352,7 @@ class ACPHTTPConnectionManager:
         return result
 
     async def open_sse_stream(
-        self,
-        connection_id: "str",
-        *,
-        owner_id: "str",
+        self, connection_id: "str", *, owner_id: "str"
     ) -> "tuple[str, AsyncGenerator[dict[str, Any], None]]":
         """Open a bounded SSE frame stream for an active owner-scoped HTTP connection.
 
@@ -397,9 +385,7 @@ class ACPHTTPConnectionManager:
                 raise StreamLimitExceeded(msg)
             stream_id = str(uuid4())
             stream = _SSEStream(
-                stream_id=stream_id,
-                connection_id=connection_id,
-                queue=asyncio.Queue(maxsize=self._queue_capacity),
+                stream_id=stream_id, connection_id=connection_id, queue=asyncio.Queue(maxsize=self._queue_capacity)
             )
             conn_streams[stream_id] = stream
         self._teardown_evicted(evicted)

@@ -64,12 +64,7 @@ def test_after_exception_fires_even_when_handler_recovers() -> "None":
 
     soft = "soft"
 
-    @post(
-        "/x",
-        exception_handlers={_ObservedError: recovery},
-        mcp_tool="x",
-        sync_to_thread=False,
-    )
+    @post("/x", exception_handlers={_ObservedError: recovery}, mcp_tool="x", sync_to_thread=False)
     def tool() -> "dict[str, str]":
         raise _ObservedError(soft)
 
@@ -94,12 +89,7 @@ def test_after_exception_failure_is_logged_and_swallowed(caplog: "pytest.LogCapt
     def tool() -> "dict[str, str]":
         raise _ObservedError(original)
 
-    app = Litestar(
-        route_handlers=[tool],
-        plugins=[LitestarMCP()],
-        after_exception=[broken],
-        **NO_LOGGING_KWARGS,
-    )
+    app = Litestar(route_handlers=[tool], plugins=[LitestarMCP()], after_exception=[broken], **NO_LOGGING_KWARGS)
     caplog.set_level(logging.ERROR)
     with TestClient(app=app) as client:
         resp = _call_tool(client, "x")

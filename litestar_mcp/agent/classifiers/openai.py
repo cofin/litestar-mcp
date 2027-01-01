@@ -11,16 +11,13 @@ from litestar_mcp.agent.classifiers._types import (
     _decode_decisions_response,
     validate_questions,
 )
-from litestar_mcp.agent.providers._http import (
-    ProviderStreamError,
-    ProviderTransport,
-)
+from litestar_mcp.agent.providers._http import ProviderStreamError, ProviderTransport
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from typing import Self
 
     import httpx2
-    from typing_extensions import Self
 
 __all__ = ("OpenAIDecisionsClassifier",)
 
@@ -74,10 +71,7 @@ class OpenAIDecisionsClassifier:
             "questions": [self._encode_question(qid, question) for qid, question in validated.items()],
         }
         raw = await self._transport.post_json(
-            self.url,
-            headers=headers,
-            payload=payload,
-            error_message="OpenAI Decisions API returned invalid JSON",
+            self.url, headers=headers, payload=payload, error_message="OpenAI Decisions API returned invalid JSON"
         )
         return _decode_decisions_response(
             raw,

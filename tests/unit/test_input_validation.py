@@ -14,13 +14,7 @@ import msgspec
 import pytest
 from litestar import Litestar, get, post
 from litestar.di import NamedDependency  # noqa: TC002
-from litestar.params import (
-    FromQuery,
-    JSONBody,
-    PathParameter,
-    QueryParameter,
-    SkipValidation,
-)
+from litestar.params import FromQuery, JSONBody, PathParameter, QueryParameter, SkipValidation
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, _compat
@@ -41,21 +35,19 @@ def test_malformed_json_returns_parse_error_without_tool_invocation(constant: st
         calls.append(value)
         return {"called": True}
 
-    payload = json.dumps(
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {
-                "name": "number",
-                "arguments": {"value": "nonfinite-placeholder"},
-                "_meta": {
-                    "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                },
+    payload = json.dumps({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "number",
+            "arguments": {"value": "nonfinite-placeholder"},
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": MCP_PROTOCOL_VERSION,
+                "io.modelcontextprotocol/clientCapabilities": {},
             },
-        }
-    ).replace('"nonfinite-placeholder"', constant)
+        },
+    }).replace('"nonfinite-placeholder"', constant)
     app = Litestar(route_handlers=[number], plugins=[LitestarMCP(MCPConfig())])
     with TestClient(app=app) as client:
         response = client.post(
@@ -278,9 +270,7 @@ class TestInputValidation:
             dependencies={"pagination": make_provider(provide_pagination, key="pagination", scope="handler")},
             sync_to_thread=False,
         )
-        def pp_tool(
-            pagination: "NamedDependency[SkipValidation[dict[str, int]]]",
-        ) -> "dict[str, int]":
+        def pp_tool(pagination: "NamedDependency[SkipValidation[dict[str, int]]]") -> "dict[str, int]":
             return pagination
 
         app = Litestar(route_handlers=[pp_tool], plugins=[LitestarMCP(MCPConfig())])
@@ -326,8 +316,7 @@ class TestInputValidation:
 
         @get("/hello", opt={"mcp_tool": "hello"}, sync_to_thread=False)
         def hello(
-            name: "FromQuery[str]",
-            task_service: "NamedDependency[SkipValidation[_DishkaTaskService]]",
+            name: "FromQuery[str]", task_service: "NamedDependency[SkipValidation[_DishkaTaskService]]"
         ) -> "dict[str, str]":
             return {"hello": name}
 
@@ -464,35 +453,21 @@ class TestInputValidation:
 
         app = Litestar(route_handlers=[list_things], plugins=[LitestarMCP(MCPConfig())])
         with TestClient(app=app) as client:
-            result = _call(
-                client,
-                "list_things",
-                {"category_name_in": ["legacy"], "categoryNameIn": ["wire"]},
-            )
+            result = _call(client, "list_things", {"category_name_in": ["legacy"], "categoryNameIn": ["wire"]})
             assert result["result"]["isError"] is False
             assert json.loads(result["result"]["content"][0]["text"]) == {"category_name_in": ["wire"]}
 
-            result = _call(
-                client,
-                "list_things",
-                {"categoryNameIn": ["wire"], "category_name_in": 123},
-            )
+            result = _call(client, "list_things", {"categoryNameIn": ["wire"], "category_name_in": 123})
             assert result["result"]["isError"] is False
             assert json.loads(result["result"]["content"][0]["text"]) == {"category_name_in": ["wire"]}
 
-            result = _call(
-                client,
-                "list_things",
-                {"categoryNameIn": 123, "category_name_in": ["legacy"]},
-            )
+            result = _call(client, "list_things", {"categoryNameIn": 123, "category_name_in": ["legacy"]})
             payload = _error_payload(result)
             assert {error["path"] for error in payload["errors"]} == {"/arguments/categoryNameIn"}
 
     def test_python_name_still_accepted_for_path_parameter_alias(self) -> "None":
         @get("/things/{thingId:int}", opt={"mcp_tool": "get_thing"}, sync_to_thread=False)
-        def get_thing(
-            thing_id: "Annotated[int, PathParameter(name='thingId')]",
-        ) -> "dict[str, int]":
+        def get_thing(thing_id: "Annotated[int, PathParameter(name='thingId')]") -> "dict[str, int]":
             return {"thing_id": thing_id}
 
         app = Litestar(route_handlers=[get_thing], plugins=[LitestarMCP(MCPConfig())])

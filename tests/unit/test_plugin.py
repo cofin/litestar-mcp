@@ -281,10 +281,7 @@ def test_stacked_tool_and_resource_route_discovers_both_roles(tool_outer: bool) 
     tool_icons = [{"src": "https://example.com/tool.svg"}]
     res_icons = [{"src": "https://example.com/res.svg"}]
     tool_dec = mcp_tool(
-        "calc",
-        title="Calc Tool",
-        icons=tool_icons,
-        meta={"ui": {"resourceUri": "ui://calc/view.html"}},
+        "calc", title="Calc Tool", icons=tool_icons, meta={"ui": {"resourceUri": "ui://calc/view.html"}}
     )
     res_dec = mcp_resource(
         "calc_ui",
@@ -379,9 +376,7 @@ def test_register_tool_preserves_metadata_and_populates_descriptor_opts() -> Non
     }
 
 
-def test_skill_controller_descriptor_propagation_and_idempotent_rediscovery(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
+def test_skill_controller_descriptor_propagation_and_idempotent_rediscovery(caplog: pytest.LogCaptureFixture) -> None:
     icons = [{"src": "https://example.com/status.svg"}]
 
     class StatusSkills(SkillController):
@@ -555,18 +550,9 @@ def test_mcp_asyncapi_metadata_omitted_when_asyncapi_not_installed(monkeypatch: 
     assert _typing.ASYNCAPI_OPT_KEY not in handlers["mcp_delete"].opt
 
 
-@pytest.mark.parametrize(
-    ("include_in_schema", "enable_get_sse"),
-    [
-        (False, True),
-        (True, True),
-        (True, False),
-    ],
-)
+@pytest.mark.parametrize(("include_in_schema", "enable_get_sse"), [(False, True), (True, True), (True, False)])
 def test_mcp_asyncapi_metadata_attachment_respects_include_in_schema(
-    monkeypatch: pytest.MonkeyPatch,
-    include_in_schema: bool,
-    enable_get_sse: bool,
+    monkeypatch: pytest.MonkeyPatch, include_in_schema: bool, enable_get_sse: bool
 ) -> None:
     """Verify MCPController attaches AsyncAPI metadata only when include_in_schema and GET SSE are enabled."""
     monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", True)

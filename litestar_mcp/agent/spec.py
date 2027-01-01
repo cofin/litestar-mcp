@@ -9,11 +9,7 @@ import msgspec
 from litestar.exceptions import ImproperlyConfiguredException, SerializationException
 
 from litestar_mcp.core.context import ToolContext
-from litestar_mcp.core.schema_builder import (
-    type_to_json_schema,
-    type_to_output_schema,
-    unwrap_root_object_schema,
-)
+from litestar_mcp.core.schema_builder import type_to_json_schema, type_to_output_schema, unwrap_root_object_schema
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.tools import Tool, ToolArgumentError, ToolCall, ToolResult, tool
 
@@ -156,9 +152,7 @@ def _is_workflow_node(item: "Any") -> "bool":
 
 
 def _resolve_schema_parameters(
-    schema: "type[Any] | Mapping[str, Any]",
-    *,
-    wrap_scalar_key: "str",
+    schema: "type[Any] | Mapping[str, Any]", *, wrap_scalar_key: "str"
 ) -> "tuple[dict[str, Any], bool]":
     """Build an object-rooted JSON Schema and report whether a scalar type was wrapped."""
     if isinstance(schema, Mapping):
@@ -170,11 +164,7 @@ def _resolve_schema_parameters(
     built = unwrap_root_object_schema(type_to_json_schema(schema))
     if built.get("type") == "object":
         return built, False
-    return {
-        "type": "object",
-        "properties": {wrap_scalar_key: built},
-        "required": [wrap_scalar_key],
-    }, True
+    return {"type": "object", "properties": {wrap_scalar_key: built}, "required": [wrap_scalar_key]}, True
 
 
 def _resolve_tool_output_schema(schema: "type[Any] | Mapping[str, Any] | None") -> "dict[str, Any] | None":
@@ -196,21 +186,13 @@ def _matches_json_type(value: "Any", expected_type: "str") -> "bool":
         return isinstance(value, int) and not isinstance(value, bool)
     if expected_type == "number":
         return isinstance(value, (int, float)) and not isinstance(value, bool)
-    type_map: dict[str, type[Any]] = {
-        "string": str,
-        "boolean": bool,
-        "array": list,
-        "object": dict,
-        "null": type(None),
-    }
+    type_map: dict[str, type[Any]] = {"string": str, "boolean": bool, "array": list, "object": dict, "null": type(None)}
     target_type = type_map.get(expected_type)
     return isinstance(value, target_type) if target_type is not None else True
 
 
 def _validate_mapping_arguments(
-    tool_name: "str",
-    arguments: "dict[str, Any]",
-    schema: "dict[str, Any]",
+    tool_name: "str", arguments: "dict[str, Any]", schema: "dict[str, Any]"
 ) -> "dict[str, Any]":
     """Validate arguments against required keys, additionalProperties, and basic JSON types."""
     required = schema.get("required")
@@ -312,11 +294,7 @@ def _build_workflow_engine(workflow_mod: "Any", owner_agent: "Agent | None") -> 
     return workflow_mod.WorkflowEngine(default_runtime=runtime)
 
 
-def _coerce_workflow_tool(
-    item: "DynamicWorkflow | WorkflowNode",
-    *,
-    owner_agent: "Agent | None" = None,
-) -> "Tool":
+def _coerce_workflow_tool(item: "DynamicWorkflow | WorkflowNode", *, owner_agent: "Agent | None" = None) -> "Tool":
     """Convert a `DynamicWorkflow` or `WorkflowNode` into a lazy-executing `Tool`."""
     if _is_dynamic_workflow(item):
         workflow_obj = cast("DynamicWorkflow", item)
@@ -333,12 +311,7 @@ def _coerce_workflow_tool(
         async def _run_workflow(*, _tool_context: ToolContext | None = None, **kwargs: Any) -> Any:
             if wf_input_schema is not None:
                 validated = _validate_schema_input(
-                    wf_name,
-                    kwargs,
-                    wf_input_schema,
-                    parameters,
-                    wrap_scalar_key="input",
-                    wrapped_scalar=wrapped_scalar,
+                    wf_name, kwargs, wf_input_schema, parameters, wrap_scalar_key="input", wrapped_scalar=wrapped_scalar
                 )
                 if isinstance(validated, Mapping):
                     initial_state = dict(validated)
@@ -350,11 +323,7 @@ def _coerce_workflow_tool(
 
             workflow_mod = importlib.import_module("litestar_mcp.agent.workflow")
             engine = _build_workflow_engine(workflow_mod, owner_agent)
-            ctx = await engine.execute_run(
-                workflow_obj,
-                initial_state=initial_state,
-                tool_context=_tool_context,
-            )
+            ctx = await engine.execute_run(workflow_obj, initial_state=initial_state, tool_context=_tool_context)
             return dict(ctx.state)
 
         return Tool.from_schema(
@@ -383,17 +352,9 @@ def _coerce_workflow_tool(
         wf.add_node(node_obj)
         state = dict(kwargs)
         if node_obj.depends_on:
-            ctx = workflow_mod.WorkflowContext(
-                state=state,
-                node_outputs=dict(state),
-                tool_context=_tool_context,
-            )
+            ctx = workflow_mod.WorkflowContext(state=state, node_outputs=dict(state), tool_context=_tool_context)
             return await engine.execute_node(wf, node_name, ctx)
-        ctx = await engine.execute_run(
-            wf,
-            initial_state=state,
-            tool_context=_tool_context,
-        )
+        ctx = await engine.execute_run(wf, initial_state=state, tool_context=_tool_context)
         return ctx.node_outputs.get(node_name)
 
     return Tool.from_schema(
@@ -614,19 +575,11 @@ class Agent:
 
             runtime_mod = importlib.import_module("litestar_mcp.agent.runtime")
             runtime = runtime_mod.AgentRuntime(target=target_agent)
-            request = runtime_mod.TurnRequest(
-                user_message=user_message,
-                context=_tool_context,
-            )
+            request = runtime_mod.TurnRequest(user_message=user_message, context=_tool_context)
             response = await runtime.run_turn(request)
             if effective_output is None:
                 return response.output
-            return _validate_structured_output(
-                tool_name,
-                response.output,
-                effective_output,
-                tool_output_schema,
-            )
+            return _validate_structured_output(tool_name, response.output, effective_output, tool_output_schema)
 
         return Tool.from_schema(
             name=tool_name,
@@ -675,11 +628,7 @@ class AgentGroup:
                 target_literal = cast("Any", Literal)[specialist_names]
 
                 def transfer_to_agent(target_agent: str, reason: str = "") -> dict[str, Any]:
-                    return {
-                        "status": "transferred",
-                        "target_agent": target_agent,
-                        "reason": reason,
-                    }
+                    return {"status": "transferred", "target_agent": target_agent, "reason": reason}
 
                 transfer_to_agent.__annotations__ = {
                     "target_agent": target_literal,

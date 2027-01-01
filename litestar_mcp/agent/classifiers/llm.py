@@ -148,10 +148,7 @@ class _StreamUsage(msgspec.Struct):
         return raw_usage
 
 
-def _build_classification_prompt(
-    questions: "Mapping[str, Question]",
-    system_instruction: "str | None",
-) -> "str":
+def _build_classification_prompt(questions: "Mapping[str, Question]", system_instruction: "str | None") -> "str":
     question_specs = {qid: _describe_question(question) for qid, question in questions.items()}
     questions_json = encode_json(question_specs).decode("utf-8")
     sections: list[str] = []

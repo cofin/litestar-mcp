@@ -235,11 +235,7 @@ async def test_workflow_engine_honors_distinct_node_agent_with_default_runtime()
     other_agent = Agent(name="other", instructions="other rules", model=custom_model)
     inherited_agent = Agent(name="inherited", instructions="inherited rules")
 
-    default_rt = AgentRuntime(
-        target=root_agent,
-        default_model=default_model,
-        budget=TurnBudget(max_turns=3),
-    )
+    default_rt = AgentRuntime(target=root_agent, default_model=default_model, budget=TurnBudget(max_turns=3))
     wf = DynamicWorkflow("multi-agent")
     wf.add_node("custom", agent=other_agent)
     wf.add_node("inherited", agent=inherited_agent)
@@ -370,9 +366,7 @@ async def test_single_and_all_skipped_branches_still_skip_downstream() -> None:
     ],
 )
 async def test_routed_edges_and_default_route(
-    decision: RouteDecision | str,
-    expected_statuses: dict[str, str],
-    expected_join: dict[str, Any],
+    decision: RouteDecision | str, expected_statuses: dict[str, str], expected_join: dict[str, Any]
 ) -> None:
     """Routed edges activate selected targets, fallback to DEFAULT_ROUTE, and skip untaken branches."""
     wf = DynamicWorkflow("routed")
@@ -471,23 +465,14 @@ async def test_join_node_all_any_and_allow_failed_modes() -> None:
     wf_any.add_node("start", handler=lambda _c: "go")
     wf_any.add_node("fast", handler=_fast, depends_on=["start"])
     wf_any.add_node("slow", handler=_slow, depends_on=["start"])
-    wf_any.add_node(
-        JoinNode(
-            name="join",
-            depends_on=("fast", "slow"),
-            join_mode="any",
-            handler=_join_handler,
-        )
-    )
+    wf_any.add_node(JoinNode(name="join", depends_on=("fast", "slow"), join_mode="any", handler=_join_handler))
 
     ctx_any = await WorkflowEngine().execute_run(wf_any)
     assert ctx_any.status == "completed"
     assert events.count("join-ran") == 1
     assert events.index("join-ran") < events.index("slow-done")
 
-    defer_ctx = WorkflowContext(
-        step_results={"c": StepResult(node_name="c", output=None, status="skipped")},
-    )
+    defer_ctx = WorkflowContext(step_results={"c": StepResult(node_name="c", output=None, status="skipped")})
     any_join = JoinNode(name="j", depends_on=("b", "c"), join_mode="any")
     assert should_skip(any_join, defer_ctx) is False
     defer_ctx.step_results["b"] = StepResult(node_name="b", output=None, status="skipped")
@@ -518,18 +503,11 @@ async def test_join_node_all_any_and_allow_failed_modes() -> None:
     ],
 )
 async def test_typed_input_and_output_schemas(
-    initial_state: dict[str, Any],
-    node_payload: dict[str, Any],
-    expect_error: bool,
-    match: str,
+    initial_state: dict[str, Any], node_payload: dict[str, Any], expect_error: bool, match: str
 ) -> None:
     """DynamicWorkflow and WorkflowNode enforce msgspec schemas and unwrap RouteDecision outputs."""
     wf = DynamicWorkflow("typed", input_schema=_WorkflowInput, output_schema=_WorkflowOutput)
-    wf.add_node(
-        "produce",
-        handler=lambda _c: RouteDecision("next", output=node_payload),
-        output_schema=_NodeOutput,
-    )
+    wf.add_node("produce", handler=lambda _c: RouteDecision("next", output=node_payload), output_schema=_NodeOutput)
     wf.add_node("skip_me", handler=lambda _c: "never", condition=lambda _c: False)
     wf.add_node("done", handler=lambda c: c.node_outputs["produce"])
     wf.add_routes("produce", {"next": "done"})
@@ -584,12 +562,7 @@ async def test_tool_node_executes_with_mapped_args_and_context(mode: str) -> Non
     """ToolNode executes @tool and plain callables with ToolContext DI and arg mapping."""
 
     @tool
-    async def greet_user(
-        name: str,
-        times: int,
-        ctx: ToolContext,
-        prefix: NamedDependency[str],
-    ) -> str:
+    async def greet_user(name: str, times: int, ctx: ToolContext, prefix: NamedDependency[str]) -> str:
         return f"{prefix}:{ctx.user}:{name}" * times
 
     def plain_multiply(value: int, factor: int = 2) -> int:
@@ -597,46 +570,19 @@ async def test_tool_node_executes_with_mapped_args_and_context(mode: str) -> Non
 
     wf = DynamicWorkflow("tool-wf")
     if mode == "args_fn":
-        wf.add_node(
-            ToolNode(
-                name="greet",
-                tool=greet_user,
-                args_fn=lambda c: {"name": str(c["target"]), "times": 2},
-            )
-        )
+        wf.add_node(ToolNode(name="greet", tool=greet_user, args_fn=lambda c: {"name": str(c["target"]), "times": 2}))
         initial_state: dict[str, Any] = {"target": "ada"}
     elif mode == "input_key":
-        wf.add_node(
-            ToolNode(
-                name="greet",
-                tool=greet_user,
-                input_key="payload",
-            )
-        )
+        wf.add_node(ToolNode(name="greet", tool=greet_user, input_key="payload"))
         initial_state = {"payload": {"name": "grace", "times": 1}}
     else:
         wf.add_node("upstream", handler=lambda _c: 2)
-        wf.add_node(
-            ToolNode(
-                name="greet",
-                tool=greet_user,
-                depends_on=("upstream",),
-            )
-        )
+        wf.add_node(ToolNode(name="greet", tool=greet_user, depends_on=("upstream",)))
         initial_state = {"name": "linus", "times": 2}
 
-    wf.add_node(
-        ToolNode(
-            name="plain",
-            tool=plain_multiply,
-            args_fn=lambda _c: {"value": 6, "factor": 3},
-        )
-    )
+    wf.add_node(ToolNode(name="plain", tool=plain_multiply, args_fn=lambda _c: {"value": 6, "factor": 3}))
 
-    tool_ctx = ToolContext(
-        user="alice",
-        dependency_resolver=lambda name, _hint, _tc: "hi" if name == "prefix" else "",
-    )
+    tool_ctx = ToolContext(user="alice", dependency_resolver=lambda name, _hint, _tc: "hi" if name == "prefix" else "")
     ctx = await WorkflowEngine().execute_run(wf, initial_state=initial_state, tool_context=tool_ctx)
 
     assert ctx.status == "completed"
@@ -777,10 +723,7 @@ async def test_classifier_node_validation_and_unmapped_refusal() -> None:
     unmapped_refusal_wf = DynamicWorkflow("unmapped-refusal")
     unmapped_refusal_wf.add_node(
         ClassifierNode(
-            name="clf",
-            classifier=refusal_clf,
-            questions={"intent": Choice(labels=("a", "b"))},
-            routes={"a": "node_a"},
+            name="clf", classifier=refusal_clf, questions={"intent": Choice(labels=("a", "b"))}, routes={"a": "node_a"}
         )
     )
     unmapped_refusal_wf.add_node("node_a", handler=lambda _c: "a")
@@ -796,9 +739,10 @@ async def test_classifier_node_validation_and_unmapped_refusal() -> None:
     ambiguous_wf.add_node(
         ClassifierNode(
             name="clf",
-            classifier=_StubClassifier(
-                {"q1": BinaryAnswer(probability=0.9, passed=True), "q2": BinaryAnswer(probability=0.1, passed=False)}
-            ),
+            classifier=_StubClassifier({
+                "q1": BinaryAnswer(probability=0.9, passed=True),
+                "q2": BinaryAnswer(probability=0.1, passed=False),
+            }),
             questions={"q1": Binary(), "q2": Binary()},
         )
     )
@@ -807,17 +751,9 @@ async def test_classifier_node_validation_and_unmapped_refusal() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("items", "max_workers", "expected_order"),
-    [
-        ([3, 1, 2], 2, [30, 10, 20]),
-        ([], 2, []),
-    ],
-)
+@pytest.mark.parametrize(("items", "max_workers", "expected_order"), [([3, 1, 2], 2, [30, 10, 20]), ([], 2, [])])
 async def test_parallel_worker_bounds_concurrency_and_preserves_order(
-    items: list[int],
-    max_workers: int,
-    expected_order: list[int],
+    items: list[int], max_workers: int, expected_order: list[int]
 ) -> None:
     """parallel_worker bounds active concurrency to max_parallel_workers and preserves order."""
     active = 0
@@ -837,11 +773,7 @@ async def test_parallel_worker_bounds_concurrency_and_preserves_order(
     wf = DynamicWorkflow("fanout")
     wf.add_node("seed", handler=lambda _c: items)
     wf.add_node(
-        "map_items",
-        handler=_worker,
-        depends_on=["seed"],
-        parallel_worker=True,
-        max_parallel_workers=max_workers,
+        "map_items", handler=_worker, depends_on=["seed"], parallel_worker=True, max_parallel_workers=max_workers
     )
 
     ctx = await WorkflowEngine().execute_run(wf)
@@ -873,21 +805,12 @@ async def test_nested_workflow_node_propagates_state_and_validates_recursively()
         return f"{ctx.user}:{value * 2}"
 
     sub_wf = DynamicWorkflow("child")
-    sub_wf.add_node(
-        ToolNode(
-            name="child_step",
-            tool=child_tool,
-            args_fn=lambda c: {"value": int(c.state["seed"])},
-        )
-    )
+    sub_wf.add_node(ToolNode(name="child_step", tool=child_tool, args_fn=lambda c: {"value": int(c.state["seed"])}))
 
     parent_wf = DynamicWorkflow("parent")
     parent_wf.add_node("prep", handler=lambda _c: 21)
     parent_wf.add_node(
-        "nested",
-        workflow=sub_wf,
-        depends_on=["prep"],
-        input_fn=lambda c: {"seed": c.node_outputs["prep"]},
+        "nested", workflow=sub_wf, depends_on=["prep"], input_fn=lambda c: {"seed": c.node_outputs["prep"]}
     )
 
     ctx = await WorkflowEngine().execute_run(parent_wf, tool_context=ToolContext(user="bob"))
@@ -967,11 +890,7 @@ async def test_retry_config_isolates_healthy_siblings() -> None:
         return "healthy-ok"
 
     wf = DynamicWorkflow("sibling-isolation")
-    wf.add_node(
-        "flaky",
-        handler=_flaky,
-        retry=RetryConfig(max_attempts=3, initial_delay=0.0, backoff_factor=2.0),
-    )
+    wf.add_node("flaky", handler=_flaky, retry=RetryConfig(max_attempts=3, initial_delay=0.0, backoff_factor=2.0))
     wf.add_node("healthy", handler=_healthy)
     wf.add_node(JoinNode(name="merge", depends_on=["flaky", "healthy"], join_mode="all"))
 
@@ -1197,11 +1116,7 @@ async def test_stream_run_emits_lifecycle_events_and_respects_cancel_event() -> 
     assert {"node_started", "node_retrying", "node_completed", "node_skipped"} <= {ev.event_type for ev in events}
 
     retrying_ev = next(ev for ev in events if ev.event_type == "node_retrying")
-    assert (retrying_ev.node_name, retrying_ev.attempt, retrying_ev.error) == (
-        "flaky",
-        1,
-        "RuntimeError: try-again",
-    )
+    assert (retrying_ev.node_name, retrying_ev.attempt, retrying_ev.error) == ("flaky", 1, "RuntimeError: try-again")
     assert events[-1].context is not None
     assert events[-1].context.node_outputs["after"] == "ok-done"
 
@@ -1296,10 +1211,7 @@ async def test_span_manager_records_workflow_and_node_spans() -> None:
     wf.add_node("step_a", handler=lambda _c: "alpha")
     wf.add_node("step_b", handler=lambda c: f"{c.node_outputs['step_a']}-beta", depends_on=["step_a"])
 
-    default_rt = AgentRuntime(
-        target=Agent(name="rt", model=MockModelClient()),
-        span_manager=span_mgr,
-    )
+    default_rt = AgentRuntime(target=Agent(name="rt", model=MockModelClient()), span_manager=span_mgr)
     engine = WorkflowEngine(default_runtime=default_rt)
     ctx = await engine.execute_run(wf)
     assert ctx.status == "completed"
@@ -1377,16 +1289,10 @@ async def test_request_input_pause_in_routed_cycle_visit_two_no_rerun() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("run_a", "run_b", "expected_c_status"),
-    [
-        (True, False, "completed"),
-        (False, True, "completed"),
-        (False, False, "skipped"),
-    ],
+    [(True, False, "completed"), (False, True, "completed"), (False, False, "skipped")],
 )
 async def test_mixed_depends_on_and_unconditional_edge_skip_behavior(
-    run_a: bool,
-    run_b: bool,
-    expected_c_status: str,
+    run_a: bool, run_b: bool, expected_c_status: str
 ) -> None:
     """Nodes mixing depends_on and unconditional add_edge evaluate all unconditional predecessors."""
     wf = DynamicWorkflow("mixed-preds")
@@ -1509,8 +1415,7 @@ async def test_workflow_engine_forwards_default_runtime_hooks_to_node_agents() -
 
     default_agent = Agent(name="default_agent", model=MockModelClient())
     worker_agent = Agent(
-        name="worker_agent",
-        model=MockModelClient(responses=[[ModelDelta(event_type="delta", text="worker-done")]]),
+        name="worker_agent", model=MockModelClient(responses=[[ModelDelta(event_type="delta", text="worker-done")]])
     )
     default_rt = AgentRuntime(target=default_agent, hooks=[_RecordingHook()])
 

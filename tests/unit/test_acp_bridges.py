@@ -70,15 +70,7 @@ def test_agent_to_acp_mounts_route_completes_round_trip_and_preserves_tools(targ
         init_resp = decode_json(ws.receive_text())
         assert init_resp["result"]["protocolVersion"] == 1
 
-        _send_rpc(
-            ws,
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "session/new",
-                "params": {"cwd": "/workspace"},
-            },
-        )
+        _send_rpc(ws, {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/workspace"}})
         new_resp = decode_json(ws.receive_text())
         session_id = new_resp["result"]["sessionId"]
 
@@ -154,8 +146,7 @@ def _noop_guard(_connection: Any, _handler: Any) -> None:
     ],
 )
 def test_agent_to_acp_rejects_conflicting_arguments(
-    kwargs_factory: Callable[[Agent], dict[str, Any]],
-    match: str,
+    kwargs_factory: Callable[[Agent], dict[str, Any]], match: str
 ) -> None:
     """agent_to_acp raises ValueError when runtime+sessions or config+builder overrides are combined."""
     agent = Agent(name="configured", instructions="Help.")
@@ -182,10 +173,7 @@ async def test_acp_to_tools_lazy_session_explicit_override_and_streaming() -> No
                 "session/update",
                 {
                     "sessionId": sid,
-                    "update": {
-                        "sessionUpdate": "agent_thought_chunk",
-                        "content": {"type": "text", "text": "thinking"},
-                    },
+                    "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "thinking"}},
                 },
             )
             await conn.send_notification(
@@ -202,10 +190,7 @@ async def test_acp_to_tools_lazy_session_explicit_override_and_streaming() -> No
                 "session/update",
                 {
                     "sessionId": sid,
-                    "update": {
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": "!"},
-                    },
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "!"}},
                 },
             )
             return {"stopReason": "end_turn"}
@@ -238,11 +223,7 @@ async def test_acp_to_tools_lazy_session_explicit_override_and_streaming() -> No
                 assert second == {"session_id": "sess-1", "stop_reason": "end_turn", "text": "Echo: again!"}
                 assert third == {"session_id": "custom-99", "stop_reason": "end_turn", "text": "Echo: explicit!"}
                 assert created_cwds == ["/repo"]
-                assert prompt_calls == [
-                    ("sess-1", "hello"),
-                    ("sess-1", "again"),
-                    ("custom-99", "explicit"),
-                ]
+                assert prompt_calls == [("sess-1", "hello"), ("sess-1", "again"), ("custom-99", "explicit")]
                 assert len(observed_updates) == 9
         finally:
             await server_conn.close()
@@ -317,14 +298,8 @@ class _EventCollector:
 
 
 def _make_echo_acp_server(
-    created_sessions: list[str],
-    cancelled_sessions: list[str],
-    *,
-    cancel_received: anyio.Event | None = None,
-) -> tuple[
-    Callable[[str, dict[str, Any], ACPConnection], Any],
-    Callable[[str, dict[str, Any], ACPConnection], Any],
-]:
+    created_sessions: list[str], cancelled_sessions: list[str], *, cancel_received: anyio.Event | None = None
+) -> tuple[Callable[[str, dict[str, Any], ACPConnection], Any], Callable[[str, dict[str, Any], ACPConnection], Any]]:
     """Create in-memory ACP request and notification handlers for A2A bridge tests."""
 
     async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> dict[str, Any]:
@@ -340,10 +315,7 @@ def _make_echo_acp_server(
                     "session/update",
                     {
                         "sessionId": sid,
-                        "update": {
-                            "sessionUpdate": "agent_message_chunk",
-                            "content": {"type": "text", "text": piece},
-                        },
+                        "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": piece}},
                     },
                 )
             return {"stopReason": "end_turn"}
@@ -382,12 +354,7 @@ def _make_a2a_call_context(owner: str | None) -> Any:
 
 
 async def _run_a2a_turn(
-    executor: Any,
-    task_id: str,
-    context_id: str,
-    text: str,
-    *,
-    owner: str | None = None,
+    executor: Any, task_id: str, context_id: str, text: str, *, owner: str | None = None
 ) -> tuple[list[Any], str]:
     from a2a.server.agent_execution import RequestContext
     from a2a.types import TaskArtifactUpdateEvent
@@ -413,8 +380,7 @@ async def test_acp_to_a2a_executes_reuses_context_and_isolates_owners() -> None:
     on_request, on_notification = _make_echo_acp_server(created_sessions, cancelled_sessions)
 
     client_conn, server_conn = _make_duplex_connections(
-        server_on_request=on_request,
-        server_on_notification=on_notification,
+        server_on_request=on_request, server_on_notification=on_notification
     )
     async with anyio.create_task_group() as tg:
         tg.start_soon(server_conn.run)
@@ -526,8 +492,7 @@ async def test_acp_to_a2a_cancel_targets_caller_owner_session() -> None:
     ) = _make_blocking_cancel_acp_server(expected_sessions=2)
 
     client_conn, server_conn = _make_duplex_connections(
-        server_on_request=on_request,
-        server_on_notification=on_notification,
+        server_on_request=on_request, server_on_notification=on_notification
     )
     async with anyio.create_task_group() as tg:
         tg.start_soon(server_conn.run)
@@ -544,15 +509,11 @@ async def test_acp_to_a2a_cancel_targets_caller_owner_session() -> None:
                 executor = cast("Any", plugin.request_handler).agent_executor
                 q_alice, q_bob = _EventCollector(), _EventCollector()
                 ctx_alice = RequestContext(
-                    call_context=_make_a2a_call_context("alice"),
-                    task_id="t-alice",
-                    context_id="ctx-shared",
+                    call_context=_make_a2a_call_context("alice"), task_id="t-alice", context_id="ctx-shared"
                 )
                 setattr(ctx_alice, "get_user_input", lambda: "alice-turn")
                 ctx_bob = RequestContext(
-                    call_context=_make_a2a_call_context("bob"),
-                    task_id="t-bob",
-                    context_id="ctx-shared",
+                    call_context=_make_a2a_call_context("bob"), task_id="t-bob", context_id="ctx-shared"
                 )
                 setattr(ctx_bob, "get_user_input", lambda: "bob-turn")
 
@@ -563,9 +524,7 @@ async def test_acp_to_a2a_cancel_targets_caller_owner_session() -> None:
                     await started_by_session[bob_sid].wait()
 
                     ctx_unknown = RequestContext(
-                        call_context=_make_a2a_call_context("bob"),
-                        task_id="t-unknown",
-                        context_id="ctx-shared",
+                        call_context=_make_a2a_call_context("bob"), task_id="t-unknown", context_id="ctx-shared"
                     )
                     await executor.cancel(ctx_unknown, _EventCollector())
                     await anyio.sleep(0.02)
@@ -706,25 +665,14 @@ def test_acp_to_a2a_raises_missing_dependency_when_a2a_absent(monkeypatch: pytes
     fake_client = cast("ACPClient", object())
 
     with pytest.raises(MissingDependencyError, match="a2a-sdk") as exc_info:
-        acp_to_a2a(
-            fake_client,
-            name="peer",
-            description="desc",
-            base_url="https://api.example.com",
-        )
+        acp_to_a2a(fake_client, name="peer", description="desc", base_url="https://api.example.com")
     assert "litestar-mcp[a2a]" in str(exc_info.value)
 
 
 @pytest.mark.parametrize("symbol", ["agent_to_acp", "acp_to_tools", "acp_to_a2a"])
 def test_agent_bridges_init_lazy_exports_keep_acp_a2a_and_websockets_unloaded(symbol: str) -> None:
     """Importing litestar_mcp.agent.bridges stays lazy and resolves ACP bridge symbols on demand."""
-    prefixes = (
-        "litestar_mcp.agent.bridges",
-        "litestar_mcp.acp",
-        "litestar_mcp.a2a",
-        "websockets",
-        "a2a",
-    )
+    prefixes = ("litestar_mcp.agent.bridges", "litestar_mcp.acp", "litestar_mcp.a2a", "websockets", "a2a")
     saved_modules = {mod: sys.modules[mod] for mod in list(sys.modules.keys()) if mod.startswith(prefixes)}
     for mod in saved_modules:
         sys.modules.pop(mod, None)
@@ -746,8 +694,7 @@ def test_agent_bridges_init_lazy_exports_keep_acp_a2a_and_websockets_unloaded(sy
 
         missing_attr = "does_not_exist"
         with pytest.raises(
-            AttributeError,
-            match=r"module 'litestar_mcp\.agent\.bridges' has no attribute 'does_not_exist'",
+            AttributeError, match=r"module 'litestar_mcp\.agent\.bridges' has no attribute 'does_not_exist'"
         ):
             getattr(bridges_pkg, missing_attr)
     finally:

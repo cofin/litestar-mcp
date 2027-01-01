@@ -17,13 +17,7 @@ __all__ = ("MCP_REQUEST_CONTEXT_STATE_KEY", "ToolContext")
 
 MCP_REQUEST_CONTEXT_STATE_KEY = "litestar_mcp.request_context"
 _USER_ID_FIELDS = ("id", "sub", "username", "pk", "user_id")
-_CONTAINER_STATE_ATTRS = (
-    "dishka_container",
-    "wireup_container",
-    "svcs_registry",
-    "di_container",
-    "container",
-)
+_CONTAINER_STATE_ATTRS = ("dishka_container", "wireup_container", "svcs_registry", "di_container", "container")
 
 
 @dataclass(slots=True)
@@ -68,11 +62,7 @@ class ToolContext:
 
     @classmethod
     def from_connection(
-        cls,
-        connection: "Any | None",
-        *,
-        session_id: "str | None" = None,
-        turn_id: "str | None" = None,
+        cls, connection: "Any | None", *, session_id: "str | None" = None, turn_id: "str | None" = None
     ) -> "ToolContext":
         """Build a context from a Litestar connection's ``user``, ``auth``, ``state``, and route encoders."""
         if connection is None:
@@ -167,11 +157,7 @@ class ToolContext:
 
     @classmethod
     def _extract_identity_attributes(
-        cls,
-        connection: Any,
-        scope_map: dict[str, Any],
-        user: Any,
-        auth: Any,
+        cls, connection: Any, scope_map: dict[str, Any], user: Any, auth: Any
     ) -> tuple[tuple[str, ...], tuple[str, ...], str | None]:
         """Extract roles, scopes, and tenant id from user, auth, and connection state."""
         roles: list[str] = []
@@ -204,11 +190,7 @@ class ToolContext:
         return tuple(roles), tuple(scopes), tenant_id
 
     @staticmethod
-    def _extract_session_id(
-        connection: Any,
-        scope_map: dict[str, Any],
-        session_id: str | None,
-    ) -> str | None:
+    def _extract_session_id(connection: Any, scope_map: dict[str, Any], session_id: str | None) -> str | None:
         """Resolve session identifier from explicit argument, connection session, or scope."""
         if session_id is not None:
             return session_id

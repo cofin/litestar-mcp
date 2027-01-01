@@ -23,11 +23,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from advanced_alchemy.extensions.litestar import (
-    AsyncSessionConfig,
-    SQLAlchemyAsyncConfig,
-    SQLAlchemyPlugin,
-)
+from advanced_alchemy.extensions.litestar import AsyncSessionConfig, SQLAlchemyAsyncConfig, SQLAlchemyPlugin
 from advanced_alchemy.service import OffsetPagination
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, LitestarProvider, inject, setup_dishka
@@ -100,11 +96,7 @@ def create_app(database_path: "str | None" = None) -> "Litestar":
         note = await note_service.create({"title": data.title, "body": data.body}, auto_commit=True)
         return note_service.to_schema(note, schema_type=Note)
 
-    @delete(
-        "/notes/{note_id:str}",
-        status_code=HTTP_200_OK,
-        mcp_tool=True,
-    )
+    @delete("/notes/{note_id:str}", status_code=HTTP_200_OK, mcp_tool=True)
     @inject
     async def delete_note(note_id: FromPath[str], note_service: "FromDishka[NoteService]") -> "DeleteNoteResult":
         await note_service.delete(UUID(note_id), auto_commit=True)

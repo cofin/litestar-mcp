@@ -60,10 +60,7 @@ def test_acp_example_websocket_app_initializes_and_prompts() -> None:
             "jsonrpc": "2.0",
             "id": 3,
             "method": "session/prompt",
-            "params": {
-                "sessionId": session_id,
-                "prompt": [{"type": "text", "text": "Hello"}],
-            },
+            "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": "Hello"}]},
         }
         ws.send_text(encode_json(prompt_payload).decode("utf-8"))
         chunks: list[str] = []
@@ -104,10 +101,7 @@ def test_acp_example_http_app_initializes_with_connection_id() -> None:
 
 
 @pytest.mark.anyio
-async def test_acp_example_run_stdio_client_end_to_end(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_acp_example_run_stdio_client_end_to_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """run_stdio_client spawns litestar acp stdio against docs.examples.acp.main:app and completes a prompt."""
     venv_bin = str(Path(sys.executable).parent)
     existing_path = os.environ.get("PATH", "")

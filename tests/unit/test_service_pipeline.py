@@ -148,11 +148,7 @@ class _DuplicatePingProvider:
         return ()
 
     async def read_resource(
-        self,
-        uri: "str",
-        context: "MCPRequestContext | None" = None,
-        *,
-        version: "str | None" = None,
+        self, uri: "str", context: "MCPRequestContext | None" = None, *, version: "str | None" = None
     ) -> "dict[str, Any]":
         raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Resource not found: {uri}"))
 
@@ -331,10 +327,7 @@ def _build_multi_version_server(deduplicate: "str") -> "MCP":
 @pytest.mark.asyncio
 @pytest.mark.parametrize("deduplicate", ["highest", "all"])
 @pytest.mark.parametrize("kind", ["tool", "resource", "template", "prompt"])
-async def test_service_pipeline_version_filter_direct_dispatch(
-    deduplicate: "str",
-    kind: "str",
-) -> "None":
+async def test_service_pipeline_version_filter_direct_dispatch(deduplicate: "str", kind: "str") -> "None":
     """Verify VersionFilter deduplicate modes and direct params._meta version selection with no prior list."""
     service = _make_service(_build_multi_version_server(deduplicate))
     ctx = _ctx()
@@ -351,10 +344,7 @@ async def test_service_pipeline_version_filter_direct_dispatch(
                 await service.tools_call(v1_params, ctx)
             assert exc_info.value.error.code == INVALID_PARAMS
         with pytest.raises(JSONRPCErrorException) as missing_exc:
-            await service.tools_call(
-                {"name": "calc", "arguments": {"x": 5}, "_meta": {VERSION_META_KEY: "9.9.9"}},
-                ctx,
-            )
+            await service.tools_call({"name": "calc", "arguments": {"x": 5}, "_meta": {VERSION_META_KEY: "9.9.9"}}, ctx)
         assert missing_exc.value.error.code == INVALID_PARAMS
     elif kind == "resource":
         default_res = await service.resources_read({"uri": "app://doc"}, ctx)
@@ -526,8 +516,7 @@ async def test_service_pipeline_codemode_direct_invocation_without_prior_list() 
     assert [(item["name"], item["version"]) for item in found_tools] == [("add", "2.0.0")]
 
     schema_out = await service.tools_call(
-        {"name": "get_tool_schema", "arguments": {"names": ["add", "secret_reset"]}},
-        ctx,
+        {"name": "get_tool_schema", "arguments": {"names": ["add", "secret_reset"]}}, ctx
     )
     assert "add" in schema_out["structuredContent"]["schemas"]
     assert schema_out["structuredContent"]["missing"] == ["secret_reset"]
@@ -652,24 +641,17 @@ async def test_local_provider_preserves_di_guards_hooks_mrtr_and_tasks() -> "Non
         before_tool_call=before_hook,
         after_tool_call=after_hook,
         tool_request_state=MCPRequestStateConfig(
-            secret=b"test-token-placeholder-secret-32b",
-            owner_key=lambda ctx: ctx.client_id,
+            secret=b"test-token-placeholder-secret-32b", owner_key=lambda ctx: ctx.client_id
         ),
         tasks=MCPTaskConfig(executor="in_process"),
-        transforms=[
-            ToolTransform("compute", name="scaled_compute"),
-            Namespace("ops"),
-        ],
+        transforms=[ToolTransform("compute", name="scaled_compute"), Namespace("ops")],
     )
     plugin = LitestarMCP(config=config)
     app = Litestar(route_handlers=[compute, confirm_op, slow_op], plugins=[plugin])
 
     with TestClient(app=app) as client:
         denied_resp = mcp_post(
-            client,
-            "tools/call",
-            {"name": "ops_scaled_compute", "arguments": {"value": 3}},
-            msg_id=1,
+            client, "tools/call", {"name": "ops_scaled_compute", "arguments": {"value": 3}}, msg_id=1
         ).json()
         assert denied_resp["result"]["isError"] is True
 
@@ -713,18 +695,13 @@ async def test_local_provider_preserves_di_guards_hooks_mrtr_and_tasks() -> "Non
             "io.modelcontextprotocol/clientCapabilities": {"extensions": {TASKS_EXTENSION: {}}}
         }
         task_resp = mcp_post(
-            client,
-            "tools/call",
-            {"name": "ops_slow_op", "arguments": {}, "_meta": task_meta},
-            msg_id=5,
+            client, "tools/call", {"name": "ops_slow_op", "arguments": {}, "_meta": task_meta}, msg_id=5
         ).json()
         assert task_resp["result"]["resultType"] == "task"
 
 
 @pytest.mark.asyncio
-async def test_duplicate_provider_tool_precedence_warns_and_local_wins(
-    caplog: "pytest.LogCaptureFixture",
-) -> "None":
+async def test_duplicate_provider_tool_precedence_warns_and_local_wins(caplog: "pytest.LogCaptureFixture") -> "None":
     """Verify local provider wins duplicate un-namespaced tool names and logs a warning."""
     server = MCP("dup-check", logging_config=None)
 
@@ -822,12 +799,7 @@ async def test_mcp_multi_version_decorators_and_litestar_mcp_prompts() -> "None"
         return f"welcome-v2:{user}"
 
     @mcp_tool("precedence_tool", version="1.0.0")
-    @get(
-        "/precedence-tool",
-        mcp_version="2.0.0",
-        mcp_tool_version="3.0.0",
-        sync_to_thread=False,
-    )
+    @get("/precedence-tool", mcp_version="2.0.0", mcp_tool_version="3.0.0", sync_to_thread=False)
     def precedence_handler() -> "str":
         return "ok"
 
@@ -851,12 +823,10 @@ async def test_mcp_multi_version_decorators_and_litestar_mcp_prompts() -> "None"
         registry=plugin.registry,
     )
     w1 = await plugin_service.prompts_get(
-        {"name": "welcome", "arguments": {"user": "Ada"}, "_meta": {VERSION_META_KEY: "1.0.0"}},
-        ctx,
+        {"name": "welcome", "arguments": {"user": "Ada"}, "_meta": {VERSION_META_KEY: "1.0.0"}}, ctx
     )
     w2 = await plugin_service.prompts_get(
-        {"name": "welcome", "arguments": {"user": "Ada"}, "_meta": {VERSION_META_KEY: "2.0.0"}},
-        ctx,
+        {"name": "welcome", "arguments": {"user": "Ada"}, "_meta": {VERSION_META_KEY: "2.0.0"}}, ctx
     )
     assert w1["messages"][0]["content"]["text"] == "welcome-v1:Ada"
     assert w2["messages"][0]["content"]["text"] == "welcome-v2:Ada"
@@ -953,11 +923,7 @@ async def test_mcp_from_openapi_and_as_proxy_classmethods() -> "None":
         return httpx2.Response(200, json={"id": "fido", "species": "dog"})
 
     async with httpx2.AsyncClient(transport=httpx2.MockTransport(_mock_openapi)) as mock_client:
-        openapi_server = MCP.from_openapi(
-            openapi_spec,
-            allowed_hosts=["api.example.com"],
-            client=mock_client,
-        )
+        openapi_server = MCP.from_openapi(openapi_spec, allowed_hosts=["api.example.com"], client=mock_client)
         assert openapi_server.config.name == "Pets API"
         oa_service = _make_service(openapi_server)
         oa_tools = await oa_service.tools_list({}, _ctx())
@@ -983,9 +949,7 @@ async def test_mcp_from_openapi_and_as_proxy_classmethods() -> "None":
         MCP.as_proxy("http://127.0.0.1/mcp")
 
 
-def test_plugin_on_shutdown_closes_providers_and_suppresses_errors(
-    caplog: "pytest.LogCaptureFixture",
-) -> "None":
+def test_plugin_on_shutdown_closes_providers_and_suppresses_errors(caplog: "pytest.LogCaptureFixture") -> "None":
     """Verify LitestarMCP.on_shutdown closes every closable provider even when an earlier close raises."""
     close_events: list[str] = []
     config = MCPConfig(
@@ -1008,8 +972,7 @@ def test_plugin_on_shutdown_closes_providers_and_suppresses_errors(
 
 @pytest.mark.parametrize("request_kind", ["tools_list", "malformed_body"])
 def test_plugin_on_shutdown_runs_once_per_lifespan_after_mcp_post(
-    request_kind: "str",
-    caplog: "pytest.LogCaptureFixture",
+    request_kind: "str", caplog: "pytest.LogCaptureFixture"
 ) -> "None":
     """Verify LitestarMCP.on_shutdown closes providers once per lifespan even after POST /mcp."""
     close_events: list[str] = []
@@ -1095,52 +1058,32 @@ async def test_service_pipeline_resources_read_prefers_all_static_over_templates
     async def tpl_list_templates(_ctx: "MCPRequestContext | None") -> "list[ResourceTemplateDescriptor]":
         return [
             ResourceTemplateDescriptor(
-                uri_template="items://{item_id}",
-                name="item_tpl",
-                tags=("public",),
-                source_provider="tpl_provider",
+                uri_template="items://{item_id}", name="item_tpl", tags=("public",), source_provider="tpl_provider"
             )
         ]
 
     async def tpl_read(
-        uri: "str",
-        _ctx: "MCPRequestContext | None",
-        _ver: "str | None",
-        _exact: "bool",
+        uri: "str", _ctx: "MCPRequestContext | None", _ver: "str | None", _exact: "bool"
     ) -> "dict[str, Any]":
         return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": f"from-template:{uri}"}]}
 
     async def static_list_resources(_ctx: "MCPRequestContext | None") -> "list[ResourceDescriptor]":
         return [
             ResourceDescriptor(
-                uri="items://special",
-                name="special_static",
-                tags=("public",),
-                source_provider="static_provider",
+                uri="items://special", name="special_static", tags=("public",), source_provider="static_provider"
             )
         ]
 
     async def static_read(
-        uri: "str",
-        _ctx: "MCPRequestContext | None",
-        _ver: "str | None",
-        _exact: "bool",
+        uri: "str", _ctx: "MCPRequestContext | None", _ver: "str | None", _exact: "bool"
     ) -> "dict[str, Any]":
         return {"contents": [{"uri": uri, "mimeType": "text/plain", "text": f"from-static:{uri}"}]}
 
     server.add_provider(
-        LocalProvider(
-            name="tpl_provider",
-            list_resource_templates=tpl_list_templates,
-            read_resource=tpl_read,
-        )
+        LocalProvider(name="tpl_provider", list_resource_templates=tpl_list_templates, read_resource=tpl_read)
     )
     server.add_provider(
-        LocalProvider(
-            name="static_provider",
-            list_resources=static_list_resources,
-            read_resource=static_read,
-        )
+        LocalProvider(name="static_provider", list_resources=static_list_resources, read_resource=static_read)
     )
     if with_visibility:
         server.add_transform(Visibility.allow(tags=["public"]))
@@ -1214,14 +1157,10 @@ async def test_service_pipeline_queued_task_preserves_version_and_exact_version(
         task_store=plugin.task_store,
         skill_catalog=plugin.skill_catalog,
     )
-    task_ctx = _ctx(
-        owner_id="alice",
-        client_capabilities={"extensions": {TASKS_EXTENSION: {}}},
-    )
+    task_ctx = _ctx(owner_id="alice", client_capabilities={"extensions": {TASKS_EXTENSION: {}}})
 
     v1_task_res = await service.tools_call(
-        {"name": "calc", "arguments": {"x": 7}, "_meta": {VERSION_META_KEY: "1.0.0"}},
-        task_ctx,
+        {"name": "calc", "arguments": {"x": 7}, "_meta": {VERSION_META_KEY: "1.0.0"}}, task_ctx
     )
     assert v1_task_res["resultType"] == "task"
     assert len(submitted_calls) == 1

@@ -6,7 +6,7 @@ import inspect
 import sys
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
 from types import TracebackType
-from typing import Any
+from typing import Any, Self
 
 import anyio
 import httpx2
@@ -15,7 +15,6 @@ from anyio.abc import ByteReceiveStream, ByteSendStream
 from anyio.to_thread import run_sync as run_sync_in_worker_thread
 from litestar.exceptions import SerializationException
 from litestar.status_codes import HTTP_202_ACCEPTED, HTTP_401_UNAUTHORIZED, HTTP_405_METHOD_NOT_ALLOWED
-from typing_extensions import Self
 
 from litestar_mcp.__metadata__ import __version__
 from litestar_mcp.core.exceptions import BridgeConnectionError, BridgeMessageTooLargeError
@@ -36,9 +35,12 @@ TokenProvider = Callable[[], str] | Callable[[], Awaitable[str]]
 BRIDGE_ERROR = -32001
 DEFAULT_MAX_STDIN_MESSAGE_SIZE = 16 * 1024 * 1024
 _DEFAULT_CLIENT_INFO = {"name": "litestar-mcp-stdio-bridge", "version": __version__}
-_SEQUENTIAL_BRIDGE_METHODS = frozenset(
-    {"initialize", "resources/subscribe", "resources/unsubscribe", "logging/setLevel"}
-)
+_SEQUENTIAL_BRIDGE_METHODS = frozenset({
+    "initialize",
+    "resources/subscribe",
+    "resources/unsubscribe",
+    "logging/setLevel",
+})
 BEARER_TOKEN_PREFIX = "Bearer "  # noqa: S105
 DEFAULT_AUTH_HEADER_NAME = "Authorization"
 _MAX_PAGINATION_PAGES = 1000
@@ -133,11 +135,7 @@ async def run_stdio_streamable_http_bridge(
 
             task_group.start_soon(
                 _run_bridge_pump,
-                _pump_stdin_to_remote(
-                    stdin_stream,
-                    bridge_client,
-                    max_message_size=max_message_size,
-                ),
+                _pump_stdin_to_remote(stdin_stream, bridge_client, max_message_size=max_message_size),
                 task_group.cancel_scope,
                 record_error,
                 True,
@@ -259,10 +257,7 @@ class _StreamableHTTPBridgeClient:
         return self
 
     async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: TracebackType | None,
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: TracebackType | None
     ) -> None:
         await self.close()
         await self._client.__aexit__(exc_type, exc_val, exc_tb)
@@ -319,10 +314,7 @@ class _StreamableHTTPBridgeClient:
         try:
             with cancel_scope:
                 should_open_stream = await self._send_post(
-                    prepared,
-                    headers=headers,
-                    request_id=request_id,
-                    is_initialize=is_initialize,
+                    prepared, headers=headers, request_id=request_id, is_initialize=is_initialize
                 )
                 if should_open_stream:
                     await self._start_session_event_stream()
@@ -352,12 +344,7 @@ class _StreamableHTTPBridgeClient:
             scope.cancel()
 
     async def _send_post(
-        self,
-        prepared: dict[str, Any],
-        *,
-        headers: dict[str, str],
-        request_id: Any,
-        is_initialize: bool,
+        self, prepared: dict[str, Any], *, headers: dict[str, str], request_id: Any, is_initialize: bool
     ) -> bool:
         async with self._client.stream(
             "POST",
@@ -434,10 +421,7 @@ class _StreamableHTTPBridgeClient:
     async def _listen_event_stream(self) -> None:
         session_id = self._session_id
         protocol_version = self._negotiated_version or MCP_FALLBACK_SESSION_VERSION
-        req_headers: dict[str, str] = {
-            "Accept": "text/event-stream",
-            MCP_PROTOCOL_VERSION_HEADER: protocol_version,
-        }
+        req_headers: dict[str, str] = {"Accept": "text/event-stream", MCP_PROTOCOL_VERSION_HEADER: protocol_version}
         if session_id:
             req_headers[MCP_SESSION_ID_HEADER] = session_id
         try:
@@ -468,21 +452,12 @@ class _StreamableHTTPBridgeClient:
 
     async def _mcp_headers(self, message: dict[str, Any]) -> dict[str, str]:
         if self._is_legacy_handshake_or_ping(message) and message.get("method") == "initialize":
-            return {
-                "Accept": "application/json, text/event-stream",
-                "Content-Type": "application/json",
-            }
+            return {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
         if self._negotiated_version is not None and self._negotiated_version != MCP_PROTOCOL_VERSION:
-            return mcp_request_headers(
-                message,
-                protocol_version=self._negotiated_version,
-                session_id=self._session_id,
-            )
+            return mcp_request_headers(message, protocol_version=self._negotiated_version, session_id=self._session_id)
         if self._is_legacy_handshake_or_ping(message):
             return mcp_request_headers(
-                message,
-                protocol_version=MCP_FALLBACK_SESSION_VERSION,
-                session_id=self._session_id,
+                message, protocol_version=MCP_FALLBACK_SESSION_VERSION, session_id=self._session_id
             )
         headers = mcp_request_headers(message)
         method = str(message.get("method", ""))
@@ -494,9 +469,7 @@ class _StreamableHTTPBridgeClient:
     def _prepare_message(self, message: dict[str, Any]) -> dict[str, Any]:
         if self._negotiated_version is not None and self._negotiated_version != MCP_PROTOCOL_VERSION:
             return prepare_mcp_request(
-                message,
-                client_info=self._client_info,
-                protocol_version=self._negotiated_version,
+                message, client_info=self._client_info, protocol_version=self._negotiated_version
             )
         if self._is_legacy_handshake_or_ping(message):
             return dict(message)
@@ -546,14 +519,12 @@ class _StreamableHTTPBridgeClient:
             seen_cursors: set[str] = set()
             for page in range(_MAX_PAGINATION_PAGES):
                 params = {"cursor": cursor} if cursor is not None else {}
-                request = self._prepare_message(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": f"litestar-mcp-schema-cache-{page}",
-                        "method": "tools/list",
-                        "params": params,
-                    }
-                )
+                request = self._prepare_message({
+                    "jsonrpc": "2.0",
+                    "id": f"litestar-mcp-schema-cache-{page}",
+                    "method": "tools/list",
+                    "params": params,
+                })
                 response = await self._client.post(
                     self._endpoint,
                     json=request,
@@ -640,10 +611,7 @@ async def _run_bridge_pump(
 
 
 async def _pump_stdin_to_remote(
-    stdin: ByteReceiveStream,
-    bridge_client: _StreamableHTTPBridgeClient,
-    *,
-    max_message_size: int,
+    stdin: ByteReceiveStream, bridge_client: _StreamableHTTPBridgeClient, *, max_message_size: int
 ) -> None:
     async with anyio.create_task_group() as task_group:
         async for line in _iter_stdin_lines(stdin, max_message_size=max_message_size):

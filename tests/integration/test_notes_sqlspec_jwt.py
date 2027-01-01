@@ -21,10 +21,7 @@ if TYPE_CHECKING:
 JWT_TEST_SECRET = "jwt-notes-sqlspec-integration-secret-32bytes!"
 
 
-VARIANTS = [
-    pytest.param(False, id="dishka-off"),
-    pytest.param(True, id="dishka-on"),
-]
+VARIANTS = [pytest.param(False, id="dishka-off"), pytest.param(True, id="dishka-on")]
 
 
 def _load_create_app(*, dishka: "bool") -> "Any":
@@ -37,17 +34,10 @@ def _load_create_app(*, dishka: "bool") -> "Any":
 def test_notes_sqlspec_jwt_rejects_unauthenticated(tmp_path: "Path", dishka: "bool") -> "None":
     """Unauthenticated MCP calls should be rejected with 401."""
     create_app = _load_create_app(dishka=dishka)
-    app = create_app(
-        database_path=str(tmp_path / f"notes-sqlspec-jwt-{dishka}.sqlite"),
-        token_secret=JWT_TEST_SECRET,
-    )
+    app = create_app(database_path=str(tmp_path / f"notes-sqlspec-jwt-{dishka}.sqlite"), token_secret=JWT_TEST_SECRET)
 
     with TestClient(app=app) as client:
-        response = rpc_response(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-        )
+        response = rpc_response(client, "tools/call", {"name": "list_notes", "arguments": {}})
         assert response.status_code == 401
 
 
@@ -56,8 +46,7 @@ def test_notes_sqlspec_jwt_scopes_notes_by_sub(tmp_path: "Path", dishka: "bool")
     """A valid token should allow its principal to create and list its own notes."""
     create_app = _load_create_app(dishka=dishka)
     app = create_app(
-        database_path=str(tmp_path / f"notes-sqlspec-jwt-scoped-{dishka}.sqlite"),
-        token_secret=JWT_TEST_SECRET,
+        database_path=str(tmp_path / f"notes-sqlspec-jwt-scoped-{dishka}.sqlite"), token_secret=JWT_TEST_SECRET
     )
 
     token_alice = mint_hs256_token("alice", secret=JWT_TEST_SECRET)
@@ -73,12 +62,7 @@ def test_notes_sqlspec_jwt_scopes_notes_by_sub(tmp_path: "Path", dishka: "bool")
         payload = parse_tool_payload(created)
         note_id = payload["id"]
 
-        listed = rpc(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-            headers=headers_alice,
-        )
+        listed = rpc(client, "tools/call", {"name": "list_notes", "arguments": {}}, headers=headers_alice)
         listed_payload = parse_tool_payload(listed)
         items = listed_payload.get("items") if isinstance(listed_payload, dict) else listed_payload
         assert isinstance(items, list)
@@ -90,8 +74,7 @@ def test_notes_sqlspec_jwt_isolates_notes_across_subs(tmp_path: "Path", dishka: 
     """A different principal must not see or delete another principal's notes."""
     create_app = _load_create_app(dishka=dishka)
     app = create_app(
-        database_path=str(tmp_path / f"notes-sqlspec-jwt-isolated-{dishka}.sqlite"),
-        token_secret=JWT_TEST_SECRET,
+        database_path=str(tmp_path / f"notes-sqlspec-jwt-isolated-{dishka}.sqlite"), token_secret=JWT_TEST_SECRET
     )
 
     token_alice = mint_hs256_token("alice", secret=JWT_TEST_SECRET)

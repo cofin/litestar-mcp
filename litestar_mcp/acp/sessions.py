@@ -6,7 +6,7 @@ import inspect
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -24,10 +24,7 @@ if TYPE_CHECKING:
 
     from litestar_mcp.agent.sessions import SessionStore
 
-__all__ = (
-    "ACPSessionIndex",
-    "ACPSessionMetadata",
-)
+__all__ = ("ACPSessionIndex", "ACPSessionMetadata")
 
 
 async def _delete_session_history(sessions: "SessionStore", owner: "str", session_id: "str") -> "None":
@@ -75,12 +72,7 @@ class ACPSessionMetadata(msgspec.Struct, kw_only=True):
         Returns:
             ACP `SessionInfo` summary populated from this metadata record.
         """
-        return SessionInfo(
-            session_id=self.session_id,
-            cwd=self.cwd,
-            title=self.title,
-            updated_at=self.updated_at,
-        )
+        return SessionInfo(session_id=self.session_id, cwd=self.cwd, title=self.title, updated_at=self.updated_at)
 
 
 class ACPSessionIndex:
@@ -258,12 +250,7 @@ class ACPSessionIndex:
         return self._clone_metadata(updated)
 
     async def list_sessions(
-        self,
-        owner: str,
-        *,
-        cwd: str | None = None,
-        cursor: str | None = None,
-        limit: int = 50,
+        self, owner: str, *, cwd: str | None = None, cursor: str | None = None, limit: int = 50
     ) -> tuple[list[ACPSessionMetadata], str | None]:
         """List persisted sessions for `owner` with optional `cwd` filtering and pagination.
 
@@ -307,12 +294,7 @@ class ACPSessionIndex:
         return page, next_cursor
 
     async def fork(
-        self,
-        owner: str,
-        source_session_id: str,
-        sessions: "SessionStore",
-        *,
-        cwd: str | None = None,
+        self, owner: str, source_session_id: str, sessions: "SessionStore", *, cwd: str | None = None
     ) -> ACPSessionMetadata:
         """Fork an existing session and its persisted conversation history for `owner`.
 
@@ -374,18 +356,18 @@ class ACPSessionIndex:
     @staticmethod
     def _utc_now_iso() -> str:
         """Return the current UTC timestamp formatted as an ISO-8601 `Z` string."""
-        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
     @staticmethod
     def _next_updated_at(previous: str) -> str:
         """Return an ISO-8601 UTC timestamp strictly later than `previous`."""
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         try:
             prev_dt = datetime.fromisoformat(previous.replace("Z", "+00:00"))
         except ValueError:
             return now.isoformat().replace("+00:00", "Z")
         if prev_dt.tzinfo is None:
-            prev_dt = prev_dt.replace(tzinfo=timezone.utc)
+            prev_dt = prev_dt.replace(tzinfo=UTC)
         if now <= prev_dt:
             now = prev_dt + timedelta(microseconds=1)
         return now.isoformat().replace("+00:00", "Z")
