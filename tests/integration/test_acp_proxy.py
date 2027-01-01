@@ -239,9 +239,10 @@ def test_acp_proxy_happy_path_with_updates_and_permission_callback() -> None:
     controller = create_acp_proxy_controller(config)
 
     assert config.path == "/acp/proxy"
-    assert controller.opt is not None
-    assert controller.opt["auth"] == "test-token-placeholder"
-    assert controller.opt["tenant_scope"] == "enterprise"
+    controller_any: Any = controller
+    assert controller_any.opt is not None
+    assert controller_any.opt["auth"] == "test-token-placeholder"
+    assert controller_any.opt["tenant_scope"] == "enterprise"
 
     with create_test_client(route_handlers=[controller]) as client, client.websocket_connect("/acp/proxy") as ws:
         _send_rpc(ws, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})

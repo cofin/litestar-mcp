@@ -485,7 +485,7 @@ async def test_google_genai_client_null_provider_metadata_and_stream_aclose() ->
         def __init__(self) -> None:
             self._yielded = False
 
-        def __aiter__(self) -> "_ClosableStream":
+        def __aiter__(self) -> "Any":
             return self
 
         async def __anext__(self) -> Any:

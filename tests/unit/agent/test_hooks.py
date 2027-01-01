@@ -822,7 +822,7 @@ async def test_model_consult_tool_closes_stream_on_error() -> None:
         def __init__(self) -> None:
             self._yielded = False
 
-        def __aiter__(self) -> "_FailingStreamIterator":
+        def __aiter__(self) -> "Any":
             return self
 
         async def __anext__(self) -> ModelDelta:

@@ -125,7 +125,7 @@ def _build_remote_mcp_server(*, delay_seconds: float = 0.0) -> MCP:
         if delay_seconds > 0:
             await asyncio.sleep(delay_seconds)
         req = mcp_context.request
-        headers = req.headers if req is not None else {}
+        headers: Any = req.headers if req is not None else {}
         return {
             "tag": tag,
             "x_tenant_id": headers.get("x-tenant-id"),

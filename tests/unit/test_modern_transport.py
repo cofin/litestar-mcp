@@ -1555,8 +1555,9 @@ def test_mcp_session_lifecycle_follows_app_csrf_policy(explicit_exemption: bool)
         csrf_config=csrf_config,
         plugins=[LitestarMCP(MCPConfig(route_opt=route_opt))],
     )
+    method_map: Any = app.route_handler_method_map["/mcp"]
     for method in ("POST", "DELETE"):
-        handler = app.route_handler_method_map["/mcp"][method]
+        handler = method_map[method]
         assert bool(handler.opt.get(csrf_config.exclude_from_csrf_key)) is explicit_exemption
 
     version = "2025-11-25"

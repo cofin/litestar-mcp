@@ -3,7 +3,7 @@ import json
 import time
 from collections.abc import AsyncGenerator
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import anyio
@@ -1394,7 +1394,9 @@ async def test_version_header_truncation_conflicting_headers_and_rest_error_hand
         )
         assert "not supported" in conflict_res.json()["error"]["message"]
 
-        multi_headers = Headers.from_scope({"headers": [(b"a2a-version", b"1.0"), (b"a2a-version", b"2.0")]})  # type: ignore[arg-type]
+        multi_headers = Headers.from_scope(
+            cast("Any", {"headers": [(b"a2a-version", b"1.0"), (b"a2a-version", b"2.0")]})
+        )
         with pytest.raises(Exception, match="Conflicting"):
             _JsonRpcTransport.validate_version(SimpleNamespace(headers=multi_headers))  # type: ignore[arg-type]
 

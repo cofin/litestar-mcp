@@ -2,7 +2,7 @@
 
 import hashlib
 import hmac
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import unquote_to_bytes, urlsplit
 
 import msgspec

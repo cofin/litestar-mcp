@@ -82,7 +82,9 @@ def _normalize_version(version: "str | None") -> "str | None":
     return stripped
 
 
-def _version_rank(version: "str | None") -> "tuple[int, VersionKey, str]":
+def _version_rank(
+    version: "str | None",
+) -> "tuple[int, tuple[int, int, int, int, tuple[tuple[int, int, str], ...]], str]":
     """Compute a comparison rank placing `None` < opaque strings < valid SemVer strings."""
     empty_semver: VersionKey = (0, 0, 0, 0, ())
     if version is None:

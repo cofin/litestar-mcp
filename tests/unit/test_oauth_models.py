@@ -5,6 +5,7 @@ import hashlib
 import socket
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +28,6 @@ from litestar_mcp.mcp.auth.security import (
     validate_redirect_uri,
     verify_pkce_s256,
 )
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 
 class _StubVerifier:

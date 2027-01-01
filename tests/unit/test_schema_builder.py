@@ -841,7 +841,8 @@ class TestUnwrapAnnotated:
         assert metas[0].description == "paid"
 
     def test_annotated_filters_foreign_metadata(self) -> "None":
-        annotation = Annotated[int, "doc string", QueryParameter(ge=1)]
+        doc_meta = "doc string"
+        annotation = Annotated[int, doc_meta, QueryParameter(ge=1)]
         inner, metas = _unwrap_annotated(annotation)
         assert inner is int
         assert len(metas) == 1
@@ -908,7 +909,8 @@ class TestTypeToJsonSchemaAnnotated:
         assert schema == {"type": "string", "minLength": 3, "maxLength": 50, "pattern": "^[a-z]+$"}
 
     def test_annotated_without_parameter_metadata_still_unwraps(self) -> "None":
-        annotation = Annotated[int, "doc string"]
+        doc_meta = "doc string"
+        annotation = Annotated[int, doc_meta]
         assert type_to_json_schema(annotation) == {"type": "integer"}
 
 
@@ -1071,12 +1073,12 @@ class TestDependencyProviderParameters:
 
     def test_provider_framework_kwargs_are_skipped(self) -> "None":
         """Providers that take state/request etc. must not leak those as user input."""
-        from litestar import Request
+        from litestar import Request as LitestarRequest
 
-        async def provide_context(
-            state: "State", request: "Request[Any, Any, Any]", limit: "FromQuery[int]" = 10
-        ) -> "dict[str, Any]":
+        async def provide_context(state: "State", request: "Any", limit: "FromQuery[int]" = 10) -> "dict[str, Any]":
             return {"limit": limit}
+
+        provide_context.__annotations__["request"] = LitestarRequest[Any, Any, Any]
 
         async def handler(ctx: "NamedDependency[SkipValidation[dict[str, Any]]]") -> "dict[str, Any]":
             return ctx
@@ -1523,8 +1525,7 @@ def test_conflicting_nested_definition_names_are_renamed() -> "None":
     second = msgspec.defstruct("Shared", [("b", str)])
 
     @post("/clash", opt={"mcp_tool": "clash"})
-    async def clash(one: "first", two: "second") -> "None":  # type: ignore[valid-type]
-        ...
+    async def clash(one: Any, two: Any) -> "None": ...
 
     clash.fn.__annotations__.update({"one": first, "two": second})
     schema = generate_schema_for_handler(clash)
@@ -1765,8 +1766,10 @@ def test_generate_output_schema_preserves_annotated_metadata_and_signature_names
     ]:
         return Outer(inner=Inner(x=2))
 
-    def forward_ref_fn() -> "LocalStruct":
+    def forward_ref_fn() -> "Any":
         return LocalStruct(local_id="x")
+
+    forward_ref_fn.__annotations__["return"] = "LocalStruct"
 
     _, mounted_param = create_app_with_handler(param_annotated, "/out-param")
     _, mounted_meta = create_app_with_handler(meta_annotated, "/out-meta")

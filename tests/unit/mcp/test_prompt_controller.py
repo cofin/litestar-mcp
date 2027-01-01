@@ -145,7 +145,8 @@ def test_prompt_route_not_directly_reachable() -> None:
     config = MCPConfig(prompt_controllers=[InjectedPromptController])
     app = Litestar(plugins=[LitestarMCP(config=config)])
 
-    ctrl_path = InjectedPromptController.path
+    ctrl_cls: Any = InjectedPromptController
+    ctrl_path: str = ctrl_cls.path
     with TestClient(app=app) as client:
         res = client.post(f"{ctrl_path}/prompts/triage", json={"service": "auth"})
         assert res.status_code == 403

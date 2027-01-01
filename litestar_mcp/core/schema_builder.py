@@ -577,7 +577,7 @@ def _dto_input_schema_for_field(dto_cls: "type[AbstractDTO[Any]]", body_field: "
         return None
 
     origin = getattr(model_field, "origin", None)
-    inner_types = getattr(model_field, "inner_types", ())
+    inner_types: tuple[Any, ...] = getattr(model_field, "inner_types", ())
     if (
         isinstance(origin, type)
         and issubclass(origin, (list, tuple, set, frozenset, Sequence))

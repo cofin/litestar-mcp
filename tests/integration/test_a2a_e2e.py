@@ -613,11 +613,12 @@ async def test_prefetch_disconnect_wins_ready_first_event(
                 finalized.set()
 
     app = Litestar(plugins=[LitestarA2A(make_card(), Handler())], **NO_LOGGING_KWARGS)
-    messages: Iterator[dict[str, Any]] = iter([
+    request_messages: list[dict[str, Any]] = [
         {"type": "http.request", "body": json.dumps(send_payload("SendStreamingMessage")).encode()},
         {"type": "http.request", "body": b"", "more_body": False},
         terminal_message,
-    ])
+    ]
+    messages: Iterator[dict[str, Any]] = iter(request_messages)
     sent: list[dict[str, Any]] = []
 
     async def receive() -> dict[str, Any]:

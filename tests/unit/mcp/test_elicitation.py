@@ -29,7 +29,7 @@ from litestar_mcp.mcp.request_state import MCPRequestStateConfig, RequestStateMa
 from litestar_mcp.mcp.service import MCPRequestContext
 
 
-class _DeployEnv(str, enum.Enum):
+class _DeployEnv(enum.StrEnum):
     STAGING = "staging"
     PRODUCTION = "production"
 

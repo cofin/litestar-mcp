@@ -135,11 +135,7 @@ class _Thing:
         self._new_release_tag = tag
         self._release_branch = release_branch
         self._new_release_version = version
-        self._base_client = httpx.AsyncClient(
-            headers={
-                "Authorization": f"Bearer {gh_token}",
-            }
-        )
+        self._base_client = httpx.AsyncClient(headers={"Authorization": f"Bearer {gh_token}"})
         self._api_client = httpx.AsyncClient(
             headers={
                 **self._base_client.headers,
@@ -241,12 +237,7 @@ class _Thing:
             first_pr = min(prs_by_user_login[user_login], key=lambda p: p.created_at)
             res = await self._api_client.get(
                 "/commits",
-                params={
-                    "author": user_login,
-                    "sha": "main",
-                    "until": first_pr.created_at.isoformat(),
-                    "per_page": 1,
-                },
+                params={"author": user_login, "sha": "main", "until": first_pr.created_at.isoformat(), "per_page": 1},
             )
             res.raise_for_status()
 
@@ -373,7 +364,7 @@ def build_gh_release_notes(release_info: "ReleaseInfo") -> "str":
 def build_changelog_entry(release_info: "ReleaseInfo", interactive: "bool" = False) -> "str":
     """Build a Keep-a-Changelog Markdown section for ``docs/changelog.md``."""
     doc = ChangelogEntryWriter()
-    release_date = dt.datetime.now(tz=dt.timezone.utc).date().isoformat()
+    release_date = dt.datetime.now(tz=dt.UTC).date().isoformat()
     doc.add_line(f"## [{release_info.version}] - {release_date}")
     doc.add_line()
 
@@ -417,10 +408,7 @@ def _get_latest_tag() -> "str":
     click.secho("Using latest tag", fg="blue")
     git_executable = shutil.which("git") or "git"
     output = subprocess.run(
-        [git_executable, "tag", "--sort=taggerdate"],
-        check=True,
-        capture_output=True,
-        text=True,
+        [git_executable, "tag", "--sort=taggerdate"], check=True, capture_output=True, text=True
     ).stdout
     tags = [line.strip() for line in output.splitlines() if line.strip()]
     return tags[-1] if tags else ""
@@ -430,15 +418,9 @@ def _write_changelog_entry(changelog_entry: "str", changelog_path: "pathlib.Path
     """Insert ``changelog_entry`` above the most recent release heading in ``docs/changelog.md``."""
     target_path = changelog_path or pathlib.Path("docs/changelog.md")
     changelog_lines = target_path.read_text(encoding="utf-8").splitlines()
-    line_no = next(
-        (i for i, line in enumerate(changelog_lines) if _RELEASE_HEADING_RE.match(line)),
-        None,
-    )
+    line_no = next((i for i, line in enumerate(changelog_lines) if _RELEASE_HEADING_RE.match(line)), None)
     if line_no is None:
-        line_no = next(
-            (i for i, line in enumerate(changelog_lines) if line.startswith("## ")),
-            None,
-        )
+        line_no = next((i for i, line in enumerate(changelog_lines) if line.startswith("## ")), None)
     if line_no is None:
         msg = "Changelog start not found in docs/changelog.md"
         raise ValueError(msg)

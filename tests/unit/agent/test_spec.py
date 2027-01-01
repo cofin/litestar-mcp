@@ -181,12 +181,14 @@ def test_stateful_skill_instance_reused() -> None:
     """Agent instantiates skill classes once during initialization."""
     CountingSkill.init_count = 0
     agent = Agent(name="worker", instructions="Work hard.", skills=[CountingSkill])
-    assert CountingSkill.init_count == 1
+    first_count: int = CountingSkill.init_count
+    assert first_count == 1
     assert len(agent.tool_set) == 1
     assert agent.tool_set[0].name == "do_count"
     _ = agent.tool_set
     _ = agent.combined_instructions
-    assert CountingSkill.init_count == 1
+    final_count: int = CountingSkill.init_count
+    assert final_count == 1
     assert "Counting instructions." in agent.combined_instructions
 
 

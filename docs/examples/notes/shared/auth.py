@@ -1,7 +1,7 @@
 """Shared auth helpers for the reference notes examples."""
 
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any, Final, cast
 

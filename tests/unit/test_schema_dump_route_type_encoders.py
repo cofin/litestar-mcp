@@ -9,7 +9,7 @@ the hot path via ``handler.to_response`` honored them.
 """
 
 from dataclasses import dataclass
-from datetime import UTC, datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID

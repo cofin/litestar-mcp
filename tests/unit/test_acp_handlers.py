@@ -5,16 +5,12 @@ import os
 import signal
 import sys
 import time
+import tomllib
 from pathlib import Path
 from typing import Any
 
 import anyio
 import pytest
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 from litestar_mcp.acp import handlers as acp_handlers_module
 from litestar_mcp.acp.handlers import (

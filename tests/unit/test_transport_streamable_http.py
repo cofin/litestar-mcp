@@ -59,7 +59,7 @@ def _build_test_mcp_server() -> MCP:
     async def echo_header(mcp_context: MCPRequestContext) -> dict[str, Any]:
         """Return incoming `x-custom` and `authorization` headers seen by the server."""
         req = mcp_context.request
-        headers = req.headers if req is not None else {}
+        headers: Any = req.headers if req is not None else {}
         return {"x_custom": headers.get("x-custom"), "authorization": headers.get("authorization")}
 
     @server.resource("demo://status", name="status", mime_type="application/json")

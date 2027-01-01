@@ -471,7 +471,7 @@ async def _resolve_a2a_target(
     elif isinstance(client_or_url, AgentCard):
         card = client_or_url
     elif isinstance(client_or_url, Client) or callable(getattr(client_or_url, "send_message", None)):
-        caller_client = cast("Client", client_or_url)
+        caller_client = client_or_url
         maybe_card = getattr(caller_client, "_card", None)
         if isinstance(maybe_card, AgentCard):
             card = maybe_card

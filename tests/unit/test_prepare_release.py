@@ -27,7 +27,7 @@ async def test_release_closing_issues_query_uses_live_repository_owner() -> "Non
             return {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"edges": []}}}}}
 
     class FakeClient:
-        async def post(self, url: "str", *, json: "dict[str, Any]") -> "FakeResponse":
+        async def post(self, url: "str", *, json: "dict[str, Any]") -> "Any":
             captured["url"] = url
             captured["query"] = json["query"]
             return FakeResponse()

@@ -277,13 +277,14 @@ def test_source_failures_are_internal_errors_without_detail() -> "None":
     app = Litestar(plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(sources=[failing_source])))])
 
     with TestClient(app=app) as client:
-        for method, params in (
+        cases: tuple[tuple[str, dict[str, Any]], ...] = (
             ("skills/list", {}),
             ("skills/get", {"uri": "skill://any/SKILL.md"}),
             ("resources/list", {}),
             ("resources/read", {"uri": "skill://any/SKILL.md"}),
             ("resources/directory/read", {"uri": "skill://any"}),
-        ):
+        )
+        for method, params in cases:
             body = mcp_post(client, method, params).json()
             assert body["error"]["code"] == -32603
             assert secret_detail not in json.dumps(body)

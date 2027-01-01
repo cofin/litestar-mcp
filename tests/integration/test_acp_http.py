@@ -641,7 +641,7 @@ def test_acp_http_prompt_maps_unexpected_provider_error_to_jsonrpc_internal_erro
     """Unexpected model errors in HTTP session/prompt return JSON-RPC -32603 over both JSON and SSE."""
 
     class _FailingStream:
-        def __aiter__(self) -> "_FailingStream":
+        def __aiter__(self) -> "Any":
             return self
 
         async def __anext__(self) -> ModelDelta:

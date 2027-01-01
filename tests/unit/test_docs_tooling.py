@@ -1,7 +1,7 @@
 """Unit tests for documentation tooling, docstring scanner, CLI generator, postbuild, and artifact verifier."""
 
 import re
-import sys
+import tomllib
 import zlib
 from html.parser import HTMLParser
 from pathlib import Path
@@ -13,11 +13,6 @@ from tools.docs.generate_cli_docs import render_cli_markdown
 from tools.docs.postbuild import DEFAULT_REFERENCE_SYMBOLS, LEGACY_REDIRECTS, compact_site_html, run_postbuild
 from tools.docs.scan_public_docstrings import scan_package
 from tools.docs.verify_docs_artifacts import MAX_REFERENCE_HTML_BYTES, REQUIRED_INVENTORY_SYMBOLS, verify_site
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INCLUDES_DIR = REPO_ROOT / "tools" / "docs" / "includes"

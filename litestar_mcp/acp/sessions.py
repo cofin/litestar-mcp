@@ -6,7 +6,7 @@ import inspect
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -363,7 +363,7 @@ class ACPSessionIndex:
         """Return an ISO-8601 UTC timestamp strictly later than `previous`."""
         now = datetime.now(UTC)
         try:
-            prev_dt = datetime.fromisoformat(previous.replace("Z", "+00:00"))
+            prev_dt = datetime.fromisoformat(previous)
         except ValueError:
             return now.isoformat().replace("+00:00", "Z")
         if prev_dt.tzinfo is None:

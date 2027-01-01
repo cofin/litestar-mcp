@@ -166,7 +166,7 @@ async def test_stdio_preserves_body_exception_when_shutdown_fails(
         assert [record.getMessage() for record in warnings] == ["Lifespan shutdown incomplete after 0.02 seconds"]
     else:
         assert [record.getMessage() for record in warnings] == ["Lifespan shutdown failed after a body error"]
-        assert warnings[0].exc_info is not None
+        assert isinstance(warnings[0].exc_info, tuple)
         assert str(warnings[0].exc_info[1]) == "shutdown failed"
 
 

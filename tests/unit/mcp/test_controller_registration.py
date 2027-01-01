@@ -157,7 +157,8 @@ def test_plugin_never_instantiates_user_controllers() -> None:
     config = MCPConfig()
     plugin = LitestarMCP(config=config)
     app = Litestar(route_handlers=[ExplodingController], plugins=[plugin])
-    assert ExplodingController.init_count == 1
+    count: int = ExplodingController.init_count
+    assert count == 1
     with TestClient(app=app) as client:
         res = mcp_post(client, "tools/list", {}).json()
         assert "result" in res

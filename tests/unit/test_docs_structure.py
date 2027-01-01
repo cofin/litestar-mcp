@@ -4,18 +4,13 @@ import ast
 import datetime as dt
 import io
 import re
-import sys
 import textwrap
 import tokenize
+import tomllib
 from pathlib import Path
 
 import pytest
 from tools.prepare_release import PRInfo, ReleaseInfo, RepoUser, _write_changelog_entry, build_changelog_entry
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = REPO_ROOT / "docs"

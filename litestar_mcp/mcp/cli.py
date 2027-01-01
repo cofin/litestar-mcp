@@ -805,7 +805,7 @@ def _append_cli_option(
     declarations = [f"--{name}"]
     if typed and name in RESERVED_KWARGS:
         declarations.append(f"--_mcp_param_{name}")
-    params.append(click.Option(declarations, **option_kwargs))  # pyright: ignore
+    params.append(click.Option(declarations, **option_kwargs))
 
 
 def _parse_cli_kwargs(

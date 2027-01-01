@@ -1,6 +1,6 @@
 """Unit tests for WorkflowStore, durable run models, and DurableWorkflowEngine."""
 
-from datetime import UTC, datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import anyio
@@ -495,7 +495,8 @@ def test_engine_wiring_defaults_and_preserves_user_resolver() -> None:
 
     resolver = plugin.config.task_dependency_resolver
     assert isinstance(resolver, TaskDependencyChain)
-    assert resolver.resolvers == (user_resolver, engine.resolve_task_dependencies)
+    expected_resolvers: tuple[Any, ...] = (user_resolver, engine.resolve_task_dependencies)
+    assert resolver.resolvers == expected_resolvers
     assert engine.store.store is shared_store
     assert app.stores.get("litestar_mcp_workflows") is shared_store
     assert "workflow_engine" in app.dependencies

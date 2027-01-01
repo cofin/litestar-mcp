@@ -6,7 +6,7 @@ import importlib
 import inspect
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import is_dataclass, replace
+from dataclasses import replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol, cast, runtime_checkable
 
@@ -684,12 +684,10 @@ def _context_with_version(context: "MCPRequestContext | None", version: "str | N
     if context is None:
         child_context, _ = _build_child_context_and_meta(None, version=version)
         return child_context
-    if is_dataclass(context) and not isinstance(context, type):
-        merged: dict[str, Any] = _unfreeze_meta(context.meta) if isinstance(context.meta, Mapping) else {}
-        merged[VERSION_META_KEY] = version
-        frozen_meta = cast("Mapping[str, Any]", _freeze_meta(merged))
-        return replace(context, meta=frozen_meta)
-    return context
+    merged: dict[str, Any] = _unfreeze_meta(context.meta) if isinstance(context.meta, Mapping) else {}
+    merged[VERSION_META_KEY] = version
+    frozen_meta = cast("Mapping[str, Any]", _freeze_meta(merged))
+    return replace(context, meta=frozen_meta)
 
 
 class MountedServerProvider:

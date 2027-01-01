@@ -804,7 +804,7 @@ class TestToolDescriptionPrecedence:
         class RootSummaryOut(msgspec.Struct):
             ok: str
 
-        RootSummaryOut.__doc__ = "r" * 400
+        setattr(RootSummaryOut, "__doc__", "r" * 400)
 
         @get("/valid-long-doc", description="d" * 900, mcp_tool="valid_long_doc", sync_to_thread=False)
         def valid_long_doc(q: FromQuery[str]) -> RootSummaryOut:
@@ -834,7 +834,7 @@ class TestToolDescriptionPrecedence:
         class DocLeaf(msgspec.Struct):
             code: int
 
-        DocLeaf.__doc__ = long_in
+        setattr(DocLeaf, "__doc__", long_in)
 
         class NestedPayload(msgspec.Struct):
             opt_text: Annotated[str, msgspec.Meta(description=long_in)] | None = None

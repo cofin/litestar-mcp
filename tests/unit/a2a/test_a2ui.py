@@ -199,7 +199,7 @@ def test_parse_a2a_extension_headers_rejects_invalid_inputs(bad_headers: Any) ->
 
 
 def test_extract_a2a_a2ui_capabilities_and_data_model_protobuf_and_mapping() -> None:
-    caps_payload = {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID], "inlineCatalogs": []}
+    caps_payload: dict[str, Any] = {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID], "inlineCatalogs": []}
     model_payload = {"user": {"name": "Ada"}, "count": 3}
 
     proto_msg = ParseDict(

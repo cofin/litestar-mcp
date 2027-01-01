@@ -1139,6 +1139,7 @@ async def test_agent_mode_single_turn_stops_after_one_model_step() -> None:
 )
 async def test_agent_mode_task_completion_and_budget_failure(scenario: str, expected_output: str | None) -> None:
     """Agent(mode='task') nudges until finish_task succeeds, populates output, or fails BudgetExceededError."""
+    responses: list[list[ModelDelta]]
     if scenario == "str_result":
         responses = [
             [],

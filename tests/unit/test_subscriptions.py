@@ -122,7 +122,7 @@ async def test_channels_backend_fans_notifications_across_manager_instances(
             self.subscribers: list[Subscriber] = []
 
         @asynccontextmanager
-        async def start_subscription(self, channel: str) -> "AsyncIterator[Subscriber]":
+        async def start_subscription(self, channel: str) -> "AsyncIterator[Any]":
             observed_subscriptions.append(channel)
             subscriber = Subscriber()
             self.subscribers.append(subscriber)

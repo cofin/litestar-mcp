@@ -256,9 +256,7 @@ class TestSecurity:
         present a valid JWT to access tools.
         """
 
-        oauth2_auth: OAuth2PasswordBearerAuth[dict[str, Any], Token] = OAuth2PasswordBearerAuth[  # pyright: ignore[reportPossiblyUnboundVariable]
-            dict[str, Any], Token
-        ](
+        oauth2_auth: OAuth2PasswordBearerAuth[dict[str, Any], Token] = OAuth2PasswordBearerAuth[dict[str, Any], Token](
             token_secret="super-secret-key-for-testing-32b!",
             token_url="/api/auth/login",
             retrieve_user_handler=lambda token, _: token.extras,

@@ -61,10 +61,10 @@ try:
     from pydantic import BaseModel as _RealBaseModel
 
     BaseModel = _RealBaseModel
-    PYDANTIC_INSTALLED = True  # pyright: ignore[reportConstantRedefinition]
+    PYDANTIC_INSTALLED = True
 except ImportError:
     BaseModel = BaseModelStub  # type: ignore[assignment,misc]
-    PYDANTIC_INSTALLED = False  # pyright: ignore[reportConstantRedefinition]
+    PYDANTIC_INSTALLED = False
 
 
 @dataclass_transform()
@@ -110,13 +110,13 @@ try:
     UnsetType = _RealUnsetType
     UNSET = _REAL_UNSET
     convert = _real_convert
-    MSGSPEC_INSTALLED = True  # pyright: ignore[reportConstantRedefinition]
+    MSGSPEC_INSTALLED = True
 except ImportError:
     Struct = StructStub  # type: ignore[assignment,misc]
     UnsetType = UnsetTypeStub  # type: ignore[assignment,misc]
-    UNSET = UNSET_STUB  # type: ignore[assignment] # pyright: ignore[reportConstantRedefinition]
+    UNSET = UNSET_STUB  # type: ignore[assignment]
     convert = convert_stub
-    MSGSPEC_INSTALLED = False  # pyright: ignore[reportConstantRedefinition]
+    MSGSPEC_INSTALLED = False
 
 
 @dataclass_transform()
@@ -140,7 +140,7 @@ def attrs_asdict_stub(*args: "Any", **kwargs: "Any") -> "dict[str, Any]":  # noq
 
 def attrs_define_stub(*args: "Any", **kwargs: "Any") -> "Any":  # noqa: ARG001
     """Placeholder implementation"""
-    return lambda cls: cls  # pyright: ignore[reportUnknownVariableType,reportUnknownLambdaType]
+    return lambda cls: cls
 
 
 def attrs_field_stub(*args: "Any", **kwargs: "Any") -> "Any":  # noqa: ARG001
@@ -160,7 +160,7 @@ def attrs_has_stub(*args: "Any", **kwargs: "Any") -> "bool":  # noqa: ARG001
 
 try:
     from attrs import NOTHING as _REAL_ATTRS_NOTHING
-    from attrs import AttrsInstance as _RealAttrsInstance  # pyright: ignore
+    from attrs import AttrsInstance as _RealAttrsInstance
     from attrs import asdict as _real_attrs_asdict
     from attrs import define as _real_attrs_define
     from attrs import field as _real_attrs_field
@@ -174,7 +174,7 @@ try:
     attrs_fields = _real_attrs_fields
     attrs_has = _real_attrs_has
     attrs_nothing: Any = _REAL_ATTRS_NOTHING
-    ATTRS_INSTALLED = True  # pyright: ignore[reportConstantRedefinition]
+    ATTRS_INSTALLED = True
 except ImportError:
     AttrsInstance = AttrsInstanceStub  # type: ignore[misc]
     attrs_asdict = attrs_asdict_stub
@@ -183,7 +183,7 @@ except ImportError:
     attrs_fields = attrs_fields_stub
     attrs_has = attrs_has_stub  # type: ignore[assignment]
     attrs_nothing = object()
-    ATTRS_INSTALLED = False  # pyright: ignore[reportConstantRedefinition]
+    ATTRS_INSTALLED = False
 
 
 class DishkaDependencyKeyStub:

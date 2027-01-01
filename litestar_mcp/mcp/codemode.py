@@ -656,7 +656,8 @@ def _check_hashable_key(key: "Any") -> "None":
 def _container_children(node: "Any") -> "Iterator[Any]":
     """Yield direct child values of a container without triggering custom mapping/sequence dunders."""
     if isinstance(node, dict):
-        for key, val in dict.items(node):
+        items_view: Any = dict.items(node)
+        for key, val in items_view:
             yield key
             yield val
         return

@@ -396,11 +396,12 @@ class TestInputValidation:
 
         app = Litestar(route_handlers=[list_things], plugins=[LitestarMCP(MCPConfig())])
         with TestClient(app=app) as client:
-            for arguments, expected in (
+            cases: tuple[tuple[dict[str, Any], int], ...] = (
                 ({}, 3),
                 ({"categoryNameIn": ["alpha"]}, 2),
                 ({"categoryNameIn": ["does-not-exist"]}, 0),
-            ):
+            )
+            for arguments, expected in cases:
                 result = _call(client, "list_things", arguments)
                 assert result["result"]["isError"] is False, arguments
                 payload = json.loads(result["result"]["content"][0]["text"])

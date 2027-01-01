@@ -790,7 +790,7 @@ async def test_session_prompt_maps_unexpected_provider_error_to_internal_error()
     """Unexpected provider exceptions inside session/prompt raise ACPError(INTERNAL_ERROR) unwrapped."""
 
     class _FailingStream:
-        def __aiter__(self) -> "_FailingStream":
+        def __aiter__(self) -> "Any":
             return self
 
         async def __anext__(self) -> ModelDelta:

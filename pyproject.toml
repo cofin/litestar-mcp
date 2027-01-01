@@ -253,6 +253,7 @@ module = ["tests.*"]
 files = ["litestar_mcp", "tests"]
 mode = "mypy"
 python_version = "3.11"
+warn_unreachable = false
 
 # Pytest configuration
 [tool.pytest.ini_options]
