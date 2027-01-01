@@ -35,7 +35,6 @@ import msgspec
 from litestar.serialization import decode_json as _litestar_decode_json
 from litestar.serialization import encode_json as _litestar_encode_json
 from litestar.serialization import get_serializer
-from litestar.serialization.msgspec_hooks import DEFAULT_TYPE_ENCODERS
 from litestar.types import Empty, EmptyType, TypeDecodersSequence, TypeEncodersMap
 
 from litestar_mcp.core._typing import PYDANTIC_INSTALLED, BaseModel
@@ -44,9 +43,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Mapping
 
 __all__ = (
-    "DEFAULT_TYPE_ENCODERS",
     "SchemaSerializer",
-    "TypeEncodersMap",
     "decode_json",
     "encode_json",
     "format_json",

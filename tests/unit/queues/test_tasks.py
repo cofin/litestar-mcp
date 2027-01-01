@@ -12,29 +12,16 @@ from litestar.exceptions import ImproperlyConfiguredException
 
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.streaming import AgentStreamFrame
-from litestar_mcp.core.exceptions import MissingDependencyError
-from litestar_mcp.queues import tasks as tasks_mod
 from litestar_mcp.queues.tasks import (
     AgentRegistry,
     PrincipalSnapshot,
     QueuedTurnManager,
     _run_agent_turn_body,
     get_channels_service,
-    get_queues_module,
     run_agent_turn,
     set_agent_registry,
     set_channels_service,
 )
-
-
-def test_get_queues_module_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
-    """get_queues_module raises MissingDependencyError when litestar_queues is absent."""
-    monkeypatch.setattr(tasks_mod, "litestar_queues", None)
-    monkeypatch.setattr(tasks_mod, "_missing_queues_exc", ImportError("No module named litestar_queues"))
-    with pytest.raises(MissingDependencyError) as exc_info:
-        get_queues_module()
-    assert exc_info.value.package == "litestar-queues"
-    assert exc_info.value.extra == "queues"
 
 
 @pytest.mark.anyio
@@ -177,9 +164,8 @@ async def test_run_agent_turn_body_reports_failed_on_error_frame() -> None:
 
 
 @pytest.mark.anyio
-async def test_queued_turn_manager_raises_without_queue_service_or_enqueue(monkeypatch: pytest.MonkeyPatch) -> None:
-    """QueuedTurnManager.enqueue_turn raises ImproperlyConfiguredException when no backend is available."""
-    monkeypatch.setattr(tasks_mod, "run_agent_turn", object())
+async def test_queued_turn_manager_raises_without_queue_service_or_enqueue() -> None:
+    """QueuedTurnManager.enqueue_turn raises ImproperlyConfiguredException when queue_service is None."""
     manager = QueuedTurnManager(queue_service=None)
     with pytest.raises(ImproperlyConfiguredException, match="queue_service"):
         await manager.enqueue_turn(session_id="s1", user_message="hi")

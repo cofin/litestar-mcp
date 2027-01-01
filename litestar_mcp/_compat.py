@@ -25,11 +25,8 @@ if TYPE_CHECKING:
     from litestar.types import ExceptionHandlersMap, Guard, TypeEncodersMap
 
 __all__ = (
-    "DEFAULT_MEMORY_STORE_MAX_ENTRIES",
-    "DEFAULT_MEMORY_STORE_MAX_SIZE",
     "DEPENDENCY_KWARG_TYPES",
     "DI_DEPENDENCY_BASE",
-    "HAS_BOUNDED_MEMORY_STORE",
     "HAS_LOGGING_CONFIG",
     "HAS_OWNERSHIP_LAYERS",
     "HAS_PROVIDER",
@@ -37,7 +34,6 @@ __all__ = (
     "HAS_V3_TO_RESPONSE",
     "PROVIDER_CLASSES",
     "RESERVED_KWARGS",
-    "TYPE_DEPENDENCY_CLASS",
     "V3_HANDLER_DISPATCH_ATTRS",
     "bind_owning_app",
     "channels_plugin_supports_channel",
@@ -48,7 +44,6 @@ __all__ = (
     "get_provider_sync_to_thread",
     "handler_to_response",
     "has_single_plugin",
-    "import_v2_module",
     "invoke_route_handler",
     "is_di_shutdown_error",
     "is_provider",
@@ -58,17 +53,13 @@ __all__ = (
     "prepare_dynamic_handlers",
     "register_provider",
     "register_typed_provider",
-    "resolve_handler_after_request",
     "resolve_handler_after_response",
-    "resolve_handler_attr",
     "resolve_handler_before_request",
     "resolve_handler_data_dto",
     "resolve_handler_dependencies",
     "resolve_handler_exception_handlers",
     "resolve_handler_guards",
-    "resolve_handler_layered_parameters",
     "resolve_handler_request_class",
-    "resolve_handler_return_dto",
     "resolve_handler_signature_namespace",
     "resolve_handler_tags",
     "resolve_handler_type_encoders",
@@ -123,7 +114,6 @@ DI_DEPENDENCY_BASE: type[Any] = (
 _PROVIDE_CLS: type[Any] | None = getattr(litestar_di, "Provide", None)
 _PROVIDER_CLS: type[Any] | None = getattr(litestar_di, "Provider", None)
 PROVIDER_CLASSES: tuple[type[Any], ...] = tuple(cls for cls in (_PROVIDE_CLS, _PROVIDER_CLS) if cls is not None)
-TYPE_DEPENDENCY_CLASS: Any = getattr(litestar_di, "TypeDependency", None)
 V3_HANDLER_DISPATCH_ATTRS: tuple[str, ...] = (
     "_injection_setup",
     "_create_di_request_context",
@@ -220,7 +210,6 @@ def register_provider(
     dep_type: type[Any] | None = None,
     scope: str | None = None,
     sync_to_thread: bool | None = None,
-    use_cache: bool | None = None,
 ) -> None:
     """Register a dependency provider on ``app_config`` without overwriting user entries.
 
@@ -235,13 +224,10 @@ def register_provider(
         scope: Dependency lifetime scope on Litestar 3. Defaults to
             ``get_app_dependency_scope(app_config)``.
         sync_to_thread: Optional threadpool flag for synchronous providers.
-        use_cache: Optional Litestar 2 ``Provide(use_cache=...)`` flag.
     """
     effective_scope = scope if scope is not None else get_app_dependency_scope(app_config)
     user_supplied_name = _has_dependency(app_config, name)
-    named_provider = make_provider(
-        factory, key=name, scope=effective_scope, sync_to_thread=sync_to_thread, use_cache=use_cache
-    )
+    named_provider = make_provider(factory, key=name, scope=effective_scope, sync_to_thread=sync_to_thread)
     _setdefault_dependency(app_config, name, named_provider)
 
     if HAS_PROVIDER and dep_type is not None:
@@ -444,30 +430,6 @@ def resolve_handler_signature_namespace(handler: Any) -> dict[str, Any]:
     return dict(ns) if isinstance(ns, Mapping) else {}
 
 
-def resolve_handler_layered_parameters(handler: Any) -> dict[str, Any]:
-    """Return layered parameters declared above ``handler`` across Litestar 2 and 3.
-
-    Args:
-        handler: Litestar route handler instance.
-
-    Returns:
-        Mapping of parameter names to ``FieldDefinition`` instances.
-    """
-    if HAS_OWNERSHIP_LAYERS and hasattr(handler, "ownership_layers"):
-        resolver = getattr(handler, "resolve_layered_parameters", None)
-        if callable(resolver):
-            resolved = resolver()
-            return dict(resolved) if isinstance(resolved, Mapping) else {}
-    param_defs = getattr(handler, "parameter_field_definitions", Empty)
-    if param_defs is not Empty and isinstance(param_defs, Mapping):
-        return dict(param_defs)
-    resolver = getattr(handler, "resolve_layered_parameters", None)
-    if callable(resolver):
-        resolved = resolver()
-        return dict(resolved) if isinstance(resolved, Mapping) else {}
-    return {}
-
-
 def resolve_handler_request_class(handler: Any) -> type[Request[Any, Any, Any]]:
     """Return the resolved ``request_class`` for ``handler``, defaulting to ``Request``.
 
@@ -507,30 +469,6 @@ def resolve_handler_data_dto(handler: Any) -> "type[AbstractDTO[Any]] | None":
     return cast("type[AbstractDTO[Any]] | None", raw_dto)
 
 
-def resolve_handler_return_dto(handler: Any) -> "type[AbstractDTO[Any]] | None":
-    """Return the resolved ``return_dto`` for ``handler`` without deprecation warnings.
-
-    Args:
-        handler: Litestar route handler instance.
-
-    Returns:
-        Resolved ``AbstractDTO`` subclass or ``None`` if unset or unregistered.
-    """
-    if HAS_OWNERSHIP_LAYERS and hasattr(handler, "ownership_layers"):
-        if find_owning_app(handler) is not None:
-            resolver = getattr(handler, "resolve_return_dto", None)
-            if callable(resolver):
-                return cast("type[AbstractDTO[Any]] | None", resolver())
-        raw_v2_dto = getattr(handler, "return_dto", Empty)
-        return None if raw_v2_dto is Empty else cast("type[AbstractDTO[Any]] | None", raw_v2_dto)
-    raw_dto = getattr(handler, "_return_dto", Empty)
-    if raw_dto is Empty:
-        raw_dto = getattr(handler, "return_dto", Empty)
-    if raw_dto is Empty:
-        return None
-    return cast("type[AbstractDTO[Any]] | None", raw_dto)
-
-
 def resolve_handler_before_request(handler: Any) -> Any:
     """Return the resolved ``before_request`` hook for ``handler``.
 
@@ -548,18 +486,6 @@ def resolve_handler_before_request(handler: Any) -> Any:
     if resolved is not Empty:
         return resolved
     return getattr(handler, "before_request", None)
-
-
-def resolve_handler_after_request(handler: Any) -> Any:
-    """Return the resolved ``after_request`` hook for ``handler``.
-
-    Args:
-        handler: Litestar route handler instance.
-
-    Returns:
-        Resolved async ``after_request`` hook callable, or ``None``.
-    """
-    return resolve_handler_attr(handler, "after_request", "resolve_after_request", default=None)
 
 
 def resolve_handler_after_response(handler: Any) -> Any:
@@ -1039,15 +965,20 @@ async def invoke_route_handler(
     else:
         kwargs = {name: seeds[key] for name, key in handler._fn_seed_parameters}  # noqa: SLF001
 
-    for user_dep_key in ("current_user", "user", "principal"):
-        if user_dep_key in kwargs and kwargs[user_dep_key] is not None:
-            if type(dispatch_request.scope.get("user")).__name__ == "PrincipalProxy":
-                dispatch_request.scope["user"] = kwargs[user_dep_key]
-            break
+    promote_principal_proxy(dispatch_request.scope, kwargs)
 
     if getattr(handler, "has_sync_callable", False):
         return handler.fn(**kwargs)
     return await handler.fn(**kwargs)
+
+
+def promote_principal_proxy(scope: Any, kwargs: Mapping[str, Any]) -> None:
+    """Replace a ``PrincipalProxy`` in ``scope['user']`` with the first resolved user dependency."""
+    for user_dep_key in ("current_user", "user", "principal"):
+        if user_dep_key in kwargs and kwargs[user_dep_key] is not None:
+            if type(scope.get("user")).__name__ == "PrincipalProxy":
+                scope["user"] = kwargs[user_dep_key]
+            break
 
 
 def import_v2_module() -> Any:

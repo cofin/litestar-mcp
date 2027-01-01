@@ -15,7 +15,6 @@ from litestar_mcp.utils import (
     clean_icons,
     clean_meta,
     clean_title,
-    expand_template,
     get_handler_function,
     get_mcp_metadata,
     match_uri,
@@ -77,18 +76,6 @@ class TestURITemplateMatch:
 
     def test_var_at_end_takes_rest(self) -> "None":
         assert match_uri("app://w/{suffix}", "app://w/some-id") == {"suffix": "some-id"}
-
-
-class TestURITemplateExpand:
-    def test_expand_simple(self) -> "None":
-        assert expand_template("app://w/{id}", {"id": "42"}) == "app://w/42"
-
-    def test_expand_multi(self) -> "None":
-        assert expand_template("app://w/{wid}/f/{fid}", {"wid": "a", "fid": "b"}) == "app://w/a/f/b"
-
-    def test_missing_var_raises(self) -> "None":
-        with pytest.raises(KeyError):
-            expand_template("app://w/{id}", {})
 
 
 class TestURITemplateParse:

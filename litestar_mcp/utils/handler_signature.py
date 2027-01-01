@@ -28,7 +28,7 @@ from litestar_mcp._compat import (
     unwrap_provider_callable,
 )
 from litestar_mcp.core.typing import DISHKA_INSTALLED, DishkaDependencyKey
-from litestar_mcp.utils import get_handler_function, strip_docstring_sections
+from litestar_mcp.utils import _GOOGLE_HEADER_LOWER, _NUMPY_SECTION_TITLES, get_handler_function
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -48,9 +48,7 @@ __all__ = (
     "has_elicitation_marker",
     "iter_dependency_input_parameters",
     "normalize_synthesized_handler_signature",
-    "parameter_aliases",
     "resolve_tool_argument_aliases",
-    "strip_docstring_sections",
 )
 
 _logger = logging.getLogger(__name__)
@@ -264,47 +262,6 @@ def resolve_tool_argument_aliases(
     return resolved, consumed, legacy_aliases
 
 
-_GOOGLE_SECTION_HEADERS = frozenset({
-    "Args:",
-    "Arguments:",
-    "Params:",
-    "Parameters:",
-    "Keyword Args:",
-    "Keyword Arguments:",
-    "Other Parameters:",
-    "Returns:",
-    "Return:",
-    "Raises:",
-    "Yields:",
-    "Yield:",
-    "Notes:",
-    "Note:",
-    "Examples:",
-    "Example:",
-    "Attributes:",
-    "References:",
-    "See Also:",
-    "Warnings:",
-    "Warning:",
-    "Todo:",
-    "Todos:",
-})
-
-_NUMPY_SECTION_TITLES = frozenset({
-    "parameters",
-    "args",
-    "arguments",
-    "other parameters",
-    "returns",
-    "yields",
-    "raises",
-    "attributes",
-    "see also",
-    "notes",
-    "references",
-    "examples",
-    "warnings",
-})
 _SPHINX_PARAM_PREFIXES = (":param ", ":parameter ", ":arg ", ":argument ")
 _MIN_SPHINX_HEADER_TOKENS = 2
 _MAX_ENCLOSING_CLASS_FRAMES = 4
@@ -334,7 +291,7 @@ def _parse_docstring_args(docstring: "str | None") -> "dict[str, str]":
             continue
         if stripped and not line[0].isspace():
             break
-        if stripped in _GOOGLE_SECTION_HEADERS:
+        if stripped.lower() in _GOOGLE_HEADER_LOWER:
             break
 
         line_indent = len(line) - len(line.lstrip())
@@ -629,11 +586,6 @@ def iter_dependency_input_parameters(
             seen_inputs.add(input_identity)
             collected.append((pname, param))
     return collected
-
-
-def parameter_aliases(handler: "BaseRouteHandler") -> "dict[str, str]":
-    """Return ``{wire_name: python_name}`` for handler params whose wire name differs."""
-    return _parameter_aliases_with_deps(handler, iter_dependency_input_parameters(handler))
 
 
 def _parameter_aliases_with_deps(

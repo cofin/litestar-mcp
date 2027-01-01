@@ -372,11 +372,6 @@ class WorkflowNode:
             object.__setattr__(self, "depends_on", tuple(self.depends_on))
         _validate_max_parallel_workers(self.max_parallel_workers, self.name)
 
-    @property
-    def dependencies(self) -> list[str]:
-        """Backward-compatible list representation of node dependencies."""
-        return list(self.depends_on)
-
 
 @dataclass
 class JoinNode(WorkflowNode):
@@ -480,7 +475,6 @@ class DynamicWorkflow:
         agent: Agent | None = None,
         handler: Callable[..., Any] | None = None,
         depends_on: tuple[str, ...] | list[str] | None = None,
-        dependencies: tuple[str, ...] | list[str] | None = None,
         prompt: Callable[[WorkflowContext], str] | None = None,
         timeout_seconds: float = 300.0,
         condition: Callable[[WorkflowContext], bool] | None = None,
@@ -544,12 +538,11 @@ class DynamicWorkflow:
         _validate_max_parallel_workers(max_parallel_workers, name)
         _validate_schema(output_schema, f"Node '{name}' output_schema")
 
-        resolved_deps = tuple(depends_on if depends_on is not None else (dependencies or ()))
         node = WorkflowNode(
             name=name,
             agent=agent,
             handler=handler,
-            depends_on=resolved_deps,
+            depends_on=tuple(depends_on or ()),
             prompt=prompt,
             timeout_seconds=timeout_seconds,
             condition=condition,
@@ -589,16 +582,6 @@ class DynamicWorkflow:
                 for target in default:
                     self.add_edge(source, target, route=DEFAULT_ROUTE)
         return self
-
-    def get_ready_nodes(self, completed: set[str]) -> list[str]:
-        """Return names of all nodes whose dependencies are satisfied and not yet completed."""
-        ready: list[str] = []
-        for name, node in self.nodes.items():
-            if name in completed:
-                continue
-            if all(dep in completed for dep in node.depends_on):
-                ready.append(name)
-        return ready
 
 
 def should_skip(node: WorkflowNode, ctx: WorkflowContext, *, predecessors: Sequence[str] | None = None) -> bool:
@@ -1196,7 +1179,7 @@ class WorkflowEngine:
         event_send: "MemoryObjectSendStream[WorkflowEvent] | None",
     ) -> WorkflowContext:
         span_mgr = self.span_manager
-        _set_workflow_status(ctx, "running")
+        ctx.status = "running"
         run_span = (
             span_mgr.start_span(
                 "workflow.run",
@@ -2007,11 +1990,6 @@ def _validate_schema(schema: type[Any] | None, label: str) -> None:
     except TypeError as exc:
         msg = f"{label} must be a valid msgspec schema type: {exc}"
         raise ValueError(msg) from exc
-
-
-def _set_workflow_status(ctx: WorkflowContext, status: WorkflowStatus) -> None:
-    """Assign lifecycle status on WorkflowContext without narrowing caller type inference."""
-    ctx.status = status
 
 
 def _advance_node_visit(

@@ -365,6 +365,3 @@ class SpanManager:
             return
         self._tracer = trace.get_tracer(self._tracer_name)
         self._enabled = True
-
-
-__all__ = ("SpanManager",)

@@ -6,18 +6,9 @@ from typing import Annotated, Any, TypedDict
 import msgspec
 import pytest
 from litestar import Litestar, Request, get, post
-from litestar import params as litestar_params
 from litestar.datastructures import State  # noqa: TC002
 from litestar.di import NamedDependency  # noqa: TC002
-from litestar.params import (
-    CookieParameter,
-    FromPath,
-    FromQuery,
-    HeaderParameter,
-    ParameterKwarg,
-    QueryParameter,
-    SkipValidation,
-)
+from litestar.params import FromPath, FromQuery, QueryParameter, SkipValidation
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, _compat, mcp_resource, mcp_tool, validate_tool_descriptions
@@ -28,13 +19,8 @@ from litestar_mcp.utils import (
     render_description,
     strip_docstring_sections,
 )
-from litestar_mcp.utils.handler_signature import extract_advertised_handler_arguments, parameter_aliases
+from litestar_mcp.utils.handler_signature import extract_advertised_handler_arguments
 from tests.unit.conftest import create_app_with_handler, mcp_post
-
-_LEGACY_PARAMETER: Any = getattr(litestar_params, "Parameter", None)
-_SKIP_WITHOUT_LEGACY_PARAMETER = pytest.mark.skipif(
-    _LEGACY_PARAMETER is None, reason="Litestar 2 Parameter() removed in Litestar 3"
-)
 
 pytestmark = pytest.mark.unit
 
@@ -48,126 +34,7 @@ class _IntrospectionTaskService:
 
 
 # ==============================================================================
-# 1. Parameter Aliases Coverage (from test_parameter_aliases.py)
-# ==============================================================================
-
-
-class TestParameterAliases:
-    def test_no_aliases_returns_empty_map(self) -> "None":
-        def handler(name: "FromQuery[str]", age: "FromQuery[int]") -> "dict[str, Any]":
-            return {"name": name, "age": age}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {}
-
-    @_SKIP_WITHOUT_LEGACY_PARAMETER
-    def test_query_alias_is_included(self) -> "None":
-        def handler(is_paid: "Annotated[bool, _LEGACY_PARAMETER(query='isPaid')]" = False) -> "dict[str, Any]":
-            return {"is_paid": is_paid}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {"isPaid": "is_paid"}
-
-    @_SKIP_WITHOUT_LEGACY_PARAMETER
-    def test_query_matching_python_name_is_omitted(self) -> "None":
-        def handler(page: "Annotated[int, _LEGACY_PARAMETER(query='page')]" = 1) -> "dict[str, Any]":
-            return {"page": page}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {}
-
-    @_SKIP_WITHOUT_LEGACY_PARAMETER
-    def test_header_alias_ignored(self) -> "None":
-        def handler(tenant_id: "Annotated[str, _LEGACY_PARAMETER(header='X-Tenant')]" = "") -> "dict[str, Any]":
-            return {"tenant_id": tenant_id}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {}
-
-    def test_query_parameter_name_alias_is_included(self) -> "None":
-        def handler(
-            category_name_in: "Annotated[list[str] | None, QueryParameter(name='categoryNameIn')]" = None,
-        ) -> "dict[str, Any]":
-            return {"category_name_in": category_name_in}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {"categoryNameIn": "category_name_in"}
-
-    def test_parameter_kwarg_name_alias_is_included(self) -> "None":
-        if not _compat.HAS_OWNERSHIP_LAYERS:
-            pytest.skip("Litestar 2 bare ParameterKwarg() is abstract in Litestar 3")
-
-        def handler(
-            category_name_in: "Annotated[list[str] | None, ParameterKwarg(name='categoryNameIn')]" = None,
-        ) -> "dict[str, Any]":
-            return {"category_name_in": category_name_in}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {"categoryNameIn": "category_name_in"}
-
-    def test_header_parameter_name_alias_ignored(self) -> "None":
-        def handler(tenant_id: "Annotated[str, HeaderParameter(name='X-Tenant')]" = "") -> "dict[str, Any]":
-            return {"tenant_id": tenant_id}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {}
-
-    def test_cookie_parameter_name_alias_ignored(self) -> "None":
-        def handler(session_id: "Annotated[str, CookieParameter(name='session_id_cookie')]" = "") -> "dict[str, Any]":
-            return {"session_id": session_id}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {}
-
-    def test_dependency_provider_query_parameter_name_alias(self) -> "None":
-        def provide_filter(
-            category_name_in: "Annotated[list[str] | None, QueryParameter(name='categoryNameIn')]" = None,
-        ) -> "list[str]":
-            return category_name_in or []
-
-        def handler(filter_data: "NamedDependency[list[str]]") -> "dict[str, Any]":
-            return {"data": filter_data}
-
-        _, h = create_app_with_handler(
-            handler,
-            route_path="/items",
-            dependencies={
-                "filter_data": _compat.make_provider(
-                    provide_filter, key="filter_data", scope="handler", sync_to_thread=False
-                )
-            },
-        )
-        assert parameter_aliases(h) == {"categoryNameIn": "category_name_in"}
-
-    def test_dependency_provider_header_and_cookie_parameter_ignored(self) -> "None":
-        def provide_context(
-            auth_header: "Annotated[str, HeaderParameter(name='Authorization')]" = "",
-            cookie_val: "Annotated[str, CookieParameter(name='session')]" = "",
-        ) -> "str":
-            return auth_header or cookie_val
-
-        def handler(ctx: "NamedDependency[str]") -> "dict[str, Any]":
-            return {"ctx": ctx}
-
-        _, h = create_app_with_handler(
-            handler,
-            route_path="/items",
-            dependencies={
-                "ctx": _compat.make_provider(provide_context, key="ctx", scope="handler", sync_to_thread=False)
-            },
-        )
-        assert parameter_aliases(h) == {}
-
-    def test_no_query_omitted_even_when_annotated(self) -> "None":
-        def handler(n: "Annotated[int, QueryParameter(description='count')]" = 0) -> "dict[str, Any]":
-            return {"n": n}
-
-        _, h = create_app_with_handler(handler)
-        assert parameter_aliases(h) == {}
-
-
-# ==============================================================================
-# 2. Handler Signature Extraction Coverage (from test_handler_signature.py)
+# 1. Handler Signature Extraction Coverage (from test_handler_signature.py)
 # ==============================================================================
 
 
@@ -273,16 +140,6 @@ class TestHandlerSignature:
         _, route_handler = create_app_with_handler(handler)
         params = iter_dependency_input_parameters(route_handler)
         assert isinstance(params, list)
-
-    def test_import_parameter_aliases(self) -> "None":
-        from litestar_mcp.utils.handler_signature import parameter_aliases
-
-        def handler(q: "Annotated[str, QueryParameter(name='query_alias')]") -> "None":
-            pass
-
-        _, route_handler = create_app_with_handler(handler)
-        aliases = parameter_aliases(route_handler)
-        assert aliases == {"query_alias": "q"}
 
 
 # ==============================================================================

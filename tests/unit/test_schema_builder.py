@@ -49,7 +49,11 @@ from litestar_mcp.core.schema_builder import (
 )
 from litestar_mcp.mcp.content import MCPBlobResource, MCPInputRequiredResult, MCPResourceLink, MCPToolResult
 from litestar_mcp.mcp.service import MCPHandlerService
-from litestar_mcp.utils.handler_signature import _unwrap_annotated, extract_advertised_handler_arguments
+from litestar_mcp.utils.handler_signature import (
+    _unwrap_annotated,
+    extract_advertised_handler_arguments,
+    get_advertised_handler_parameters,
+)
 from tests.unit.conftest import create_app_with_handler, get_handler_from_app
 
 
@@ -1128,9 +1132,6 @@ class TestDependencyProviderParameters:
         assert set(schema["properties"]) == {"user_id"}
 
     def test_provider_param_wire_alias_round_trips(self) -> "None":
-
-        from litestar_mcp.utils.handler_signature import parameter_aliases
-
         async def provide_filter(
             user_id: "Annotated[str | None, QueryParameter(name='userId')]" = None,
         ) -> "dict[str, Any]":
@@ -1143,12 +1144,14 @@ class TestDependencyProviderParameters:
         schema = generate_schema_for_handler(h)
         assert "userId" in schema["properties"]
         assert "user_id" not in schema["properties"]
-        assert parameter_aliases(h) == {"userId": "user_id"}
+        aliases = {
+            param.wire_name: param.python_name
+            for param in get_advertised_handler_parameters(h)
+            if param.wire_name != param.python_name
+        }
+        assert aliases == {"userId": "user_id"}
 
     def test_provider_query_parameter_name_alias_round_trips(self) -> "None":
-
-        from litestar_mcp.utils.handler_signature import parameter_aliases
-
         async def provide_filter(
             category_name_in: "Annotated[list[str] | None, QueryParameter(name='categoryNameIn')]" = None,
         ) -> "dict[str, Any]":
@@ -1161,7 +1164,12 @@ class TestDependencyProviderParameters:
         schema = generate_schema_for_handler(h)
         assert "categoryNameIn" in schema["properties"]
         assert "category_name_in" not in schema["properties"]
-        assert parameter_aliases(h) == {"categoryNameIn": "category_name_in"}
+        aliases = {
+            param.wire_name: param.python_name
+            for param in get_advertised_handler_parameters(h)
+            if param.wire_name != param.python_name
+        }
+        assert aliases == {"categoryNameIn": "category_name_in"}
 
     def test_shared_callable_across_providers_is_walked_once(self) -> "None":
         """Cycle protection keys on the provider function, not the Provide wrapper.
@@ -1291,12 +1299,14 @@ class TestDependencyProviderParameters:
 
         h = self._build_handler(handler, {"ctx": _compat.make_provider(provide_ctx, key="ctx", scope="handler")})
         schema = generate_schema_for_handler(h)
-        # Header param falls back to python name -- not aliased to the header name.
-        from litestar_mcp.utils.handler_signature import parameter_aliases as _pa
-
         assert "tenant" in schema["properties"]
         assert "X-Tenant" not in schema["properties"]
-        assert _pa(h) == {}
+        aliases = {
+            param.wire_name: param.python_name
+            for param in get_advertised_handler_parameters(h)
+            if param.wire_name != param.python_name
+        }
+        assert aliases == {}
 
     def test_dishka_resolved_provider_param_does_not_appear_in_schema(self) -> "None":
         if not _compat.HAS_OWNERSHIP_LAYERS:

@@ -6,8 +6,7 @@ MCP metadata decorators (``@mcp_tool``, ``@mcp_resource``, ``@mcp_prompt``,
 ``get_mcp_metadata``, ``MetadataRegistry``), LLM-facing description
 rendering (``render_description``, ``extract_description_sources``,
 ``DescriptionSources``), and the RFC 6570 Level 1 URI template helpers
-(``classify_resource_uri``, ``parse_template``, ``match_uri``,
-``expand_template``). Before v0.5.0
+(``classify_resource_uri``, ``parse_template``, ``match_uri``). Before v0.5.0
 these lived in separate modules (``filters.py``, ``decorators.py``,
 ``_descriptions.py``, ``_uri_template.py``); they are now flattened into
 this single module.
@@ -44,7 +43,6 @@ __all__ = (
     "clean_icons",
     "clean_meta",
     "clean_title",
-    "expand_template",
     "extract_description_sources",
     "get_all_mcp_metadata",
     "get_handler_function",
@@ -83,7 +81,6 @@ _SINGLE_SUBSCHEMA_SPECS: "tuple[tuple[str, str | None, bool], ...]" = (
 )
 _VAR_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _MAX_DESCRIPTION_WALK_DEPTH = 128
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _GOOGLE_HEADER_LOWER = frozenset({
     "args:",
     "arguments:",
@@ -879,22 +876,6 @@ def match_uri(template: "str", uri: "str") -> "dict[str, str] | None":
             return None
         values[name] = captured
     return values
-
-
-def expand_template(template: "str", values: "dict[str, str]") -> "str":
-    """Substitute ``{var}`` placeholders with values from ``values``."""
-    for name in values:
-        if not _IDENT_RE.match(name):
-            msg = f"Invalid variable name: {name!r}"
-            raise ValueError(msg)
-    segments = parse_template(template)
-    parts: list[str] = []
-    for seg in segments:
-        if isinstance(seg, _Literal):
-            parts.append(seg.text)
-        else:
-            parts.append(values[seg.name])
-    return "".join(parts)
 
 
 def resolve_app_store(app_config: "AppConfig", name: "str") -> "Store":

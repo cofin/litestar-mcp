@@ -297,9 +297,6 @@ _EXPORT_MODULE_MAP: dict[str, str] = {
     "MCPClientConfigPolicy": "litestar_mcp.mcp.transports",
     "load_mcp_servers_config": "litestar_mcp.mcp.transports",
     "load_client_group": "litestar_mcp.mcp.transports",
-}
-
-_LAZY_MCP_EXPORTS: dict[str, str] = {
     "CompletionArgument": "litestar_mcp.mcp.completions",
     "CompletionContext": "litestar_mcp.mcp.completions",
     "CompletionRef": "litestar_mcp.mcp.completions",
@@ -315,7 +312,7 @@ _LAZY_MCP_EXPORTS: dict[str, str] = {
 
 
 def __getattr__(name: str) -> Any:
-    if module_path := _EXPORT_MODULE_MAP.get(name) or _LAZY_MCP_EXPORTS.get(name):
+    if module_path := _EXPORT_MODULE_MAP.get(name):
         module = importlib.import_module(module_path)
         return getattr(module, name)
     if name == "agent":
@@ -327,4 +324,4 @@ def __getattr__(name: str) -> Any:
 
 
 def __dir__() -> list[str]:
-    return sorted({*globals(), *_EXPORT_MODULE_MAP, *_LAZY_MCP_EXPORTS, "agent", "cli"})
+    return sorted({*globals(), *_EXPORT_MODULE_MAP, "agent", "cli"})
