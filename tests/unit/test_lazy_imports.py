@@ -1483,3 +1483,26 @@ def test_base_import_and_app_creation_without_click_rich_or_uvicorn() -> None:
         [sys.executable, "-c", script], check=False, capture_output=True, text=True
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout
+
+
+def test_base_import_and_app_creation_do_not_eagerly_load_httpx_or_cli() -> None:
+    """Core imports and Litestar(plugins=[LitestarMCP()]) stay free of httpx, stdio, click, rich, and uvicorn."""
+    script = textwrap.dedent(
+        """
+        import sys
+        from litestar import Litestar
+        import litestar_mcp
+        from litestar_mcp import LitestarMCP
+
+        app = Litestar(plugins=[LitestarMCP()])
+        assert app is not None
+        for forbidden in ("httpx", "litestar_mcp.mcp.stdio", "click", "rich", "rich_click", "uvicorn"):
+            assert forbidden not in sys.modules, f"Unexpected eager import: {forbidden}"
+
+        assert litestar_mcp.MCPStdioContext.__name__ == "MCPStdioContext"
+        """
+    )
+    completed = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script], check=False, capture_output=True, text=True
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout

@@ -39,7 +39,6 @@ from litestar_mcp.mcp.content import (
 from litestar_mcp.mcp.executor import _apply_builtin_type_encoders, _is_json_media_type, require_internal_dispatch
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.mcp.service import MCP_PROTOCOL_VERSION, MCPRequestContext
-from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio
 from litestar_mcp.mcp.ui.a2ui import A2UI_MIME_TYPE, A2UI_URI_SCHEME
 from litestar_mcp.utils import _validate_version, classify_resource_uri, clean_icons, clean_meta, clean_title
 from litestar_mcp.utils.handler_signature import (
@@ -85,6 +84,7 @@ if TYPE_CHECKING:
     from litestar.types.callable_types import OperationIDCreator
 
     from litestar_mcp.mcp.providers import Provider
+    from litestar_mcp.mcp.stdio import MCPStdioContext
     from litestar_mcp.mcp.transforms import Transform
 
 __all__ = ("MCP",)
@@ -1411,4 +1411,6 @@ class MCP:
 
         Keyword arguments are forwarded to `litestar_mcp.mcp.stdio.run_stdio`.
         """
+        from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio
+
         run_stdio(self.app, stdio_context=stdio_context or MCPStdioContext(), **kwargs)

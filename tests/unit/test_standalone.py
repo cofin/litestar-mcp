@@ -517,15 +517,13 @@ def test_standalone_tool_registers_without_sync_to_thread_warning(tool_name: "st
 
 
 def test_standalone_run_stdio_forwards_options(monkeypatch: "pytest.MonkeyPatch") -> "None":
-    import litestar_mcp.mcp.app as app_module
-
     captured: dict[str, Any] = {}
 
     def fake_run_stdio(app: "Litestar", **kwargs: "Any") -> "int":
         captured.update(kwargs)
         return 0
 
-    monkeypatch.setattr(app_module, "run_stdio", fake_run_stdio)
+    monkeypatch.setattr("litestar_mcp.mcp.stdio.run_stdio", fake_run_stdio)
     mcp = MCP(name="test-mcp")
     mcp.run(transport="stdio", shutdown_timeout=30.0, max_message_size=1024)
 

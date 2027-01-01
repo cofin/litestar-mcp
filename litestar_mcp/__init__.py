@@ -60,7 +60,6 @@ from litestar_mcp.mcp.skills import (
     SkillIntegrityError,
     SkillSource,
 )
-from litestar_mcp.mcp.stdio import MCPStdioContext
 from litestar_mcp.mcp.ui.a2ui import A2UI_EXTENSION, A2UI_MIME_TYPE, A2UIConfig, a2ui_tool_meta, a2ui_tool_result
 from litestar_mcp.utils import mcp_prompt, mcp_resource, mcp_tool, validate_tool_descriptions
 
@@ -110,6 +109,7 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.providers import ProxyProvider as ProxyProvider
     from litestar_mcp.mcp.proxy import HeaderForwardingPolicy as HeaderForwardingPolicy
     from litestar_mcp.mcp.proxy import create_proxy as create_proxy
+    from litestar_mcp.mcp.stdio import MCPStdioContext as MCPStdioContext
     from litestar_mcp.mcp.transforms import Namespace as Namespace
     from litestar_mcp.mcp.transforms import ToolTransform as ToolTransform
     from litestar_mcp.mcp.transforms import Transform as Transform
@@ -295,6 +295,7 @@ _EXPORT_MODULE_MAP: dict[str, str] = {
     "OAuthClientConfig": "litestar_mcp.mcp.transports",
     "OAuthClientProvider": "litestar_mcp.mcp.transports",
     "MCPClientConfigPolicy": "litestar_mcp.mcp.transports",
+    "MCPStdioContext": "litestar_mcp.mcp.stdio",
     "load_mcp_servers_config": "litestar_mcp.mcp.transports",
     "load_client_group": "litestar_mcp.mcp.transports",
     "CompletionArgument": "litestar_mcp.mcp.completions",
