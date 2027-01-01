@@ -5,7 +5,7 @@ from typing import Annotated, Any
 
 import msgspec
 import pytest
-from litestar import Controller, Litestar, get, post
+from litestar import Controller, Litestar, Router, get, post
 from litestar.params import FromQuery
 from litestar.testing import TestClient
 
@@ -211,6 +211,57 @@ def test_elicitation_controller_and_dynamic_handler_mount_cleanly() -> None:
     dyn_handler = plugin.discovered_tools["dyn_deploy"]
     assert "approval" in _compat.resolve_handler_dependencies(ctrl_handler)
     assert "approval" in _compat.resolve_handler_dependencies(dyn_handler)
+
+
+@pytest.mark.parametrize("nesting", ["single_router", "nested_router"])
+def test_elicitation_and_resolve_on_routed_controllers_mount_cleanly(nesting: str) -> None:
+    """Controllers with Elicit and Resolve inside single or nested routers wire DI cleanly and stay isolated."""
+
+    def _custom_resolve() -> _ApprovalPayload:
+        return _ApprovalPayload(approved=True, reason="routed-resolved")
+
+    class _RoutedDeployController(Controller):
+        path = "/ctrl"
+
+        @mcp_tool(name="routed_deploy")
+        @get("/deploy", sync_to_thread=False)
+        def deploy(
+            self,
+            target: FromQuery[str],
+            approval: Annotated[_ApprovalPayload, Elicit("Approve routed deploy?")],
+            custom: Annotated[_ApprovalPayload, Resolve(_custom_resolve)],
+        ) -> dict[str, Any]:
+            return {"target": target, "approved": approval.approved, "custom": custom.approved}
+
+    inner_router = Router(path="/api", route_handlers=[_RoutedDeployController])
+    mounted_router = inner_router if nesting == "single_router" else Router(path="/v1", route_handlers=[inner_router])
+    expected_path = "/api/ctrl/deploy" if nesting == "single_router" else "/v1/api/ctrl/deploy"
+    original_inner_handlers = getattr(inner_router, "route_handlers", None)
+    original_deploy_deps = _RoutedDeployController.deploy.dependencies
+
+    app_one = Litestar(route_handlers=[mounted_router], plugins=[LitestarMCP()])
+    app_two = Litestar(route_handlers=[mounted_router], plugins=[LitestarMCP()])
+
+    def _assert_mounted(app: Litestar) -> None:
+        handler = get_handler_from_app(app, expected_path, method="GET")
+        resolved_deps = _compat.resolve_handler_dependencies(handler)
+        assert "approval" in resolved_deps
+        assert "custom" in resolved_deps
+
+        with TestClient(app=app) as client:
+            tools_res = mcp_post(client, "tools/list", {}).json()
+            tool_entry = next(item for item in tools_res["result"]["tools"] if item["name"] == "routed_deploy")
+            properties = tool_entry["inputSchema"].get("properties", {})
+            assert "target" in properties
+            assert "approval" not in properties
+            assert "custom" not in properties
+
+    _assert_mounted(app_one)
+    _assert_mounted(app_two)
+
+    assert _RoutedDeployController.deploy.dependencies == original_deploy_deps
+    if original_inner_handlers is not None:
+        assert getattr(inner_router, "route_handlers", None) == original_inner_handlers
 
 
 def test_attach_elicitation_dependencies_skips_synthesized_tool_handlers() -> None:

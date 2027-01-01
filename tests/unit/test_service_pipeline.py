@@ -1006,6 +1006,46 @@ def test_plugin_on_shutdown_closes_providers_and_suppresses_errors(
     assert "Failed to close MCP provider 'failing'" in caplog.text
 
 
+@pytest.mark.parametrize("request_kind", ["tools_list", "malformed_body"])
+def test_plugin_on_shutdown_runs_once_per_lifespan_after_mcp_post(
+    request_kind: "str",
+    caplog: "pytest.LogCaptureFixture",
+) -> "None":
+    """Verify LitestarMCP.on_shutdown closes providers once per lifespan even after POST /mcp."""
+    close_events: list[str] = []
+    lifespan_closes = 0
+
+    class _SingleClosePerLifespanProvider(_DuplicatePingProvider):
+        async def close(self) -> "None":
+            nonlocal lifespan_closes
+            lifespan_closes += 1
+            close_events.append(self._name)
+            if lifespan_closes > 1:
+                msg = "provider closed twice in one lifespan"
+                raise RuntimeError(msg)
+
+    plugin = LitestarMCP(config=MCPConfig(providers=[_SingleClosePerLifespanProvider("once")]))
+    app = Litestar(plugins=[plugin], **NO_LOGGING_KWARGS)
+
+    with caplog.at_level(logging.WARNING, logger="litestar_mcp.mcp.plugin"):
+        with TestClient(app=app) as client:
+            if request_kind == "tools_list":
+                res = mcp_post(client, "tools/list", {})
+                assert res.status_code == 200
+            else:
+                res = client.post("/mcp", content=b"{bad", headers={"Content-Type": "application/json"})
+                assert res.status_code == 400
+        assert close_events == ["once"]
+        assert not caplog.records
+
+        lifespan_closes = 0
+        with TestClient(app=app) as client:
+            res = mcp_post(client, "tools/list", {})
+            assert res.status_code == 200
+        assert close_events == ["once", "once"]
+        assert not caplog.records
+
+
 def test_composition_modules_stay_lazy_on_unconfigured_imports() -> "None":
     """Verify importing litestar_mcp and running unconfigured MCP leaves composition modules unloaded."""
     forbidden = (

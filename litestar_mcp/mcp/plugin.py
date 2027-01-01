@@ -100,6 +100,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         self._config = config or MCPConfig()
         self._registry = Registry()
         self._app: Litestar | None = None
+        self._shutdown_completed: bool = False
         self._dynamic_handlers: list[Any] = []
         self._dynamic_handler_routes: dict[tuple[tuple[str, ...], tuple[str, ...]], BaseRouteHandler] = {}
 
@@ -307,11 +308,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         if handler not in self._dynamic_handlers:
             self._dynamic_handlers.append(handler)
         if self._app is not None:
-            prepared_source: Any = (
-                self._clone_controller_for_init(handler)
-                if isinstance(handler, type) and issubclass(handler, Controller)
-                else handler
-            )
+            prepared_source: Any = self._prepare_entry_for_init(handler)
             self._discover_mcp_routes([prepared_source], register_primitives=False, mutate_handlers=True)
             prepared_entries = prepare_dynamic_handlers(prepared_source, self._app)
             prepared_handlers: list[BaseRouteHandler] = []
@@ -591,6 +588,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
 
     def on_startup(self, app: "Litestar") -> "None":
         """Perform discovery after app is fully initialized and routes are built."""
+        self._shutdown_completed = False
         self._bind_app(app)
         all_handlers: list[BaseRouteHandler] = []
         for route in app.routes:
@@ -649,6 +647,9 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
 
     async def on_shutdown(self, app: "Litestar") -> "None":
         """Clean up resources on application shutdown."""
+        if self._shutdown_completed:
+            return
+        self._shutdown_completed = True
         _logger.debug("Plugin on_shutdown executing...")
         callback = getattr(app.state, "mcp_router_invalidation_callback", None)
         if callback is not None:
@@ -841,10 +842,43 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
     def _prepare_controllers_for_init(self, route_handlers: "list[Any]") -> "None":
         """Replace controller classes needing elicitation or skill opt defaults with isolated subclasses."""
         for idx, entry in enumerate(route_handlers):
-            if isinstance(entry, type) and issubclass(entry, Controller):
-                cloned = self._clone_controller_for_init(entry)
-                if cloned is not entry:
-                    route_handlers[idx] = cloned
+            prepared = self._prepare_entry_for_init(entry)
+            if prepared is not entry:
+                route_handlers[idx] = prepared
+
+    def _prepare_entry_for_init(self, entry: "Any", seen: "set[int] | None" = None) -> "Any":
+        """Clone controller subclasses and enclosing routers when elicitation or skill defaults are needed."""
+        if isinstance(entry, type) and issubclass(entry, Controller):
+            return self._clone_controller_for_init(entry)
+        if isinstance(entry, Router):
+            router_id = id(entry)
+            active_seen = set() if seen is None else seen
+            if router_id in active_seen:
+                return entry
+            child_handlers = getattr(entry, "route_handlers", None)
+            if not isinstance(child_handlers, (tuple, list)):
+                return entry
+            active_seen.add(router_id)
+            try:
+                prepared_children: list[Any] = []
+                changed = False
+                for child in child_handlers:
+                    prepared = self._prepare_entry_for_init(child, active_seen)
+                    if prepared is not child:
+                        changed = True
+                    prepared_children.append(prepared)
+            finally:
+                active_seen.discard(router_id)
+            if not changed:
+                return entry
+            cloned_router = copy.copy(entry)
+            setattr(
+                cloned_router,
+                "route_handlers",
+                tuple(prepared_children) if isinstance(child_handlers, tuple) else prepared_children,
+            )
+            return cloned_router
+        return entry
 
     def _clone_controller_for_init(self, controller_cls: "type[Controller]") -> "type[Controller]":
         """Return a per-app controller subclass with copied tool handlers carrying elicitation/skill defaults."""
