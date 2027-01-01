@@ -2,14 +2,15 @@
 
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 import msgspec
 from litestar.exceptions import SerializationException
 
 from litestar_mcp.core.serialization import decode_json
-from litestar_mcp.mcp._network import OutboundURLPolicy, validate_outbound_url
+from litestar_mcp.mcp._network import OutboundURLPolicy, _has_control_or_whitespace, validate_outbound_url
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
+from litestar_mcp.mcp.transports.base import _validate_no_control_breaks, _validate_positive_int
 from litestar_mcp.mcp.transports.group import ClientGroup, _validate_server_name
 from litestar_mcp.mcp.transports.legacy_sse import LegacySSEClientTransport
 from litestar_mcp.mcp.transports.oauth import OAuthClientProvider
@@ -36,8 +37,6 @@ _DEFAULT_STDIO_PROTOCOL_VERSION = "2025-11-25"
 _DEFAULT_SSE_PROTOCOL_VERSION = "2025-03-26"
 _DEFAULT_MAX_SERVERS = 32
 _DEFAULT_MAX_CONFIG_BYTES = 1_048_576
-_MIN_PRINTABLE_ASCII = 0x20
-_ASCII_DEL = 0x7F
 _VALID_TRANSPORTS: frozenset[str] = frozenset({"streamable_http", "stdio", "sse"})
 _TRANSPORT_ALIASES: dict[str, TransportKind] = {
     "streamable_http": "streamable_http",
@@ -46,19 +45,19 @@ _TRANSPORT_ALIASES: dict[str, TransportKind] = {
     "stdio": "stdio",
     "sse": "sse",
 }
+_T = TypeVar("_T")
 
 
-def _has_control_or_whitespace(value: "str") -> "bool":
-    """Return `True` when `value` contains whitespace or ASCII control characters."""
-    return any(ch.isspace() or ord(ch) < _MIN_PRINTABLE_ASCII or ord(ch) == _ASCII_DEL for ch in value)
-
-
-def _validate_positive_int(value: "Any", *, field_name: "str") -> "int":
-    """Validate that `value` is a positive non-boolean integer."""
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        msg = f"{field_name} must be a positive integer"
+def _resolve_pair(
+    server_name: "str", first_name: "str", first: "_T | None", second_name: "str", second: "_T | None"
+) -> "_T | None":
+    """Return the non-`None` value from a pair of alias fields, rejecting differing values."""
+    if first is not None and second is not None and first != second:
+        msg = (
+            f"Server {server_name!r} has conflicting {first_name!r} ({first!r}) and {second_name!r} ({second!r}) fields"
+        )
         raise ValueError(msg)
-    return value
+    return first if first is not None else second
 
 
 def _validate_string_sequence(value: "Any", *, field_name: "str", server_name: "str") -> "tuple[str, ...]":
@@ -67,14 +66,9 @@ def _validate_string_sequence(value: "Any", *, field_name: "str", server_name: "
         return ()
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         validated: list[str] = []
-        for index, raw_item in enumerate(value):
-            item: Any = raw_item
+        for index, item in enumerate(value):
             if isinstance(item, str):
-                if "\x00" in item or "\r" in item or "\n" in item:
-                    msg = (
-                        f"Server {server_name!r} field {field_name!r}[{index}] must not contain NUL or CR/LF characters"
-                    )
-                    raise ValueError(msg)
+                _validate_no_control_breaks(item, label=f"Server {server_name!r} field {field_name!r}[{index}]")
                 validated.append(item)
                 continue
             msg = f"Server {server_name!r} field {field_name!r}[{index}] must be a string, got {type(item).__name__}"
@@ -113,10 +107,12 @@ def _validate_headers_mapping(value: "Any", *, server_name: "str") -> "dict[str,
             if not isinstance(raw_key, str) or not raw_key or ":" in raw_key or _has_control_or_whitespace(raw_key):
                 msg = f"Server {server_name!r} has invalid HTTP header name {raw_key!r}"
                 raise ValueError(msg)
-            if not isinstance(raw_val, str) or "\x00" in raw_val or "\r" in raw_val or "\n" in raw_val:
-                msg = f"Server {server_name!r} HTTP header {raw_key!r} must be a string without NUL or CR/LF characters"
-                raise ValueError(msg)
-            validated[raw_key] = raw_val
+            if isinstance(raw_val, str):
+                _validate_no_control_breaks(raw_val, label=f"Server {server_name!r} HTTP header {raw_key!r}")
+                validated[raw_key] = raw_val
+                continue
+            msg = f"Server {server_name!r} HTTP header {raw_key!r} must be a string"
+            raise ValueError(msg)
         return validated
     msg = f"Server {server_name!r} field 'headers' must be a mapping, got {type(value).__name__}"
     raise ValueError(msg)
@@ -129,9 +125,7 @@ def _validate_cwd_field(value: "Any", *, server_name: "str") -> "str | None":
     if not isinstance(value, str) or not value.strip():
         msg = f"Server {server_name!r} field 'cwd' must be a non-empty string when provided"
         raise ValueError(msg)
-    if "\x00" in value or "\r" in value or "\n" in value:
-        msg = f"Server {server_name!r} field 'cwd' must not contain NUL or CR/LF characters"
-        raise ValueError(msg)
+    _validate_no_control_breaks(value, label=f"Server {server_name!r} field 'cwd'")
     return value
 
 
@@ -159,6 +153,42 @@ def _validate_oauth_scopes(value: "Any", *, server_name: "str") -> "tuple[str, .
             )
             raise ValueError(msg)
     return scopes
+
+
+def _validate_transport_fields(
+    server_name: "str",
+    transport: "TransportKind",
+    *,
+    url: "Any",
+    command: "Any",
+    args: "tuple[str, ...]",
+    env: "Mapping[str, str]",
+    headers: "Mapping[str, str]",
+    cwd: "str | None",
+    oauth_enabled: "bool",
+    oauth_scopes: "tuple[str, ...]",
+) -> "str":
+    """Enforce required and mutually exclusive fields for the selected `transport`, returning the target string."""
+    required_field = "command" if transport == "stdio" else "url"
+    required_value = command if transport == "stdio" else url
+    if not isinstance(required_value, str) or not required_value.strip():
+        msg = f"Server {server_name!r} with {transport!r} transport requires a non-empty {required_field!r}"
+        raise ValueError(msg)
+    _validate_no_control_breaks(
+        required_value, label=f"Server {server_name!r} with {transport!r} transport {required_field!r}"
+    )
+    if transport == "stdio":
+        if url is not None or headers or oauth_enabled or oauth_scopes:
+            msg = f"Server {server_name!r} with 'stdio' transport cannot specify 'url', 'headers', or OAuth options"
+            raise ValueError(msg)
+        return required_value
+    if command is not None or args or cwd is not None or env:
+        msg = f"Server {server_name!r} with {transport!r} transport cannot specify 'command', 'args', 'cwd', or 'env'"
+        raise ValueError(msg)
+    if oauth_scopes and not oauth_enabled:
+        msg = f"Server {server_name!r} cannot specify 'oauth_scopes' when 'oauth_enabled' is False"
+        raise ValueError(msg)
+    return required_value
 
 
 class MCPClientServerConfig(msgspec.Struct, frozen=True, kw_only=True):
@@ -204,55 +234,18 @@ class MCPClientServerConfig(msgspec.Struct, frozen=True, kw_only=True):
         _validate_cwd_field(self.cwd, server_name=server_name)
         _validate_protocol_version_field(self.protocol_version, transport=self.transport, server_name=server_name)
         _validate_oauth_scopes(self.oauth_scopes, server_name=server_name)
-        self._validate_transport_fields(server_name)
-        if self.oauth_scopes and not self.oauth_enabled:
-            msg = f"Server {server_name!r} cannot specify 'oauth_scopes' when 'oauth_enabled' is False"
-            raise ValueError(msg)
-
-    def _validate_transport_fields(self, server_name: "str") -> "None":
-        """Enforce required and mutually exclusive fields for the selected `transport`."""
-        if self.transport == "stdio":
-            if (
-                not isinstance(self.command, str)
-                or not self.command.strip()
-                or "\x00" in self.command
-                or "\r" in self.command
-                or "\n" in self.command
-            ):
-                msg = (
-                    f"Server {server_name!r} with 'stdio' transport requires a non-empty 'command' "
-                    "without NUL or CR/LF characters"
-                )
-                raise ValueError(msg)
-            if self.url is not None:
-                msg = f"Server {server_name!r} with 'stdio' transport cannot specify 'url'"
-                raise ValueError(msg)
-            if self.headers:
-                msg = f"Server {server_name!r} with 'stdio' transport cannot specify HTTP 'headers'"
-                raise ValueError(msg)
-            if self.oauth_enabled or self.oauth_scopes:
-                msg = f"Server {server_name!r} with 'stdio' transport does not support OAuth"
-                raise ValueError(msg)
-            return
-
-        if (
-            not isinstance(self.url, str)
-            or not self.url.strip()
-            or "\x00" in self.url
-            or "\r" in self.url
-            or "\n" in self.url
-        ):
-            msg = (
-                f"Server {server_name!r} with {self.transport!r} transport requires a non-empty 'url' "
-                "without NUL or CR/LF characters"
-            )
-            raise ValueError(msg)
-        if self.command is not None:
-            msg = f"Server {server_name!r} with {self.transport!r} transport cannot specify 'command'"
-            raise ValueError(msg)
-        if self.args or self.cwd is not None or self.env:
-            msg = f"Server {server_name!r} with {self.transport!r} transport cannot specify 'args', 'cwd', or 'env'"
-            raise ValueError(msg)
+        _validate_transport_fields(
+            server_name,
+            self.transport,
+            url=self.url,
+            command=self.command,
+            args=self.args,
+            env=self.env,
+            headers=self.headers,
+            cwd=self.cwd,
+            oauth_enabled=self.oauth_enabled,
+            oauth_scopes=self.oauth_scopes,
+        )
 
 
 class MCPClientConfigPolicy(msgspec.Struct, frozen=True, kw_only=True):
@@ -275,23 +268,17 @@ class MCPClientConfigPolicy(msgspec.Struct, frozen=True, kw_only=True):
 
     def __post_init__(self) -> "None":
         """Validate boolean toggles, nested sub-policy types, and positive size caps."""
-        for flag_name, flag_val in (
-            ("allow_http", self.allow_http),
-            ("allow_sse", self.allow_sse),
-            ("allow_stdio", self.allow_stdio),
+        for field_name, value, expected_type in (
+            ("allow_http", self.allow_http, bool),
+            ("allow_sse", self.allow_sse, bool),
+            ("allow_stdio", self.allow_stdio, bool),
+            ("url_policy", self.url_policy, OutboundURLPolicy),
+            ("stdio_policy", self.stdio_policy, StdioServerCommandPolicy),
         ):
-            raw_flag: Any = flag_val
-            if not isinstance(raw_flag, bool):
-                msg = f"{flag_name} must be a bool, got {type(raw_flag).__name__}"
+            raw_value: Any = value
+            if not isinstance(raw_value, expected_type):
+                msg = f"{field_name} must be {expected_type.__name__}, got {type(raw_value).__name__}"
                 raise TypeError(msg)
-        raw_url_policy: Any = self.url_policy
-        if not isinstance(raw_url_policy, OutboundURLPolicy):
-            msg = f"url_policy must be an OutboundURLPolicy instance, got {type(raw_url_policy).__name__}"
-            raise TypeError(msg)
-        raw_stdio_policy: Any = self.stdio_policy
-        if not isinstance(raw_stdio_policy, StdioServerCommandPolicy):
-            msg = f"stdio_policy must be a StdioServerCommandPolicy instance, got {type(raw_stdio_policy).__name__}"
-            raise TypeError(msg)
         _validate_positive_int(self.max_servers, field_name="max_servers")
         _validate_positive_int(self.max_config_bytes, field_name="max_config_bytes")
 
@@ -398,13 +385,7 @@ def _infer_server_transport(server_name: "str", entry: "Mapping[str, Any]") -> "
         if raw_transport is not None
         else None
     )
-    if explicit_type is not None and explicit_transport is not None and explicit_type != explicit_transport:
-        msg = (
-            f"Server {server_name!r} has conflicting 'type' ({explicit_type!r}) "
-            f"and 'transport' ({explicit_transport!r}) fields"
-        )
-        raise ValueError(msg)
-    explicit = explicit_type if explicit_type is not None else explicit_transport
+    explicit: TransportKind | None = _resolve_pair(server_name, "type", explicit_type, "transport", explicit_transport)
 
     has_url = entry.get("url") is not None
     has_command = entry.get("command") is not None
@@ -424,14 +405,9 @@ def _infer_server_transport(server_name: "str", entry: "Mapping[str, Any]") -> "
 
 def _check_transport_allowed(server_name: "str", transport: "TransportKind", policy: "MCPClientConfigPolicy") -> "None":
     """Verify `policy` permits `transport`, raising `ValueError` under fail-closed defaults."""
-    if transport == "streamable_http" and not policy.allow_http:
-        msg = f"Server {server_name!r} uses 'streamable_http' transport, which is disallowed by policy"
-        raise ValueError(msg)
-    if transport == "sse" and not policy.allow_sse:
-        msg = f"Server {server_name!r} uses 'sse' transport, which is disallowed by policy"
-        raise ValueError(msg)
-    if transport == "stdio" and not policy.allow_stdio:
-        msg = f"Server {server_name!r} uses 'stdio' transport, which is disallowed by policy"
+    allowed = {"streamable_http": policy.allow_http, "sse": policy.allow_sse, "stdio": policy.allow_stdio}
+    if not allowed[transport]:
+        msg = f"Server {server_name!r} uses {transport!r} transport, which is disallowed by policy"
         raise ValueError(msg)
 
 
@@ -439,12 +415,9 @@ def _parse_protocol_version_entry(
     server_name: "str", entry: "Mapping[str, Any]", *, transport: "TransportKind"
 ) -> "str | None":
     """Parse optional `protocol_version` / `protocolVersion`, rejecting conflicting duplicates."""
-    snake = entry.get("protocol_version")
-    camel = entry.get("protocolVersion")
-    if snake is not None and camel is not None and snake != camel:
-        msg = f"Server {server_name!r} has conflicting 'protocol_version' and 'protocolVersion' fields"
-        raise ValueError(msg)
-    chosen = snake if snake is not None else camel
+    chosen = _resolve_pair(
+        server_name, "protocol_version", entry.get("protocol_version"), "protocolVersion", entry.get("protocolVersion")
+    )
     return _validate_protocol_version_field(chosen, transport=transport, server_name=server_name)
 
 
@@ -455,14 +428,13 @@ def _parse_nested_oauth(server_name: "str", raw_oauth: "Any") -> "tuple[bool | N
     if isinstance(raw_oauth, bool):
         return raw_oauth, None
     if isinstance(raw_oauth, Mapping):
-        raw_nested_enabled = raw_oauth.get("enabled", True)
-        if isinstance(raw_nested_enabled, bool):
+        raw_enabled = raw_oauth.get("enabled", True)
+        if isinstance(raw_enabled, bool):
+            raw_scopes = raw_oauth.get("scopes")
             nested_scopes = (
-                _validate_oauth_scopes(raw_oauth["scopes"], server_name=server_name)
-                if "scopes" in raw_oauth and raw_oauth["scopes"] is not None
-                else None
+                _validate_oauth_scopes(raw_scopes, server_name=server_name) if raw_scopes is not None else None
             )
-            return raw_nested_enabled, nested_scopes
+            return raw_enabled, nested_scopes
         msg = f"Server {server_name!r} field 'oauth.enabled' must be a bool"
         raise ValueError(msg)
     msg = f"Server {server_name!r} field 'oauth' must be a bool or mapping, got {type(raw_oauth).__name__}"
@@ -471,42 +443,27 @@ def _parse_nested_oauth(server_name: "str", raw_oauth: "Any") -> "tuple[bool | N
 
 def _parse_oauth_entry(server_name: "str", entry: "Mapping[str, Any]") -> "tuple[bool, tuple[str, ...]]":
     """Parse flat `oauth_enabled`/`oauth_scopes` or nested `oauth` config, rejecting conflicts."""
-    enabled_snake = entry.get("oauth_enabled")
-    enabled_camel = entry.get("oauthEnabled")
-    if enabled_snake is not None and not isinstance(enabled_snake, bool):
-        msg = f"Server {server_name!r} field 'oauth_enabled' must be a bool"
-        raise ValueError(msg)
-    if enabled_camel is not None and not isinstance(enabled_camel, bool):
-        msg = f"Server {server_name!r} field 'oauthEnabled' must be a bool"
-        raise ValueError(msg)
-    if enabled_snake is not None and enabled_camel is not None and enabled_snake != enabled_camel:
-        msg = f"Server {server_name!r} has conflicting 'oauth_enabled' and 'oauthEnabled' fields"
-        raise ValueError(msg)
-    flat_enabled = enabled_snake if enabled_snake is not None else enabled_camel
-
+    for key in ("oauth_enabled", "oauthEnabled"):
+        val = entry.get(key)
+        if val is not None and not isinstance(val, bool):
+            msg = f"Server {server_name!r} field {key!r} must be a bool"
+            raise ValueError(msg)
+    flat_enabled = _resolve_pair(
+        server_name, "oauth_enabled", entry.get("oauth_enabled"), "oauthEnabled", entry.get("oauthEnabled")
+    )
     scopes_snake = entry.get("oauth_scopes")
     scopes_camel = entry.get("oauthScopes")
-    parsed_snake = _validate_oauth_scopes(scopes_snake, server_name=server_name) if scopes_snake is not None else None
-    parsed_camel = _validate_oauth_scopes(scopes_camel, server_name=server_name) if scopes_camel is not None else None
-    if parsed_snake is not None and parsed_camel is not None and parsed_snake != parsed_camel:
-        msg = f"Server {server_name!r} has conflicting 'oauth_scopes' and 'oauthScopes' fields"
-        raise ValueError(msg)
-    flat_scopes = parsed_snake if parsed_snake is not None else parsed_camel
-
-    nested_enabled, nested_scopes = _parse_nested_oauth(server_name, entry.get("oauth"))
-
-    if flat_enabled is not None and nested_enabled is not None and flat_enabled != nested_enabled:
-        msg = f"Server {server_name!r} has conflicting 'oauth' and 'oauth_enabled' values"
-        raise ValueError(msg)
-    if flat_scopes is not None and nested_scopes is not None and flat_scopes != nested_scopes:
-        msg = f"Server {server_name!r} has conflicting 'oauth.scopes' and 'oauth_scopes' values"
-        raise ValueError(msg)
-
-    resolved_enabled = (
-        flat_enabled if flat_enabled is not None else (nested_enabled if nested_enabled is not None else False)
+    flat_scopes = _resolve_pair(
+        server_name,
+        "oauth_scopes",
+        _validate_oauth_scopes(scopes_snake, server_name=server_name) if scopes_snake is not None else None,
+        "oauthScopes",
+        _validate_oauth_scopes(scopes_camel, server_name=server_name) if scopes_camel is not None else None,
     )
-    resolved_scopes = flat_scopes if flat_scopes is not None else (nested_scopes if nested_scopes is not None else ())
-    return resolved_enabled, resolved_scopes
+    nested_enabled, nested_scopes = _parse_nested_oauth(server_name, entry.get("oauth"))
+    resolved_enabled = _resolve_pair(server_name, "oauth", nested_enabled, "oauth_enabled", flat_enabled)
+    resolved_scopes = _resolve_pair(server_name, "oauth.scopes", nested_scopes, "oauth_scopes", flat_scopes)
+    return bool(resolved_enabled), resolved_scopes if resolved_scopes is not None else ()
 
 
 def _parse_server_entry(
@@ -530,26 +487,24 @@ def _parse_server_entry(
     protocol_version = _parse_protocol_version_entry(server_name, raw_entry, transport=transport)
     oauth_enabled, oauth_scopes = _parse_oauth_entry(server_name, raw_entry)
 
+    target = _validate_transport_fields(
+        server_name,
+        transport,
+        url=raw_url,
+        command=raw_command,
+        args=args_tuple,
+        env=env_map,
+        headers=headers_map,
+        cwd=cwd_val,
+        oauth_enabled=oauth_enabled,
+        oauth_scopes=oauth_scopes,
+    )
     url_val: str | None = None
     command_val: str | None = None
     if transport == "stdio":
-        if not isinstance(raw_command, str) or not raw_command.strip():
-            msg = f"Server {server_name!r} with 'stdio' transport requires a non-empty string 'command'"
-            raise ValueError(msg)
-        if raw_url is not None or headers_map or oauth_enabled or oauth_scopes:
-            msg = f"Server {server_name!r} with 'stdio' transport cannot specify 'url', 'headers', or OAuth options"
-            raise ValueError(msg)
-        command_val, args_tuple = validate_stdio_command(raw_command, args_tuple, policy=policy.stdio_policy)
+        command_val, args_tuple = validate_stdio_command(target, args_tuple, policy=policy.stdio_policy)
     else:
-        if not isinstance(raw_url, str) or not raw_url.strip():
-            msg = f"Server {server_name!r} with {transport!r} transport requires a non-empty string 'url'"
-            raise ValueError(msg)
-        if raw_command is not None or args_tuple or cwd_val is not None or env_map:
-            msg = (
-                f"Server {server_name!r} with {transport!r} transport cannot specify 'command', 'args', 'cwd', or 'env'"
-            )
-            raise ValueError(msg)
-        url_val = validate_outbound_url(raw_url, policy=policy.url_policy)
+        url_val = validate_outbound_url(target, policy=policy.url_policy)
 
     return MCPClientServerConfig(
         name=server_name,
@@ -675,26 +630,17 @@ def _build_transports_and_auths(
             auth = candidate_auth
             owned_auths.append(candidate_auth)
 
-        if server.transport == "streamable_http":
-            http_version = server.protocol_version if server.protocol_version is not None else MCP_PROTOCOL_VERSION
-            transports[server_name] = StreamableHTTPTransport(
-                server.url,
-                headers=server.headers or None,
-                auth=auth,
-                url_policy=effective_policy.url_policy,
-                protocol_version=http_version,
-            )
-        else:
-            sse_version = (
-                server.protocol_version if server.protocol_version is not None else _DEFAULT_SSE_PROTOCOL_VERSION
-            )
-            transports[server_name] = LegacySSEClientTransport(
-                server.url,
-                headers=server.headers or None,
-                auth=auth,
-                url_policy=effective_policy.url_policy,
-                protocol_version=sse_version,
-            )
+        transport_cls = StreamableHTTPTransport if server.transport == "streamable_http" else LegacySSEClientTransport
+        default_version = (
+            MCP_PROTOCOL_VERSION if server.transport == "streamable_http" else _DEFAULT_SSE_PROTOCOL_VERSION
+        )
+        transports[server_name] = transport_cls(
+            server.url,
+            headers=server.headers or None,
+            auth=auth,
+            url_policy=effective_policy.url_policy,
+            protocol_version=server.protocol_version if server.protocol_version is not None else default_version,
+        )
     return transports, owned_auths
 
 

@@ -6,7 +6,7 @@ import inspect
 import logging
 import re
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar, cast, runtime_checkable
 
 import msgspec
 
@@ -486,57 +486,41 @@ class _LayerCache:
         self._templates: dict[int, list[ResourceTemplateDescriptor]] = {}
         self._prompts: dict[int, list[PromptDescriptor]] = {}
 
+    async def _get_layer(
+        self,
+        cache: "dict[int, list[_TDesc]]",
+        layer_index: "int",
+        loader: "Callable[[MCPRequestContext | None], Awaitable[Sequence[_TDesc]]] | None",
+        transform_method: "str",
+    ) -> "list[_TDesc]":
+        """Lazily compute and memoize descriptors for one primitive kind at `layer_index`."""
+        if layer_index in cache:
+            return list(cache[layer_index])
+        if layer_index == 0:
+            computed: list[_TDesc] = list(await loader(self._context)) if loader is not None else []
+        else:
+            previous = await self._get_layer(cache, layer_index - 1, loader, transform_method)
+            computed = await getattr(self._transforms[layer_index - 1], transform_method)(previous, self._context)
+        cache[layer_index] = computed
+        return list(computed)
+
     async def get_tools(self, layer_index: "int") -> "list[ToolDescriptor]":
         """Lazily compute and memoize tool descriptors at `layer_index`."""
-        if layer_index in self._tools:
-            return list(self._tools[layer_index])
-        if layer_index == 0:
-            computed = list(await self._list_tools(self._context)) if self._list_tools is not None else []
-        else:
-            previous = await self.get_tools(layer_index - 1)
-            computed = await self._transforms[layer_index - 1].transform_tools(previous, self._context)
-        self._tools[layer_index] = computed
-        return list(computed)
+        return await self._get_layer(self._tools, layer_index, self._list_tools, "transform_tools")
 
     async def get_resources(self, layer_index: "int") -> "list[ResourceDescriptor]":
         """Lazily compute and memoize static resource descriptors at `layer_index`."""
-        if layer_index in self._resources:
-            return list(self._resources[layer_index])
-        if layer_index == 0:
-            computed = list(await self._list_resources(self._context)) if self._list_resources is not None else []
-        else:
-            previous = await self.get_resources(layer_index - 1)
-            computed = await self._transforms[layer_index - 1].transform_resources(previous, self._context)
-        self._resources[layer_index] = computed
-        return list(computed)
+        return await self._get_layer(self._resources, layer_index, self._list_resources, "transform_resources")
 
     async def get_resource_templates(self, layer_index: "int") -> "list[ResourceTemplateDescriptor]":
         """Lazily compute and memoize resource template descriptors at `layer_index`."""
-        if layer_index in self._templates:
-            return list(self._templates[layer_index])
-        if layer_index == 0:
-            computed = (
-                list(await self._list_resource_templates(self._context))
-                if self._list_resource_templates is not None
-                else []
-            )
-        else:
-            previous = await self.get_resource_templates(layer_index - 1)
-            computed = await self._transforms[layer_index - 1].transform_resource_templates(previous, self._context)
-        self._templates[layer_index] = computed
-        return list(computed)
+        return await self._get_layer(
+            self._templates, layer_index, self._list_resource_templates, "transform_resource_templates"
+        )
 
     async def get_prompts(self, layer_index: "int") -> "list[PromptDescriptor]":
         """Lazily compute and memoize prompt descriptors at `layer_index`."""
-        if layer_index in self._prompts:
-            return list(self._prompts[layer_index])
-        if layer_index == 0:
-            computed = list(await self._list_prompts(self._context)) if self._list_prompts is not None else []
-        else:
-            previous = await self.get_prompts(layer_index - 1)
-            computed = await self._transforms[layer_index - 1].transform_prompts(previous, self._context)
-        self._prompts[layer_index] = computed
-        return list(computed)
+        return await self._get_layer(self._prompts, layer_index, self._list_prompts, "transform_prompts")
 
     def build_catalog(
         self, layer_index: "int", *, selected_version: "str | None", has_selected_version: "bool"
@@ -607,6 +591,47 @@ async def apply_prompt_transforms(
     return current
 
 
+async def _run_invocation_pipeline(
+    ordered: "tuple[Transform, ...]",
+    context: "MCPRequestContext | None",
+    cache: "_LayerCache",
+    transform_method: "str",
+    initial_args: "tuple[Any, ...]",
+    invoke_terminal: "Callable[[tuple[Any, ...], MCPRequestContext | None, str | None, bool], Awaitable[dict[str, Any]]]",
+) -> "dict[str, Any]":
+    """Execute `ordered` transforms in outer-to-inner order for one invocation kind."""
+
+    async def _invoke(
+        idx: "int",
+        cur_args: "tuple[Any, ...]",
+        cur_ctx: "MCPRequestContext | None",
+        selected_version: "str | None",
+        has_selected_version: "bool",
+    ) -> "dict[str, Any]":
+        if idx < 0:
+            return await invoke_terminal(cur_args, cur_ctx, selected_version, has_selected_version)
+        layer_catalog = cache.build_catalog(
+            idx, selected_version=selected_version, has_selected_version=has_selected_version
+        )
+
+        async def _call_next(*next_params: "Any") -> "dict[str, Any]":
+            expected = len(cur_args) + 1
+            if len(next_params) != expected:
+                msg = f"{transform_method} call_next expects {expected} arguments, got {len(next_params)}"
+                raise TypeError(msg)
+            *next_args, next_ctx = next_params
+            return await _invoke(
+                idx - 1, tuple(next_args), next_ctx, layer_catalog.selected_version, layer_catalog.has_selected_version
+            )
+
+        return cast(
+            "dict[str, Any]",
+            await getattr(ordered[idx], transform_method)(*cur_args, cur_ctx, _call_next, catalog=layer_catalog),
+        )
+
+    return await _invoke(len(ordered) - 1, initial_args, context, None, False)
+
+
 async def run_tool_call_pipeline(
     transforms: "Sequence[Transform]",
     name: "str",
@@ -619,36 +644,14 @@ async def run_tool_call_pipeline(
     """Execute `transforms` in outer-to-inner order for a `tools/call` invocation."""
     ordered = tuple(transforms)
     cache = _LayerCache(ordered, context, list_tools=list_tools)
-
-    async def _invoke(
-        idx: "int",
-        cur_name: "str",
-        cur_args: "dict[str, Any]",
-        cur_ctx: "MCPRequestContext | None",
-        selected_version: "str | None",
-        has_selected_version: "bool",
-    ) -> "dict[str, Any]":
-        if idx < 0:
-            return await terminal(cur_name, cur_args, cur_ctx, selected_version, has_selected_version)
-        layer_catalog = cache.build_catalog(
-            idx, selected_version=selected_version, has_selected_version=has_selected_version
-        )
-
-        async def _call_next(
-            next_name: "str", next_args: "dict[str, Any]", next_ctx: "MCPRequestContext | None"
-        ) -> "dict[str, Any]":
-            return await _invoke(
-                idx - 1,
-                next_name,
-                next_args,
-                next_ctx,
-                layer_catalog.selected_version,
-                layer_catalog.has_selected_version,
-            )
-
-        return await ordered[idx].transform_tool_call(cur_name, cur_args, cur_ctx, _call_next, catalog=layer_catalog)
-
-    return await _invoke(len(ordered) - 1, name, dict(arguments), context, None, False)
+    return await _run_invocation_pipeline(
+        ordered,
+        context,
+        cache,
+        "transform_tool_call",
+        (name, dict(arguments)),
+        lambda args, ctx, ver, has_ver: terminal(args[0], args[1], ctx, ver, has_ver),
+    )
 
 
 async def run_resource_read_pipeline(
@@ -665,28 +668,14 @@ async def run_resource_read_pipeline(
     cache = _LayerCache(
         ordered, context, list_resources=list_resources, list_resource_templates=list_resource_templates
     )
-
-    async def _invoke(
-        idx: "int",
-        cur_uri: "str",
-        cur_ctx: "MCPRequestContext | None",
-        selected_version: "str | None",
-        has_selected_version: "bool",
-    ) -> "dict[str, Any]":
-        if idx < 0:
-            return await terminal(cur_uri, cur_ctx, selected_version, has_selected_version)
-        layer_catalog = cache.build_catalog(
-            idx, selected_version=selected_version, has_selected_version=has_selected_version
-        )
-
-        async def _call_next(next_uri: "str", next_ctx: "MCPRequestContext | None") -> "dict[str, Any]":
-            return await _invoke(
-                idx - 1, next_uri, next_ctx, layer_catalog.selected_version, layer_catalog.has_selected_version
-            )
-
-        return await ordered[idx].transform_resource_read(cur_uri, cur_ctx, _call_next, catalog=layer_catalog)
-
-    return await _invoke(len(ordered) - 1, uri, context, None, False)
+    return await _run_invocation_pipeline(
+        ordered,
+        context,
+        cache,
+        "transform_resource_read",
+        (uri,),
+        lambda args, ctx, ver, has_ver: terminal(args[0], ctx, ver, has_ver),
+    )
 
 
 async def run_prompt_get_pipeline(
@@ -701,36 +690,14 @@ async def run_prompt_get_pipeline(
     """Execute `transforms` in outer-to-inner order for a `prompts/get` invocation."""
     ordered = tuple(transforms)
     cache = _LayerCache(ordered, context, list_prompts=list_prompts)
-
-    async def _invoke(
-        idx: "int",
-        cur_name: "str",
-        cur_args: "dict[str, str]",
-        cur_ctx: "MCPRequestContext | None",
-        selected_version: "str | None",
-        has_selected_version: "bool",
-    ) -> "dict[str, Any]":
-        if idx < 0:
-            return await terminal(cur_name, cur_args, cur_ctx, selected_version, has_selected_version)
-        layer_catalog = cache.build_catalog(
-            idx, selected_version=selected_version, has_selected_version=has_selected_version
-        )
-
-        async def _call_next(
-            next_name: "str", next_args: "dict[str, str]", next_ctx: "MCPRequestContext | None"
-        ) -> "dict[str, Any]":
-            return await _invoke(
-                idx - 1,
-                next_name,
-                next_args,
-                next_ctx,
-                layer_catalog.selected_version,
-                layer_catalog.has_selected_version,
-            )
-
-        return await ordered[idx].transform_prompt_get(cur_name, cur_args, cur_ctx, _call_next, catalog=layer_catalog)
-
-    return await _invoke(len(ordered) - 1, name, dict(arguments), context, None, False)
+    return await _run_invocation_pipeline(
+        ordered,
+        context,
+        cache,
+        "transform_prompt_get",
+        (name, dict(arguments)),
+        lambda args, ctx, ver, has_ver: terminal(args[0], args[1], ctx, ver, has_ver),
+    )
 
 
 class Namespace(BaseTransform):
@@ -1152,6 +1119,38 @@ class Visibility(BaseTransform):
         self._include_prompts = include_prompts
 
     @classmethod
+    def _from_match_rules(
+        cls,
+        *,
+        method_name: "str",
+        match_outcome: "bool",
+        names: "Collection[str] | None",
+        tags: "Collection[str] | None",
+        include_tools: "bool",
+        include_resources: "bool",
+        include_prompts: "bool",
+    ) -> "Visibility":
+        if names is None and tags is None:
+            msg = f"{method_name} requires at least one of 'names' or 'tags'"
+            raise ValueError(msg)
+        target_names = _validate_string_collection(names, "names") or frozenset()
+        target_tags = _validate_string_collection(tags, "tags") or frozenset()
+
+        def _predicate(_kind: "PrimitiveKind", descriptor: "Any", _context: "MCPRequestContext | None") -> "bool":
+            if target_names and any(ident in target_names for ident in _descriptor_names(descriptor)):
+                return match_outcome
+            if target_tags and any(tag in target_tags for tag in getattr(descriptor, "tags", ())):
+                return match_outcome
+            return not match_outcome
+
+        return cls(
+            _predicate,
+            include_tools=include_tools,
+            include_resources=include_resources,
+            include_prompts=include_prompts,
+        )
+
+    @classmethod
     def allow(
         cls,
         *,
@@ -1162,23 +1161,11 @@ class Visibility(BaseTransform):
         include_prompts: "bool" = True,
     ) -> "Visibility":
         """Create an allowlist `Visibility` matching any identifier in `names` or any tag in `tags`."""
-        if names is None and tags is None:
-            msg = "Visibility.allow requires at least one of 'names' or 'tags'"
-            raise ValueError(msg)
-        allowed_names = _validate_string_collection(names, "names") or frozenset()
-        allowed_tags = _validate_string_collection(tags, "tags") or frozenset()
-
-        def _predicate(_kind: "PrimitiveKind", descriptor: "Any", _context: "MCPRequestContext | None") -> "bool":
-            if allowed_names and any(ident in allowed_names for ident in _descriptor_names(descriptor)):
-                return True
-            if allowed_tags:
-                desc_tags = getattr(descriptor, "tags", ())
-                if any(tag in allowed_tags for tag in desc_tags):
-                    return True
-            return False
-
-        return cls(
-            _predicate,
+        return cls._from_match_rules(
+            method_name="Visibility.allow",
+            match_outcome=True,
+            names=names,
+            tags=tags,
             include_tools=include_tools,
             include_resources=include_resources,
             include_prompts=include_prompts,
@@ -1195,23 +1182,11 @@ class Visibility(BaseTransform):
         include_prompts: "bool" = True,
     ) -> "Visibility":
         """Create a denylist `Visibility` blocking any identifier in `names` or any tag in `tags`."""
-        if names is None and tags is None:
-            msg = "Visibility.deny requires at least one of 'names' or 'tags'"
-            raise ValueError(msg)
-        denied_names = _validate_string_collection(names, "names") or frozenset()
-        denied_tags = _validate_string_collection(tags, "tags") or frozenset()
-
-        def _predicate(_kind: "PrimitiveKind", descriptor: "Any", _context: "MCPRequestContext | None") -> "bool":
-            if denied_names and any(ident in denied_names for ident in _descriptor_names(descriptor)):
-                return False
-            if denied_tags:
-                desc_tags = getattr(descriptor, "tags", ())
-                if any(tag in denied_tags for tag in desc_tags):
-                    return False
-            return True
-
-        return cls(
-            _predicate,
+        return cls._from_match_rules(
+            method_name="Visibility.deny",
+            match_outcome=False,
+            names=names,
+            tags=tags,
             include_tools=include_tools,
             include_resources=include_resources,
             include_prompts=include_prompts,
@@ -1572,56 +1547,29 @@ class VersionFilter(BaseTransform):
         resources = await catalog.list_resources()
         surviving_static = [desc for desc in resources if desc.uri == uri and self._matches_version(desc.version)]
 
-        if surviving_static:
-            if (
-                self._deduplicate == "all"
-                and has_requested
-                and not any(desc.version == requested for desc in surviving_static)
-            ):
-                templates = await catalog.list_resource_templates()
-                surviving_templates = [
-                    desc
-                    for desc in templates
-                    if _safe_match_uri(desc.uri_template, uri) and self._matches_version(desc.version)
-                ]
-                if surviving_templates:
-                    chosen = self._select_candidate_version(
-                        surviving_templates,
-                        kind_label="Resource",
-                        identifier=uri,
-                        requested=requested,
-                        has_requested=has_requested,
-                    )
-                else:
-                    chosen = self._select_candidate_version(
-                        surviving_static,
-                        kind_label="Resource",
-                        identifier=uri,
-                        requested=requested,
-                        has_requested=has_requested,
-                    )
-            else:
-                chosen = self._select_candidate_version(
-                    surviving_static,
-                    kind_label="Resource",
-                    identifier=uri,
-                    requested=requested,
-                    has_requested=has_requested,
-                )
-        else:
+        candidates: Sequence[ResourceDescriptor] | Sequence[ResourceTemplateDescriptor] = surviving_static
+        needs_template_fallback = not surviving_static or (
+            self._deduplicate == "all"
+            and has_requested
+            and not any(desc.version == requested for desc in surviving_static)
+        )
+        if needs_template_fallback:
             templates = await catalog.list_resource_templates()
             surviving_templates = [
                 desc
                 for desc in templates
                 if _safe_match_uri(desc.uri_template, uri) and self._matches_version(desc.version)
             ]
-            chosen = self._select_candidate_version(
-                surviving_templates,
-                kind_label="Resource",
-                identifier=uri,
-                requested=requested,
-                has_requested=has_requested,
-            )
+            if surviving_templates or not surviving_static:
+                candidates = surviving_templates
+
+        chosen = self._select_candidate_version(
+            cast("Sequence[Any]", candidates),
+            kind_label="Resource",
+            identifier=uri,
+            requested=requested,
+            has_requested=has_requested,
+        )
 
         catalog.select_version(chosen)
         return await call_next(uri, context)

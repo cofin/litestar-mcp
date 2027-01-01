@@ -32,7 +32,7 @@ from litestar_mcp.mcp.routes import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Sequence
+    from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 
     import httpx
 
@@ -89,6 +89,48 @@ def mcp_request_timeout(method: "Any", timeout: "httpx.Timeout") -> "httpx.Timeo
     return type(timeout)(connect=timeout.connect, read=None, write=timeout.write, pool=timeout.pool)
 
 
+def _extract_mcp_param_headers(
+    header_fields: "Sequence[tuple[tuple[str, ...], str]]", arguments: "Mapping[str, Any]"
+) -> "dict[str, str]":
+    """Build encoded ``Mcp-Param-*`` headers from ``(path, header_name)`` specs and tool arguments."""
+    headers: dict[str, str] = {}
+    for path, header_name in header_fields:
+        if not _HEADER_TOKEN.fullmatch(header_name):
+            continue
+        value: Any = arguments
+        for part in path:
+            if not isinstance(value, Mapping) or part not in value:
+                break
+            value = value[part]
+        else:
+            if value is not None:
+                rendered = ("true" if value else "false") if isinstance(value, bool) else str(value)
+                headers[f"Mcp-Param-{header_name}"] = encode_mcp_header_value(rendered)
+    return headers
+
+
+async def _paginate_items(
+    fetch_page: "Callable[[int, str | None], Awaitable[Mapping[str, Any] | None]]", item_key: "str"
+) -> "list[dict[str, Any]]":
+    """Collect items across cursor-paginated MCP results with cycle and page caps."""
+    collected: list[dict[str, Any]] = []
+    cursor: str | None = None
+    seen_cursors: set[str] = set()
+    for page in range(_MAX_PAGINATION_PAGES):
+        result = await fetch_page(page, cursor)
+        if not isinstance(result, Mapping):
+            break
+        items = result.get(item_key, ())
+        if isinstance(items, list):
+            collected.extend(items)
+        next_cursor = result.get("nextCursor")
+        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
+    return collected
+
+
 def mcp_request_headers(
     message: "dict[str, Any]",
     *,
@@ -115,18 +157,12 @@ def mcp_request_headers(
             headers[MCP_NAME_HEADER] = encode_mcp_header_value(params[name_field])
         arguments = params.get("arguments")
         if method == "tools/call" and isinstance(arguments, Mapping) and isinstance(tool_schema, Mapping):
-            for path, header_name, _ in iter_mcp_header_fields(dict(tool_schema)):
-                if not _HEADER_TOKEN.fullmatch(header_name):
-                    continue
-                value: Any = arguments
-                for part in path:
-                    if not isinstance(value, Mapping) or part not in value:
-                        break
-                    value = value[part]
-                else:
-                    if value is not None:
-                        rendered = ("true" if value else "false") if isinstance(value, bool) else str(value)
-                        headers[f"Mcp-Param-{header_name}"] = encode_mcp_header_value(rendered)
+            headers.update(
+                _extract_mcp_param_headers(
+                    [(path, header_name) for path, header_name, _ in iter_mcp_header_fields(dict(tool_schema))],
+                    arguments,
+                )
+            )
     return headers
 
 
@@ -410,23 +446,14 @@ class MCPStreamableHTTPClient:
         self, method: "str", item_key: "str", base_params: "Mapping[str, Any] | None" = None
     ) -> "list[dict[str, Any]]":
         """Collect all pages for a cursor-paginated MCP method with cycle and page caps."""
-        collected: list[dict[str, Any]] = []
-        cursor: str | None = None
-        seen_cursors: set[str] = set()
-        for _ in range(_MAX_PAGINATION_PAGES):
+
+        async def _fetch(_page: int, cursor: str | None) -> "Mapping[str, Any]":
             params: dict[str, Any] = dict(base_params) if base_params is not None else {}
             if cursor is not None:
                 params["cursor"] = cursor
-            res = await self.request(method, params)
-            items = res.get(item_key, [])
-            if isinstance(items, list):
-                collected.extend(items)
-            next_cursor = res.get("nextCursor")
-            if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
-                break
-            seen_cursors.add(next_cursor)
-            cursor = next_cursor
-        return collected
+            return await self.request(method, params)
+
+        return await _paginate_items(_fetch, item_key)
 
     async def list_tools(self) -> "list[dict[str, Any]]":
         """List all remote tools, following pagination cursors."""

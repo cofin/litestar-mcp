@@ -283,9 +283,7 @@ def test_build_dev_plan_validation_errors(monkeypatch: pytest.MonkeyPatch, kwarg
 
 def test_build_dev_plan_inspector_uses_npx_and_custom_command(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
-    monkeypatch.setattr(
-        "litestar_mcp.cli.dev.shutil.which", lambda name: "/usr/local/bin/npx" if name == "npx" else None
-    )
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/npx" if name == "npx" else None)
 
     npx_plan = build_dev_plan(app_path="my_app:app", base_path="/mcp", launch_inspector=True)
     assert npx_plan.inspector_argv == (
@@ -303,7 +301,7 @@ def test_build_dev_plan_inspector_uses_npx_and_custom_command(monkeypatch: pytes
 
 def test_build_dev_plan_inspector_missing_npx_raises_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
-    monkeypatch.setattr("litestar_mcp.cli.dev.shutil.which", lambda _name: None)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
 
     with pytest.raises(RuntimeError, match="npx"):
         build_dev_plan(app_path="my_app:app", base_path="/mcp", launch_inspector=True)
@@ -311,7 +309,7 @@ def test_build_dev_plan_inspector_missing_npx_raises_runtime_error(monkeypatch: 
 
 def test_build_dev_plan_without_inspector_does_not_require_npx(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
-    monkeypatch.setattr("litestar_mcp.cli.dev.shutil.which", lambda _name: None)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
 
     plan = build_dev_plan(app_path="my_app:app", base_path="/mcp", launch_inspector=False)
 
@@ -395,7 +393,7 @@ def test_run_dev_server_cleans_up_server_when_inspector_spawn_fails(monkeypatch:
 
 def test_dev_command_dry_run_outputs_endpoint_and_argv_without_spawning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "uvicorn" else None)
-    monkeypatch.setattr("litestar_mcp.cli.dev.shutil.which", lambda _name: None)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
 
     def fail_run(_plan: DevServerPlan) -> int:
         msg = "run_dev_server must not be called during --dry-run"

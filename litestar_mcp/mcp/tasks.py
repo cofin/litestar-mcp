@@ -941,7 +941,6 @@ def extract_principal_snapshot(
             else getattr(principal_wrapper, "restrictions", ())
         )
         sec_payload: dict[str, Any] = {
-            "has_principal": principal_wrapper is not None,
             "authorization": auth_snap,
             "restrictions": _serialize_restrictions(raw_restrictions),
         }

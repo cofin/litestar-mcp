@@ -16,8 +16,19 @@ from litestar.exceptions import SerializationException
 from litestar_mcp._http import HTTP_ERRORS, NON_NETWORK_TRANSPORT_TYPES, default_http_module
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.core.serialization import decode_json, encode_json
+from litestar_mcp.mcp._http_headers import (
+    HOP_BY_HOP_HEADERS,
+    HTTP_ERROR_MIN,
+    HTTP_REDIRECT_MIN,
+    make_clear_cookies_hook,
+    set_header_ci,
+    strip_cookie_header,
+)
+from litestar_mcp.mcp._http_headers import validate_header_pair as _validate_header_pair
 from litestar_mcp.mcp._network import OutboundURLPolicy, resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp.executor import _is_json_media_type
 from litestar_mcp.mcp.providers import ToolDescriptor
+from litestar_mcp.mcp.registry import _annotations_for_methods
 
 if TYPE_CHECKING:
     import httpx
@@ -34,21 +45,6 @@ _DEFAULT_MAX_SPEC_BYTES = 5 * 1024 * 1024
 _DEFAULT_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 _DEFAULT_INCLUDE_METHODS: tuple[str, ...] = ("GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE")
 _KNOWN_HTTP_METHODS = frozenset({"GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"})
-_READ_ONLY_METHODS = frozenset({"GET", "HEAD", "QUERY"})
-_MUTATING_METHODS = frozenset({"POST", "PATCH"})
-_FORBIDDEN_HEADERS = frozenset({
-    "host",
-    "content-length",
-    "transfer-encoding",
-    "connection",
-    "keep-alive",
-    "proxy-authenticate",
-    "proxy-authorization",
-    "te",
-    "trailers",
-    "upgrade",
-    "cookie",
-})
 _PROPERTY_MAP_KEYS = frozenset({"properties", "patternProperties", "dependentSchemas"})
 _REMOTE_URL_PREFIXES = ("http://", "https://", "file://")
 _OPENAPI_3X_RE = re.compile(r"^3\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$")
@@ -56,8 +52,6 @@ _TEMPLATE_VAR_RE = re.compile(r"\{([^{}]+)\}")
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9]+")
 _ARRAY_INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
 _HTTP_SUCCESS_MIN = 200
-_HTTP_REDIRECT_MIN = 300
-_HTTP_ERROR_MIN = 400
 
 
 class OpenAPIImportConfig(msgspec.Struct, frozen=True, kw_only=True):
@@ -181,30 +175,6 @@ def _normalize_str_sequence(values: "Sequence[str] | None", *, param_name: "str"
             raise TypeError(msg)
         items.append(item)
     return tuple(items)
-
-
-def _validate_header_pair(header_name: "str", header_value: "str") -> "None":
-    """Reject CR, LF, NUL, colons, or whitespace in outbound HTTP header names and control chars in values."""
-    raw_name: Any = header_name
-    if not isinstance(raw_name, str):
-        msg = f"HTTP header name must be a string, got {type(raw_name).__name__}"
-        raise TypeError(msg)
-    if (
-        not raw_name
-        or raw_name != raw_name.strip()
-        or ":" in raw_name
-        or any(ch.isspace() for ch in raw_name)
-        or any(ch in raw_name for ch in ("\r", "\n", "\x00"))
-    ):
-        msg = f"Invalid outbound HTTP header name: {raw_name!r}"
-        raise ValueError(msg)
-    raw_value: Any = header_value
-    if not isinstance(raw_value, str):
-        msg = f"HTTP header {raw_name!r} value must be a string, got {type(raw_value).__name__}"
-        raise TypeError(msg)
-    if any(ch in raw_value for ch in ("\r", "\n", "\x00")):
-        msg = f"Outbound HTTP header {raw_name!r} contains disallowed control characters"
-        raise ValueError(msg)
 
 
 def _resolve_json_pointer(ref: "str", document: "Mapping[str, Any]") -> "Any":
@@ -495,20 +465,6 @@ def _resolve_base_url(document: "Mapping[str, Any]", config: "OpenAPIImportConfi
         msg = "OpenAPI base URL must not contain a query string"
         raise ValueError(msg)
     return validated
-
-
-def _infer_method_annotations(method: "str") -> "dict[str, Any] | None":
-    """Infer MCP `ToolAnnotations` hints from an HTTP method matching `infer_http_method_annotations`."""
-    upper = method.upper()
-    if upper in _READ_ONLY_METHODS:
-        return {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
-    if upper == "PUT":
-        return {"readOnlyHint": False, "idempotentHint": True}
-    if upper == "DELETE":
-        return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True}
-    if upper in _MUTATING_METHODS:
-        return {"readOnlyHint": False}
-    return None
 
 
 def _derive_base_operation_name(method: "str", path_template: "str", operation: "Mapping[str, Any]") -> "str":
@@ -825,7 +781,7 @@ def _compile_operation(
         name=tool_name,
         description=description,
         input_schema=input_schema,
-        annotations=_infer_method_annotations(method),
+        annotations=_annotations_for_methods({method.upper()}) or None,
         title=title,
         meta={"openapi": openapi_meta},
         version=None,
@@ -987,14 +943,9 @@ def _build_request_headers(
     headers: dict[str, str] = {}
     lower_to_key: dict[str, str] = {}
     for raw_name, raw_val in static_headers.items():
-        lowered = raw_name.strip().lower()
-        if lowered in _FORBIDDEN_HEADERS:
+        if raw_name.strip().lower() in HOP_BY_HOP_HEADERS:
             continue
-        existing = lower_to_key.get(lowered)
-        if existing is not None:
-            del headers[existing]
-        headers[raw_name] = raw_val
-        lower_to_key[lowered] = raw_name
+        set_header_ci(headers, lower_to_key, raw_name, raw_val)
 
     for param in header_params:
         if param.arg_name not in arguments or arguments[param.arg_name] is None:
@@ -1003,8 +954,7 @@ def _build_request_headers(
                     JSONRPCError(code=INVALID_PARAMS, message=f"Missing required header parameter: {param.arg_name}")
                 )
             continue
-        lowered = param.wire_name.strip().lower()
-        if lowered in _FORBIDDEN_HEADERS:
+        if param.wire_name.strip().lower() in HOP_BY_HOP_HEADERS:
             continue
         raw_value = arguments[param.arg_name]
         rendered = (
@@ -1016,11 +966,7 @@ def _build_request_headers(
             _validate_header_pair(param.wire_name, rendered)
         except ValueError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
-        existing = lower_to_key.get(lowered)
-        if existing is not None:
-            del headers[existing]
-        headers[param.wire_name] = rendered
-        lower_to_key[lowered] = param.wire_name
+        set_header_ci(headers, lower_to_key, param.wire_name, rendered)
     return headers
 
 
@@ -1045,12 +991,6 @@ def _encode_request_body(
     return encode_json(raw_body)
 
 
-def _is_json_media_type(content_type: "str") -> "bool":
-    """Return `True` if `content_type` indicates `application/json` or a `*+json` subtype."""
-    media_type = content_type.split(";", 1)[0].strip().lower()
-    return media_type == "application/json" or media_type.endswith("+json")
-
-
 def _build_success_call_result(content_type: "str", body_bytes: "bytes") -> "dict[str, Any]":
     """Map a `2xx` HTTP response body into an MCP `CallToolResult` dict."""
     if not body_bytes:
@@ -1073,18 +1013,26 @@ def _build_success_call_result(content_type: "str", body_bytes: "bytes") -> "dic
 
 def _build_http_call_result(status_code: "int", content_type: "str", body_bytes: "bytes") -> "dict[str, Any]":
     """Map an HTTP response status code and body bytes into an MCP `CallToolResult` dict."""
-    if _HTTP_REDIRECT_MIN <= status_code < _HTTP_ERROR_MIN:
+    if HTTP_REDIRECT_MIN <= status_code < HTTP_ERROR_MIN:
         return {
             "content": [{"type": "text", "text": f"HTTP {status_code} redirect response is not followed"}],
             "isError": True,
         }
-    if status_code >= _HTTP_ERROR_MIN:
+    if status_code >= HTTP_ERROR_MIN:
         body_text = body_bytes.decode("utf-8", errors="replace").strip()
         message = f"HTTP {status_code}: {body_text}" if body_text else f"HTTP {status_code}"
         return {"content": [{"type": "text", "text": message}], "isError": True}
     if status_code < _HTTP_SUCCESS_MIN:
         return {"content": [{"type": "text", "text": f"Unexpected HTTP status {status_code}"}], "isError": True}
     return _build_success_call_result(content_type, body_bytes)
+
+
+def _build_max_response_error(max_bytes: "int") -> "dict[str, Any]":
+    """Build an MCP error result when an HTTP response exceeds `max_bytes`."""
+    return {
+        "content": [{"type": "text", "text": f"HTTP response exceeded max_response_bytes ({max_bytes} bytes)"}],
+        "isError": True,
+    }
 
 
 def _parse_content_length(header_value: "str | None") -> "int | None":
@@ -1152,19 +1100,13 @@ class OpenAPIProvider:
         if self._custom_client is not None:
             return self._custom_client
         if self._owned_client is None:
-
-            async def _strip_owned_cookie(request: "httpx.Request") -> "None":
-                if "cookie" in request.headers:
-                    del request.headers["cookie"]
-
-            async def _clear_owned_cookies(_response: "httpx.Response") -> "None":
-                if self._owned_client is not None:
-                    self._owned_client.cookies.clear()
-
             created: httpx.AsyncClient = default_http_module().AsyncClient(
                 timeout=self._config.timeout,
                 follow_redirects=False,
-                event_hooks={"request": [_strip_owned_cookie], "response": [_clear_owned_cookies]},
+                event_hooks={
+                    "request": [strip_cookie_header],
+                    "response": [make_clear_cookies_hook(lambda: self._owned_client)],
+                },
             )
             self._owned_client = created
         return self._owned_client
@@ -1231,24 +1173,11 @@ class OpenAPIProvider:
                 response: httpx.Response = raw_response
                 declared_length = _parse_content_length(response.headers.get("content-length"))
                 if declared_length is not None and declared_length > max_bytes:
-                    return {
-                        "content": [
-                            {"type": "text", "text": f"HTTP response exceeded max_response_bytes ({max_bytes} bytes)"}
-                        ],
-                        "isError": True,
-                    }
+                    return _build_max_response_error(max_bytes)
                 body_buf = bytearray()
                 async for chunk in response.aiter_bytes():
                     if len(body_buf) + len(chunk) > max_bytes:
-                        return {
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": f"HTTP response exceeded max_response_bytes ({max_bytes} bytes)",
-                                }
-                            ],
-                            "isError": True,
-                        }
+                        return _build_max_response_error(max_bytes)
                     body_buf.extend(chunk)
                 status_code = response.status_code
                 content_type = response.headers.get("content-type", "")

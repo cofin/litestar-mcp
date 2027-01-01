@@ -287,23 +287,12 @@ class PromptDescriptor(msgspec.Struct, frozen=True, kw_only=True):
         return entry
 
 
-def _tool_descriptor_from_dict(
-    item: "Mapping[str, Any]", *, source_provider: "str", tags: "tuple[str, ...]" = ()
-) -> "ToolDescriptor | None":
-    """Convert one MCP `tools/list` wire dict into a `ToolDescriptor`."""
-    raw_name = item.get("name")
-    if not isinstance(raw_name, str) or not raw_name:
-        return None
+def _parse_common_descriptor_fields(
+    item: "Mapping[str, Any]",
+) -> "tuple[str | None, str | None, list[dict[str, Any]] | None, dict[str, Any] | None, str | None]":
+    """Extract shared optional `description`, `title`, `icons`, `_meta`, and version fields."""
     raw_desc = item.get("description")
-    description = raw_desc if isinstance(raw_desc, str) else ""
-    raw_input = item.get("inputSchema")
-    input_schema: dict[str, Any] = (
-        copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {"type": "object", "properties": {}}
-    )
-    raw_output = item.get("outputSchema")
-    output_schema = copy.deepcopy(dict(raw_output)) if isinstance(raw_output, Mapping) else None
-    raw_annotations = item.get("annotations")
-    annotations = copy.deepcopy(dict(raw_annotations)) if isinstance(raw_annotations, Mapping) else None
+    description = raw_desc if isinstance(raw_desc, str) else None
     raw_title = item.get("title")
     title = raw_title if isinstance(raw_title, str) else None
     raw_icons = item.get("icons")
@@ -313,9 +302,28 @@ def _tool_descriptor_from_dict(
         else None
     )
     meta, version = _extract_meta_and_version(item.get("_meta"))
+    return description, title, icons, meta, version
+
+
+def _tool_descriptor_from_dict(
+    item: "Mapping[str, Any]", *, source_provider: "str", tags: "tuple[str, ...]" = ()
+) -> "ToolDescriptor | None":
+    """Convert one MCP `tools/list` wire dict into a `ToolDescriptor`."""
+    raw_name = item.get("name")
+    if not isinstance(raw_name, str) or not raw_name:
+        return None
+    raw_input = item.get("inputSchema")
+    input_schema: dict[str, Any] = (
+        copy.deepcopy(dict(raw_input)) if isinstance(raw_input, Mapping) else {"type": "object", "properties": {}}
+    )
+    raw_output = item.get("outputSchema")
+    output_schema = copy.deepcopy(dict(raw_output)) if isinstance(raw_output, Mapping) else None
+    raw_annotations = item.get("annotations")
+    annotations = copy.deepcopy(dict(raw_annotations)) if isinstance(raw_annotations, Mapping) else None
+    description, title, icons, meta, version = _parse_common_descriptor_fields(item)
     return ToolDescriptor(
         name=raw_name,
-        description=description,
+        description=description or "",
         input_schema=input_schema,
         output_schema=output_schema,
         annotations=annotations,
@@ -338,23 +346,13 @@ def _resource_descriptor_from_dict(
         return None
     raw_name = item.get("name")
     name = raw_name if isinstance(raw_name, str) and raw_name else raw_uri
-    raw_desc = item.get("description")
-    description = raw_desc if isinstance(raw_desc, str) else ""
     raw_mime = item.get("mimeType")
     mime_type = raw_mime if isinstance(raw_mime, str) and raw_mime else "application/json"
-    raw_title = item.get("title")
-    title = raw_title if isinstance(raw_title, str) else None
-    raw_icons = item.get("icons")
-    icons = (
-        [copy.deepcopy(dict(icon)) for icon in raw_icons if isinstance(icon, Mapping)]
-        if isinstance(raw_icons, list)
-        else None
-    )
-    meta, version = _extract_meta_and_version(item.get("_meta"))
+    description, title, icons, meta, version = _parse_common_descriptor_fields(item)
     return ResourceDescriptor(
         uri=raw_uri,
         name=name,
-        description=description,
+        description=description or "",
         mime_type=mime_type,
         title=title,
         icons=icons,
@@ -375,23 +373,13 @@ def _template_descriptor_from_dict(
         return None
     raw_name = item.get("name")
     name = raw_name if isinstance(raw_name, str) and raw_name else raw_template
-    raw_desc = item.get("description")
-    description = raw_desc if isinstance(raw_desc, str) else ""
     raw_mime = item.get("mimeType")
     mime_type = raw_mime if isinstance(raw_mime, str) and raw_mime else "application/json"
-    raw_title = item.get("title")
-    title = raw_title if isinstance(raw_title, str) else None
-    raw_icons = item.get("icons")
-    icons = (
-        [copy.deepcopy(dict(icon)) for icon in raw_icons if isinstance(icon, Mapping)]
-        if isinstance(raw_icons, list)
-        else None
-    )
-    meta, version = _extract_meta_and_version(item.get("_meta"))
+    description, title, icons, meta, version = _parse_common_descriptor_fields(item)
     return ResourceTemplateDescriptor(
         uri_template=raw_template,
         name=name,
-        description=description,
+        description=description or "",
         mime_type=mime_type,
         title=title,
         icons=icons,
@@ -410,23 +398,13 @@ def _prompt_descriptor_from_dict(
     raw_name = item.get("name")
     if not isinstance(raw_name, str) or not raw_name:
         return None
-    raw_title = item.get("title")
-    title = raw_title if isinstance(raw_title, str) else None
-    raw_desc = item.get("description")
-    description = raw_desc if isinstance(raw_desc, str) else None
     raw_args = item.get("arguments")
     arguments = (
         [copy.deepcopy(dict(arg)) for arg in raw_args if isinstance(arg, Mapping)]
         if isinstance(raw_args, list)
         else None
     )
-    raw_icons = item.get("icons")
-    icons = (
-        [copy.deepcopy(dict(icon)) for icon in raw_icons if isinstance(icon, Mapping)]
-        if isinstance(raw_icons, list)
-        else None
-    )
-    meta, version = _extract_meta_and_version(item.get("_meta"))
+    description, title, icons, meta, version = _parse_common_descriptor_fields(item)
     return PromptDescriptor(
         name=raw_name,
         title=title,
@@ -724,23 +702,18 @@ class MountedServerProvider:
     def _resolve_service(self) -> "MCPHandlerService":
         """Resolve a live `MCPHandlerService` for the mounted child server at call time."""
         from litestar_mcp.mcp.app import MCP
-        from litestar_mcp.mcp.plugin import LitestarMCP
         from litestar_mcp.mcp.service import MCPHandlerService
 
-        server: Any = self._server
-        if isinstance(server, MCP):
-            app_ref = server.app
-            plugin = server.plugin
-        elif isinstance(server, LitestarMCP):
-            plugin = server
+        if isinstance(self._server, MCP):
+            app_ref = self._server.app
+            plugin = self._server.plugin
+        else:
+            plugin = self._server
             attached_app = getattr(plugin, "_app", None)
             if attached_app is None:
                 msg = "Mounted LitestarMCP plugin is not attached to a Litestar application"
                 raise RuntimeError(msg)
             app_ref = attached_app
-        else:
-            msg = f"Unsupported mounted server type: {type(server).__name__}"
-            raise TypeError(msg)
 
         return MCPHandlerService(
             config=plugin.config,
@@ -916,10 +889,7 @@ class ProxyProvider:
         if self._client is not None:
             yield self._client
             return
-        if self._client_factory is None:
-            msg = "ProxyProvider has no configured client or client factory"
-            raise RuntimeError(msg)
-        async with self._client_factory(context) as active_client:
+        async with cast("ClientFactory", self._client_factory)(context) as active_client:
             yield active_client
 
     async def list_tools(self, context: "MCPRequestContext | None" = None) -> "Sequence[ToolDescriptor]":
@@ -1021,6 +991,28 @@ def _method_accepts_exact_version(method: "Any") -> "bool":
     return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values())
 
 
+def _load_transforms_module() -> "Any":
+    """Lazily import `litestar_mcp.mcp.transforms` to keep `providers` cycle-free."""
+    return importlib.import_module("litestar_mcp.mcp.transforms")
+
+
+async def _dispatch_provider_call(
+    provider: "Provider",
+    method_name: "str",
+    args: "tuple[Any, ...]",
+    context: "MCPRequestContext | None",
+    version: "str | None",
+    exact_version: "bool",
+) -> "dict[str, Any]":
+    """Invoke a provider method, forwarding `exact_version` when accepted."""
+    method = getattr(provider, method_name)
+    if isinstance(provider, (LocalProvider, MountedServerProvider, ScopedProvider)) or _method_accepts_exact_version(
+        method
+    ):
+        return cast("dict[str, Any]", await method(*args, context, version=version, exact_version=exact_version))
+    return cast("dict[str, Any]", await method(*args, context, version=version))
+
+
 async def _dispatch_provider_tool(
     provider: "Provider",
     name: "str",
@@ -1030,30 +1022,14 @@ async def _dispatch_provider_tool(
     exact_version: "bool",
 ) -> "dict[str, Any]":
     """Invoke `provider.call_tool`, forwarding `exact_version` when accepted."""
-    if isinstance(provider, (LocalProvider, MountedServerProvider, ScopedProvider)) or _method_accepts_exact_version(
-        provider.call_tool
-    ):
-        return cast(
-            "dict[str, Any]",
-            await cast("Any", provider.call_tool)(
-                name, arguments, context, version=version, exact_version=exact_version
-            ),
-        )
-    return await provider.call_tool(name, arguments, context, version=version)
+    return await _dispatch_provider_call(provider, "call_tool", (name, arguments), context, version, exact_version)
 
 
 async def _dispatch_provider_resource(
     provider: "Provider", uri: "str", context: "MCPRequestContext | None", version: "str | None", exact_version: "bool"
 ) -> "dict[str, Any]":
     """Invoke `provider.read_resource`, forwarding `exact_version` when accepted."""
-    if isinstance(provider, (LocalProvider, MountedServerProvider, ScopedProvider)) or _method_accepts_exact_version(
-        provider.read_resource
-    ):
-        return cast(
-            "dict[str, Any]",
-            await cast("Any", provider.read_resource)(uri, context, version=version, exact_version=exact_version),
-        )
-    return await provider.read_resource(uri, context, version=version)
+    return await _dispatch_provider_call(provider, "read_resource", (uri,), context, version, exact_version)
 
 
 async def _dispatch_provider_prompt(
@@ -1065,16 +1041,7 @@ async def _dispatch_provider_prompt(
     exact_version: "bool",
 ) -> "dict[str, Any]":
     """Invoke `provider.get_prompt`, forwarding `exact_version` when accepted."""
-    if isinstance(provider, (LocalProvider, MountedServerProvider, ScopedProvider)) or _method_accepts_exact_version(
-        provider.get_prompt
-    ):
-        return cast(
-            "dict[str, Any]",
-            await cast("Any", provider.get_prompt)(
-                name, arguments, context, version=version, exact_version=exact_version
-            ),
-        )
-    return await provider.get_prompt(name, arguments, context, version=version)
+    return await _dispatch_provider_call(provider, "get_prompt", (name, arguments), context, version, exact_version)
 
 
 class ScopedProvider:
@@ -1094,8 +1061,7 @@ class ScopedProvider:
             raise TypeError(msg)
         resolved_transforms = tuple(raw_transforms)
         if resolved_transforms:
-            transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
-            transform_protocol = transforms_mod.Transform
+            transform_protocol = _load_transforms_module().Transform
             for transform in resolved_transforms:
                 if not isinstance(transform, transform_protocol):
                     msg = f"transforms must contain only Transform instances, got {type(transform).__name__}"
@@ -1124,8 +1090,10 @@ class ScopedProvider:
         raw = await self._provider.list_tools(context)
         if not self._transforms:
             return raw
-        transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
-        return cast("list[ToolDescriptor]", await transforms_mod.apply_tool_transforms(self._transforms, raw, context))
+        return cast(
+            "list[ToolDescriptor]",
+            await _load_transforms_module().apply_tool_transforms(self._transforms, raw, context),
+        )
 
     async def call_tool(
         self,
@@ -1139,7 +1107,6 @@ class ScopedProvider:
         """Invoke a wrapped tool through the provider-local transform pipeline."""
         if not self._transforms:
             return await _dispatch_provider_tool(self._provider, name, arguments, context, version, exact_version)
-        transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
         effective_context = _context_with_version(context, version)
 
         async def _terminal(
@@ -1157,7 +1124,7 @@ class ScopedProvider:
 
         return cast(
             "dict[str, Any]",
-            await transforms_mod.run_tool_call_pipeline(
+            await _load_transforms_module().run_tool_call_pipeline(
                 self._transforms, name, arguments, effective_context, _terminal, list_tools=self._provider.list_tools
             ),
         )
@@ -1167,9 +1134,9 @@ class ScopedProvider:
         raw = await self._provider.list_resources(context)
         if not self._transforms:
             return raw
-        transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
         return cast(
-            "list[ResourceDescriptor]", await transforms_mod.apply_resource_transforms(self._transforms, raw, context)
+            "list[ResourceDescriptor]",
+            await _load_transforms_module().apply_resource_transforms(self._transforms, raw, context),
         )
 
     async def list_resource_templates(
@@ -1179,10 +1146,9 @@ class ScopedProvider:
         raw = await self._provider.list_resource_templates(context)
         if not self._transforms:
             return raw
-        transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
         return cast(
             "list[ResourceTemplateDescriptor]",
-            await transforms_mod.apply_template_transforms(self._transforms, raw, context),
+            await _load_transforms_module().apply_template_transforms(self._transforms, raw, context),
         )
 
     async def read_resource(
@@ -1196,7 +1162,6 @@ class ScopedProvider:
         """Read a wrapped resource through the provider-local transform pipeline."""
         if not self._transforms:
             return await _dispatch_provider_resource(self._provider, uri, context, version, exact_version)
-        transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
         effective_context = _context_with_version(context, version)
 
         async def _terminal(
@@ -1213,7 +1178,7 @@ class ScopedProvider:
 
         return cast(
             "dict[str, Any]",
-            await transforms_mod.run_resource_read_pipeline(
+            await _load_transforms_module().run_resource_read_pipeline(
                 self._transforms,
                 uri,
                 effective_context,
@@ -1228,9 +1193,9 @@ class ScopedProvider:
         raw = await self._provider.list_prompts(context)
         if not self._transforms:
             return raw
-        transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
         return cast(
-            "list[PromptDescriptor]", await transforms_mod.apply_prompt_transforms(self._transforms, raw, context)
+            "list[PromptDescriptor]",
+            await _load_transforms_module().apply_prompt_transforms(self._transforms, raw, context),
         )
 
     async def get_prompt(
@@ -1245,7 +1210,6 @@ class ScopedProvider:
         """Render a wrapped prompt through the provider-local transform pipeline."""
         if not self._transforms:
             return await _dispatch_provider_prompt(self._provider, name, arguments, context, version, exact_version)
-        transforms_mod = importlib.import_module("litestar_mcp.mcp.transforms")
         effective_context = _context_with_version(context, version)
 
         async def _terminal(
@@ -1263,7 +1227,7 @@ class ScopedProvider:
 
         return cast(
             "dict[str, Any]",
-            await transforms_mod.run_prompt_get_pipeline(
+            await _load_transforms_module().run_prompt_get_pipeline(
                 self._transforms,
                 name,
                 arguments,

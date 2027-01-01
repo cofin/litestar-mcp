@@ -36,12 +36,12 @@ from litestar_mcp.mcp.content import (
     MCPToolResult,
     is_content_block,
 )
-from litestar_mcp.mcp.executor import _is_json_media_type, require_internal_dispatch
+from litestar_mcp.mcp.executor import _apply_builtin_type_encoders, _is_json_media_type, require_internal_dispatch
 from litestar_mcp.mcp.plugin import LitestarMCP
 from litestar_mcp.mcp.service import MCP_PROTOCOL_VERSION, MCPRequestContext
 from litestar_mcp.mcp.stdio import MCPStdioContext, run_stdio
 from litestar_mcp.mcp.ui.a2ui import A2UI_MIME_TYPE, A2UI_URI_SCHEME
-from litestar_mcp.utils import classify_resource_uri, clean_icons, clean_meta, clean_title
+from litestar_mcp.utils import _validate_version, classify_resource_uri, clean_icons, clean_meta, clean_title
 from litestar_mcp.utils.handler_signature import (
     AdvertisedHandlerParameter,
     _is_context_or_connection_type,
@@ -188,21 +188,6 @@ def _populate_forced_descriptors(
         forced_opt[icons_key] = copy.deepcopy(icons)
     if meta is not None:
         forced_opt[meta_key] = copy.deepcopy(meta)
-
-
-def _validate_version(version: "str | None") -> "str | None":
-    """Validate and trim an optional standalone primitive version string."""
-    if version is None:
-        return None
-    raw_version: object = version
-    if not isinstance(raw_version, str):
-        msg = f"version must be a non-empty string, got {type(raw_version).__name__}"
-        raise TypeError(msg)
-    stripped = raw_version.strip()
-    if not stripped:
-        msg = "version must be a non-empty string"
-        raise ValueError(msg)
-    return stripped
 
 
 def _version_path_slug(version: "str") -> "str":
@@ -389,21 +374,16 @@ def _resolve_litestar_app_env(app: "Litestar") -> "str | None":
     return f"{module_name}:{app_var_name}"
 
 
-def _merge_type_encoders(app_encoders: "Any", route_encoders: "Any") -> "TypeEncodersMap | None":
-    """Merge standalone application and route `type_encoders` with route precedence."""
+def _make_type_encoders_resolver(
+    app_encoders: "Any", route_encoders: "Any"
+) -> "tuple[TypeEncodersMap | None, list[Any], Callable[[], TypeEncodersMap | None]]":
+    """Build `(fallback_encoders, handler_ref, resolver)` for standalone synthesized routes."""
     merged: dict[Any, Callable[[Any], Any]] = {}
     if isinstance(app_encoders, Mapping):
         merged.update(app_encoders)
     if isinstance(route_encoders, Mapping):
         merged.update(route_encoders)
-    return merged or None
-
-
-def _make_type_encoders_resolver(
-    app_encoders: "Any", route_encoders: "Any"
-) -> "tuple[TypeEncodersMap | None, list[Any], Callable[[], TypeEncodersMap | None]]":
-    """Build `(fallback_encoders, handler_ref, resolver)` for standalone synthesized routes."""
-    fallback_encoders = _merge_type_encoders(app_encoders, route_encoders)
+    fallback_encoders: TypeEncodersMap | None = merged or None
     handler_ref: list[Any] = []
 
     def _resolve_encoders() -> "TypeEncodersMap | None":
@@ -722,11 +702,7 @@ def _to_json_response(res: "Any", *, type_encoders: "TypeEncodersMap | None" = N
         return list(res)
     if res is None or isinstance(res, (str, bytes, bytearray)):
         if type_encoders:
-            for base in type(res).__mro__[:-1]:
-                encoder = type_encoders.get(base)
-                if encoder is not None and encoder is not base:
-                    res = encoder(res)
-                    break
+            res = _apply_builtin_type_encoders(res, type_encoders)
         if res is None or isinstance(res, (str, bytes, bytearray)):
             serializer = get_serializer(type_encoders) if type_encoders else None
             return Response(content=encode_json(res, serializer=serializer), media_type="application/json")
@@ -778,16 +754,13 @@ class MCP:
 
         if found_plugin is None:
             self.config = config or MCPConfig()
-            self.config.name = name
-            if instructions is not None:
-                self.config.instructions = instructions
             found_plugin = LitestarMCP(config=self.config)
             resolved_plugins.append(found_plugin)
         else:
             self.config = found_plugin.config
-            self.config.name = name
-            if instructions is not None:
-                self.config.instructions = instructions
+        self.config.name = name
+        if instructions is not None:
+            self.config.instructions = instructions
 
         self.plugin: LitestarMCP = found_plugin
 
@@ -1262,9 +1235,6 @@ class MCP:
             ValueError: If `server` is this server or wraps its plugin, or if `namespace` is invalid.
             TypeError: If `server` is not an `MCP` or `LitestarMCP` instance, or if `transforms` is invalid.
         """
-        if server is self:
-            msg = "Cannot mount an MCP server onto itself"
-            raise ValueError(msg)
         return self.plugin.mount(server, namespace=namespace, transforms=transforms)
 
     @classmethod
@@ -1400,17 +1370,12 @@ class MCP:
             **kwargs: Arguments passed to the runner.
         """
         if transport == "streamable-http":
-            self._run_streamable_http(**kwargs)
+            self._execute_cli(["run", *_convert_kwargs_to_flags(kwargs)])
         elif transport == "stdio":
             self._run_stdio(**kwargs)
         else:
             msg = f"Unsupported transport: {transport}"  # type: ignore[unreachable]
             raise ValueError(msg)
-
-    def _run_streamable_http(self, **kwargs: "Any") -> "None":
-        """Run the Streamable HTTP server through Litestar's CLI."""
-        args = ["run", *_convert_kwargs_to_flags(kwargs)]
-        self._execute_cli(args)
 
     def _execute_cli(self, args: "list[str]") -> "None":
         """Execute the Litestar CLI programmatically."""

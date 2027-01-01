@@ -29,6 +29,8 @@ from litestar_mcp.mcp.transforms import (
     Namespace,
     PipelineCatalog,
     PrimitiveKind,
+    PromptGetNext,
+    ResourceReadNext,
     ToolCallNext,
     ToolTransform,
     Transform,
@@ -1338,3 +1340,70 @@ async def test_visibility_handles_opaque_non_semver_versions(
         [Visibility.deny(tags=["secret"])], "search", {}, _ctx(), terminal, list_tools=_async_const(tools)
     )
     assert out == {"name": "search", "version": expected_selected, "exact": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "expected_method", "expected_count", "received_count"),
+    [
+        ("tool", "transform_tool_call", 3, 2),
+        ("resource", "transform_resource_read", 2, 1),
+        ("prompt", "transform_prompt_get", 3, 2),
+    ],
+)
+async def test_invocation_pipeline_call_next_rejects_missing_context(
+    kind: Literal["tool", "resource", "prompt"], expected_method: str, expected_count: int, received_count: int
+) -> None:
+    """`call_next` raises `TypeError` when a transform omits the context argument."""
+
+    class MissingContextTransform(BaseTransform):
+        async def transform_tool_call(
+            self,
+            name: str,
+            arguments: dict[str, Any],
+            context: MCPRequestContext | None,
+            call_next: ToolCallNext,
+            *,
+            catalog: PipelineCatalog | None = None,
+        ) -> dict[str, Any]:
+            return cast("dict[str, Any]", await cast("Any", call_next)(name, arguments))
+
+        async def transform_resource_read(
+            self,
+            uri: str,
+            context: MCPRequestContext | None,
+            call_next: ResourceReadNext,
+            *,
+            catalog: PipelineCatalog | None = None,
+        ) -> dict[str, Any]:
+            return cast("dict[str, Any]", await cast("Any", call_next)(uri))
+
+        async def transform_prompt_get(
+            self,
+            name: str,
+            arguments: dict[str, str],
+            context: MCPRequestContext | None,
+            call_next: PromptGetNext,
+            *,
+            catalog: PipelineCatalog | None = None,
+        ) -> dict[str, Any]:
+            return cast("dict[str, Any]", await cast("Any", call_next)(name, arguments))
+
+    async def tool_or_prompt_terminal(
+        name: str, args: dict[str, Any], _c: MCPRequestContext | None, _ver: str | None, _exact: bool
+    ) -> dict[str, Any]:
+        return {"name": name, "args": args}
+
+    async def resource_terminal(
+        uri: str, _c: MCPRequestContext | None, _ver: str | None, _exact: bool
+    ) -> dict[str, Any]:
+        return {"uri": uri}
+
+    match = f"{expected_method} call_next expects {expected_count} arguments, got {received_count}"
+    with pytest.raises(TypeError, match=match):
+        if kind == "tool":
+            await run_tool_call_pipeline([MissingContextTransform()], "ping", {}, _ctx(), tool_or_prompt_terminal)
+        elif kind == "resource":
+            await run_resource_read_pipeline([MissingContextTransform()], "res://item", _ctx(), resource_terminal)
+        else:
+            await run_prompt_get_pipeline([MissingContextTransform()], "greet", {}, _ctx(), tool_or_prompt_terminal)

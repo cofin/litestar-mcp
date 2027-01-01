@@ -14,10 +14,11 @@ from litestar_mcp.mcp.ui.a2ui import (
     A2UIMessage,
     A2UIUpdateComponents,
     A2UIUpdateDataModel,
+    _validate_json_pointer,
+    _validate_non_empty_str,
     a2ui_tool_meta,
     a2ui_tool_result,
     encode_a2ui_messages,
-    validate_a2ui_message,
 )
 
 if TYPE_CHECKING:
@@ -40,7 +41,6 @@ __all__ = (
     "Table",
     "TableColumn",
     "Text",
-    "UIAction",
     "UIComponent",
     "UISurface",
     "register_dual_ui_surface",
@@ -57,18 +57,6 @@ def _serialize_bound_value(value: Any) -> Any:
     if isinstance(value, (list, tuple)):
         return [_serialize_bound_value(item) for item in value]
     return value
-
-
-def _validate_json_pointer(path: object, *, label: str) -> None:
-    if not isinstance(path, str) or not path.startswith("/"):
-        msg = f"{label} must be an RFC 6901 JSON Pointer starting with '/', got {path!r}"
-        raise ValueError(msg)
-
-
-def _validate_non_empty(value: object, *, label: str) -> None:
-    if not isinstance(value, str) or not value.strip():
-        msg = f"{label} must be a non-empty string"
-        raise ValueError(msg)
 
 
 class DataBinding(msgspec.Struct, frozen=True):
@@ -96,7 +84,7 @@ class CallMcpToolAction(msgspec.Struct, frozen=True):
     """Optional RFC 6901 JSON Pointer updated with the tool response."""
 
     def __post_init__(self) -> None:
-        _validate_non_empty(self.name, label="CallMcpToolAction.name")
+        _validate_non_empty_str(self.name, label="CallMcpToolAction.name")
         if self.target_data_path is not None:
             _validate_json_pointer(self.target_data_path, label="CallMcpToolAction.target_data_path")
 
@@ -117,14 +105,11 @@ class EventAction(msgspec.Struct, frozen=True):
     """Context dictionary emitted alongside the event, supporting nested `DataBinding` values."""
 
     def __post_init__(self) -> None:
-        _validate_non_empty(self.name, label="EventAction.name")
+        _validate_non_empty_str(self.name, label="EventAction.name")
 
     def to_a2ui_dict(self) -> dict[str, Any]:
         """Serialize the action to an A2UI v1.0 `{"event": ...}` object."""
         return {"event": {"name": self.name, "context": _serialize_bound_value(self.context)}}
-
-
-UIAction = CallMcpToolAction | EventAction
 
 
 class Text(msgspec.Struct, frozen=True, kw_only=True):
@@ -189,7 +174,7 @@ class Input(msgspec.Struct, frozen=True, kw_only=True):
     """Allowed option values when `input_type` is `'select'`."""
 
     def __post_init__(self) -> None:
-        _validate_non_empty(self.name, label="Input.name")
+        _validate_non_empty_str(self.name, label="Input.name")
         if self.input_type == "select" and not self.options:
             msg = "Input with input_type='select' requires at least one option"
             raise ValueError(msg)
@@ -441,26 +426,15 @@ class UISurface(msgspec.Struct, frozen=True):
     """Whether the renderer should automatically synchronize `rendererDataModel` back to the server."""
 
     def __post_init__(self) -> None:
-        _validate_non_empty(self.surface_id, label="UISurface.surface_id")
-        _validate_non_empty(self.catalog_id, label="UISurface.catalog_id")
+        _validate_non_empty_str(self.surface_id, label="UISurface.surface_id")
+        _validate_non_empty_str(self.catalog_id, label="UISurface.catalog_id")
         seen_ids: set[str] = set()
         for component in _iter_components(self.root):
-            _validate_non_empty(component.id, label=f"{type(component).__name__}.id")
+            _validate_non_empty_str(component.id, label=f"{type(component).__name__}.id")
             if component.id in seen_ids:
                 msg = f"Duplicate component id {component.id!r} in UISurface {self.surface_id!r}"
                 raise ValueError(msg)
             seen_ids.add(component.id)
-            if isinstance(component, Input):
-                _validate_non_empty(component.name, label="Input.name")
-                if component.input_type == "select" and not component.options:
-                    msg = "Input with input_type='select' requires at least one option"
-                    raise ValueError(msg)
-            elif isinstance(component, Table) and not component.columns:
-                msg = "Table.columns must contain at least one TableColumn"
-                raise ValueError(msg)
-            elif isinstance(component, Chart) and not component.series:
-                msg = "Chart.series must contain at least one ChartSeries"
-                raise ValueError(msg)
 
     def flatten_components(self) -> list[dict[str, Any]]:
         """Walk the component tree in pre-order and emit flat A2UI v1.0 component dicts.
@@ -483,29 +457,21 @@ class UISurface(msgspec.Struct, frozen=True):
             Validated list of A2UI v1.0 message envelopes.
         """
         messages: list[A2UIMessage] = [
-            validate_a2ui_message(
-                A2UIMessage(
-                    create_surface=A2UICreateSurface(
-                        surface_id=self.surface_id, catalog_id=self.catalog_id, send_data_model=self.send_data_model
-                    )
+            A2UIMessage(
+                create_surface=A2UICreateSurface(
+                    surface_id=self.surface_id, catalog_id=self.catalog_id, send_data_model=self.send_data_model
                 )
             ),
-            validate_a2ui_message(
-                A2UIMessage(
-                    update_components=A2UIUpdateComponents(
-                        surface_id=self.surface_id, components=self.flatten_components()
-                    )
-                )
+            A2UIMessage(
+                update_components=A2UIUpdateComponents(surface_id=self.surface_id, components=self.flatten_components())
             ),
         ]
         effective_data = data_model if data_model is not None else self.data_model
         if include_data_model and effective_data is not None:
             messages.append(
-                validate_a2ui_message(
-                    A2UIMessage(
-                        update_data_model=A2UIUpdateDataModel(
-                            surface_id=self.surface_id, path="/", value=copy.deepcopy(dict(effective_data))
-                        )
+                A2UIMessage(
+                    update_data_model=A2UIUpdateDataModel(
+                        surface_id=self.surface_id, path="/", value=copy.deepcopy(dict(effective_data))
                     )
                 )
             )
@@ -552,11 +518,9 @@ class UISurface(msgspec.Struct, frozen=True):
             )
         elif data is not None:
             messages = [
-                validate_a2ui_message(
-                    A2UIMessage(
-                        update_data_model=A2UIUpdateDataModel(
-                            surface_id=self.surface_id, path="/", value=copy.deepcopy(dict(data))
-                        )
+                A2UIMessage(
+                    update_data_model=A2UIUpdateDataModel(
+                        surface_id=self.surface_id, path="/", value=copy.deepcopy(dict(data))
                     )
                 )
             ]

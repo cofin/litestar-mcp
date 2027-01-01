@@ -487,7 +487,8 @@ def test_standalone_tool_honours_type_encoders_on_the_wire() -> "None":
     assert json.loads(response["result"]["content"][0]["text"]) == {"amount": "$5.00"}
 
 
-def test_standalone_sync_tool_registers_without_sync_to_thread_warning() -> "None":
+@pytest.mark.parametrize(("tool_name", "is_async"), [("plain", False), ("plain_async", True)])
+def test_standalone_tool_registers_without_sync_to_thread_warning(tool_name: "str", is_async: "bool") -> "None":
     import warnings
 
     mcp = MCP(name="test-mcp")
@@ -495,14 +496,22 @@ def test_standalone_sync_tool_registers_without_sync_to_thread_warning() -> "Non
     with warnings.catch_warnings():
         warnings.simplefilter("error")
 
-        @mcp.tool(name="plain")
-        def plain() -> "str":
-            return "ok"
+        if is_async:
+
+            @mcp.tool(name=tool_name)
+            async def async_tool() -> "str":
+                return "ok"
+
+        else:
+
+            @mcp.tool(name=tool_name)
+            def sync_tool() -> "str":
+                return "ok"
 
         _ = mcp.app
 
     with TestClient(app=mcp.app) as client:
-        response = _rpc(client, "tools/call", {"name": "plain", "arguments": {}})
+        response = _rpc(client, "tools/call", {"name": tool_name, "arguments": {}})
 
     assert response["result"]["content"][0]["text"] == "ok"
 
@@ -523,26 +532,6 @@ def test_standalone_run_stdio_forwards_options(monkeypatch: "pytest.MonkeyPatch"
     assert captured["shutdown_timeout"] == 30.0
     assert captured["max_message_size"] == 1024
     assert isinstance(captured["stdio_context"], MCPStdioContext)
-
-
-def test_standalone_async_tool_registers_without_sync_to_thread_warning() -> "None":
-    import warnings
-
-    mcp = MCP(name="test-mcp")
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-
-        @mcp.tool(name="plain_async")
-        async def plain_async() -> "str":
-            return "ok"
-
-        _ = mcp.app
-
-    with TestClient(app=mcp.app) as client:
-        response = _rpc(client, "tools/call", {"name": "plain_async", "arguments": {}})
-
-    assert response["result"]["content"][0]["text"] == "ok"
 
 
 @pytest.mark.parametrize(

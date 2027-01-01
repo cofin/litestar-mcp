@@ -27,7 +27,6 @@ from litestar.stores.base import Store  # noqa: TC002
 
 from litestar_mcp._compat import (
     create_default_memory_store,
-    get_handler_body_field,
     is_di_shutdown_error,
     resolve_handler_data_dto,
     resolve_handler_dependencies,
@@ -69,8 +68,8 @@ from litestar_mcp.mcp.executor import (
     MCPHandlerResponse,
     MCPToolErrorResult,
     _is_text_media_type,
+    _resolve_tool_body_name,
     blank_http_scope,
-    execute_handler,
     execute_handler_response,
     execute_tool,
 )
@@ -78,7 +77,6 @@ from litestar_mcp.mcp.registry import (
     PromptRegistration,
     Registry,
     _normalize_prompt_result,
-    _normalize_version,
     _version_rank,
     apply_prompt_instructions,
     evaluate_subscription_authorizer,
@@ -113,6 +111,8 @@ from litestar_mcp.mcp.ui.a2ui import (
     extract_a2ui_renderer_capabilities,
     extract_a2ui_renderer_data_model,
 )
+from litestar_mcp.mcp.validator import _RESERVED_A2UI_TOOL_DESCRIPTIONS, _active_reserved_a2ui_handlers
+from litestar_mcp.utils import _validate_version as _normalize_version
 from litestar_mcp.utils import (
     classify_resource_uri,
     get_handler_function,
@@ -133,12 +133,13 @@ from litestar_mcp.utils.handler_signature import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator, Sequence
+    from collections.abc import AsyncIterator, Iterator, Sequence
 
     from litestar import Litestar
     from litestar.handlers import BaseRouteHandler
 
     from litestar_mcp.core.jsonrpc import JSONRPCRouter
+    from litestar_mcp.core.sse import SubscriptionManager
     from litestar_mcp.mcp.config import MCPConfig
     from litestar_mcp.mcp.providers import (
         LocalProvider,
@@ -169,7 +170,7 @@ __all__ = (
 _logger = logging.getLogger(__name__)
 
 MCP_PROTOCOL_VERSION = "2026-07-28"
-_MCP_2025_11_25 = "2025-11-25"
+MCP_FALLBACK_SESSION_VERSION = "2025-11-25"
 SESSION_STORE_NAME: str = "litestar_mcp_sessions"
 """Default Litestar `StoreRegistry` name used by `MCPSessionStore`."""
 TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
@@ -180,12 +181,6 @@ _MAX_SESSION_ID_LENGTH = 512
 _MIN_VISIBLE_ASCII = 0x21
 _MAX_VISIBLE_ASCII = 0x7E
 _MAX_VALIDATION_DEPTH = 64
-_RESERVED_A2UI_TOOL_DESCRIPTIONS: dict[str, str] = {
-    "a2ui_action": "Handle an A2UI surface user action event.",
-    "a2ui_error": "Handle an A2UI surface client error report.",
-    "a2ui_call_function": "Handle an A2UI surface renderer function invocation.",
-    "a2ui_function_response": "Handle an A2UI surface agent function response.",
-}
 
 
 class MCPSession(msgspec.Struct, kw_only=True):
@@ -614,6 +609,30 @@ def _paginate_list(items: "list[_T]", params: "dict[str, Any]", page_size: "int"
     page = items[offset : offset + page_size]
     next_cursor = encode_cursor(offset + page_size) if offset + page_size < len(items) else None
     return page, next_cursor
+
+
+def _paginated_response(
+    key: "str", items: "list[dict[str, Any]]", params: "dict[str, Any]", page_size: "int"
+) -> "dict[str, Any]":
+    """Paginate ``items`` under ``key`` with an optional ``nextCursor``."""
+    page, next_cursor = _paginate_list(items, params, page_size)
+    result: dict[str, Any] = {key: page}
+    if next_cursor is not None:
+        result["nextCursor"] = next_cursor
+    return result
+
+
+def _openapi_resource_response(app_ref: "Litestar") -> "dict[str, Any]":
+    """Render the built-in ``litestar://openapi`` MCP resource response."""
+    return {
+        "contents": [
+            {
+                "uri": "litestar://openapi",
+                "mimeType": "application/json",
+                "text": encode_json(_without_undefined_values(app_ref.openapi_schema.to_schema())).decode("utf-8"),
+            }
+        ]
+    }
 
 
 def _serialize_tool_content(value: "Any") -> "str":
@@ -1237,8 +1256,7 @@ def _validate_tool_arguments(handler: "BaseRouteHandler", tool_args: "dict[str, 
     annotated_types = _resolve_annotated_types(handler)
     errors: list[dict[str, str]] = []
 
-    body_field = get_handler_body_field(handler)
-    body_name = getattr(body_field, "name", None) if body_field is not None else None
+    body_name = _resolve_tool_body_name(handler)
     data_field = declared_by_name.get(body_name) if body_name is not None else None
     has_data_dto = resolve_handler_data_dto(handler) is not None
     data_type = (
@@ -1572,6 +1590,34 @@ class MCPHandlerService:
         await self.task_store.complete(task_id, result)
         return False
 
+    @contextlib.asynccontextmanager
+    async def _task_error_boundary(self, task_id: "str", failure_label: "str") -> "AsyncIterator[None]":
+        """Translate task execution errors and cancellations onto the task store."""
+        task_store = self.task_store
+        if task_store is None:
+            yield
+            return
+        try:
+            yield
+        except JSONRPCErrorException as exc:
+            await task_store.fail(task_id, exc.error)
+        except asyncio.CancelledError:
+            with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
+                await task_store.mark_cancelled(task_id)
+            raise
+        except Exception as exc:
+            if is_di_shutdown_error(exc):
+                with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
+                    await task_store.mark_cancelled(task_id)
+                raise asyncio.CancelledError from exc
+            _logger.exception("%s: %s", failure_label, task_id)
+            with contextlib.suppress(TaskLookupError):
+                await task_store.fail(
+                    task_id,
+                    JSONRPCError(code=INTERNAL_ERROR, message="Internal error", data={"error": type(exc).__name__}),
+                    status_message="Task execution failed.",
+                )
+
     async def _run_task(
         self,
         record: "TaskRecord",
@@ -1582,7 +1628,7 @@ class MCPHandlerService:
     ) -> "None":
         if self.task_store is None:
             return
-        try:
+        async with self._task_error_boundary(record.task_id, "Background task failed"):
             while True:
                 if self.config.logging and self.registry is not None and self.registry.has_subscription_manager:
                     self.registry.subscription_manager.set_default_log_level(self.config.default_log_level)
@@ -1596,24 +1642,6 @@ class MCPHandlerService:
                     context.log_level = await self._resolve_resumed_task_log_level(
                         context.session_id, context.owner_id, context.log_level
                     )
-        except JSONRPCErrorException as exc:
-            await self.task_store.fail(record.task_id, exc.error)
-        except asyncio.CancelledError:
-            with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
-                await self.task_store.mark_cancelled(record.task_id)
-            raise
-        except Exception as exc:
-            if is_di_shutdown_error(exc):
-                with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
-                    await self.task_store.mark_cancelled(record.task_id)
-                raise asyncio.CancelledError from exc
-            _logger.exception("Background task failed: %s", record.task_id)
-            with contextlib.suppress(TaskLookupError):
-                await self.task_store.fail(
-                    record.task_id,
-                    JSONRPCError(code=INTERNAL_ERROR, message="Internal error", data={"error": type(exc).__name__}),
-                    status_message="Task execution failed.",
-                )
 
     def _prepare_user_dependency_call(
         self, handler: "BaseRouteHandler", request: "Request[Any, Any, Any]", call: "ToolTaskCall"
@@ -1746,27 +1774,9 @@ class MCPHandlerService:
         if user is None:
             await self._rehydrate_user_from_handler_dependencies(handler, request, call)
 
-        try:
+        async with self._task_error_boundary(call.task_id, "Background task attempt failed"):
             result = await self._execute_tool_call(call.tool_name, handler, call.arguments, context)
             await self._settle_attempt(call.task_id, result)
-        except JSONRPCErrorException as exc:
-            await self.task_store.fail(call.task_id, exc.error)
-        except asyncio.CancelledError:
-            with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
-                await self.task_store.mark_cancelled(call.task_id)
-            raise
-        except Exception as exc:
-            if is_di_shutdown_error(exc):
-                with anyio.CancelScope(shield=True), contextlib.suppress(TaskLookupError):
-                    await self.task_store.mark_cancelled(call.task_id)
-                raise asyncio.CancelledError from exc
-            _logger.exception("Background task attempt failed: %s", call.task_id)
-            with contextlib.suppress(TaskLookupError):
-                await self.task_store.fail(
-                    call.task_id,
-                    JSONRPCError(code=INTERNAL_ERROR, message="Internal error", data={"error": type(exc).__name__}),
-                    status_message="Task execution failed.",
-                )
 
     def _server_capabilities(self, *, protocol_version: "str | None" = None) -> "dict[str, Any]":
         """Build the MCP server capabilities object."""
@@ -1806,14 +1816,6 @@ class MCPHandlerService:
             capabilities["extensions"] = extensions
         return capabilities
 
-    def _server_info(self) -> "dict[str, str]":
-        """Return server name and version derived from MCPConfig and Litestar OpenAPI config."""
-        openapi = getattr(self.app_ref, "openapi_config", None)
-        return {
-            "name": self.config.name or (openapi.title if openapi is not None else "Litestar MCP Server"),
-            "version": openapi.version if openapi is not None else "1.0.0",
-        }
-
     async def server_discover(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Describe the modern protocol versions, capabilities, and extensions."""
         result: dict[str, Any] = {
@@ -1828,12 +1830,14 @@ class MCPHandlerService:
         """Negotiate MCP protocol version and return server capabilities and info."""
         requested = params.get("protocolVersion")
         negotiated = (
-            requested if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS else "2025-11-25"
+            requested
+            if isinstance(requested, str) and requested in SUPPORTED_PROTOCOL_VERSIONS
+            else MCP_FALLBACK_SESSION_VERSION
         )
         result: dict[str, Any] = {
             "protocolVersion": negotiated,
             "capabilities": self._server_capabilities(protocol_version=negotiated),
-            "serverInfo": self._server_info(),
+            "serverInfo": _server_info(self.app_ref, self.config),
         }
         if self.config.instructions is not None:
             result["instructions"] = self.config.instructions
@@ -1888,16 +1892,7 @@ class MCPHandlerService:
 
     def _reserved_a2ui_handlers(self) -> "dict[str, A2UIReservedToolHandler]":
         """Return active `A2UIConfig` callbacks keyed by reserved `a2ui_*` tool name."""
-        a2ui_cfg = self.config.a2ui_config
-        if a2ui_cfg is None or a2ui_cfg.enabled is False:
-            return {}
-        candidates = (
-            ("a2ui_action", a2ui_cfg.action_handler),
-            ("a2ui_error", a2ui_cfg.error_handler),
-            ("a2ui_call_function", a2ui_cfg.call_function_handler),
-            ("a2ui_function_response", a2ui_cfg.function_response_handler),
-        )
-        return {name: handler for name, handler in candidates if handler is not None}
+        return _active_reserved_a2ui_handlers(self.config.a2ui_config)
 
     def _require_a2ui_tool_capability(self, tool_name: "str", context: "MCPRequestContext") -> "None":
         """Reject reserved `a2ui_*` calls lacking UI capabilities with `-32021` (2026-07-28) or `-32602` (2025-*)."""
@@ -1935,7 +1930,92 @@ class MCPHandlerService:
 
     def _supports_2025_11_25_tasks(self, protocol_version: "str | None") -> "bool":
         """Return whether tasks are enabled and `protocol_version` has the `2025-11-25` per-tool task rules."""
-        return protocol_version == _MCP_2025_11_25 and self.task_config is not None and self.task_store is not None
+        return (
+            protocol_version == MCP_FALLBACK_SESSION_VERSION
+            and self.task_config is not None
+            and self.task_store is not None
+        )
+
+    def _iter_local_tool_specs(
+        self, *, include_app_only: "bool", include_task_support: "bool", versioned: "bool"
+    ) -> "Iterator[dict[str, Any]]":
+        """Yield normalized local tool spec dicts across registered and reserved A2UI tools."""
+        if versioned and self.registry is not None and self.registry.versioned_tools:
+            tool_items: list[tuple[str, str | None, BaseRouteHandler]] = [
+                (name, version, handler)
+                for (name, version), handler in sorted(
+                    self.registry.versioned_tools.items(), key=lambda item: (item[0][0], item[0][1] or "")
+                )
+            ]
+        else:
+            tool_items = [(name, None, handler) for name, handler in sorted(self.discovered_tools.items())]
+
+        specs: list[dict[str, Any]] = []
+        discovered_names: set[str] = set()
+        for name, version, handler in tool_items:
+            discovered_names.add(name)
+            tags_set = handler_tags(handler)
+            if not should_include_handler(name, tags_set, self.config):
+                continue
+            fn = get_handler_function(handler)
+            metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
+            title, icons, meta = resolve_descriptor_fields(handler, kind="tool", opt_keys=self.config.opt_keys)
+            if name in A2UI_RESERVED_TOOLS:
+                merged = copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else {}
+                for ns_key in (A2UI_EXTENSION, "ui"):
+                    raw_ns = merged.get(ns_key)
+                    ns_dict = dict(raw_ns) if isinstance(raw_ns, Mapping) else {}
+                    ns_dict["visibility"] = ["app"]
+                    merged[ns_key] = ns_dict
+                meta = merged
+            if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
+                continue
+            specs.append({
+                "name": name,
+                "version": version,
+                "description": render_description(
+                    handler, fn, kind="tool", fallback_name=name, opt_keys=self.config.opt_keys
+                ),
+                "input_schema": copy.deepcopy(
+                    metadata["input_schema"] if "input_schema" in metadata else cached_schema_for_handler(handler)
+                ),
+                "output_schema": self._resolve_tool_output_schema(handler, metadata),
+                "annotations": resolve_tool_annotations(handler, metadata, self.config) or None,
+                "title": title,
+                "icons": icons,
+                "meta": meta,
+                "tags": tuple(sorted(tags_set)),
+                "task_support": (self._resolve_tool_task_support(handler, metadata) if include_task_support else None),
+            })
+
+        reserved_handlers = self._reserved_a2ui_handlers()
+        if reserved_handlers:
+            reserved_schemas = a2ui_reserved_tool_schemas()
+            added_reserved = False
+            for name, reserved_handler in sorted(reserved_handlers.items()):
+                if name in discovered_names or not should_include_handler(name, set(), self.config):
+                    continue
+                meta = a2ui_reserved_tool_meta()
+                if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
+                    continue
+                specs.append({
+                    "name": name,
+                    "version": None,
+                    "description": inspect.getdoc(reserved_handler)
+                    or _RESERVED_A2UI_TOOL_DESCRIPTIONS.get(name, f"Reserved A2UI tool: {name}"),
+                    "input_schema": copy.deepcopy(reserved_schemas[name]),
+                    "output_schema": None,
+                    "annotations": None,
+                    "title": None,
+                    "icons": None,
+                    "meta": meta,
+                    "tags": (),
+                    "task_support": None,
+                })
+                added_reserved = True
+            if added_reserved:
+                specs.sort(key=lambda spec: (spec["name"], spec["version"] or ""))
+        yield from specs
 
     def build_tool_entries(
         self, *, include_app_only: "bool" = True, protocol_version: "str | None" = None
@@ -1943,66 +2023,22 @@ class MCPHandlerService:
         """Build the unpaginated list of advertised MCP tool specifications."""
         include_execution = self._supports_2025_11_25_tasks(protocol_version)
         tools: list[dict[str, Any]] = []
-        for name, handler in sorted(self.discovered_tools.items()):
-            if not should_include_handler(name, handler_tags(handler), self.config):
-                continue
-
-            fn = get_handler_function(handler)
-            metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
-            title, icons, meta = resolve_descriptor_fields(handler, kind="tool", opt_keys=self.config.opt_keys)
-            if name in A2UI_RESERVED_TOOLS:
-                merged = copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else {}
-                raw_a2ui_ns = merged.get(A2UI_EXTENSION)
-                a2ui_ns = dict(raw_a2ui_ns) if isinstance(raw_a2ui_ns, Mapping) else {}
-                a2ui_ns["visibility"] = ["app"]
-                merged[A2UI_EXTENSION] = a2ui_ns
-                raw_ui_ns = merged.get("ui")
-                ui_ns = dict(raw_ui_ns) if isinstance(raw_ui_ns, Mapping) else {}
-                ui_ns["visibility"] = ["app"]
-                merged["ui"] = ui_ns
-                meta = merged
-            if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
-                continue
+        for spec in self._iter_local_tool_specs(
+            include_app_only=include_app_only, include_task_support=include_execution, versioned=False
+        ):
             tool_entry: dict[str, Any] = {
-                "name": name,
-                "description": render_description(
-                    handler, fn, kind="tool", fallback_name=name, opt_keys=self.config.opt_keys
-                ),
-                "inputSchema": copy.deepcopy(metadata["input_schema"])
-                if "input_schema" in metadata
-                else cached_schema_for_handler(handler),
+                "name": spec["name"],
+                "description": spec["description"],
+                "inputSchema": spec["input_schema"],
             }
-            output_schema = self._resolve_tool_output_schema(handler, metadata)
-            if output_schema is not None:
-                tool_entry["outputSchema"] = output_schema
-            annotations = resolve_tool_annotations(handler, metadata, self.config)
-            if annotations:
-                tool_entry["annotations"] = annotations
-            if include_execution:
-                task_support = self._resolve_tool_task_support(handler, metadata)
-                if task_support in {"optional", "required"}:
-                    tool_entry["execution"] = {"taskSupport": task_support}
-            _apply_descriptor_fields(tool_entry, title=title, icons=icons, meta=meta)
+            if spec["output_schema"] is not None:
+                tool_entry["outputSchema"] = spec["output_schema"]
+            if spec["annotations"]:
+                tool_entry["annotations"] = spec["annotations"]
+            if include_execution and spec["task_support"] in {"optional", "required"}:
+                tool_entry["execution"] = {"taskSupport": spec["task_support"]}
+            _apply_descriptor_fields(tool_entry, title=spec["title"], icons=spec["icons"], meta=spec["meta"])
             tools.append(tool_entry)
-
-        reserved_handlers = self._reserved_a2ui_handlers()
-        if reserved_handlers:
-            reserved_schemas = a2ui_reserved_tool_schemas()
-            for name, reserved_handler in sorted(reserved_handlers.items()):
-                if name in self.discovered_tools or not should_include_handler(name, set(), self.config):
-                    continue
-                meta = a2ui_reserved_tool_meta()
-                if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
-                    continue
-                reserved_entry: dict[str, Any] = {
-                    "name": name,
-                    "description": inspect.getdoc(reserved_handler)
-                    or _RESERVED_A2UI_TOOL_DESCRIPTIONS.get(name, f"Reserved A2UI tool: {name}"),
-                    "inputSchema": reserved_schemas[name],
-                }
-                _apply_descriptor_fields(reserved_entry, title=None, icons=None, meta=meta)
-                tools.append(reserved_entry)
-            tools.sort(key=lambda entry: entry["name"])
         return tools
 
     def _has_pipeline(self) -> "bool":
@@ -2024,97 +2060,28 @@ class MCPHandlerService:
         """Build unpaginated local `ToolDescriptor` entries across all registered tool versions."""
         from litestar_mcp.mcp.providers import ToolDescriptor
 
-        include_app_only = self._include_app_only_tools(context)
-        if self.registry is not None and self.registry.versioned_tools:
-            tool_items: list[tuple[str, str | None, BaseRouteHandler]] = [
-                (name, version, handler)
-                for (name, version), handler in sorted(
-                    self.registry.versioned_tools.items(), key=lambda item: (item[0][0], item[0][1] or "")
-                )
-            ]
-        else:
-            tool_items = [(name, None, handler) for name, handler in sorted(self.discovered_tools.items())]
-
-        descriptors: list[ToolDescriptor] = []
-        discovered_names: set[str] = set()
-        for name, version, handler in tool_items:
-            discovered_names.add(name)
-            tags_set = handler_tags(handler)
-            if not should_include_handler(name, tags_set, self.config):
-                continue
-            fn = get_handler_function(handler)
-            metadata = get_mcp_metadata(handler, kind="tool") or get_mcp_metadata(fn, kind="tool") or {}
-            title, icons, meta = resolve_descriptor_fields(handler, kind="tool", opt_keys=self.config.opt_keys)
-            if name in A2UI_RESERVED_TOOLS:
-                merged = copy.deepcopy(dict(meta)) if isinstance(meta, Mapping) else {}
-                raw_a2ui_ns = merged.get(A2UI_EXTENSION)
-                a2ui_ns = dict(raw_a2ui_ns) if isinstance(raw_a2ui_ns, Mapping) else {}
-                a2ui_ns["visibility"] = ["app"]
-                merged[A2UI_EXTENSION] = a2ui_ns
-                raw_ui_ns = merged.get("ui")
-                ui_ns = dict(raw_ui_ns) if isinstance(raw_ui_ns, Mapping) else {}
-                ui_ns["visibility"] = ["app"]
-                merged["ui"] = ui_ns
-                meta = merged
-            if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
-                continue
-            input_schema = (
-                copy.deepcopy(metadata["input_schema"])
-                if "input_schema" in metadata
-                else copy.deepcopy(cached_schema_for_handler(handler))
+        return [
+            ToolDescriptor(
+                name=spec["name"],
+                description=spec["description"],
+                input_schema=spec["input_schema"],
+                output_schema=spec["output_schema"],
+                annotations=spec["annotations"],
+                title=spec["title"],
+                icons=spec["icons"],
+                meta=spec["meta"],
+                version=spec["version"],
+                tags=spec["tags"],
+                source_provider="local",
+                original_name=spec["name"],
+                task_support=spec["task_support"],
             )
-            output_schema = self._resolve_tool_output_schema(handler, metadata)
-            annotations = resolve_tool_annotations(handler, metadata, self.config)
-            descriptors.append(
-                ToolDescriptor(
-                    name=name,
-                    description=render_description(
-                        handler, fn, kind="tool", fallback_name=name, opt_keys=self.config.opt_keys
-                    ),
-                    input_schema=input_schema,
-                    output_schema=output_schema,
-                    annotations=annotations or None,
-                    title=title,
-                    icons=icons,
-                    meta=meta,
-                    version=version,
-                    tags=tuple(sorted(tags_set)),
-                    source_provider="local",
-                    original_name=name,
-                    task_support=(
-                        self._resolve_tool_task_support(handler, metadata)
-                        if self.task_config is not None and self.task_store is not None
-                        else None
-                    ),
-                )
+            for spec in self._iter_local_tool_specs(
+                include_app_only=self._include_app_only_tools(context),
+                include_task_support=self.task_config is not None and self.task_store is not None,
+                versioned=True,
             )
-
-        reserved_handlers = self._reserved_a2ui_handlers()
-        if reserved_handlers:
-            reserved_schemas = a2ui_reserved_tool_schemas()
-            added_reserved = False
-            for name, reserved_handler in sorted(reserved_handlers.items()):
-                if name in discovered_names or not should_include_handler(name, set(), self.config):
-                    continue
-                meta = a2ui_reserved_tool_meta()
-                if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
-                    continue
-                descriptors.append(
-                    ToolDescriptor(
-                        name=name,
-                        description=inspect.getdoc(reserved_handler)
-                        or _RESERVED_A2UI_TOOL_DESCRIPTIONS.get(name, f"Reserved A2UI tool: {name}"),
-                        input_schema=copy.deepcopy(reserved_schemas[name]),
-                        meta=meta,
-                        tags=(),
-                        source_provider="local",
-                        original_name=name,
-                    )
-                )
-                added_reserved = True
-            if added_reserved:
-                descriptors.sort(key=lambda desc: (desc.name, desc.version or ""))
-        return descriptors
+        ]
 
     async def _build_local_resource_descriptors(
         self, context: "MCPRequestContext | None"
@@ -2443,17 +2410,7 @@ class MCPHandlerService:
     ) -> "dict[str, Any]":
         """Read a previously resolved local resource match."""
         if match_kind == "openapi":
-            return {
-                "contents": [
-                    {
-                        "uri": "litestar://openapi",
-                        "mimeType": "application/json",
-                        "text": encode_json(_without_undefined_values(self.app_ref.openapi_schema.to_schema())).decode(
-                            "utf-8"
-                        ),
-                    }
-                ]
-            }
+            return _openapi_resource_response(self.app_ref)
         if match_kind == "skill":
             return await self._read_matched_skill_file(uri, payload, context)
         if match_kind == "static":
@@ -2581,6 +2538,56 @@ class MCPHandlerService:
             get_prompt=_get_prompt,
         )
 
+    async def _collect_raw_descriptors(
+        self,
+        providers: "Sequence[Provider]",
+        context: "MCPRequestContext | None",
+        *,
+        kind: "str",
+        fetch: "Callable[[Provider, MCPRequestContext | None], Awaitable[Sequence[_T]]]",
+        key_fn: "Callable[[_T], tuple[str, str | None]]",
+        cache: "dict[int, list[_T]] | None" = None,
+        suppress_warning: "Callable[[str], bool] | None" = None,
+        warn_unnamespaced: "bool" = False,
+        on_item: "Callable[[int, _T], _T] | None" = None,
+    ) -> "list[_T]":
+        """Collect unpaginated descriptors across `providers` with first-registered precedence."""
+        collected: list[_T] = []
+        seen_keys: dict[tuple[str, str | None], str] = {}
+        seen_names: dict[str, str] = {}
+        for index, provider in enumerate(providers):
+            provider_descs = list(await fetch(provider, context))
+            if cache is not None:
+                cache[id(provider)] = provider_descs
+            for desc in provider_descs:
+                key = key_fn(desc)
+                owner = seen_keys.get(key)
+                if owner is not None:
+                    if suppress_warning is None or not suppress_warning(key[0]):
+                        _logger.warning(
+                            "Duplicate %s %r (version=%r) from provider %r ignored; provider %r takes precedence",
+                            kind,
+                            key[0],
+                            key[1],
+                            provider.name,
+                            owner,
+                        )
+                    continue
+                if warn_unnamespaced:
+                    prior_name_owner = seen_names.get(key[0])
+                    if prior_name_owner is not None and prior_name_owner != provider.name:
+                        _logger.warning(
+                            "Duplicate un-namespaced %s %r from provider %r also exposed by provider %r",
+                            kind,
+                            key[0],
+                            provider.name,
+                            prior_name_owner,
+                        )
+                    seen_names.setdefault(key[0], provider.name)
+                seen_keys[key] = provider.name
+                collected.append(on_item(index, desc) if on_item is not None else desc)
+        return collected
+
     async def _collect_raw_tools(
         self,
         providers: "Sequence[Provider]",
@@ -2588,42 +2595,17 @@ class MCPHandlerService:
         *,
         cache: "dict[int, list[ToolDescriptor]] | None" = None,
     ) -> "list[ToolDescriptor]":
-        """Collect unpaginated `ToolDescriptor`s across `providers` with first-registered precedence.
-
-        The first provider is this server's own. Tools from the others never run
-        as tasks here, so their `task_support` is cleared.
-        """
-        collected: list[ToolDescriptor] = []
-        seen_keys: dict[tuple[str, str | None], str] = {}
-        seen_names: dict[str, str] = {}
-        for index, provider in enumerate(providers):
-            provider_descs = list(await provider.list_tools(context))
-            if cache is not None:
-                cache[id(provider)] = provider_descs
-            for desc in provider_descs:
-                key = (desc.name, desc.version)
-                owner = seen_keys.get(key)
-                if owner is not None:
-                    _logger.warning(
-                        "Duplicate tool %r (version=%r) from provider %r ignored; provider %r takes precedence",
-                        desc.name,
-                        desc.version,
-                        provider.name,
-                        owner,
-                    )
-                    continue
-                prior_name_owner = seen_names.get(desc.name)
-                if prior_name_owner is not None and prior_name_owner != provider.name:
-                    _logger.warning(
-                        "Duplicate un-namespaced tool %r from provider %r also exposed by provider %r",
-                        desc.name,
-                        provider.name,
-                        prior_name_owner,
-                    )
-                seen_keys[key] = provider.name
-                seen_names.setdefault(desc.name, provider.name)
-                collected.append(msgspec.structs.replace(desc, task_support=None) if index else desc)
-        return collected
+        """Collect unpaginated `ToolDescriptor`s across `providers` with first-registered precedence."""
+        return await self._collect_raw_descriptors(
+            providers,
+            context,
+            kind="tool",
+            fetch=lambda p, c: p.list_tools(c),
+            key_fn=lambda d: (d.name, d.version),
+            cache=cache,
+            warn_unnamespaced=True,
+            on_item=lambda index, desc: msgspec.structs.replace(desc, task_support=None) if index else desc,
+        )
 
     async def _collect_raw_resources(
         self,
@@ -2633,28 +2615,15 @@ class MCPHandlerService:
         cache: "dict[int, list[ResourceDescriptor]] | None" = None,
     ) -> "list[ResourceDescriptor]":
         """Collect unpaginated `ResourceDescriptor`s across `providers` with first-registered precedence."""
-        collected: list[ResourceDescriptor] = []
-        seen_keys: dict[tuple[str, str | None], str] = {}
-        for provider in providers:
-            provider_descs = list(await provider.list_resources(context))
-            if cache is not None:
-                cache[id(provider)] = provider_descs
-            for desc in provider_descs:
-                key = (desc.uri, desc.version)
-                owner = seen_keys.get(key)
-                if owner is not None:
-                    if desc.uri != "litestar://openapi":
-                        _logger.warning(
-                            "Duplicate resource %r (version=%r) from provider %r ignored; provider %r takes precedence",
-                            desc.uri,
-                            desc.version,
-                            provider.name,
-                            owner,
-                        )
-                    continue
-                seen_keys[key] = provider.name
-                collected.append(desc)
-        return collected
+        return await self._collect_raw_descriptors(
+            providers,
+            context,
+            kind="resource",
+            fetch=lambda p, c: p.list_resources(c),
+            key_fn=lambda d: (d.uri, d.version),
+            cache=cache,
+            suppress_warning=lambda uri: uri == "litestar://openapi",
+        )
 
     async def _collect_raw_templates(
         self,
@@ -2664,27 +2633,14 @@ class MCPHandlerService:
         cache: "dict[int, list[ResourceTemplateDescriptor]] | None" = None,
     ) -> "list[ResourceTemplateDescriptor]":
         """Collect unpaginated `ResourceTemplateDescriptor`s across `providers` with first-registered precedence."""
-        collected: list[ResourceTemplateDescriptor] = []
-        seen_keys: dict[tuple[str, str | None], str] = {}
-        for provider in providers:
-            provider_descs = list(await provider.list_resource_templates(context))
-            if cache is not None:
-                cache[id(provider)] = provider_descs
-            for desc in provider_descs:
-                key = (desc.uri_template, desc.version)
-                owner = seen_keys.get(key)
-                if owner is not None:
-                    _logger.warning(
-                        "Duplicate resource template %r (version=%r) from provider %r ignored; provider %r takes precedence",
-                        desc.uri_template,
-                        desc.version,
-                        provider.name,
-                        owner,
-                    )
-                    continue
-                seen_keys[key] = provider.name
-                collected.append(desc)
-        return collected
+        return await self._collect_raw_descriptors(
+            providers,
+            context,
+            kind="resource template",
+            fetch=lambda p, c: p.list_resource_templates(c),
+            key_fn=lambda d: (d.uri_template, d.version),
+            cache=cache,
+        )
 
     async def _collect_raw_prompts(
         self,
@@ -2694,83 +2650,78 @@ class MCPHandlerService:
         cache: "dict[int, list[PromptDescriptor]] | None" = None,
     ) -> "list[PromptDescriptor]":
         """Collect unpaginated `PromptDescriptor`s across `providers` with first-registered precedence."""
-        collected: list[PromptDescriptor] = []
-        seen_keys: dict[tuple[str, str | None], str] = {}
-        for provider in providers:
-            provider_descs = list(await provider.list_prompts(context))
-            if cache is not None:
-                cache[id(provider)] = provider_descs
-            for desc in provider_descs:
-                key = (desc.name, desc.version)
-                owner = seen_keys.get(key)
-                if owner is not None:
-                    _logger.warning(
-                        "Duplicate prompt %r (version=%r) from provider %r ignored; provider %r takes precedence",
-                        desc.name,
-                        desc.version,
-                        provider.name,
-                        owner,
-                    )
-                    continue
-                seen_keys[key] = provider.name
-                collected.append(desc)
-        return collected
+        return await self._collect_raw_descriptors(
+            providers,
+            context,
+            kind="prompt",
+            fetch=lambda p, c: p.list_prompts(c),
+            key_fn=lambda d: (d.name, d.version),
+            cache=cache,
+        )
+
+    async def _collect_descriptors(
+        self,
+        context: "MCPRequestContext | None",
+        *,
+        fetch_local: "Callable[[LocalProvider, MCPRequestContext | None], Awaitable[Sequence[_T]]]",
+        collect_raw: "Callable[[Sequence[Provider], MCPRequestContext | None], Awaitable[list[_T]]]",
+        transform_fn_name: "str",
+    ) -> "list[_T]":
+        """Collect unpaginated descriptors from local and external providers, applying transforms."""
+        local_provider = self._build_local_provider()
+        if self.registry is None or not self.registry.has_pipeline:
+            return list(await fetch_local(local_provider, context))
+        providers: list[Provider] = [local_provider, *self.registry.providers]
+        raw = await collect_raw(providers, context)
+        if not self.registry.transforms:
+            return raw
+        from litestar_mcp.mcp import transforms
+
+        apply_transforms = cast(
+            "Callable[[Sequence[Any], list[_T], MCPRequestContext | None], Awaitable[list[_T]]]",
+            getattr(transforms, transform_fn_name),
+        )
+        return await apply_transforms(self.registry.transforms, raw, context)
 
     async def collect_tool_descriptors(self, context: "MCPRequestContext | None" = None) -> "list[ToolDescriptor]":
         """Collect unpaginated, transformed `ToolDescriptor`s for the active request context."""
-        local_provider = self._build_local_provider()
-        if self.registry is None or not self.registry.has_pipeline:
-            return list(await local_provider.list_tools(context))
-        providers: list[Provider] = [local_provider, *self.registry.providers]
-        raw = await self._collect_raw_tools(providers, context)
-        if not self.registry.transforms:
-            return raw
-        from litestar_mcp.mcp.transforms import apply_tool_transforms
-
-        return await apply_tool_transforms(self.registry.transforms, raw, context)
+        return await self._collect_descriptors(
+            context,
+            fetch_local=lambda p, c: p.list_tools(c),
+            collect_raw=self._collect_raw_tools,
+            transform_fn_name="apply_tool_transforms",
+        )
 
     async def collect_resource_descriptors(
         self, context: "MCPRequestContext | None" = None
     ) -> "list[ResourceDescriptor]":
         """Collect unpaginated, transformed `ResourceDescriptor`s for the active request context."""
-        local_provider = self._build_local_provider()
-        if self.registry is None or not self.registry.has_pipeline:
-            return list(await local_provider.list_resources(context))
-        providers: list[Provider] = [local_provider, *self.registry.providers]
-        raw = await self._collect_raw_resources(providers, context)
-        if not self.registry.transforms:
-            return raw
-        from litestar_mcp.mcp.transforms import apply_resource_transforms
-
-        return await apply_resource_transforms(self.registry.transforms, raw, context)
+        return await self._collect_descriptors(
+            context,
+            fetch_local=lambda p, c: p.list_resources(c),
+            collect_raw=self._collect_raw_resources,
+            transform_fn_name="apply_resource_transforms",
+        )
 
     async def collect_template_descriptors(
         self, context: "MCPRequestContext | None" = None
     ) -> "list[ResourceTemplateDescriptor]":
         """Collect unpaginated, transformed `ResourceTemplateDescriptor`s for the active request context."""
-        local_provider = self._build_local_provider()
-        if self.registry is None or not self.registry.has_pipeline:
-            return list(await local_provider.list_resource_templates(context))
-        providers: list[Provider] = [local_provider, *self.registry.providers]
-        raw = await self._collect_raw_templates(providers, context)
-        if not self.registry.transforms:
-            return raw
-        from litestar_mcp.mcp.transforms import apply_template_transforms
-
-        return await apply_template_transforms(self.registry.transforms, raw, context)
+        return await self._collect_descriptors(
+            context,
+            fetch_local=lambda p, c: p.list_resource_templates(c),
+            collect_raw=self._collect_raw_templates,
+            transform_fn_name="apply_template_transforms",
+        )
 
     async def collect_prompt_descriptors(self, context: "MCPRequestContext | None" = None) -> "list[PromptDescriptor]":
         """Collect unpaginated, transformed `PromptDescriptor`s for the active request context."""
-        local_provider = self._build_local_provider()
-        if self.registry is None or not self.registry.has_pipeline:
-            return list(await local_provider.list_prompts(context))
-        providers: list[Provider] = [local_provider, *self.registry.providers]
-        raw = await self._collect_raw_prompts(providers, context)
-        if not self.registry.transforms:
-            return raw
-        from litestar_mcp.mcp.transforms import apply_prompt_transforms
-
-        return await apply_prompt_transforms(self.registry.transforms, raw, context)
+        return await self._collect_descriptors(
+            context,
+            fetch_local=lambda p, c: p.list_prompts(c),
+            collect_raw=self._collect_raw_prompts,
+            transform_fn_name="apply_prompt_transforms",
+        )
 
     async def tools_list(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Return a paginated list of registered MCP tools matching active filters."""
@@ -2783,10 +2734,7 @@ class MCPHandlerService:
             tools = self.build_tool_entries(
                 include_app_only=self._include_app_only_tools(context), protocol_version=context.protocol_version
             )
-        page, next_cursor = _paginate_list(tools, params, self.config.list_page_size)
-        result: dict[str, Any] = {"tools": page}
-        if next_cursor is not None:
-            result["nextCursor"] = next_cursor
+        result = _paginated_response("tools", tools, params, self.config.list_page_size)
         if self.config.filter_app_only_tools:
             result["cacheScope"] = "private"
         return result
@@ -2803,13 +2751,6 @@ class MCPHandlerService:
         )
         return normalize_task_support(raw_opt)
 
-    def _resolve_tool_queue(self, handler: "BaseRouteHandler", metadata: "Mapping[str, Any]") -> "str | bool | None":
-        """Resolve effective queue override across decorator metadata and route/controller/router opt."""
-        if "queue" in metadata and metadata["queue"] is not None:
-            return cast("str | bool | None", metadata["queue"])
-        handler_opt = getattr(handler, "opt", None) or {}
-        return cast("str | bool | None", handler_opt.get(self.config.opt_keys.queue))
-
     async def tools_call(self, params: "dict[str, Any]", context: "MCPRequestContext") -> "dict[str, Any]":
         """Invoke a registered MCP tool synchronously or promote it to a background task."""
         state_manager = self.request_state
@@ -2823,47 +2764,42 @@ class MCPHandlerService:
 
         if self._has_pipeline() and self.registry is not None:
             tool_args = params.get("arguments", {})
-            if not isinstance(tool_args, dict):
-                if protected_retry:
-                    raise _invalid_continuation()
-                return _build_tool_result(
-                    {"error": "Tool arguments must be an object"},
-                    is_error=True,
-                    max_blob_bytes=self.config.max_blob_bytes,
+            if isinstance(tool_args, dict):
+                return await self._tools_call_pipeline(
+                    tool_name, tool_args, params, context, protected_retry=protected_retry
                 )
-            return await self._tools_call_pipeline(
-                tool_name, tool_args, params, context, protected_retry=protected_retry
-            )
-
-        if _extract_unpipelined_version(params, context) is not None:
-            if protected_retry:
-                raise _invalid_continuation()
-            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
-
-        handler = self.discovered_tools.get(tool_name)
-        reserved_handler: A2UIReservedToolHandler | None = None
-        if handler is None:
-            candidate = self._reserved_a2ui_handlers().get(tool_name)
-            if candidate is None or not should_include_handler(tool_name, set(), self.config):
+        else:
+            handler: BaseRouteHandler | None = None
+            reserved_handler: A2UIReservedToolHandler | None = None
+            if _extract_unpipelined_version(params, context) is None:
+                handler = self.discovered_tools.get(tool_name)
+                if handler is None:
+                    candidate = self._reserved_a2ui_handlers().get(tool_name)
+                    if candidate is not None and should_include_handler(tool_name, set(), self.config):
+                        reserved_handler = candidate
+                elif not should_include_handler(tool_name, handler_tags(handler), self.config):
+                    handler = None
+            if handler is None and reserved_handler is None:
                 if protected_retry:
                     raise _invalid_continuation()
                 raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
-            reserved_handler = candidate
-        elif not should_include_handler(tool_name, handler_tags(handler), self.config):
-            if protected_retry:
-                raise _invalid_continuation()
-            raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {tool_name}"))
 
-        tool_args = params.get("arguments", {})
-        if not isinstance(tool_args, dict):
-            if protected_retry:
-                raise _invalid_continuation()
-            return _build_tool_result(
-                {"error": "Tool arguments must be an object"}, is_error=True, max_blob_bytes=self.config.max_blob_bytes
-            )
+            tool_args = params.get("arguments", {})
+            if isinstance(tool_args, dict):
+                return await self._invoke_local_tool_handler(
+                    tool_name,
+                    handler,
+                    reserved_handler,
+                    tool_args,
+                    context,
+                    params=params,
+                    protected_retry=protected_retry,
+                )
 
-        return await self._invoke_local_tool_handler(
-            tool_name, handler, reserved_handler, tool_args, context, params=params, protected_retry=protected_retry
+        if protected_retry:
+            raise _invalid_continuation()
+        return _build_tool_result(
+            {"error": "Tool arguments must be an object"}, is_error=True, max_blob_bytes=self.config.max_blob_bytes
         )
 
     async def _tools_call_pipeline(
@@ -2910,18 +2846,17 @@ class MCPHandlerService:
                     resolved_name, resolved_args, resolved_ctx, version=effective_version, exact_version=exact_version
                 )
 
-            for provider in external_providers:
-                cached = provider_tools_cache.get(id(provider))
-                if cached is None:
-                    cached = list(await provider.list_tools(resolved_ctx))
-                    provider_tools_cache[id(provider)] = cached
-                if any(
-                    desc.name == resolved_name and (not exact_version or desc.version == effective_version)
-                    for desc in cached
-                ):
-                    return await _dispatch_provider_tool(
-                        provider, resolved_name, resolved_args, resolved_ctx, effective_version, exact_version
-                    )
+            provider = await _find_cached_provider(
+                external_providers,
+                provider_tools_cache,
+                resolved_ctx,
+                lambda p, c: p.list_tools(c),
+                lambda d: d.name == resolved_name and (not exact_version or d.version == effective_version),
+            )
+            if provider is not None:
+                return await _dispatch_provider_tool(
+                    provider, resolved_name, resolved_args, resolved_ctx, effective_version, exact_version
+                )
 
             if protected_retry:
                 raise _invalid_continuation()
@@ -3035,7 +2970,12 @@ class MCPHandlerService:
         ):
             return await self._execute_tool_call(tool_name, handler, tool_args, context, seal_state=True)
 
-        route_queue = self._resolve_tool_queue(handler, metadata)
+        route_queue = cast(
+            "str | bool | None",
+            metadata["queue"]
+            if metadata.get("queue") is not None
+            else (getattr(handler, "opt", None) or {}).get(self.config.opt_keys.queue),
+        )
         force_in_process = route_queue in (False, "in_process")
         raw_executor = None if force_in_process or self.task_config is None else self.task_config.executor
         executor = None if isinstance(raw_executor, (bool, str)) else raw_executor
@@ -3136,47 +3076,38 @@ class MCPHandlerService:
             effective_context = _context_with_frozen_params_meta(params, context)
             descriptors = await self.collect_resource_descriptors(effective_context)
             resources = [desc.to_mcp_dict() for desc in descriptors]
-            page, next_cursor = _paginate_list(resources, params, self.config.list_page_size)
-            result: dict[str, Any] = {"resources": page}
-            if next_cursor is not None:
-                result["nextCursor"] = next_cursor
-            return result
+        else:
+            resources = []
+            if self._openapi_resource_enabled():
+                resources.append({
+                    "uri": "litestar://openapi",
+                    "name": "openapi",
+                    "description": "OpenAPI schema for this Litestar application",
+                    "mimeType": "application/json",
+                })
+            for name, handler in self.discovered_resources.items():
+                if not should_include_handler(name, handler_tags(handler), self.config):
+                    continue
 
-        resources = []
-        if self._openapi_resource_enabled():
-            resources.append({
-                "uri": "litestar://openapi",
-                "name": "openapi",
-                "description": "OpenAPI schema for this Litestar application",
-                "mimeType": "application/json",
-            })
-        for name, handler in self.discovered_resources.items():
-            if not should_include_handler(name, handler_tags(handler), self.config):
-                continue
-
-            fn = get_handler_function(handler)
-            uri = _resource_uri(name, handler, self.config)
-            entry: dict[str, Any] = {
-                "uri": uri,
-                "name": name,
-                "description": render_description(
-                    handler, fn, kind="resource", fallback_name=name, opt_keys=self.config.opt_keys
-                ),
-                "mimeType": _resource_mime_type(handler, self.config, uri=uri),
-            }
-            title, icons, meta = resolve_descriptor_fields(handler, kind="resource", opt_keys=self.config.opt_keys)
-            _apply_descriptor_fields(entry, title=title, icons=icons, meta=meta)
-            resources.append(entry)
-        if self.skill_catalog is not None:
-            with _bind_request_context(context):
-                for skill in await self.skill_catalog.list_skills(context.request):
-                    if self._should_include_skill(skill):
-                        resources.extend(skill.to_resources())
-        page, next_cursor = _paginate_list(resources, params, self.config.list_page_size)
-        result = {"resources": page}
-        if next_cursor is not None:
-            result["nextCursor"] = next_cursor
-        return result
+                fn = get_handler_function(handler)
+                uri = _resource_uri(name, handler, self.config)
+                entry: dict[str, Any] = {
+                    "uri": uri,
+                    "name": name,
+                    "description": render_description(
+                        handler, fn, kind="resource", fallback_name=name, opt_keys=self.config.opt_keys
+                    ),
+                    "mimeType": _resource_mime_type(handler, self.config, uri=uri),
+                }
+                title, icons, meta = resolve_descriptor_fields(handler, kind="resource", opt_keys=self.config.opt_keys)
+                _apply_descriptor_fields(entry, title=title, icons=icons, meta=meta)
+                resources.append(entry)
+            if self.skill_catalog is not None:
+                with _bind_request_context(context):
+                    for skill in await self.skill_catalog.list_skills(context.request):
+                        if self._should_include_skill(skill):
+                            resources.extend(skill.to_resources())
+        return _paginated_response("resources", resources, params, self.config.list_page_size)
 
     async def resources_templates_list(
         self, params: "dict[str, Any]", context: "MCPRequestContext"
@@ -3188,35 +3119,26 @@ class MCPHandlerService:
             effective_context = _context_with_frozen_params_meta(params, context)
             descriptors = await self.collect_template_descriptors(effective_context)
             templates = [desc.to_mcp_dict() for desc in descriptors]
-            page, next_cursor = _paginate_list(templates, params, self.config.list_page_size)
-            result: dict[str, Any] = {"resourceTemplates": page}
-            if next_cursor is not None:
-                result["nextCursor"] = next_cursor
-            return result
-
-        templates = []
-        for entry in self.registry.templates.values():
-            if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
-                continue
-            fn = get_handler_function(entry.handler)
-            template_entry: dict[str, Any] = {
-                "uriTemplate": entry.template,
-                "name": entry.name,
-                "description": render_description(
-                    entry.handler, fn, kind="resource", fallback_name=entry.name, opt_keys=self.config.opt_keys
-                ),
-                "mimeType": _resource_mime_type(entry.handler, self.config, uri=entry.template),
-            }
-            title, icons, meta = resolve_descriptor_fields(
-                entry.handler, kind="resource", opt_keys=self.config.opt_keys, override_source=entry
-            )
-            _apply_descriptor_fields(template_entry, title=title, icons=icons, meta=meta)
-            templates.append(template_entry)
-        page, next_cursor = _paginate_list(templates, params, self.config.list_page_size)
-        result = {"resourceTemplates": page}
-        if next_cursor is not None:
-            result["nextCursor"] = next_cursor
-        return result
+        else:
+            templates = []
+            for entry in self.registry.templates.values():
+                if not should_include_handler(entry.name, handler_tags(entry.handler), self.config):
+                    continue
+                fn = get_handler_function(entry.handler)
+                template_entry: dict[str, Any] = {
+                    "uriTemplate": entry.template,
+                    "name": entry.name,
+                    "description": render_description(
+                        entry.handler, fn, kind="resource", fallback_name=entry.name, opt_keys=self.config.opt_keys
+                    ),
+                    "mimeType": _resource_mime_type(entry.handler, self.config, uri=entry.template),
+                }
+                title, icons, meta = resolve_descriptor_fields(
+                    entry.handler, kind="resource", opt_keys=self.config.opt_keys, override_source=entry
+                )
+                _apply_descriptor_fields(template_entry, title=title, icons=icons, meta=meta)
+                templates.append(template_entry)
+        return _paginated_response("resourceTemplates", templates, params, self.config.list_page_size)
 
     async def _read_matched_skill_file(
         self, uri: "str", match: "Any", context: "MCPRequestContext"
@@ -3301,32 +3223,28 @@ class MCPHandlerService:
                     resolved_uri, active_ctx, version=effective_version, exact_version=exact_version
                 )
 
-            for provider in external_providers:
-                cached_res = provider_resources_cache.get(id(provider))
-                if cached_res is None:
-                    cached_res = list(await provider.list_resources(resolved_ctx))
-                    provider_resources_cache[id(provider)] = cached_res
-                if any(
-                    desc.uri == resolved_uri and (not exact_version or desc.version == effective_version)
-                    for desc in cached_res
-                ):
-                    return await _dispatch_provider_resource(
-                        provider, resolved_uri, resolved_ctx, effective_version, exact_version
-                    )
-
-            for provider in external_providers:
-                cached_tpl = provider_templates_cache.get(id(provider))
-                if cached_tpl is None:
-                    cached_tpl = list(await provider.list_resource_templates(resolved_ctx))
-                    provider_templates_cache[id(provider)] = cached_tpl
-                if any(
-                    _safe_match_uri(desc.uri_template, resolved_uri) is not None
-                    and (not exact_version or desc.version == effective_version)
-                    for desc in cached_tpl
-                ):
-                    return await _dispatch_provider_resource(
-                        provider, resolved_uri, resolved_ctx, effective_version, exact_version
-                    )
+            provider = await _find_cached_provider(
+                external_providers,
+                provider_resources_cache,
+                resolved_ctx,
+                lambda p, c: p.list_resources(c),
+                lambda d: d.uri == resolved_uri and (not exact_version or d.version == effective_version),
+            )
+            if provider is None:
+                provider = await _find_cached_provider(
+                    external_providers,
+                    provider_templates_cache,
+                    resolved_ctx,
+                    lambda p, c: p.list_resource_templates(c),
+                    lambda d: (
+                        _safe_match_uri(d.uri_template, resolved_uri) is not None
+                        and (not exact_version or d.version == effective_version)
+                    ),
+                )
+            if provider is not None:
+                return await _dispatch_provider_resource(
+                    provider, resolved_uri, resolved_ctx, effective_version, exact_version
+                )
 
             raise JSONRPCErrorException(mcp_error_for_resource_not_found(resolved_uri))
 
@@ -3352,17 +3270,7 @@ class MCPHandlerService:
             raise JSONRPCErrorException(mcp_error_for_resource_not_found(uri))
 
         if uri == "litestar://openapi" and self._openapi_resource_enabled():
-            return {
-                "contents": [
-                    {
-                        "uri": "litestar://openapi",
-                        "mimeType": "application/json",
-                        "text": encode_json(_without_undefined_values(self.app_ref.openapi_schema.to_schema())).decode(
-                            "utf-8"
-                        ),
-                    }
-                ]
-            }
+            return _openapi_resource_response(self.app_ref)
 
         if self.skill_catalog is not None and uri.startswith(SKILL_URI_PREFIX):
             with _bind_request_context(context):
@@ -3685,38 +3593,29 @@ class MCPHandlerService:
             effective_context = _context_with_frozen_params_meta(params, context)
             descriptors = await self.collect_prompt_descriptors(effective_context)
             prompts = [desc.to_mcp_dict() for desc in descriptors]
-            page, next_cursor = _paginate_list(prompts, params, self.config.list_page_size)
-            result: dict[str, Any] = {"prompts": page}
-            if next_cursor is not None:
-                result["nextCursor"] = next_cursor
-            return result
-
-        prompts = [
-            render_prompt_entry(registration, self.config)
-            for registration in self.discovered_prompts.values()
-            if should_include_prompt(registration, self.config)
-        ]
-        if self.skill_catalog is not None and self.skill_catalog.expose_as_prompts:
-            with _bind_request_context(context):
-                skills = await self.skill_catalog.list_skills(context.request)
-            for skill in skills:
-                if skill.name in self.discovered_prompts:
-                    continue
-                if not self._should_include_skill(skill):
-                    continue
-                skill_prompt: dict[str, Any] = {"name": skill.name, "description": skill.description}
-                if skill.title is not None:
-                    skill_prompt["title"] = skill.title
-                if skill.icons:
-                    skill_prompt["icons"] = [copy.deepcopy(dict(icon)) for icon in skill.icons]
-                if skill.meta:
-                    skill_prompt["_meta"] = copy.deepcopy(dict(skill.meta))
-                prompts.append(skill_prompt)
-        page, next_cursor = _paginate_list(prompts, params, self.config.list_page_size)
-        result = {"prompts": page}
-        if next_cursor is not None:
-            result["nextCursor"] = next_cursor
-        return result
+        else:
+            prompts = [
+                render_prompt_entry(registration, self.config)
+                for registration in self.discovered_prompts.values()
+                if should_include_prompt(registration, self.config)
+            ]
+            if self.skill_catalog is not None and self.skill_catalog.expose_as_prompts:
+                with _bind_request_context(context):
+                    skills = await self.skill_catalog.list_skills(context.request)
+                for skill in skills:
+                    if skill.name in self.discovered_prompts:
+                        continue
+                    if not self._should_include_skill(skill):
+                        continue
+                    skill_prompt: dict[str, Any] = {"name": skill.name, "description": skill.description}
+                    if skill.title is not None:
+                        skill_prompt["title"] = skill.title
+                    if skill.icons:
+                        skill_prompt["icons"] = [copy.deepcopy(dict(icon)) for icon in skill.icons]
+                    if skill.meta:
+                        skill_prompt["_meta"] = copy.deepcopy(dict(skill.meta))
+                    prompts.append(skill_prompt)
+        return _paginated_response("prompts", prompts, params, self.config.list_page_size)
 
     async def _prompts_get_pipeline(
         self, prompt_name: "str", prompt_args: "dict[str, str]", params: "dict[str, Any]", context: "MCPRequestContext"
@@ -3759,18 +3658,17 @@ class MCPHandlerService:
                     resolved_name, resolved_args, active_ctx, version=effective_version, exact_version=exact_version
                 )
 
-            for provider in external_providers:
-                cached = provider_prompts_cache.get(id(provider))
-                if cached is None:
-                    cached = list(await provider.list_prompts(resolved_ctx))
-                    provider_prompts_cache[id(provider)] = cached
-                if any(
-                    desc.name == resolved_name and (not exact_version or desc.version == effective_version)
-                    for desc in cached
-                ):
-                    return await _dispatch_provider_prompt(
-                        provider, resolved_name, resolved_args, resolved_ctx, effective_version, exact_version
-                    )
+            provider = await _find_cached_provider(
+                external_providers,
+                provider_prompts_cache,
+                resolved_ctx,
+                lambda p, c: p.list_prompts(c),
+                lambda d: d.name == resolved_name and (not exact_version or d.version == effective_version),
+            )
+            if provider is not None:
+                return await _dispatch_provider_prompt(
+                    provider, resolved_name, resolved_args, resolved_ctx, effective_version, exact_version
+                )
 
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {resolved_name}"))
 
@@ -3834,7 +3732,7 @@ class MCPHandlerService:
                 )
 
             try:
-                result = await execute_handler(
+                result = await execute_tool(
                     registration.handler, self.app_ref, prompt_args, request=context.request, mcp_context=context
                 )
             except MCPToolErrorResult as err:
@@ -4086,23 +3984,7 @@ class MCPHandlerService:
         """Build a background log reporter publishing `notifications/message` entries when logging is enabled."""
         if not self.config.logging:
             return None
-
-        async def _report_log(level: "str", data: "Any", logger_name: "str | None") -> "None":
-            if self.registry is None or not self.registry.has_subscription_manager:
-                return
-            payload: dict[str, Any] = {"level": level, "data": data}
-            if logger_name is not None:
-                payload["logger"] = logger_name
-            await self.registry.subscription_manager.publish(
-                "notifications/message",
-                payload,
-                owner_id=owner_id,
-                session_id=session_id,
-                strict_owner=True,
-                strict_session=True,
-            )
-
-        return _report_log
+        return _make_log_publisher(self.registry, owner_id, session_id)
 
     async def _resolve_resumed_task_log_level(
         self, session_id: "str", owner_id: "str | None", current_log_level: "str | None"
@@ -4241,19 +4123,7 @@ class MCPHandlerService:
             if tool_meta is not None and isinstance(tool_meta.get(A2UI_EXTENSION), Mapping):
                 return True
 
-        a2ui_cfg = self.config.a2ui_config
-        return bool(
-            a2ui_cfg is not None
-            and any(
-                handler is not None
-                for handler in (
-                    a2ui_cfg.action_handler,
-                    a2ui_cfg.error_handler,
-                    a2ui_cfg.call_function_handler,
-                    a2ui_cfg.function_response_handler,
-                )
-            )
-        )
+        return bool(self._reserved_a2ui_handlers())
 
     def _resolved_a2ui_extension_capability(self) -> "dict[str, Any] | None":
         """Resolve the advertised `org.a2ui/ui` capability payload when A2UI is enabled or auto-detected."""
@@ -4293,19 +4163,7 @@ class MCPHandlerService:
                 raise JSONRPCErrorException(
                     JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {prompt_name}")
                 )
-            prompt_args = params.get("arguments", {})
-            if not isinstance(prompt_args, dict):
-                raise JSONRPCErrorException(
-                    JSONRPCError(code=INVALID_PARAMS, message="Prompt arguments must be an object")
-                )
-            for arg_key, arg_val in prompt_args.items():
-                if not isinstance(arg_val, str):
-                    raise JSONRPCErrorException(
-                        JSONRPCError(
-                            code=INVALID_PARAMS,
-                            message=f"Argument '{arg_key}' must be a string, got {type(arg_val).__name__}",
-                        )
-                    )
+            prompt_args = _validate_prompt_arguments(params.get("arguments", {}))
             if prompt_args:
                 raise JSONRPCErrorException(
                     JSONRPCError(
@@ -4341,6 +4199,49 @@ class MCPHandlerService:
         return result
 
 
+def _server_info(app: "Any", config: "MCPConfig") -> "dict[str, str]":
+    openapi = getattr(app, "openapi_config", None)
+    return {
+        "name": config.name or (openapi.title if openapi is not None else "Litestar MCP Server"),
+        "version": openapi.version if openapi is not None else "1.0.0",
+    }
+
+
+def _make_log_payload(level: "str", data: "Any", logger_name: "str | None") -> "dict[str, Any]":
+    return (
+        {"level": level, "data": data} if logger_name is None else {"level": level, "data": data, "logger": logger_name}
+    )
+
+
+async def _publish_log_payload(
+    manager: "SubscriptionManager", payload: "dict[str, Any]", *, owner_id: "str | None", session_id: "str | None"
+) -> "None":
+    await manager.publish(
+        "notifications/message",
+        payload,
+        owner_id=owner_id,
+        session_id=session_id,
+        strict_owner=True,
+        strict_session=True,
+    )
+
+
+def _make_log_publisher(
+    registry: "Registry | None", owner_id: "str | None", session_id: "str | None"
+) -> "Callable[[str, Any, str | None], Awaitable[None]]":
+    async def _report_log(level: "str", data: "Any", logger_name: "str | None") -> "None":
+        if registry is None or not registry.has_subscription_manager:
+            return
+        await _publish_log_payload(
+            registry.subscription_manager,
+            _make_log_payload(level, data, logger_name),
+            owner_id=owner_id,
+            session_id=session_id,
+        )
+
+    return _report_log
+
+
 def _context_with_frozen_params_meta(params: "Mapping[str, Any]", context: "MCPRequestContext") -> "MCPRequestContext":
     """Freeze `params['_meta']` onto `context.meta` when `context.meta` is unset."""
     raw_meta = params.get("_meta")
@@ -4349,6 +4250,24 @@ def _context_with_frozen_params_meta(params: "Mapping[str, Any]", context: "MCPR
 
         return replace(context, meta=cast("Mapping[str, Any]", _freeze_meta(raw_meta)))
     return context
+
+
+async def _find_cached_provider(
+    providers: "Sequence[Provider]",
+    cache: "dict[int, list[_T]]",
+    context: "MCPRequestContext | None",
+    fetch: "Callable[[Provider, MCPRequestContext | None], Awaitable[Sequence[_T]]]",
+    matches: "Callable[[_T], bool]",
+) -> "Provider | None":
+    """Return the first provider in ``providers`` whose cached descriptors satisfy ``matches``."""
+    for provider in providers:
+        cached = cache.get(id(provider))
+        if cached is None:
+            cached = list(await fetch(provider, context))
+            cache[id(provider)] = cached
+        if any(matches(desc) for desc in cached):
+            return provider
+    return None
 
 
 def _extract_unpipelined_version(params: "Mapping[str, Any]", context: "MCPRequestContext") -> "str | None":

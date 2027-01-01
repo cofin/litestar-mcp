@@ -55,7 +55,6 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.ui.builder import Table as Table
     from litestar_mcp.mcp.ui.builder import TableColumn as TableColumn
     from litestar_mcp.mcp.ui.builder import Text as Text
-    from litestar_mcp.mcp.ui.builder import UIAction as UIAction
     from litestar_mcp.mcp.ui.builder import UIComponent as UIComponent
     from litestar_mcp.mcp.ui.builder import UISurface as UISurface
     from litestar_mcp.mcp.ui.builder import register_dual_ui_surface as register_dual_ui_surface
@@ -96,7 +95,6 @@ __all__ = (
     "Table",
     "TableColumn",
     "Text",
-    "UIAction",
     "UIComponent",
     "UISurface",
     "a2ui_reserved_tool_meta",
@@ -137,7 +135,6 @@ _EXPORT_MODULE_MAP: dict[str, str] = {
     "Table": "litestar_mcp.mcp.ui.builder",
     "TableColumn": "litestar_mcp.mcp.ui.builder",
     "Text": "litestar_mcp.mcp.ui.builder",
-    "UIAction": "litestar_mcp.mcp.ui.builder",
     "UIComponent": "litestar_mcp.mcp.ui.builder",
     "UISurface": "litestar_mcp.mcp.ui.builder",
     "register_dual_ui_surface": "litestar_mcp.mcp.ui.builder",

@@ -1547,20 +1547,15 @@ class _ASTSandboxEvaluator:
         if not _is_numeric(raw):
             msg = f"round() requires a numeric operand, got {type(raw).__name__!r}"
             raise CodeModeError(msg)
-        if len(args) == _ONE_ARG:
+        if len(args) == _ONE_ARG or args[1] is None:
             res = round(raw)
-            return self._state.check_int(res) if isinstance(res, int) else float(res)
-        ndigits = args[1]
-        if ndigits is None:
-            res = round(raw)
-            return self._state.check_int(res) if isinstance(res, int) else float(res)
-        if not _is_strict_int(ndigits) or abs(ndigits) > _MAX_ROUND_NDIGITS:
-            msg = f"round() ndigits must be an integer within ±{_MAX_ROUND_NDIGITS}"
-            raise CodeModeError(msg)
-        res = round(raw, ndigits)
-        if isinstance(res, int):
-            return self._state.check_int(res)
-        return float(res)
+        else:
+            ndigits = args[1]
+            if not _is_strict_int(ndigits) or abs(ndigits) > _MAX_ROUND_NDIGITS:
+                msg = f"round() ndigits must be an integer within ±{_MAX_ROUND_NDIGITS}"
+                raise CodeModeError(msg)
+            res = round(raw, ndigits)
+        return self._state.check_int(res) if isinstance(res, int) else float(res)
 
     def _builtin_range(self, args: "list[Any]", kwargs: "dict[str, Any]") -> "range":
         _check_no_kwargs("range", kwargs)

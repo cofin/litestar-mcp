@@ -15,6 +15,7 @@ import msgspec
 
 from litestar_mcp._cli_compat import load_click_module
 from litestar_mcp.core.serialization import decode_json, format_json
+from litestar_mcp.mcp.cli import _join_base_url_and_path, _parse_header
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -175,12 +176,6 @@ def _validate_no_control_chars(value: "str", *, label: "str") -> "None":
     if any(ch in value for ch in _FORBIDDEN_CONTROL_CHARS):
         msg = f"{label} must not contain newline or NUL characters."
         raise ValueError(msg)
-
-
-def _join_base_url_and_path(base_url: "str", path: "str") -> "str":
-    base = base_url.rstrip("/")
-    route_path = path.strip("/")
-    return f"{base}/{route_path}" if route_path else base
 
 
 def _validate_http_url(url: "str", *, label: "str") -> "str":
@@ -1052,21 +1047,6 @@ def apply_host_install(plan: "InstallPlan", *, dry_run: "bool" = False, backup: 
     )
 
 
-def _parse_header_options(header_values: "tuple[str, ...]") -> "dict[str, str]":
-    parsed: dict[str, str] = {}
-    for item in header_values:
-        if ":" not in item:
-            msg = "Headers must use 'Name: value' format."
-            raise click.BadParameter(msg, param_hint="--header")
-        name, value = item.split(":", 1)
-        cleaned_name = name.strip()
-        if not cleaned_name:
-            msg = "Header name cannot be empty."
-            raise click.BadParameter(msg, param_hint="--header")
-        parsed[cleaned_name] = value.strip()
-    return parsed
-
-
 def _parse_env_options(env_values: "tuple[str, ...]") -> "dict[str, str]":
     parsed: dict[str, str] = {}
     for item in env_values:
@@ -1165,7 +1145,10 @@ def install_command(
             plugin = _get_ctx_plugin(ctx)
             base_path = plugin.config.base_path
 
-    parsed_headers = _parse_header_options(header_values)
+    try:
+        parsed_headers = dict(_parse_header(item) for item in header_values)
+    except click.BadParameter as exc:
+        raise click.BadParameter(exc.message, param_hint="--header") from exc
     parsed_env_vars = _parse_env_options(env_values)
 
     try:

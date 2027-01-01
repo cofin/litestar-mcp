@@ -2,7 +2,6 @@
 
 import asyncio
 import contextlib
-import math
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -12,7 +11,7 @@ from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME, _TokenProviderAuth
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
-from litestar_mcp.mcp.transports.base import BaseMCPClientTransport
+from litestar_mcp.mcp.transports.base import BaseMCPClientTransport, _raise_for_redirect, _validate_positive_finite
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -86,14 +85,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         if raw_url_policy is not None and not isinstance(raw_url_policy, OutboundURLPolicy):
             msg = f"url_policy must be an OutboundURLPolicy instance, got {type(raw_url_policy).__name__}"
             raise TypeError(msg)
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            msg = "timeout must be a positive finite number of seconds"
-            raise ValueError(msg)
+        validated_timeout = _validate_positive_finite(timeout, field_name="timeout")
         if not isinstance(protocol_version, str) or protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
             msg = f"Unsupported MCP protocol version: {protocol_version}"
             raise ValueError(msg)
@@ -123,7 +115,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         self._client_info: dict[str, str] | None = dict(client_info) if client_info is not None else None
         self._max_event_size = max_event_size
         self._capabilities: dict[str, Any] | None = dict(capabilities) if capabilities is not None else None
-        self._timeout = float(timeout)
+        self._timeout = validated_timeout
         self._owned_http_client: httpx.AsyncClient | None = None
         self._mcp_client: MCPStreamableHTTPClient | None = None
         self._dns_validated = False
@@ -185,13 +177,11 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
     async def _reject_redirect_response(self, response: "httpx.Response") -> "None":
         """Refuse HTTP 3xx responses so redirects are never followed or parsed as RPC payloads."""
         if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
-            location = response.headers.get("location", "")
-            msg = f"Outbound Streamable HTTP transport refused HTTP {response.status_code} redirect"
-            if location:
-                msg = f"{msg} to {location!r}"
-            if self._url_policy is not None:
-                raise URLPolicyError(msg)
-            raise MCPClientError(msg)
+            _raise_for_redirect(
+                response,
+                label="Outbound Streamable HTTP transport",
+                error_cls=URLPolicyError if self._url_policy is not None else MCPClientError,
+            )
 
     async def _ensure_open(self) -> "MCPStreamableHTTPClient":
         """Lazily validate live DNS and create the wrapped `MCPStreamableHTTPClient`."""
@@ -219,8 +209,6 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
             active_http_client: httpx.AsyncClient
             if self._custom_client is not None:
                 active_http_client = self._custom_client
-            elif self._owned_http_client is not None:
-                active_http_client = self._owned_http_client
             else:
                 created_owned = http_module_for(self._custom_transport, self._effective_auth).AsyncClient(
                     auth=self._effective_auth,

@@ -30,6 +30,7 @@ from litestar_mcp._http import HTTP_ERRORS, AuthBase, http_module_for
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp.auth.security import generate_pkce_pair
 
 if TYPE_CHECKING:
     from typing import Self
@@ -55,10 +56,6 @@ _AUTH_SCHEME_BEARER = "Bearer"
 _AUTH_METHOD_NONE = "none"
 _AUTH_METHOD_BASIC = "client_secret_basic"
 _AUTH_METHOD_POST = "client_secret_post"
-_PKCE_MIN_LENGTH = 43
-_PKCE_MAX_LENGTH = 128
-_PKCE_DEFAULT_LENGTH = 64
-_PKCE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 _STATE_ENTROPY_BYTES = 32
 _DEFAULT_TOKEN_SKEW_SECONDS = 30.0
 _DEFAULT_TOKEN_TTL_SECONDS = 86_400
@@ -350,9 +347,6 @@ def _validate_redirect_uri(redirect_uri: "str") -> "None":
     except ValueError as exc:
         msg = f"Invalid redirect_uri syntax: {exc}"
         raise ValueError(msg) from exc
-    if parsed.fragment:
-        msg = "redirect_uri must not contain a URI fragment"
-        raise ValueError(msg)
     scheme = parsed.scheme.lower()
     if not scheme or _URI_SCHEME_RE.match(scheme) is None:
         msg = "redirect_uri must be an absolute URI with a valid scheme"
@@ -603,7 +597,7 @@ def parse_www_authenticate_bearer(header_value: "str") -> "dict[str, str]":
     return merged
 
 
-def generate_pkce_s256(length: "int" = _PKCE_DEFAULT_LENGTH) -> "tuple[str, str]":
+def generate_pkce_s256(length: "int" = 64) -> "tuple[str, str]":
     """Generate a cryptographic RFC 7636 PKCE `S256` `(code_verifier, code_challenge)` pair.
 
     Args:
@@ -615,13 +609,7 @@ def generate_pkce_s256(length: "int" = _PKCE_DEFAULT_LENGTH) -> "tuple[str, str]
     Raises:
         ValueError: If `length` is boolean, not an integer, or outside `[43, 128]`.
     """
-    if isinstance(length, bool) or not isinstance(length, int) or not (_PKCE_MIN_LENGTH <= length <= _PKCE_MAX_LENGTH):
-        msg = f"PKCE verifier length must be an integer between {_PKCE_MIN_LENGTH} and {_PKCE_MAX_LENGTH}"
-        raise ValueError(msg)
-    verifier = "".join(secrets.choice(_PKCE_ALPHABET) for _ in range(length))
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return verifier, challenge
+    return generate_pkce_pair(length)
 
 
 def _canonical_resource_uri(url: "str") -> "str":
@@ -1077,12 +1065,12 @@ class OAuthClientProvider(AuthBase):
         self._metadata_cache[server_key] = metadata
         return metadata
 
-    def _select_confidential_auth_method(self, metadata: "_OAuthServerMetadata") -> "str":
-        """Choose `client_secret_basic` or `client_secret_post` according to server metadata."""
+    def _select_auth_method(self, metadata: "_OAuthServerMetadata", client_secret: "str | None") -> "str":
+        """Choose token-endpoint auth method for `client_secret` according to server metadata."""
+        if client_secret is None:
+            return _AUTH_METHOD_NONE
         supported = metadata.token_endpoint_auth_methods_supported
-        if not supported or _AUTH_METHOD_BASIC in supported:
-            return _AUTH_METHOD_BASIC
-        if _AUTH_METHOD_POST in supported:
+        if _AUTH_METHOD_POST in supported and _AUTH_METHOD_BASIC not in supported:
             return _AUTH_METHOD_POST
         return _AUTH_METHOD_BASIC
 
@@ -1104,12 +1092,11 @@ class OAuthClientProvider(AuthBase):
         raw_secret = registration.get("client_secret")
         client_secret = raw_secret if isinstance(raw_secret, str) and raw_secret else self._config.client_secret
         raw_method = registration.get("token_endpoint_auth_method")
-        if isinstance(raw_method, str) and raw_method in {_AUTH_METHOD_NONE, _AUTH_METHOD_BASIC, _AUTH_METHOD_POST}:
-            auth_method = raw_method
-        elif client_secret is not None:
-            auth_method = self._select_confidential_auth_method(metadata)
-        else:
-            auth_method = _AUTH_METHOD_NONE
+        auth_method = (
+            raw_method
+            if isinstance(raw_method, str) and raw_method in {_AUTH_METHOD_NONE, _AUTH_METHOD_BASIC, _AUTH_METHOD_POST}
+            else self._select_auth_method(metadata, client_secret)
+        )
         return _ClientCredentials(
             client_id=client_id, client_secret=client_secret, token_endpoint_auth_method=auth_method
         )
@@ -1118,27 +1105,16 @@ class OAuthClientProvider(AuthBase):
         self, server_key: "str", metadata: "_OAuthServerMetadata"
     ) -> "_ClientCredentials":
         """Resolve OAuth client credentials using CIMD, static config, cached DCR, or fresh RFC 7591 DCR."""
-        if self._config.use_cimd:
-            cimd_id = _validate_cimd_client_id(self._config.client_id, url_policy=self._config.url_policy)
-            auth_method = (
-                self._select_confidential_auth_method(metadata)
-                if self._config.client_secret is not None
-                else _AUTH_METHOD_NONE
+        if self._config.use_cimd or self._config.client_id:
+            client_id = (
+                _validate_cimd_client_id(self._config.client_id, url_policy=self._config.url_policy)
+                if self._config.use_cimd
+                else str(self._config.client_id)
             )
             return _ClientCredentials(
-                client_id=cimd_id, client_secret=self._config.client_secret, token_endpoint_auth_method=auth_method
-            )
-
-        if self._config.client_id is not None and self._config.client_id:
-            auth_method = (
-                self._select_confidential_auth_method(metadata)
-                if self._config.client_secret is not None
-                else _AUTH_METHOD_NONE
-            )
-            return _ClientCredentials(
-                client_id=self._config.client_id,
+                client_id=client_id,
                 client_secret=self._config.client_secret,
-                token_endpoint_auth_method=auth_method,
+                token_endpoint_auth_method=self._select_auth_method(metadata, self._config.client_secret),
             )
 
         cached_registration = await self._storage.get_client_registration(server_key)
@@ -1337,9 +1313,6 @@ class OAuthClientProvider(AuthBase):
             msg = "OAuth callback URL must not contain a URI fragment"
             raise OAuthClientError(msg)
         parsed_callback = urllib.parse.urlsplit(callback_url)
-        if parsed_callback.fragment:
-            msg = "OAuth callback URL must not contain a URI fragment"
-            raise OAuthClientError(msg)
         parsed_redirect = urllib.parse.urlsplit(self._config.redirect_uri)
         if (parsed_callback.scheme.lower(), parsed_callback.netloc.lower(), parsed_callback.path) != (
             parsed_redirect.scheme.lower(),

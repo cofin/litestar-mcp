@@ -29,9 +29,9 @@ from litestar_mcp.core.serialization import decode_json, format_json
 from litestar_mcp.mcp import bridge as bridge_transport
 from litestar_mcp.mcp import stdio as stdio_transport
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME
-from litestar_mcp.mcp.executor import NotCallableInCLIContextError, execute_tool
+from litestar_mcp.mcp.executor import execute_tool
 from litestar_mcp.mcp.service import MCPHandlerService, _validate_tool_arguments
-from litestar_mcp.mcp.validator import MAX_MCP_TOOL_NAME_LENGTH, validate_mcp_readiness
+from litestar_mcp.mcp.validator import MAX_MCP_TOOL_NAME_LENGTH, _resolve_description_bounds, validate_mcp_readiness
 from litestar_mcp.utils import (
     get_handler_function,
     handler_tags,
@@ -168,7 +168,7 @@ class ToolExecutor(click.MultiCommand):  # type: ignore[valid-type,misc,unused-i
             try:
                 result = asyncio.run(_run_in_lifespan())
                 _display_result(self._console, result)
-            except (NotCallableInCLIContextError, ValueError) as e:
+            except ValueError as e:
                 echo_error(
                     f"[bold red]Error executing tool '{cmd_name}':[/bold red]", str(e), console=self._err_console
                 )
@@ -383,28 +383,8 @@ def export_tool_spec(ctx: "click.Context", output_path: "str | None", indent: "i
     )
     tools = service.build_tool_entries()
 
-    cfg = plugin.config
-    has_configured_bounds = (
-        cfg.max_tool_description_length is not None
-        or cfg.max_param_description_length is not None
-        or cfg.max_output_field_description_length is not None
-    )
-    if strict_bounds or has_configured_bounds:
-        max_tool = (
-            cfg.max_tool_description_length
-            if cfg.max_tool_description_length is not None
-            else (1000 if strict_bounds else None)
-        )
-        max_param = (
-            cfg.max_param_description_length
-            if cfg.max_param_description_length is not None
-            else (750 if strict_bounds else None)
-        )
-        max_output = (
-            cfg.max_output_field_description_length
-            if cfg.max_output_field_description_length is not None
-            else (300 if strict_bounds else None)
-        )
+    max_tool, max_param, max_output = _resolve_description_bounds(plugin.config, apply_defaults=strict_bounds)
+    if max_tool is not None or max_param is not None or max_output is not None:
         violations = validate_tool_descriptions(
             tools,
             max_tool_description_length=max_tool,

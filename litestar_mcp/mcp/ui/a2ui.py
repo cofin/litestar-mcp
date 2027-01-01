@@ -235,15 +235,15 @@ def normalize_a2ui_config(value: "bool | A2UIConfig | None") -> "A2UIConfig | No
     raise TypeError(msg)
 
 
-def _validate_surface_id(value: object, *, label: str) -> None:
-    if not isinstance(value, str) or not value.strip():
-        msg = f"{label}.surface_id must be a non-empty string"
-        raise ValueError(msg)
-
-
 def _validate_non_empty_str(value: object, *, label: str) -> None:
     if not isinstance(value, str) or not value.strip():
         msg = f"{label} must be a non-empty string"
+        raise ValueError(msg)
+
+
+def _validate_json_pointer(path: object, *, label: str) -> None:
+    if not isinstance(path, str) or not path.startswith("/"):
+        msg = f"{label} must be an RFC 6901 JSON Pointer starting with '/', got {path!r}"
         raise ValueError(msg)
 
 
@@ -288,18 +288,14 @@ def validate_a2ui_message(message: "A2UIMessage") -> "A2UIMessage":
     if isinstance(op, A2UIAgentFunctionResponse):
         _validate_non_empty_str(op.function_call_id, label="A2UIAgentFunctionResponse.function_call_id")
         if op.surface_id is not msgspec.UNSET:
-            _validate_surface_id(op.surface_id, label="A2UIAgentFunctionResponse")
-        if op.value is not msgspec.UNSET and op.error is not msgspec.UNSET:
-            msg = "A2UIAgentFunctionResponse cannot set both 'value' and 'error'"
-            raise ValueError(msg)
+            _validate_non_empty_str(op.surface_id, label="A2UIAgentFunctionResponse.surface_id")
         return message
 
-    _validate_surface_id(op.surface_id, label=type(op).__name__)
+    _validate_non_empty_str(op.surface_id, label=f"{type(op).__name__}.surface_id")
     if isinstance(op, A2UICreateSurface):
         _validate_non_empty_str(op.catalog_id, label="A2UICreateSurface.catalog_id")
-    if isinstance(op, A2UIUpdateDataModel) and (not isinstance(op.path, str) or not op.path.startswith("/")):
-        msg = f"A2UIUpdateDataModel.path must be a JSON Pointer starting with '/', got {op.path!r}"
-        raise ValueError(msg)
+    if isinstance(op, A2UIUpdateDataModel):
+        _validate_json_pointer(op.path, label="A2UIUpdateDataModel.path")
     if isinstance(op, A2UICallRendererFunction):
         _validate_non_empty_str(op.function_call_id, label="A2UICallRendererFunction.function_call_id")
         _validate_non_empty_str(op.name, label="A2UICallRendererFunction.name")
@@ -311,11 +307,10 @@ def _convert_mapping_to_message(item: "Mapping[str, Any]") -> "A2UIMessage":
         msg = "A2UI message object must include an explicit 'version' key"
         raise ValueError(msg)
     try:
-        converted = msgspec.convert(dict(item), A2UIMessage)
+        return msgspec.convert(dict(item), A2UIMessage)
     except msgspec.ValidationError as exc:
         msg = f"Invalid A2UI message object: {exc}"
         raise ValueError(msg) from exc
-    return validate_a2ui_message(converted)
 
 
 def encode_a2ui_messages(messages: "Sequence[A2UIMessage | Mapping[str, Any]]") -> "bytes":

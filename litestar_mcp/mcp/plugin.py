@@ -69,13 +69,38 @@ if TYPE_CHECKING:
 
     from litestar_mcp.core.tools import Tool
     from litestar_mcp.mcp.app import MCP
-    from litestar_mcp.mcp.auth.proxy import OAuthProxyService
     from litestar_mcp.mcp.completions import CompletionRegistration
     from litestar_mcp.mcp.config import MCPOptKeys
     from litestar_mcp.mcp.providers import Provider
     from litestar_mcp.mcp.transforms import Transform
 
 __all__ = ("TASK_STORE_NAME", "LitestarMCP")
+
+
+def _apply_tool_opt_descriptors(handler_opt: dict[str, Any], tool: "Tool", opt_keys: "MCPOptKeys") -> None:
+    """Populate default tool schema and descriptor keys on ``handler_opt`` from ``tool``."""
+    output_policy = tool.output_schema_policy
+    if output_policy is not None:
+        copied_policy: Any = copy.deepcopy(dict(output_policy)) if isinstance(output_policy, dict) else output_policy
+        handler_opt.setdefault(opt_keys.output_schema, copied_policy)
+    if tool.title:
+        handler_opt.setdefault(opt_keys.tool_title, tool.title)
+    if tool.icons:
+        handler_opt.setdefault(opt_keys.tool_icons, [copy.deepcopy(dict(item)) for item in tool.icons])
+    if tool.meta:
+        handler_opt.setdefault(opt_keys.tool_meta, copy.deepcopy(dict(tool.meta)))
+
+
+def _resolve_prompt_owner(handler: BaseRouteHandler, raw_name: str) -> "tuple[str, str | None]":
+    """Return ``(qualified_name, instructions)`` using an owning ``PromptController`` when present."""
+    owner = (
+        getattr(get_handler_function(handler), "__self__", None)
+        or getattr(handler.fn, "__self__", None)
+        or getattr(handler, "owner", None)
+    )
+    if isinstance(owner, PromptController):
+        return owner.qualify_prompt_name(raw_name), owner.instructions
+    return raw_name, None
 
 
 class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
@@ -134,7 +159,6 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             channels=self._config.subscription_channels,
         )
         self._task_store: MCPTaskStore | None = None
-        self._oauth_proxy_service: OAuthProxyService | None = None
         if self._config.task_config is not None:
             self._ensure_task_store(self._config.task_config)
         self._skill_catalog: SkillCatalog | None = (
@@ -325,19 +349,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         route_handler = build_tool_route_handler(
             tool, base_path=self._config.base_path, guards=guards, dependencies=dependencies
         )
-        opt_keys = self._config.opt_keys
-        output_policy = tool.output_schema_policy
-        if output_policy is not None:
-            copied_policy: Any = (
-                copy.deepcopy(dict(output_policy)) if isinstance(output_policy, dict) else output_policy
-            )
-            route_handler.opt.setdefault(opt_keys.output_schema, copied_policy)
-        if tool.title:
-            route_handler.opt.setdefault(opt_keys.tool_title, tool.title)
-        if tool.icons:
-            route_handler.opt.setdefault(opt_keys.tool_icons, [copy.deepcopy(dict(item)) for item in tool.icons])
-        if tool.meta:
-            route_handler.opt.setdefault(opt_keys.tool_meta, copy.deepcopy(dict(tool.meta)))
+        _apply_tool_opt_descriptors(route_handler.opt, tool, self._config.opt_keys)
 
         if tool.title or tool.icons or tool.meta:
             fn = get_handler_function(route_handler)
@@ -511,7 +523,6 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
 
         router_kwargs: dict[str, Any] = {
             "path": self._config.base_path,
-            "route_handlers": [MCPController],
             "tags": ["mcp"],
             "include_in_schema": self._config.include_in_schema,
             "dependencies": router_deps,
@@ -545,9 +556,9 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             )
             if oauth_config.proxy is not None:
                 proxy_store = oauth_config.proxy.store or resolve_app_store(app_config, OAUTH_PROXY_STORE_NAME)
-                self._oauth_proxy_service = OAuthProxyService(oauth_config.proxy, store=proxy_store)
+                oauth_proxy_service = OAuthProxyService(oauth_config.proxy, store=proxy_store)
                 app_config.route_handlers.append(
-                    build_oauth_proxy_router(self._oauth_proxy_service, include_in_schema=mcp_config.include_in_schema)
+                    build_oauth_proxy_router(oauth_proxy_service, include_in_schema=mcp_config.include_in_schema)
                 )
         router_opt: dict[str, Any] = dict(self._config.route_opt) if self._config.route_opt is not None else {}
         if self._config.auth is not None:
@@ -986,18 +997,49 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         tool_obj = tools_by_name.get(tool_name)
         if tool_obj is None:
             return
-        output_policy = tool_obj.output_schema_policy
-        if output_policy is not None:
-            copied_policy: Any = (
-                copy.deepcopy(dict(output_policy)) if isinstance(output_policy, dict) else output_policy
+        _apply_tool_opt_descriptors(handler_opt, tool_obj, opt_keys)
+
+    def _resolve_resource_registration(
+        self, handler: BaseRouteHandler, resource_name: str, metadata: "dict[str, Any] | None" = None
+    ) -> None:
+        """Register a resource or resource template from handler opt keys and optional metadata."""
+        opt_keys = self._config.opt_keys
+        handler_opt = handler.opt or {}
+        if metadata is not None:
+            dec_meta = metadata
+            dec_uri = metadata.get("resource_uri")
+            dec_template = metadata.get("resource_template")
+            descriptor_meta: dict[str, Any] | None = metadata
+        else:
+            fn = get_handler_function(handler)
+            dec_meta = get_mcp_metadata(handler, kind="resource") or get_mcp_metadata(fn, kind="resource") or {}
+            same_name = dec_meta.get("name") == resource_name
+            dec_uri = dec_meta.get("resource_uri") if same_name else None
+            dec_template = dec_meta.get("resource_template") if same_name else None
+            descriptor_meta = None
+        opt_uri = handler_opt.get(opt_keys.resource_uri)
+        opt_template = handler_opt.get(opt_keys.resource_template)
+        effective_uri = opt_uri if isinstance(opt_uri, str) else (dec_uri if isinstance(dec_uri, str) else None)
+        effective_template = (
+            opt_template if isinstance(opt_template, str) else (dec_template if isinstance(dec_template, str) else None)
+        )
+        if metadata is None and effective_uri is not None and effective_template is not None:
+            msg = (
+                f"Resource '{resource_name}' cannot specify both "
+                f"'{opt_keys.resource_uri}' and '{opt_keys.resource_template}'"
             )
-            handler_opt.setdefault(opt_keys.output_schema, copied_policy)
-        if tool_obj.title:
-            handler_opt.setdefault(opt_keys.tool_title, tool_obj.title)
-        if tool_obj.icons:
-            handler_opt.setdefault(opt_keys.tool_icons, [copy.deepcopy(dict(item)) for item in tool_obj.icons])
-        if tool_obj.meta:
-            handler_opt.setdefault(opt_keys.tool_meta, copy.deepcopy(dict(tool_obj.meta)))
+            raise ValueError(msg)
+        _, template_uri = classify_resource_uri(uri=effective_uri, uri_template=effective_template)
+        version = _resolve_handler_version(handler, "resource", opt_keys, dec_meta)
+        if template_uri is not None:
+            title, icons, meta = resolve_descriptor_fields(
+                handler, kind="resource", opt_keys=opt_keys, metadata=descriptor_meta
+            )
+            self._registry.register_resource_template(
+                resource_name, handler, template_uri, title=title, icons=icons, meta=meta, version=version
+            )
+        else:
+            self._registry.register_resource(resource_name, handler, version=version)
 
     def _register_from_metadata(self, handler: BaseRouteHandler, metadata: dict[str, Any]) -> None:
         """Register MCP handler from extracted metadata."""
@@ -1006,42 +1048,9 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             version = _resolve_handler_version(handler, "tool", opt_keys, metadata)
             self._registry.register_tool(metadata["name"], handler, version=version)
         elif metadata["type"] == "resource":
-            handler_opt = handler.opt or {}
-            uri_key = opt_keys.resource_uri
-            template_key = opt_keys.resource_template
-            dec_uri = metadata.get("resource_uri")
-            dec_template = metadata.get("resource_template")
-            opt_uri = handler_opt.get(uri_key)
-            opt_template = handler_opt.get(template_key)
-            effective_uri = opt_uri if isinstance(opt_uri, str) else (dec_uri if isinstance(dec_uri, str) else None)
-            effective_template = (
-                opt_template
-                if isinstance(opt_template, str)
-                else (dec_template if isinstance(dec_template, str) else None)
-            )
-            _, template_uri = classify_resource_uri(uri=effective_uri, uri_template=effective_template)
-            version = _resolve_handler_version(handler, "resource", opt_keys, metadata)
-            if template_uri is not None:
-                title, icons, meta = resolve_descriptor_fields(
-                    handler, kind="resource", opt_keys=opt_keys, metadata=metadata
-                )
-                self._registry.register_resource_template(
-                    metadata["name"], handler, template_uri, title=title, icons=icons, meta=meta, version=version
-                )
-            else:
-                self._registry.register_resource(metadata["name"], handler, version=version)
+            self._resolve_resource_registration(handler, metadata["name"], metadata=metadata)
         elif metadata["type"] == "prompt":
-            owner = (
-                getattr(get_handler_function(handler), "__self__", None)
-                or getattr(handler.fn, "__self__", None)
-                or getattr(handler, "owner", None)
-            )
-            if isinstance(owner, PromptController):
-                prompt_name = owner.qualify_prompt_name(metadata["name"])
-                instructions = owner.instructions
-            else:
-                prompt_name = metadata["name"]
-                instructions = None
+            prompt_name, instructions = _resolve_prompt_owner(handler, metadata["name"])
             title, icons, meta = resolve_descriptor_fields(handler, kind="prompt", opt_keys=opt_keys, metadata=metadata)
             version = _resolve_handler_version(handler, "prompt", opt_keys, metadata)
             self._registry.register_prompt_handler(
@@ -1065,45 +1074,10 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             self._registry.register_tool(tool_name, handler, version=tool_version)
         resource_name = self._opt_name(handler, opt_keys.resource)
         if resource_name is not None:
-            uri_key = opt_keys.resource_uri
-            template_key = opt_keys.resource_template
-            fn = get_handler_function(handler)
-            dec_meta = get_mcp_metadata(handler, kind="resource") or get_mcp_metadata(fn, kind="resource") or {}
-            dec_uri = dec_meta.get("resource_uri") if dec_meta.get("name") == resource_name else None
-            dec_template = dec_meta.get("resource_template") if dec_meta.get("name") == resource_name else None
-            opt_uri = handler.opt.get(uri_key)
-            opt_template = handler.opt.get(template_key)
-            effective_uri = opt_uri if isinstance(opt_uri, str) else (dec_uri if isinstance(dec_uri, str) else None)
-            effective_template = (
-                opt_template
-                if isinstance(opt_template, str)
-                else (dec_template if isinstance(dec_template, str) else None)
-            )
-            if effective_uri is not None and effective_template is not None:
-                msg = f"Resource '{resource_name}' cannot specify both '{uri_key}' and '{template_key}'"
-                raise ValueError(msg)
-            _, template_uri = classify_resource_uri(uri=effective_uri, uri_template=effective_template)
-            resource_version = _resolve_handler_version(handler, "resource", opt_keys, dec_meta)
-            if template_uri is not None:
-                title, icons, meta = resolve_descriptor_fields(handler, kind="resource", opt_keys=opt_keys)
-                self._registry.register_resource_template(
-                    resource_name, handler, template_uri, title=title, icons=icons, meta=meta, version=resource_version
-                )
-            else:
-                self._registry.register_resource(resource_name, handler, version=resource_version)
+            self._resolve_resource_registration(handler, resource_name)
         raw_name = self._opt_name(handler, opt_keys.prompt)
         if raw_name is not None:
-            owner = (
-                getattr(get_handler_function(handler), "__self__", None)
-                or getattr(handler.fn, "__self__", None)
-                or getattr(handler, "owner", None)
-            )
-            if isinstance(owner, PromptController):
-                prompt_name = owner.qualify_prompt_name(raw_name)
-                instructions = owner.instructions
-            else:
-                prompt_name = raw_name
-                instructions = None
+            prompt_name, instructions = _resolve_prompt_owner(handler, raw_name)
             title, icons, meta = resolve_descriptor_fields(handler, kind="prompt", opt_keys=opt_keys)
             prompt_version = _resolve_handler_version(handler, "prompt", opt_keys)
             self._registry.register_prompt_handler(

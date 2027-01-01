@@ -14,7 +14,7 @@ from litestar.status_codes import HTTP_400_BAD_REQUEST, HTTP_500_INTERNAL_SERVER
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, PromptController, SkillController, _compat, mcp_prompt, prompt
-from litestar_mcp.mcp.executor import MCPToolErrorResult, execute_handler
+from litestar_mcp.mcp.executor import MCPToolErrorResult, execute_tool
 from litestar_mcp.mcp.registry import (
     PromptRegistration,
     Registry,
@@ -1062,7 +1062,7 @@ class TestCaptureAsgiResponseStatusZero:
 
         app = Litestar(route_handlers=[silent_handler])
         with pytest.raises(MCPToolErrorResult) as exc_info:
-            await execute_handler(silent_handler, app, {})
+            await execute_tool(silent_handler, app, {})
         assert exc_info.value.status_code == 500
         assert isinstance(exc_info.value.content, dict)
         assert "without sending" in exc_info.value.content["error"].lower()

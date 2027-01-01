@@ -26,6 +26,7 @@ from urllib.parse import unquote
 from litestar.stores.registry import StoreRegistry
 
 from litestar_mcp.mcp.config import MCPOptKeys
+from litestar_mcp.mcp.skills import _copy_icons, _copy_meta, _normalize_title
 
 if TYPE_CHECKING:
     from typing import Self
@@ -1179,23 +1180,17 @@ def _validate_version(version: "str | None") -> "str | None":
 
 def clean_title(value: "Any") -> "str | None":
     """Return stripped string title when non-empty, otherwise ``None``."""
-    return _clean(value)
+    return _normalize_title(value)
 
 
 def clean_icons(value: "Any") -> "list[dict[str, Any]] | None":
     """Return deep-copied mapping entries from an icon sequence, or ``None``."""
-    if not value or isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
-        return None
-    copied = [copy.deepcopy(dict(item)) for item in value if isinstance(item, Mapping)]
-    return copied or None
+    return _copy_icons(value)
 
 
 def clean_meta(value: "Any") -> "dict[str, Any] | None":
     """Return a deep-copied descriptor ``_meta`` mapping when non-empty, or ``None``."""
-    if not value or not isinstance(value, Mapping):
-        return None
-    copied = copy.deepcopy(dict(value))
-    return copied or None
+    return _copy_meta(value)
 
 
 def _apply_descriptor_metadata(

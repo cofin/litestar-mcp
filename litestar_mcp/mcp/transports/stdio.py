@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import inspect
 import logging
-import math
 import os
 import shutil
 from collections.abc import Mapping
@@ -22,7 +21,14 @@ from litestar_mcp.core.jsonrpc import METHOD_NOT_FOUND, JSONRPCError, error_resp
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.mcp.bridge import DEFAULT_MAX_STDIN_MESSAGE_SIZE
 from litestar_mcp.mcp.client import MCPClientError
-from litestar_mcp.mcp.transports.base import BaseMCPClientTransport
+from litestar_mcp.mcp.transports.base import (
+    BaseMCPClientTransport,
+    _build_jsonrpc_error,
+    _run_async_notification,
+    _validate_no_control_breaks,
+    _validate_positive_finite,
+    _validate_positive_int,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Sequence
@@ -51,13 +57,6 @@ _BLOCKED_EXPLICIT_ENV_KEYS = frozenset({
     "CLASSPATH",
 })
 _BLOCKED_EXPLICIT_ENV_PREFIXES = ("LD_", "DYLD_")
-
-
-def _validate_positive_finite_seconds(value: "Any", field_name: "str") -> "None":
-    """Validate that a timeout value is a positive finite number and not a boolean."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-        msg = f"{field_name} must be a positive finite number of seconds"
-        raise ValueError(msg)
 
 
 def _validate_env_key(key: "Any", *, source: "str") -> "str":
@@ -97,21 +96,11 @@ class StdioServerCommandPolicy(msgspec.Struct, frozen=True, kw_only=True):
         if isinstance(raw_env_keys, (str, bytes)):
             msg = "allowed_env_keys must be a sequence of strings, not a bare str or bytes"
             raise TypeError(msg)
-        raw_max: Any = self.max_frame_bytes
-        if isinstance(raw_max, bool) or not isinstance(raw_max, int) or raw_max <= 0:
-            msg = "max_frame_bytes must be a positive integer"
-            raise ValueError(msg)
-        _validate_positive_finite_seconds(self.request_timeout, "request_timeout")
-        _validate_positive_finite_seconds(self.shutdown_timeout, "shutdown_timeout")
+        _validate_positive_int(self.max_frame_bytes, field_name="max_frame_bytes")
+        _validate_positive_finite(self.request_timeout, field_name="request_timeout")
+        _validate_positive_finite(self.shutdown_timeout, field_name="shutdown_timeout")
         for key in self.allowed_env_keys:
             _validate_env_key(key, source="allowed_env_keys")
-
-
-def _validate_no_control_breaks(value: "str", *, label: "str") -> "None":
-    """Reject NUL bytes and CR/LF line breaks in command or argument strings."""
-    if "\x00" in value or "\r" in value or "\n" in value:
-        msg = f"{label} must not contain NUL bytes or newline characters"
-        raise ValueError(msg)
 
 
 def validate_stdio_command(
@@ -667,14 +656,7 @@ class StdioClientTransport(BaseMCPClientTransport):
         if future is None or future.done():
             return
         if "error" in payload and payload["error"] is not None:
-            raw_error = payload["error"]
-            if isinstance(raw_error, dict):
-                raw_code = raw_error.get("code")
-                code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else None
-                message = str(raw_error.get("message", "Unknown MCP JSON-RPC error"))
-                future.set_exception(MCPClientError(message, code=code, data=raw_error.get("data")))
-            else:
-                future.set_exception(MCPClientError(str(raw_error)))
+            future.set_exception(_build_jsonrpc_error(payload["error"]))
             return
         if "result" not in payload:
             future.set_exception(
@@ -718,7 +700,7 @@ class StdioClientTransport(BaseMCPClientTransport):
         try:
             outcome = handler(message)
             if inspect.isawaitable(outcome):
-                task = asyncio.create_task(self._run_async_notification(outcome, message.get("method")))
+                task = asyncio.create_task(_run_async_notification(outcome, message.get("method"), _logger))
                 self._notification_tasks.add(task)
                 task.add_done_callback(self._notification_tasks.discard)
                 await asyncio.sleep(0)
@@ -726,15 +708,6 @@ class StdioClientTransport(BaseMCPClientTransport):
             raise
         except Exception:
             _logger.exception("Notification handler raised while processing %r", message.get("method"))
-
-    async def _run_async_notification(self, outcome: "Awaitable[None]", method: "Any") -> "None":
-        """Await an async notification handler while isolating user exceptions from the reader loop."""
-        try:
-            await outcome
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            _logger.exception("Async notification handler raised while processing %r", method)
 
     def _fail_pending(self, error: "BaseException") -> "None":
         """Fail every currently pending request future with a fresh copy of `error`."""

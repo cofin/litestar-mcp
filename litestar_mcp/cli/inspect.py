@@ -50,6 +50,7 @@ __all__ = (
     "inspect_command",
     "render_inspect_json",
     "render_inspect_text",
+    "resolve_inspector_base_argv",
     "run_inspector",
 )
 
@@ -378,99 +379,33 @@ def _first_line(text: "str") -> "str":
     return stripped.splitlines()[0].strip() if stripped else ""
 
 
-def _render_server_info_table(report: "InspectReport", console: "Any") -> "None":
-    table = Table(title="Server Info")
-    table.add_column("Property", style="bold", no_wrap=True)
-    table.add_column("Value")
-    table.add_row("Name", report.server_name)
-    table.add_row("Version", report.server_version)
-    table.add_row("Base Path", report.base_path)
-    table.add_row("Supported Versions", ", ".join(report.supported_versions) or "-")
+_NO_WRAP_COLUMNS = frozenset({
+    "Argument",
+    "Capability",
+    "Files",
+    "Name",
+    "Output Schema",
+    "Property",
+    "Ref Type",
+    "Source",
+    "Target",
+    "Task Support",
+    "Template",
+    "URI",
+})
+
+
+def _print_table(console: "Any", title: "str", columns: "Sequence[str]", rows: "Sequence[tuple[str, ...]]") -> "None":
+    table = Table(title=title)
+    for index, header in enumerate(columns):
+        table.add_column(header, style="bold" if index == 0 else None, no_wrap=header in _NO_WRAP_COLUMNS)
+    for row in rows:
+        table.add_row(*row)
     console.print(table)
 
 
-def _render_capabilities_table(report: "InspectReport", console: "Any") -> "None":
-    table = Table(title="Capabilities")
-    table.add_column("Capability", style="bold", no_wrap=True)
-    table.add_column("2026-07-28")
-    table.add_column("2025-11-25")
-    keys = sorted(set(report.capabilities_2026) | set(report.capabilities_2025))
-    for key in keys:
-        val_2026 = (
-            encode_json(report.capabilities_2026[key]).decode("utf-8") if key in report.capabilities_2026 else "-"
-        )
-        val_2025 = (
-            encode_json(report.capabilities_2025[key]).decode("utf-8") if key in report.capabilities_2025 else "-"
-        )
-        table.add_row(key, val_2026, val_2025)
-    console.print(table)
-
-
-def _render_tools_table(report: "InspectReport", console: "Any") -> "None":
-    table = Table(title=f"Tools ({len(report.tools)})")
-    table.add_column("Name", style="bold", no_wrap=True)
-    table.add_column("Required Args")
-    table.add_column("Task Support", no_wrap=True)
-    table.add_column("Output Schema", no_wrap=True)
-    table.add_column("Elicitation")
-    table.add_column("Description")
-    for tool in report.tools:
-        table.add_row(
-            tool.name,
-            ", ".join(tool.required_arguments) or "-",
-            tool.task_support,
-            "yes" if tool.has_output_schema else "no",
-            ", ".join(tool.elicitation_parameters) or "-",
-            _first_line(tool.description) or "-",
-        )
-    console.print(table)
-
-
-def _render_resources_table(report: "InspectReport", console: "Any") -> "None":
-    table = Table(title=f"Resources ({len(report.resources)})")
-    table.add_column("Name", style="bold", no_wrap=True)
-    table.add_column("URI", no_wrap=True)
-    table.add_column("MIME Type")
-    table.add_column("Template", no_wrap=True)
-    for resource in report.resources:
-        table.add_row(resource.name, resource.uri, resource.mime_type, "yes" if resource.is_template else "no")
-    console.print(table)
-
-
-def _render_prompts_table(report: "InspectReport", console: "Any") -> "None":
-    table = Table(title=f"Prompts ({len(report.prompts)})")
-    table.add_column("Name", style="bold", no_wrap=True)
-    table.add_column("Source", no_wrap=True)
-    table.add_column("Arguments")
-    table.add_column("Description")
-    for prompt in report.prompts:
-        table.add_row(
-            prompt.name, prompt.source, ", ".join(prompt.arguments) or "-", _first_line(prompt.description) or "-"
-        )
-    console.print(table)
-
-
-def _render_skills_table(report: "InspectReport", console: "Any") -> "None":
-    table = Table(title=f"Skills ({len(report.skills)})")
-    table.add_column("Name", style="bold", no_wrap=True)
-    table.add_column("Tags")
-    table.add_column("Files", no_wrap=True)
-    table.add_column("Description")
-    for skill in report.skills:
-        table.add_row(
-            skill.name, ", ".join(skill.tags) or "-", str(skill.file_count), _first_line(skill.description) or "-"
-        )
-    console.print(table)
-
-
-def _render_completions_table(report: "InspectReport", console: "Any") -> "None":
-    table = Table(title=f"Completions ({len(report.completions)})")
-    table.add_column("Ref Type", style="bold", no_wrap=True)
-    table.add_column("Target", no_wrap=True)
-    table.add_column("Argument", no_wrap=True)
-    for completion in report.completions:
-        table.add_row(completion.ref_type, completion.target, completion.argument)
-    console.print(table)
+def _cap_cell(caps: "Mapping[str, Any]", key: "str") -> "str":
+    return encode_json(caps[key]).decode("utf-8") if key in caps else "-"
 
 
 def render_inspect_text(report: "InspectReport", console: "Any") -> "None":
@@ -480,13 +415,93 @@ def render_inspect_text(report: "InspectReport", console: "Any") -> "None":
         report: Introspection report to display.
         console: Target console supporting `.print(...)`.
     """
-    _render_server_info_table(report, console)
-    _render_capabilities_table(report, console)
-    _render_tools_table(report, console)
-    _render_resources_table(report, console)
-    _render_prompts_table(report, console)
-    _render_skills_table(report, console)
-    _render_completions_table(report, console)
+    cap_keys = sorted(set(report.capabilities_2026) | set(report.capabilities_2025))
+    _print_table(
+        console,
+        "Server Info",
+        ("Property", "Value"),
+        [
+            ("Name", report.server_name),
+            ("Version", report.server_version),
+            ("Base Path", report.base_path),
+            ("Supported Versions", ", ".join(report.supported_versions) or "-"),
+        ],
+    )
+    _print_table(
+        console,
+        "Capabilities",
+        ("Capability", "2026-07-28", "2025-11-25"),
+        [(k, _cap_cell(report.capabilities_2026, k), _cap_cell(report.capabilities_2025, k)) for k in cap_keys],
+    )
+    _print_table(
+        console,
+        f"Tools ({len(report.tools)})",
+        ("Name", "Required Args", "Task Support", "Output Schema", "Elicitation", "Description"),
+        [
+            (
+                t.name,
+                ", ".join(t.required_arguments) or "-",
+                t.task_support,
+                "yes" if t.has_output_schema else "no",
+                ", ".join(t.elicitation_parameters) or "-",
+                _first_line(t.description) or "-",
+            )
+            for t in report.tools
+        ],
+    )
+    _print_table(
+        console,
+        f"Resources ({len(report.resources)})",
+        ("Name", "URI", "MIME Type", "Template"),
+        [(r.name, r.uri, r.mime_type, "yes" if r.is_template else "no") for r in report.resources],
+    )
+    _print_table(
+        console,
+        f"Prompts ({len(report.prompts)})",
+        ("Name", "Source", "Arguments", "Description"),
+        [(p.name, p.source, ", ".join(p.arguments) or "-", _first_line(p.description) or "-") for p in report.prompts],
+    )
+    _print_table(
+        console,
+        f"Skills ({len(report.skills)})",
+        ("Name", "Tags", "Files", "Description"),
+        [
+            (s.name, ", ".join(s.tags) or "-", str(s.file_count), _first_line(s.description) or "-")
+            for s in report.skills
+        ],
+    )
+    _print_table(
+        console,
+        f"Completions ({len(report.completions)})",
+        ("Ref Type", "Target", "Argument"),
+        [(c.ref_type, c.target, c.argument) for c in report.completions],
+    )
+
+
+def resolve_inspector_base_argv(inspector_command: "str | None" = None) -> "tuple[str, ...]":
+    """Resolve the base argument vector for launching the MCP Inspector.
+
+    Args:
+        inspector_command: Optional override command replacing `npx --yes @modelcontextprotocol/inspector`.
+
+    Returns:
+        Immutable tuple of command-line arguments suitable for `subprocess.run(..., shell=False)`.
+
+    Raises:
+        ValueError: If `inspector_command` is provided but empty after splitting.
+        RuntimeError: If `inspector_command` is omitted and `npx` is not found on `PATH`.
+    """
+    if inspector_command is not None:
+        parsed = shlex.split(inspector_command)
+        if not parsed:
+            msg = "--inspector-command cannot be empty."
+            raise ValueError(msg)
+        return tuple(parsed)
+    npx_path = shutil.which("npx")
+    if npx_path is None:
+        msg = "Could not find 'npx' on PATH. Install Node.js or pass --inspector-command to launch the MCP Inspector."
+        raise RuntimeError(msg)
+    return (npx_path, "--yes", "@modelcontextprotocol/inspector")
 
 
 def build_inspector_launch_argv(
@@ -506,20 +521,7 @@ def build_inspector_launch_argv(
         ValueError: If `inspector_command` or `endpoint` is blank, or `app_path` is missing without `endpoint`.
         RuntimeError: If `inspector_command` is omitted and `npx` is not found on `PATH`.
     """
-    if inspector_command is not None:
-        parsed = shlex.split(inspector_command)
-        if not parsed:
-            msg = "--inspector-command cannot be empty."
-            raise ValueError(msg)
-        base_argv = tuple(parsed)
-    else:
-        npx_path = shutil.which("npx")
-        if npx_path is None:
-            msg = (
-                "Could not find 'npx' on PATH. Install Node.js or pass --inspector-command to launch the MCP Inspector."
-            )
-            raise RuntimeError(msg)
-        base_argv = (npx_path, "--yes", "@modelcontextprotocol/inspector")
+    base_argv = resolve_inspector_base_argv(inspector_command)
 
     if endpoint is not None:
         cleaned_endpoint = endpoint.strip()

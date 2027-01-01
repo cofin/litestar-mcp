@@ -29,7 +29,6 @@ from litestar.status_codes import (
     HTTP_503_SERVICE_UNAVAILABLE,
 )
 
-from litestar_mcp._compat import get_handler_body_field
 from litestar_mcp.core._streaming import StreamCleanupMiddleware, add_stream_cleanup, start_stream
 from litestar_mcp.core.jsonrpc import (
     INVALID_PARAMS,
@@ -46,22 +45,24 @@ from litestar_mcp.core.schema_builder import cached_mcp_header_fields_for_handle
 from litestar_mcp.core.serialization import from_json, to_json
 from litestar_mcp.core.sse import LOG_LEVEL_SEVERITY, StreamLimitExceeded, log_level_allows
 from litestar_mcp.mcp.config import SUPPORTED_PROTOCOL_VERSIONS, MCPConfig
+from litestar_mcp.mcp.executor import _normalize_wire_tool_args
 from litestar_mcp.mcp.registry import PromptRegistration, Registry, evaluate_subscription_authorizer
 from litestar_mcp.mcp.service import (
+    MCP_FALLBACK_SESSION_VERSION,
+    MCP_PROTOCOL_VERSION,
     MISSING_REQUIRED_CLIENT_CAPABILITY,
     MCPHandlerService,
     MCPRequestContext,
+    _make_log_payload,
+    _make_log_publisher,
+    _publish_log_payload,
+    _server_info,
     get_session_store,
 )
 from litestar_mcp.mcp.skills import SkillCatalog  # noqa: TC001
 from litestar_mcp.mcp.tasks import MCPTaskStore  # noqa: TC001
 from litestar_mcp.mcp.ui.a2ui import extract_a2ui_renderer_capabilities, extract_a2ui_renderer_data_model
 from litestar_mcp.utils import get_handler_function, get_mcp_metadata
-from litestar_mcp.utils.handler_signature import (
-    get_advertised_handler_parameters,
-    get_typed_tool_parameters,
-    resolve_tool_argument_aliases,
-)
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
 
 __all__ = (
     "HEADER_MISMATCH",
+    "MCP_FALLBACK_SESSION_VERSION",
     "MCP_METHOD_HEADER",
     "MCP_NAME_HEADER",
     "MCP_OWNER_ID_SCOPE_KEY",
@@ -88,8 +90,6 @@ __all__ = (
     "validate_mcp_request_headers",
 )
 
-MCP_PROTOCOL_VERSION = "2026-07-28"
-MCP_FALLBACK_SESSION_VERSION = "2025-11-25"
 MCP_PROTOCOL_VERSION_HEADER = "MCP-Protocol-Version"
 MCP_SESSION_ID_HEADER = "Mcp-Session-Id"
 """HTTP header carrying the stateful `2025-*` Streamable HTTP session identifier."""
@@ -140,6 +140,7 @@ _BASE64_PREFIX = "=?base64?"
 _BASE64_SUFFIX = "?="
 _MIN_VISIBLE_ASCII = 0x20
 _MAX_VISIBLE_ASCII = 0x7E
+_NOTIFICATION_UNSUPPORTED_MSG = "Client notifications are not supported over Streamable HTTP"
 
 
 def encode_mcp_header_value(value: "str") -> "str":
@@ -227,15 +228,11 @@ class MCPController(Controller):
         if header_version is not None and header_version not in SUPPORTED_PROTOCOL_VERSIONS:
             return _unsupported_version_error(None, header_version)
         if header_version == MCP_PROTOCOL_VERSION:
-            response: Response[Any] = Response(content=b"", status_code=HTTP_204_NO_CONTENT, media_type=MediaType.TEXT)
-            response.headers[MCP_PROTOCOL_VERSION_HEADER] = MCP_PROTOCOL_VERSION
-            return response
+            return _empty_response(HTTP_204_NO_CONTENT, MCP_PROTOCOL_VERSION)
 
         raw_session_id = request.headers.get(MCP_SESSION_ID_HEADER)
         if raw_session_id is None:
-            response = Response(content=b"", status_code=HTTP_204_NO_CONTENT, media_type=MediaType.TEXT)
-            response.headers[MCP_PROTOCOL_VERSION_HEADER] = header_version or MCP_PROTOCOL_VERSION
-            return response
+            return _empty_response(HTTP_204_NO_CONTENT, header_version or MCP_PROTOCOL_VERSION)
 
         sid = raw_session_id.strip()
         owner_id = _request_owner_id(request)
@@ -245,9 +242,7 @@ class MCPController(Controller):
             return _session_not_found_error(None, protocol_version=header_version or MCP_PROTOCOL_VERSION)
 
         await _close_registry_session_streams(registry, sid)
-        response = Response(content=b"", status_code=HTTP_204_NO_CONTENT, media_type=MediaType.TEXT)
-        response.headers[MCP_PROTOCOL_VERSION_HEADER] = header_version or session.protocol_version
-        return response
+        return _empty_response(HTTP_204_NO_CONTENT, header_version or session.protocol_version)
 
     @_mcp_post("/", name="mcp_jsonrpc", status_code=HTTP_200_OK, middleware=[StreamCleanupMiddleware()])
     async def handle_jsonrpc(
@@ -411,16 +406,33 @@ async def _handle_jsonrpc_response(
     if rpc_request.method == "subscriptions/listen":
         return await _subscription_response(request, rpc_request, registry, config, task_store=task_store)
 
-    router = _ensure_router(
-        request.app,
-        config,
-        discovered_tools,
-        discovered_resources,
-        discovered_prompts,
-        registry,
-        task_store,
-        skill_catalog,
-    )
+    app = request.app
+    if not hasattr(app.state, "mcp_router"):
+        middlewares: list[Any] = list(config.middleware)
+        if config.telemetry is not None and config.telemetry.enable_spans:
+            from litestar_mcp.mcp.middleware import TelemetryMiddleware
+
+            if not any(isinstance(mw, TelemetryMiddleware) for mw in middlewares):
+                middlewares.insert(0, TelemetryMiddleware(telemetry=config.telemetry))
+        built = JSONRPCRouter(middleware=middlewares)
+        MCPHandlerService.register_routes(
+            built,
+            lambda: MCPHandlerService(
+                config=config,
+                discovered_tools=discovered_tools,
+                discovered_resources=discovered_resources,
+                discovered_prompts=discovered_prompts,
+                app_ref=app,
+                registry=registry,
+                task_store=task_store,
+                skill_catalog=skill_catalog,
+            ),
+            task_enabled=task_store is not None and config.task_config is not None,
+            skill_catalog=skill_catalog,
+            logging_enabled=config.logging,
+        )
+        app.state.mcp_router = built
+    router: JSONRPCRouter = app.state.mcp_router
     if rpc_request.method not in router.methods:
         fallback_err_version = session.protocol_version if session is not None else MCP_PROTOCOL_VERSION
         err_version = MCP_PROTOCOL_VERSION if is_modern_2026 else (header_version or fallback_err_version)
@@ -436,6 +448,12 @@ async def _handle_jsonrpc_response(
     return await _dispatch_jsonrpc_response(
         request, rpc_request, router, config, registry, is_modern_2026=is_modern_2026, session=session
     )
+
+
+def _empty_response(status_code: "int", protocol_version: "str") -> "Response[Any]":
+    response: Response[Any] = Response(content=b"", status_code=status_code, media_type=MediaType.TEXT)
+    response.headers[MCP_PROTOCOL_VERSION_HEADER] = protocol_version
+    return response
 
 
 def _error(
@@ -741,22 +759,7 @@ def _param_header_error(
     )
     if not header_fields:
         return None
-    normalized_arguments: dict[str, Any] = dict(arguments)
-    if not (getattr(handler, "opt", None) or {}).get("_mcp_raw_tool_args"):
-        is_typed_tool = get_typed_tool_parameters(handler) is not None
-        advertised_params = get_advertised_handler_parameters(handler)
-        resolved_args, consumed, _ = resolve_tool_argument_aliases(
-            arguments, advertised_params, typed_tool=is_typed_tool
-        )
-        normalized_arguments = {key: value for key, value in arguments.items() if key not in consumed}
-        normalized_arguments.update(resolved_args)
-        body_field = get_handler_body_field(handler)
-        body_name = getattr(body_field, "name", None) if body_field is not None else None
-        if not is_typed_tool and body_name is not None and body_name not in normalized_arguments:
-            scalar_names = {param.wire_name for param in advertised_params if param.python_name != body_name}
-            flattened_data = {key: value for key, value in normalized_arguments.items() if key not in scalar_names}
-            if flattened_data:
-                normalized_arguments[body_name] = flattened_data
+    normalized_arguments = _normalize_wire_tool_args(handler, arguments)
     for path, custom_name, _property_schema in header_fields:
         value: Any = normalized_arguments
         present = True
@@ -861,9 +864,7 @@ async def _handle_client_notification(
                 return _session_not_found_error(None, protocol_version=header_version or MCP_PROTOCOL_VERSION)
     fallback_version = session.protocol_version if session is not None else MCP_PROTOCOL_VERSION
     resolved_version = _supported_header_version(header_version) or fallback_version
-    response: Response[Any] = Response(content=b"", status_code=HTTP_202_ACCEPTED, media_type=MediaType.TEXT)
-    response.headers[MCP_PROTOCOL_VERSION_HEADER] = resolved_version
-    return response
+    return _empty_response(HTTP_202_ACCEPTED, resolved_version)
 
 
 async def _resolve_post_session(
@@ -958,24 +959,7 @@ def _resolve_request_logging(
     if log_reporter is not None:
         return resolved_level, log_reporter
 
-    target_session_id = session.session_id if session is not None else None
-
-    async def _default_log_reporter(level: "str", data: "Any", logger_name: "str | None") -> "None":
-        if not registry.has_subscription_manager:
-            return
-        payload: dict[str, Any] = {"level": level, "data": data}
-        if logger_name is not None:
-            payload["logger"] = logger_name
-        await registry.subscription_manager.publish(
-            "notifications/message",
-            payload,
-            owner_id=owner_id,
-            session_id=target_session_id,
-            strict_owner=True,
-            strict_session=True,
-        )
-
-    return resolved_level, _default_log_reporter
+    return resolved_level, _make_log_publisher(registry, owner_id, session.session_id if session is not None else None)
 
 
 def _freeze_request_meta(value: "Any") -> "Any":
@@ -1088,58 +1072,6 @@ def _build_request_context(
     return context
 
 
-def _ensure_router(
-    app: "Litestar",
-    config: "MCPConfig",
-    discovered_tools: "dict[str, Any]",
-    discovered_resources: "dict[str, Any]",
-    discovered_prompts: "dict[str, PromptRegistration]",
-    registry: "Registry",
-    task_store: "MCPTaskStore | None",
-    skill_catalog: "SkillCatalog | None",
-) -> "JSONRPCRouter":
-    if not hasattr(app.state, "mcp_router"):
-        middlewares: list[Any] = list(config.middleware)
-        if config.telemetry is not None and config.telemetry.enable_spans:
-            from litestar_mcp.mcp.middleware import TelemetryMiddleware
-
-            if not any(isinstance(mw, TelemetryMiddleware) for mw in middlewares):
-                middlewares.insert(0, TelemetryMiddleware(telemetry=config.telemetry))
-
-        built = JSONRPCRouter(middleware=middlewares)
-
-        def service() -> "MCPHandlerService":
-            return MCPHandlerService(
-                config=config,
-                discovered_tools=discovered_tools,
-                discovered_resources=discovered_resources,
-                discovered_prompts=discovered_prompts,
-                app_ref=app,
-                registry=registry,
-                task_store=task_store,
-                skill_catalog=skill_catalog,
-            )
-
-        MCPHandlerService.register_routes(
-            built,
-            service,
-            task_enabled=task_store is not None and config.task_config is not None,
-            skill_catalog=skill_catalog,
-            logging_enabled=config.logging,
-        )
-        app.state.mcp_router = built
-    router: JSONRPCRouter = app.state.mcp_router
-    return router
-
-
-def _server_info(app: "Litestar", config: "MCPConfig") -> "dict[str, str]":
-    openapi = app.openapi_config
-    return {
-        "name": config.name or (openapi.title if openapi is not None else "Litestar MCP Server"),
-        "version": openapi.version if openapi is not None else "1.0.0",
-    }
-
-
 def _finalize_result(payload: "dict[str, Any]", *, method: "str", app: "Litestar", config: "MCPConfig") -> "None":
     result = payload.get("result")
     if not isinstance(result, dict):
@@ -1150,13 +1082,6 @@ def _finalize_result(payload: "dict[str, Any]", *, method: "str", app: "Litestar
     if method in _CACHEABLE_METHODS:
         result.setdefault("ttlMs", config.cache_ttl_ms)
         result.setdefault("cacheScope", config.cache_scope)
-
-
-def _notification_unsupported(request_id: "Any") -> "dict[str, Any]":
-    return error_response(
-        request_id,
-        JSONRPCError(code=INVALID_PARAMS, message="Client notifications are not supported over Streamable HTTP"),
-    )
 
 
 async def _dispatch_jsonrpc_response(
@@ -1176,7 +1101,7 @@ async def _dispatch_jsonrpc_response(
         return _error(
             rpc_request.id,
             code=INVALID_PARAMS,
-            message="Client notifications are not supported over Streamable HTTP",
+            message=_NOTIFICATION_UNSUPPORTED_MSG,
             status_code=HTTP_400_BAD_REQUEST,
             protocol_version=MCP_PROTOCOL_VERSION if is_modern_2026 else context.protocol_version,
         )
@@ -1226,20 +1151,11 @@ def _make_progress_log_reporter(
         return None
 
     async def _report_log(level: "str", data: "Any", logger_name: "str | None") -> "None":
-        payload: dict[str, Any] = {"level": level, "data": data}
-        if logger_name is not None:
-            payload["logger"] = logger_name
+        payload = _make_log_payload(level, data, logger_name)
         manager = registry.subscription_manager if registry.has_subscription_manager else None
         if session is not None:
             if manager is not None and (manager.channels is not None or manager.has_session_stream(session.session_id)):
-                await manager.publish(
-                    "notifications/message",
-                    payload,
-                    owner_id=owner_id,
-                    session_id=session.session_id,
-                    strict_owner=True,
-                    strict_session=True,
-                )
+                await _publish_log_payload(manager, payload, owner_id=owner_id, session_id=session.session_id)
                 return
             fallback_level = session.log_level or config.default_log_level
             threshold = meta_level or (
@@ -1249,14 +1165,7 @@ def _make_progress_log_reporter(
             )
         else:
             if manager is not None:
-                await manager.publish(
-                    "notifications/message",
-                    payload,
-                    owner_id=owner_id,
-                    session_id=None,
-                    strict_owner=True,
-                    strict_session=True,
-                )
+                await _publish_log_payload(manager, payload, owner_id=owner_id, session_id=None)
             threshold = meta_level or config.default_log_level
         if log_level_allows(level, threshold):
             try:
@@ -1323,7 +1232,9 @@ def _progress_response(
                 yield ServerSentEventMessage(data=to_json(message))
             result = await owner.result()
             if result is None:
-                result = _notification_unsupported(rpc_request.id)
+                result = error_response(
+                    rpc_request.id, JSONRPCError(code=INVALID_PARAMS, message=_NOTIFICATION_UNSUPPORTED_MSG)
+                )
             _finalize_result(result, method=rpc_request.method, app=app, config=config)
             yield ServerSentEventMessage(data=to_json(result))
         finally:

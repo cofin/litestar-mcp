@@ -107,7 +107,33 @@ else:
     _ElicitationMarkerBase = DI_DEPENDENCY_BASE
 
 
-class Elicit(_ElicitationMarkerBase):
+class _FrozenMarkerMixin(_ElicitationMarkerBase):
+    __slots__ = ()
+
+    def _fields_tuple(self) -> "tuple[Any, ...]":
+        raise NotImplementedError
+
+    def __setattr__(self, name: "str", value: "Any") -> "None":
+        msg = f"cannot assign to field {name!r}"
+        raise FrozenInstanceError(msg)
+
+    def __delattr__(self, name: "str") -> "None":
+        msg = f"cannot delete field {name!r}"
+        raise FrozenInstanceError(msg)
+
+    def __eq__(self, other: "object") -> "bool":
+        if type(other) is not type(self):
+            return NotImplemented
+        return self._fields_tuple() == other._fields_tuple()
+
+    def __hash__(self) -> "int":
+        return hash(self._fields_tuple())
+
+    def __reduce__(self) -> "tuple[Any, ...]":
+        return (type(self), self._fields_tuple())
+
+
+class Elicit(_FrozenMarkerMixin):
     """Declarative `Annotated` marker requesting MCP form or URL elicitation before tool execution."""
 
     __slots__ = ("elicitation_id", "message", "mode", "request_key", "requested_schema", "required_on_decline", "url")
@@ -196,22 +222,6 @@ class Elicit(_ElicitationMarkerBase):
             self.required_on_decline,
         )
 
-    def __setattr__(self, name: "str", value: "Any") -> "None":
-        msg = f"cannot assign to field {name!r}"
-        raise FrozenInstanceError(msg)
-
-    def __delattr__(self, name: "str") -> "None":
-        msg = f"cannot delete field {name!r}"
-        raise FrozenInstanceError(msg)
-
-    def __eq__(self, other: "object") -> "bool":
-        if type(other) is not type(self):
-            return NotImplemented
-        return self._fields_tuple() == other._fields_tuple()
-
-    def __hash__(self) -> "int":
-        return hash(self._fields_tuple())
-
     def __repr__(self) -> "str":
         return (
             f"{type(self).__name__}(message={self.message!r}, mode={self.mode!r}, url={self.url!r}, "
@@ -219,11 +229,8 @@ class Elicit(_ElicitationMarkerBase):
             f"requested_schema={self.requested_schema!r}, required_on_decline={self.required_on_decline!r})"
         )
 
-    def __reduce__(self) -> "tuple[Any, ...]":
-        return (type(self), self._fields_tuple())
 
-
-class Resolve(_ElicitationMarkerBase):
+class Resolve(_FrozenMarkerMixin):
     """Declarative `Annotated` marker delegating parameter resolution to a custom sync/async callable."""
 
     __slots__ = ("mode", "request_key", "resolver")
@@ -265,29 +272,10 @@ class Resolve(_ElicitationMarkerBase):
     def _fields_tuple(self) -> "tuple[Any, ...]":
         return (self.resolver, self.request_key, self.mode)
 
-    def __setattr__(self, name: "str", value: "Any") -> "None":
-        msg = f"cannot assign to field {name!r}"
-        raise FrozenInstanceError(msg)
-
-    def __delattr__(self, name: "str") -> "None":
-        msg = f"cannot delete field {name!r}"
-        raise FrozenInstanceError(msg)
-
-    def __eq__(self, other: "object") -> "bool":
-        if type(other) is not type(self):
-            return NotImplemented
-        return self._fields_tuple() == other._fields_tuple()
-
-    def __hash__(self) -> "int":
-        return hash(self._fields_tuple())
-
     def __repr__(self) -> "str":
         return (
             f"{type(self).__name__}(resolver={self.resolver!r}, request_key={self.request_key!r}, mode={self.mode!r})"
         )
-
-    def __reduce__(self) -> "tuple[Any, ...]":
-        return (type(self), self._fields_tuple())
 
 
 @dataclass(frozen=True, slots=True)
@@ -517,7 +505,7 @@ def build_elicitation_schema(
         ValueError: If `annotation` or `explicit_schema` cannot produce a flat MCP object schema.
     """
     from litestar_mcp.core.schema_builder import type_to_json_schema, unwrap_root_object_schema
-    from litestar_mcp.core.typing import is_dataclass, is_msgspec_struct, is_schema_model
+    from litestar_mcp.core.typing import is_msgspec_struct, is_schema_model
 
     inner_type, nullable, _, extra_metas = _unwrap_elicitation_annotation(annotation)
 

@@ -3,14 +3,16 @@
 import contextlib
 import importlib.util
 import shlex
-import shutil
 import subprocess
 import sys
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Literal, cast
 
 import msgspec
 
 from litestar_mcp._cli_compat import load_click_module
+from litestar_mcp.cli.inspect import resolve_inspector_base_argv
+from litestar_mcp.mcp.cli import _default_bridge_base_url, _join_base_url_and_path
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -86,13 +88,6 @@ def resolve_asgi_server(preferred: "Literal['auto', 'uvicorn', 'granian']" = "au
     return "granian"
 
 
-def _format_endpoint_url(*, host: "str", port: "int", base_path: "str") -> "str":
-    formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
-    base_url = f"http://{formatted_host}:{port}"
-    route_path = base_path.strip("/")
-    return f"{base_url}/{route_path}" if route_path else base_url
-
-
 def build_dev_plan(
     *,
     app_path: "str",
@@ -140,7 +135,9 @@ def build_dev_plan(
         raise ValueError(msg)
 
     resolved_server = resolve_asgi_server(server)
-    endpoint_url = _format_endpoint_url(host=cleaned_host, port=port, base_path=base_path)
+    endpoint_url = _join_base_url_and_path(
+        _default_bridge_base_url(cast("Any", SimpleNamespace(host=cleaned_host, port=port))), base_path
+    )
 
     cleaned_reload_dirs = tuple(directory for directory in reload_dirs if directory)
     if resolved_server == "uvicorn":
@@ -174,21 +171,8 @@ def build_dev_plan(
 
     inspector_argv: tuple[str, ...] | None = None
     if launch_inspector:
-        if inspector_command is not None:
-            parsed_inspector = shlex.split(inspector_command)
-            if not parsed_inspector:
-                msg = "--inspector-command cannot be empty."
-                raise ValueError(msg)
-            inspector_argv = tuple(parsed_inspector)
-        else:
-            npx_path = shutil.which("npx")
-            if npx_path is None:
-                msg = (
-                    "Could not find 'npx' on PATH. Install Node.js or pass --inspector-command "
-                    "to launch the MCP Inspector."
-                )
-                raise RuntimeError(msg)
-            inspector_argv = (npx_path, "--yes", "@modelcontextprotocol/inspector", endpoint_url)
+        base_inspector_argv = resolve_inspector_base_argv(inspector_command)
+        inspector_argv = base_inspector_argv if inspector_command is not None else (*base_inspector_argv, endpoint_url)
 
     return DevServerPlan(
         app_path=cleaned_app_path,

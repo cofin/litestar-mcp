@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from litestar_mcp.mcp.plugin import LitestarMCP
     from litestar_mcp.mcp.providers import ToolDescriptor
     from litestar_mcp.mcp.registry import Registry
+    from litestar_mcp.mcp.ui.a2ui import A2UIConfig, A2UIReservedToolHandler
 
 __all__ = (
     "MAX_MCP_TOOL_NAME_LENGTH",
@@ -93,6 +94,9 @@ _NUMERIC_BOUND_KEYWORDS: tuple[str, ...] = ("minimum", "maximum", "exclusiveMini
 _CONTROL_CHAR_LIMIT = 32
 _ASCII_DEL = 127
 _MAX_SCHEMA_DEPTH = 128
+_DEFAULT_MAX_TOOL_DESCRIPTION_LENGTH = 1000
+_DEFAULT_MAX_PARAM_DESCRIPTION_LENGTH = 750
+_DEFAULT_MAX_OUTPUT_FIELD_DESCRIPTION_LENGTH = 300
 _VIOLATION_TARGET_RE = re.compile(r"^Tool '([^']+)'")
 _VIOLATION_PARAM_RE = re.compile(r"(?:parameter|output field) '([^']+)'")
 _T = TypeVar("_T")
@@ -102,6 +106,47 @@ _RESERVED_A2UI_TOOL_DESCRIPTIONS: dict[str, str] = {
     "a2ui_call_function": "Handle an A2UI surface renderer function invocation.",
     "a2ui_function_response": "Handle an A2UI surface agent function response.",
 }
+
+
+def _active_reserved_a2ui_handlers(a2ui_cfg: "A2UIConfig | None") -> "dict[str, A2UIReservedToolHandler]":
+    """Return active `A2UIConfig` reserved tool callbacks keyed by tool name."""
+    if a2ui_cfg is None or a2ui_cfg.enabled is False:
+        return {}
+    candidates = (
+        ("a2ui_action", a2ui_cfg.action_handler),
+        ("a2ui_error", a2ui_cfg.error_handler),
+        ("a2ui_call_function", a2ui_cfg.call_function_handler),
+        ("a2ui_function_response", a2ui_cfg.function_response_handler),
+    )
+    return {name: handler for name, handler in candidates if handler is not None}
+
+
+def _resolve_description_bounds(
+    config: "MCPConfig",
+    *,
+    max_tool_description_length: "int | None" = None,
+    max_param_description_length: "int | None" = None,
+    max_output_field_description_length: "int | None" = None,
+    apply_defaults: "bool" = True,
+) -> "tuple[int | None, int | None, int | None]":
+    """Resolve effective tool, parameter, and output-field description length bounds."""
+
+    def _pick(override: "int | None", configured: "int | None", default: "int") -> "int | None":
+        if override is not None:
+            return override
+        if configured is not None:
+            return configured
+        return default if apply_defaults else None
+
+    return (
+        _pick(max_tool_description_length, config.max_tool_description_length, _DEFAULT_MAX_TOOL_DESCRIPTION_LENGTH),
+        _pick(max_param_description_length, config.max_param_description_length, _DEFAULT_MAX_PARAM_DESCRIPTION_LENGTH),
+        _pick(
+            max_output_field_description_length,
+            config.max_output_field_description_length,
+            _DEFAULT_MAX_OUTPUT_FIELD_DESCRIPTION_LENGTH,
+        ),
+    )
 
 
 class ValidationIssue(msgspec.Struct, frozen=True, kw_only=True):
@@ -698,9 +743,9 @@ def validate_tool_catalog(
     tools: "Sequence[Mapping[str, Any]]",
     *,
     max_tool_name_length: "int" = MAX_MCP_TOOL_NAME_LENGTH,
-    max_tool_description_length: "int | None" = 1000,
-    max_param_description_length: "int | None" = 750,
-    max_output_field_description_length: "int | None" = 300,
+    max_tool_description_length: "int | None" = _DEFAULT_MAX_TOOL_DESCRIPTION_LENGTH,
+    max_param_description_length: "int | None" = _DEFAULT_MAX_PARAM_DESCRIPTION_LENGTH,
+    max_output_field_description_length: "int | None" = _DEFAULT_MAX_OUTPUT_FIELD_DESCRIPTION_LENGTH,
     require_annotations: "bool" = False,
 ) -> "list[ValidationIssue]":
     """Validate an advertised MCP tool catalog for naming, schemas, annotations, and descriptions.
@@ -1110,33 +1155,25 @@ def _collect_local_tool_entries(
             )
         )
 
-    a2ui_cfg = config.a2ui_config
-    if a2ui_cfg is not None and a2ui_cfg.enabled is not False:
-        reserved_candidates = (
-            ("a2ui_action", a2ui_cfg.action_handler),
-            ("a2ui_error", a2ui_cfg.error_handler),
-            ("a2ui_call_function", a2ui_cfg.call_function_handler),
-            ("a2ui_function_response", a2ui_cfg.function_response_handler),
-        )
-        active_reserved = [(name, fn) for name, fn in reserved_candidates if fn is not None]
-        if active_reserved:
-            from litestar_mcp.mcp.ui.a2ui import a2ui_reserved_tool_meta, a2ui_reserved_tool_schemas
+    active_reserved = _active_reserved_a2ui_handlers(config.a2ui_config)
+    if active_reserved:
+        from litestar_mcp.mcp.ui.a2ui import a2ui_reserved_tool_meta, a2ui_reserved_tool_schemas
 
-            reserved_schemas = a2ui_reserved_tool_schemas()
-            reserved_meta = a2ui_reserved_tool_meta()
-            for name, reserved_handler in sorted(active_reserved):
-                if name in discovered_names or not should_include_handler(name, set(), config):
-                    continue
-                entries.append(
-                    _LocalToolReadinessEntry(
-                        name=name,
-                        description=inspect.getdoc(reserved_handler)
-                        or _RESERVED_A2UI_TOOL_DESCRIPTIONS.get(name, f"Reserved A2UI tool: {name}"),
-                        input_schema=copy.deepcopy(reserved_schemas[name]),
-                        meta=copy.deepcopy(reserved_meta),
-                    )
+        reserved_schemas = a2ui_reserved_tool_schemas()
+        reserved_meta = a2ui_reserved_tool_meta()
+        for name, reserved_handler in sorted(active_reserved.items()):
+            if name in discovered_names or not should_include_handler(name, set(), config):
+                continue
+            entries.append(
+                _LocalToolReadinessEntry(
+                    name=name,
+                    description=inspect.getdoc(reserved_handler)
+                    or _RESERVED_A2UI_TOOL_DESCRIPTIONS.get(name, f"Reserved A2UI tool: {name}"),
+                    input_schema=copy.deepcopy(reserved_schemas[name]),
+                    meta=copy.deepcopy(reserved_meta),
                 )
-            entries.sort(key=lambda item: (item.name, item.version or ""))
+            )
+        entries.sort(key=lambda item: (item.name, item.version or ""))
 
     return entries
 
@@ -1260,24 +1297,11 @@ def validate_mcp_readiness(
         tools = [item.to_catalog_dict() for item in local_entries]
         early_issues = [item.early_issue for item in local_entries if item.early_issue is not None]
 
-    resolved_max_tool_desc = (
-        max_tool_description_length
-        if max_tool_description_length is not None
-        else (config.max_tool_description_length if config.max_tool_description_length is not None else 1000)
-    )
-    resolved_max_param_desc = (
-        max_param_description_length
-        if max_param_description_length is not None
-        else (config.max_param_description_length if config.max_param_description_length is not None else 750)
-    )
-    resolved_max_output_desc = (
-        max_output_field_description_length
-        if max_output_field_description_length is not None
-        else (
-            config.max_output_field_description_length
-            if config.max_output_field_description_length is not None
-            else 300
-        )
+    resolved_max_tool_desc, resolved_max_param_desc, resolved_max_output_desc = _resolve_description_bounds(
+        config,
+        max_tool_description_length=max_tool_description_length,
+        max_param_description_length=max_param_description_length,
+        max_output_field_description_length=max_output_field_description_length,
     )
 
     all_issues: list[ValidationIssue] = [

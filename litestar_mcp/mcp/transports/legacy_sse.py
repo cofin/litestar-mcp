@@ -5,7 +5,6 @@ import contextlib
 import inspect
 import ipaddress
 import logging
-import math
 import urllib.parse
 from typing import TYPE_CHECKING, Any, NoReturn
 from uuid import uuid4
@@ -18,10 +17,25 @@ from litestar_mcp.__metadata__ import __version__
 from litestar_mcp._http import HTTP_ERRORS, http_module_for
 from litestar_mcp.core.serialization import decode_json, encode_json
 from litestar_mcp.core.sse_client import EventSource, ServerSentEvent
-from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp._network import (
+    OutboundURLPolicy,
+    URLPolicyError,
+    _has_control_or_whitespace,
+    _parse_and_check_syntax,
+    resolve_and_validate_url,
+    validate_outbound_url,
+)
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME, _TokenProviderAuth
-from litestar_mcp.mcp.client import MCPClientError
-from litestar_mcp.mcp.transports.base import BaseMCPClientTransport
+from litestar_mcp.mcp.client import MCPClientError, _merge_headers
+from litestar_mcp.mcp.transports.base import (
+    BaseMCPClientTransport,
+    _build_jsonrpc_error,
+    _raise_for_redirect,
+    _raise_for_sse_http_error,
+    _run_async_notification,
+    _validate_positive_finite,
+    _validate_positive_int,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -44,111 +58,26 @@ _SSE_READER_ERRORS: tuple[type[Exception], ...] = (
 _logger = logging.getLogger(__name__)
 _DEFAULT_CLIENT_INFO: dict[str, str] = {"name": "litestar-mcp-client", "version": __version__}
 _DEFAULT_PROTOCOL_VERSION = "2025-03-26"
-_HTTP_DEFAULT_PORT = 80
-_HTTPS_DEFAULT_PORT = 443
-_MIN_PORT = 1
-_MAX_PORT = 65535
-_MIN_PRINTABLE_ASCII = 0x20
-_ASCII_DEL = 0x7F
-_C1_CONTROL_MAX = 0x9F
 _HTTP_SUCCESS_MIN = 200
 _HTTP_REDIRECT_MIN = 300
 _HTTP_ERROR_MIN = 400
 
 
-def _has_control_or_whitespace(value: "str") -> "bool":
-    """Return `True` when `value` contains whitespace or ASCII/C1 control characters."""
-    for ch in value:
-        code = ord(ch)
-        if ch.isspace() or code < _MIN_PRINTABLE_ASCII or _ASCII_DEL <= code <= _C1_CONTROL_MAX:
-            return True
-    return False
-
-
-def _validate_positive_finite(value: "Any", name: "str") -> "float":
-    """Validate that `value` is a positive finite numeric timeout in seconds."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
-        msg = f"{name} must be a positive finite number of seconds"
-        raise ValueError(msg)
-    return float(value)
-
-
-def _normalize_hostname(raw_hostname: "str") -> "str":
-    """Normalize a parsed URL hostname to lowercase ASCII IDNA and compressed IPv6 form."""
-    hostname = raw_hostname.lower()
-    if not hostname.isascii():
-        try:
-            hostname = hostname.encode("idna").decode("ascii").lower()
-        except UnicodeError as exc:
-            msg = f"Legacy SSE URL host {raw_hostname!r} is not a valid IDNA hostname"
-            raise URLPolicyError(msg) from exc
-    if "%" in hostname:
-        msg = f"Legacy SSE URL host {hostname!r} contains a disallowed IPv6 zone identifier"
-        raise URLPolicyError(msg)
+def _extract_origin(url: "str") -> "tuple[str, str, int]":
+    """Parse an HTTP or HTTPS URL without userinfo and return `(scheme, hostname, effective_port)`."""
+    hostname, effective_port = _parse_and_check_syntax(url, allow_insecure_http=True)
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
     try:
         ip = ipaddress.ip_address(hostname)
     except ValueError:
-        return hostname
-    if isinstance(ip, ipaddress.IPv6Address):
-        return ip.compressed
-    return str(ip)
-
-
-def _extract_origin(url: "str") -> "tuple[str, str, int]":
-    """Parse an HTTP or HTTPS URL without userinfo and return `(scheme, hostname, effective_port)`."""
-    if not isinstance(url, str) or not url or _has_control_or_whitespace(url):
-        msg = "Legacy SSE URL must be a non-empty HTTP or HTTPS URL without whitespace or control characters"
-        raise URLPolicyError(msg)
-    if "#" in url:
-        msg = "Legacy SSE URL must not contain a URI fragment"
-        raise URLPolicyError(msg)
-    try:
-        parsed = urllib.parse.urlsplit(url)
-    except ValueError as exc:
-        msg = f"Invalid legacy SSE URL syntax: {exc}"
-        raise URLPolicyError(msg) from exc
-    scheme = parsed.scheme.lower()
-    if scheme not in {"http", "https"}:
-        msg = f"Unsupported legacy SSE URL scheme: {parsed.scheme!r}"
-        raise URLPolicyError(msg)
-    if not parsed.netloc:
-        msg = "Legacy SSE URL must include a valid host"
-        raise URLPolicyError(msg)
-    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
-        msg = "Legacy SSE URL must not contain userinfo credentials"
-        raise URLPolicyError(msg)
-    if "%" in parsed.netloc or "\\" in parsed.netloc:
-        msg = "Legacy SSE URL authority contains disallowed percent or backslash characters"
-        raise URLPolicyError(msg)
-    try:
-        port = parsed.port
-    except ValueError as exc:
-        msg = f"Legacy SSE URL contains an invalid port: {exc}"
-        raise URLPolicyError(msg) from exc
-    if port is not None and not (_MIN_PORT <= port <= _MAX_PORT):
-        msg = f"Legacy SSE URL port must be between {_MIN_PORT} and {_MAX_PORT}"
-        raise URLPolicyError(msg)
-    raw_hostname = parsed.hostname
-    if not raw_hostname:
-        msg = "Legacy SSE URL must include a valid host"
-        raise URLPolicyError(msg)
-    hostname = _normalize_hostname(raw_hostname)
-    effective_port = port if port is not None else (_HTTPS_DEFAULT_PORT if scheme == "https" else _HTTP_DEFAULT_PORT)
-    return scheme, hostname, effective_port
+        return scheme, hostname, effective_port
+    return scheme, ip.compressed if isinstance(ip, ipaddress.IPv6Address) else str(ip), effective_port
 
 
 def _discard_future(future: "asyncio.Future[dict[str, Any]]") -> "None":
     """Consume any unretrieved exception stored on a discarded pending future."""
     if future.done() and not future.cancelled():
         future.exception()
-
-
-def _merge_headers(base: "Mapping[str, str]", overrides: "Mapping[str, str]") -> "dict[str, str]":
-    """Merge HTTP headers case-insensitively so protocol-required headers override caller defaults."""
-    override_keys = {key.lower() for key in overrides}
-    merged = {key: value for key, value in base.items() if key.lower() not in override_keys}
-    merged.update(overrides)
-    return merged
 
 
 class LegacySSEClientTransport(BaseMCPClientTransport):
@@ -212,8 +141,8 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             max_event_size=max_event_size,
             notification_handler=notification_handler,
         )
-        validated_endpoint_timeout = _validate_positive_finite(endpoint_timeout, "endpoint_timeout")
-        validated_request_timeout = _validate_positive_finite(request_timeout, "request_timeout")
+        validated_endpoint_timeout = _validate_positive_finite(endpoint_timeout, field_name="endpoint_timeout")
+        validated_request_timeout = _validate_positive_finite(request_timeout, field_name="request_timeout")
         if url_policy is not None:
             validate_outbound_url(sse_url, policy=url_policy)
         sse_origin = _extract_origin(sse_url)
@@ -290,11 +219,8 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         if not isinstance(protocol_version, str) or not protocol_version.strip():
             msg = "protocol_version must be a non-empty string"
             raise ValueError(msg)
-        if max_event_size is not None and (
-            isinstance(max_event_size, bool) or not isinstance(max_event_size, int) or max_event_size <= 0
-        ):
-            msg = "max_event_size must be a positive integer or None"
-            raise ValueError(msg)
+        if max_event_size is not None:
+            _validate_positive_int(max_event_size, field_name="max_event_size")
 
     async def __aenter__(self) -> "Self":
         """Open the background SSE stream and wait for the server's `event: endpoint` announcement."""
@@ -344,18 +270,10 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         loop = asyncio.get_running_loop()
         future: asyncio.Future[dict[str, Any]] = loop.create_future()
         self._pending[req_id] = future
-        post_headers = _merge_headers(
-            self._headers, {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-        )
         try:
-            response = await self._post_message(http_client, post_endpoint, message, post_headers, method=method)
-            if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
-                self._raise_for_redirect(response, context=f"posting MCP request {method!r}")
-            if response.status_code >= _HTTP_ERROR_MIN:
-                self._raise_for_http_error(response, context=f"posting MCP request {method!r}")
-            if not (_HTTP_SUCCESS_MIN <= response.status_code < _HTTP_REDIRECT_MIN):
-                msg = f"Unexpected HTTP {response.status_code} posting MCP request {method!r}"
-                raise MCPClientError(msg)
+            response = await self._post_and_check(
+                http_client, post_endpoint, message, method=method, context=f"posting MCP request {method!r}"
+            )
 
             inline_result = self._try_extract_inline_response(response, req_id)
             if inline_result is not None:
@@ -382,17 +300,9 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         message: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
         if params is not None:
             message["params"] = dict(params)
-        post_headers = _merge_headers(
-            self._headers, {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        await self._post_and_check(
+            http_client, post_endpoint, message, method=method, context=f"posting MCP notification {method!r}"
         )
-        response = await self._post_message(http_client, post_endpoint, message, post_headers, method=method)
-        if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
-            self._raise_for_redirect(response, context=f"posting MCP notification {method!r}")
-        if response.status_code >= _HTTP_ERROR_MIN:
-            self._raise_for_http_error(response, context=f"posting MCP notification {method!r}")
-        if not (_HTTP_SUCCESS_MIN <= response.status_code < _HTTP_REDIRECT_MIN):
-            msg = f"Unexpected HTTP {response.status_code} posting MCP notification {method!r}"
-            raise MCPClientError(msg)
 
     async def close(self) -> "None":
         """Cancel the background SSE task inside a shielded scope, fail pending futures, and close owned clients."""
@@ -463,8 +373,6 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             active_http_client: httpx.AsyncClient
             if self._custom_client is not None:
                 active_http_client = self._custom_client
-            elif self._owned_http_client is not None:
-                active_http_client = self._owned_http_client
             else:
                 created_owned = http_module_for(self._custom_transport, self._effective_auth).AsyncClient(
                     auth=self._effective_auth,
@@ -526,7 +434,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
                     self._raise_for_redirect(response, context="opening legacy SSE stream")
                 if response.status_code >= _HTTP_ERROR_MIN:
                     raw_body = await response.aread()
-                    self._raise_for_sse_http_error(response.status_code, raw_body)
+                    _raise_for_sse_http_error(response.status_code, raw_body, message="opening legacy SSE stream")
                 event_source = EventSource(response, max_event_size=self._max_event_size)
                 async for sse_event in event_source:
                     await self._handle_sse_event(sse_event)
@@ -590,7 +498,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         if future is None or future.done():
             return
         if payload.get("error") is not None:
-            future.set_exception(self._build_jsonrpc_error(payload["error"]))
+            future.set_exception(_build_jsonrpc_error(payload["error"]))
         else:
             result_val = payload.get("result", {})
             future.set_result(result_val if isinstance(result_val, dict) else {})
@@ -624,7 +532,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         try:
             outcome = handler(payload)
             if inspect.isawaitable(outcome):
-                task = asyncio.create_task(self._run_async_notification(outcome, payload.get("method")))
+                task = asyncio.create_task(_run_async_notification(outcome, payload.get("method"), _logger))
                 self._notification_tasks.add(task)
                 task.add_done_callback(self._notification_tasks.discard)
                 await asyncio.sleep(0)
@@ -633,14 +541,28 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         except Exception:
             _logger.exception("Notification handler raised while processing %r", payload.get("method"))
 
-    async def _run_async_notification(self, outcome: "Awaitable[None]", method: "Any") -> "None":
-        """Await an async notification handler while isolating user exceptions from the reader loop."""
-        try:
-            await outcome
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            _logger.exception("Async notification handler raised while processing %r", method)
+    async def _post_and_check(
+        self,
+        http_client: "httpx.AsyncClient",
+        post_endpoint: "str",
+        message: "dict[str, Any]",
+        *,
+        method: "str",
+        context: "str",
+    ) -> "httpx.Response":
+        """Send a JSON-RPC `POST` and reject redirects, HTTP errors, and non-2xx statuses."""
+        post_headers = _merge_headers(
+            self._headers, {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        )
+        response = await self._post_message(http_client, post_endpoint, message, post_headers, method=method)
+        if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
+            self._raise_for_redirect(response, context=context)
+        if response.status_code >= _HTTP_ERROR_MIN:
+            self._raise_for_http_error(response, context=context)
+        if not (_HTTP_SUCCESS_MIN <= response.status_code < _HTTP_REDIRECT_MIN):
+            msg = f"Unexpected HTTP {response.status_code} {context}"
+            raise MCPClientError(msg)
+        return response
 
     async def _post_message(
         self,
@@ -680,7 +602,7 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
         if body.get("id") != req_id and not (has_error and body.get("id") is None):
             return None
         if has_error:
-            raise self._build_jsonrpc_error(body["error"])
+            raise _build_jsonrpc_error(body["error"])
         result_val = body.get("result", {})
         return result_val if isinstance(result_val, dict) else {}
 
@@ -707,52 +629,23 @@ class LegacySSEClientTransport(BaseMCPClientTransport):
             msg = "Invalid JSON payload returned by legacy SSE MCP server"
             raise MCPClientError(msg) from exc
 
-    @staticmethod
-    def _build_jsonrpc_error(error_payload: "Any") -> "MCPClientError":
-        """Convert a JSON-RPC 2.0 `error` object into `MCPClientError`."""
-        if isinstance(error_payload, dict):
-            raw_code = error_payload.get("code")
-            code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else None
-            return MCPClientError(
-                str(error_payload.get("message", "MCP error")), code=code, data=error_payload.get("data")
-            )
-        return MCPClientError(str(error_payload))
-
     def _raise_for_redirect(self, response: "httpx.Response", *, context: "str") -> "NoReturn":
         """Raise `URLPolicyError` or `MCPClientError` describing a refused HTTP `3xx` redirect."""
-        location = response.headers.get("location", "")
-        msg = f"Outbound legacy SSE transport refused HTTP {response.status_code} redirect while {context}"
-        if location:
-            msg = f"{msg} to {location!r}"
-        if self._url_policy is not None:
-            raise URLPolicyError(msg)
-        raise MCPClientError(msg)
+        _raise_for_redirect(
+            response,
+            label="Outbound legacy SSE transport",
+            error_cls=URLPolicyError if self._url_policy is not None else MCPClientError,
+            context=context,
+        )
 
-    @classmethod
-    def _raise_for_http_error(cls, response: "httpx.Response", *, context: "str") -> "NoReturn":
+    @staticmethod
+    def _raise_for_http_error(response: "httpx.Response", *, context: "str") -> "NoReturn":
         """Raise `MCPClientError` for HTTP `>= 400` `POST` responses, preserving JSON-RPC error envelopes."""
         err_body: Any = None
         if response.content:
             with contextlib.suppress(SerializationException, ValueError, TypeError):
                 err_body = decode_json(response.content)
         if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict):
-            raise cls._build_jsonrpc_error(err_body["error"])
+            raise _build_jsonrpc_error(err_body["error"])
         msg = f"HTTP {response.status_code} while {context}"
-        raise MCPClientError(msg)
-
-    @classmethod
-    def _raise_for_sse_http_error(cls, status_code: "int", raw_body: "bytes") -> "NoReturn":
-        """Raise `MCPClientError` for HTTP `>= 400` responses when opening the `GET` SSE stream."""
-        err_body: Any = None
-        if raw_body:
-            with contextlib.suppress(SerializationException, ValueError, TypeError):
-                err_body = decode_json(raw_body)
-        if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict):
-            err = err_body["error"]
-            raw_code = err.get("code")
-            code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else None
-            detail = str(err.get("message", "MCP error"))
-            msg = f"HTTP {status_code}: {detail}"
-            raise MCPClientError(msg, code=code, data=err.get("data"))
-        msg = f"HTTP {status_code} opening legacy SSE stream"
         raise MCPClientError(msg)

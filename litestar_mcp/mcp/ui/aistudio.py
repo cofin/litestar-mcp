@@ -499,18 +499,6 @@ def _write_aistudio_dir(
     return root_resolved
 
 
-def _write_aistudio_files(
-    output_path: "Path", files: "Mapping[str, str]", *, output_format: "Literal['dir', 'zip']", overwrite: "bool"
-) -> "Path":
-    """Validate target filesystem invariants and write rendered project files safely."""
-    validated_entries: list[tuple[PurePosixPath, str]] = [
-        (_validate_relative_export_path(rel_path), content) for rel_path, content in sorted(files.items())
-    ]
-    if output_format == "zip":
-        return _write_aistudio_zip(output_path, validated_entries, overwrite=overwrite)
-    return _write_aistudio_dir(output_path, validated_entries, overwrite=overwrite)
-
-
 def export_aistudio_project(
     app_or_plugin: "Litestar | LitestarMCP | MCP",
     output_path: "str | Path",
@@ -546,7 +534,12 @@ def export_aistudio_project(
     resolved_format: Literal["dir", "zip"] = (
         "zip" if output_format == "zip" or (output_format == "auto" and target_path.suffix.lower() == ".zip") else "dir"
     )
-    written_path = _write_aistudio_files(target_path, files, output_format=resolved_format, overwrite=overwrite)
+    validated_entries = [(PurePosixPath(rel_path), content) for rel_path, content in files.items()]
+    written_path = (
+        _write_aistudio_zip(target_path, validated_entries, overwrite=overwrite)
+        if resolved_format == "zip"
+        else _write_aistudio_dir(target_path, validated_entries, overwrite=overwrite)
+    )
     return AIStudioExportResult(
         output_path=written_path,
         output_format=resolved_format,

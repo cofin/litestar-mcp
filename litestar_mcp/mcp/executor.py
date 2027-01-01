@@ -30,12 +30,7 @@ from urllib.parse import quote, urlencode
 from litestar import Litestar, Request
 from litestar.connection import ASGIConnection
 from litestar.datastructures import State
-from litestar.exceptions import (
-    HTTPException,
-    ImproperlyConfiguredException,
-    PermissionDeniedException,
-    SerializationException,
-)
+from litestar.exceptions import HTTPException, PermissionDeniedException, SerializationException
 from litestar.response import Response
 from litestar.serialization import get_serializer
 from litestar.types.empty import Empty
@@ -84,9 +79,7 @@ __all__ = (
     "MCPHandlerResponse",
     "MCPPathParamCoercionError",
     "MCPToolErrorResult",
-    "NotCallableInCLIContextError",
     "blank_http_scope",
-    "execute_handler",
     "execute_handler_response",
     "execute_tool",
     "register_route_path_parameters",
@@ -147,19 +140,6 @@ class MCPHandlerResponse:
     """Resolved MIME media type from the `content-type` response header."""
     explicit_response_media_type: "bool" = False
     """Whether an explicit HTTP `Response(..., media_type=...)` supplied the media type."""
-
-
-class NotCallableInCLIContextError(ImproperlyConfiguredException):
-    """Raised when a tool cannot be dispatched in stdio / CLI mode."""
-
-    def __init__(self, handler_name: "str", reason: "str") -> "None":
-        """Initialize the exception.
-
-        Args:
-            handler_name: Name of the handler that cannot be called.
-            reason: Human-readable explanation.
-        """
-        super().__init__(f"Tool '{handler_name}' cannot be called from the CLI: {reason}")
 
 
 class MCPPathParamCoercionError(ValueError):
@@ -279,10 +259,38 @@ async def execute_tool(
             renders ``status_code >= 400``. The ``content`` attribute carries
             the already-rendered payload for the JSON-RPC route layer.
     """
+    return (
+        await _dispatch_handler(
+            handler, app, tool_args, request=request, config=config, tool_name=tool_name, mcp_context=mcp_context
+        )
+    ).content
+
+
+async def execute_handler_response(
+    handler: "BaseRouteHandler",
+    app: "Litestar",
+    tool_args: "dict[str, Any]",
+    *,
+    request: "Request[Any, Any, Any] | None" = None,
+    mcp_context: "Any | None" = None,
+) -> "MCPHandlerResponse":
+    """Execute a handler and return raw response bytes plus decoded content."""
+    return await _dispatch_handler(handler, app, tool_args, request=request, mcp_context=mcp_context)
+
+
+async def _dispatch_handler(
+    handler: "BaseRouteHandler",
+    app: "Litestar",
+    tool_args: "dict[str, Any]",
+    *,
+    request: "Request[Any, Any, Any] | None" = None,
+    config: "MCPConfig | None" = None,
+    tool_name: "str | None" = None,
+    mcp_context: "Any | None" = None,
+) -> "MCPHandlerResponse":
+    """Build a dispatch request, run the handler pipeline, and emit tool-call hooks."""
     path_parameters = _find_route_path_parameters(app, handler)
     started_at: float | None = None
-    response: MCPHandlerResponse
-
     dispatch_request: Request[Any, Any, Any] | None = None
 
     async def run_after_tool_call(*, result: "Any", exception: "Exception | None") -> "None":
@@ -312,7 +320,7 @@ async def execute_tool(
             dispatch_request = request_cls(cast("Any", dispatch_scope), receive=cast("Any", receive))
 
             await _run_before_tool_call(config, tool_name, tool_args, dispatch_request)
-            started_at = perf_counter()
+            started_at = perf_counter() if config is not None and tool_name is not None else None
 
             response = await _run_handler_pipeline(handler, app, path_parameters, dispatch_request, stack)
     except Exception as exc:
@@ -324,36 +332,7 @@ async def execute_tool(
         await run_after_tool_call(result=None, exception=error_result)
         raise error_result
     await run_after_tool_call(result=response.content, exception=None)
-    return response.content
-
-
-async def execute_handler_response(
-    handler: "BaseRouteHandler",
-    app: "Litestar",
-    tool_args: "dict[str, Any]",
-    *,
-    request: "Request[Any, Any, Any] | None" = None,
-    mcp_context: "Any | None" = None,
-) -> "MCPHandlerResponse":
-    """Execute a handler and return raw response bytes plus decoded content."""
-    path_parameters = _find_route_path_parameters(app, handler)
-    async with AsyncExitStack() as stack:
-        base_scope: dict[str, Any] | None = cast("dict[str, Any]", request.scope) if request is not None else None
-        dispatch_scope, receive = _build_dispatch_scope(
-            handler, tool_args, base_scope=base_scope, app=app, path_parameters=path_parameters, mcp_context=mcp_context
-        )
-        request_cls = resolve_handler_request_class(handler)
-        dispatch_request: Request[Any, Any, Any] = request_cls(
-            cast("Any", dispatch_scope), receive=cast("Any", receive)
-        )
-        response = await _run_handler_pipeline(handler, app, path_parameters, dispatch_request, stack)
-
-    if response.status_code >= _ERROR_STATUS_FLOOR:
-        raise MCPToolErrorResult(response.content, status_code=response.status_code)
     return response
-
-
-execute_handler = execute_tool
 
 
 def blank_http_scope(app: "Litestar") -> "dict[str, Any]":
@@ -626,14 +605,15 @@ async def _run_after_tool_call(
 async def _capture_asgi_response(
     asgi_app: "Any", request: "Request[Any, Any, Any]", *, explicit_response_media_type: "bool" = False
 ) -> "MCPHandlerResponse":
-    """Drive an ASGIApp against a sink-send, returning (content, status_code).
+    """Drive an ASGIApp against a sink-send, returning an `MCPHandlerResponse`.
 
-    ``handler.to_response`` returns an `ASGIResponse`. We invoke it
-    with the dispatch request's scope/receive and a send callable that
-    captures the ``http.response.start`` / ``http.response.body`` messages.
-    The body is decoded as JSON; if the handler returned a non-JSON media
-    type we surface a generic ``{"error": ..., "media_type": ...}`` payload
-    with ``status_code=500`` so JSON-RPC callers see a well-formed error.
+    Invokes ``asgi_app`` with the dispatch request's scope and receive plus a
+    send callable that captures ``http.response.start`` and
+    ``http.response.body`` messages. Decodes JSON bodies for JSON media types,
+    UTF-8 text (falling back to raw ``bytes``) for text media types, and raw
+    ``bytes`` otherwise. Empty bodies yield ``content=None``; missing ASGI
+    responses and invalid JSON payloads yield an ``{"error": ...}`` dict with
+    ``status_code=500``.
     """
     status_code = 0
     media_type = ""
@@ -851,27 +831,22 @@ def _find_route_path_parameters(app: "Litestar", handler: "BaseRouteHandler") ->
 def _coerce_path_params(
     path_parameters: "dict[str, PathParameterDefinition]", raw_values: "dict[str, Any]"
 ) -> "dict[str, Any]":
-    """Coerce raw path-param strings to their declared types via Litestar.
+    """Coerce raw path-parameter values using each route definition's parser.
 
-    Uses `litestar._asgi.routing_trie.traversal.parse_path_params`, the
-    same ``@lru_cache(1024)``-memoized helper Litestar's ASGI router runs on
-    every inbound request. Covers every built-in parser (``uuid``, ``int``,
-    ``float``, ``decimal``, ``date``, ``datetime``, ``time``, ``timedelta``,
-    ``path``) plus custom parsers registered on the app.
+    Invokes ``defn.parser(str(raw_val))`` directly for each present parameter
+    whose `PathParameterDefinition` defines a parser, and converts values to
+    ``str`` when ``defn.parser`` is ``None``. Returns ``dict(raw_values)``
+    unchanged when ``path_parameters`` or ``raw_values`` is empty.
 
     Args:
-        path_parameters: The owning route's ``path_parameters`` dict — each
-            value is a `litestar.types.internal_types.PathParameterDefinition`
-            carrying the parser callable (``None`` for plain ``str``).
+        path_parameters: The owning route's ``path_parameters`` mapping.
         raw_values: Subset of ``tool_args`` that matched path-parameter names.
 
     Returns:
-        A new dict with each value parsed to its declared type. Values for
-        which the route declares no parser (e.g. ``{name:str}``) pass through
-        unchanged because ``PathParameterDefinition.parser`` is ``None``.
+        A new dict with each present path parameter coerced.
 
     Raises:
-        MCPPathParamCoercionError: When a value cannot be parsed.
+        MCPPathParamCoercionError: When a parser raises ``ValueError`` or ``TypeError``.
     """
     if not path_parameters or not raw_values:
         return dict(raw_values)
@@ -906,6 +881,29 @@ def _substitute_path(template: "str", path_params: "dict[str, Any]") -> "str":
         return str(path_params[name]) if name in path_params else match.group(0)
 
     return _PATH_PLACEHOLDER_RE.sub(_replace, template)
+
+
+def _resolve_tool_body_name(handler: "BaseRouteHandler") -> "str | None":
+    body_field = get_handler_body_field(handler)
+    return getattr(body_field, "name", None) if body_field is not None else None
+
+
+def _normalize_wire_tool_args(handler: "BaseRouteHandler", arguments: "dict[str, Any]") -> "dict[str, Any]":
+    """Resolve scalar aliases and flatten non-scalar fields under the handler body name."""
+    if (getattr(handler, "opt", None) or {}).get("_mcp_raw_tool_args"):
+        return dict(arguments)
+    is_typed_tool = get_typed_tool_parameters(handler) is not None
+    advertised_params = get_advertised_handler_parameters(handler)
+    resolved_args, consumed, _ = resolve_tool_argument_aliases(arguments, advertised_params, typed_tool=is_typed_tool)
+    normalized = {key: value for key, value in arguments.items() if key not in consumed}
+    normalized.update(resolved_args)
+    body_name = _resolve_tool_body_name(handler)
+    if not is_typed_tool and body_name is not None and body_name not in normalized:
+        scalar_names = {param.wire_name for param in advertised_params if param.python_name != body_name}
+        flattened_data = {key: value for key, value in normalized.items() if key not in scalar_names}
+        if flattened_data:
+            normalized[body_name] = flattened_data
+    return normalized
 
 
 def _split_tool_args(
@@ -971,8 +969,7 @@ def _split_tool_args(
     body_payload: Any = None
     body_supplied = False
     raw_tool_args = bool((getattr(handler, "opt", None) or {}).get("_mcp_raw_tool_args"))
-    body_field = get_handler_body_field(handler)
-    body_param_name = getattr(body_field, "name", None) if body_field is not None else None
+    body_param_name = _resolve_tool_body_name(handler)
     if body_param_name is not None:
         if body_param_name in remaining:
             body_payload = remaining[body_param_name]

@@ -14,6 +14,7 @@ import yaml
 
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCErrorException
 from litestar_mcp.mcp import openapi_import as openapi_import_module
+from litestar_mcp.mcp._http_headers import validate_header_pair
 from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError
 from litestar_mcp.mcp.openapi_import import OpenAPIImportConfig, OpenAPIProvider, import_openapi, resolve_openapi_refs
 from litestar_mcp.mcp.providers import Provider
@@ -961,9 +962,9 @@ def test_join_base_url_enforces_base_path_prefix() -> None:
     ],
 )
 def test_validate_header_pair_rejects_invalid_header_names_and_values(bad_name: str, bad_value: str) -> None:
-    """`_validate_header_pair` rejects colons, whitespace, and CR/LF/NUL in header names and values."""
+    """`validate_header_pair` rejects colons, whitespace, and CR/LF/NUL in header names and values."""
     with pytest.raises(ValueError):
-        openapi_import_module._validate_header_pair(bad_name, bad_value)
+        validate_header_pair(bad_name, bad_value)
 
 
 @pytest.mark.asyncio

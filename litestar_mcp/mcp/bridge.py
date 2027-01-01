@@ -22,14 +22,19 @@ from litestar_mcp.core.jsonrpc import JSONRPCError, error_response
 from litestar_mcp.core.schema_builder import _HEADER_TOKEN, iter_mcp_header_fields
 from litestar_mcp.core.serialization import from_json, to_json
 from litestar_mcp.core.sse_client import EventSource
-from litestar_mcp.mcp.client import mcp_request_headers, mcp_request_timeout, prepare_mcp_request
+from litestar_mcp.mcp.client import (
+    _extract_mcp_param_headers,
+    _paginate_items,
+    mcp_request_headers,
+    mcp_request_timeout,
+    prepare_mcp_request,
+)
 from litestar_mcp.mcp.routes import (
     MCP_FALLBACK_SESSION_VERSION,
     MCP_METHOD_HEADER,
     MCP_PROTOCOL_VERSION,
     MCP_PROTOCOL_VERSION_HEADER,
     MCP_SESSION_ID_HEADER,
-    encode_mcp_header_value,
 )
 
 if TYPE_CHECKING:
@@ -48,7 +53,6 @@ _SEQUENTIAL_BRIDGE_METHODS = frozenset({
 })
 BEARER_TOKEN_PREFIX = "Bearer "  # noqa: S105
 DEFAULT_AUTH_HEADER_NAME = "Authorization"
-_MAX_PAGINATION_PAGES = 1000
 
 __all__ = (
     "BEARER_TOKEN_PREFIX",
@@ -231,7 +235,6 @@ class _StreamableHTTPBridgeClient:
         stdout: ByteSendStream,
         stderr: Any,
         max_event_size: int | None,
-        follow_redirects: bool = False,
     ) -> None:
         self._endpoint = endpoint
         self._stdout = stdout
@@ -243,7 +246,7 @@ class _StreamableHTTPBridgeClient:
             headers=dict(headers or {}),
             timeout=http_mod.Timeout(timeout, read=sse_read_timeout),
             auth=auth,
-            follow_redirects=follow_redirects,
+            follow_redirects=False,
             transport=transport,
         )
         self._tool_headers: dict[str, list[tuple[tuple[str, ...], str]]] | None = None
@@ -501,29 +504,14 @@ class _StreamableHTTPBridgeClient:
             return {}
         if self._tool_headers is None:
             await self._load_tool_headers()
-        headers: dict[str, str] = {}
-        for path, header_name in (self._tool_headers or {}).get(tool_name, ()):
-            if not _HEADER_TOKEN.fullmatch(header_name):
-                continue
-            value: Any = arguments
-            for part in path:
-                if not isinstance(value, dict) or part not in value:
-                    break
-                value = value[part]
-            else:
-                if value is not None:
-                    rendered = ("true" if value else "false") if isinstance(value, bool) else str(value)
-                    headers[f"Mcp-Param-{header_name}"] = encode_mcp_header_value(rendered)
-        return headers
+        return _extract_mcp_param_headers((self._tool_headers or {}).get(tool_name, ()), arguments)
 
     async def _load_tool_headers(self) -> None:
         async with self._tool_headers_lock:
             if self._tool_headers is not None:
                 return
-            cache: dict[str, list[tuple[tuple[str, ...], str]]] = {}
-            cursor: str | None = None
-            seen_cursors: set[str] = set()
-            for page in range(_MAX_PAGINATION_PAGES):
+
+            async def _fetch(page: int, cursor: str | None) -> "dict[str, Any] | None":
                 params = {"cursor": cursor} if cursor is not None else {}
                 request = self._prepare_message({
                     "jsonrpc": "2.0",
@@ -544,23 +532,21 @@ class _StreamableHTTPBridgeClient:
                 response.raise_for_status()
                 payload = from_json(response.content)
                 result = payload.get("result") if isinstance(payload, dict) else None
-                for tool in result.get("tools", ()) if isinstance(result, dict) else ():
-                    if isinstance(tool, dict) and isinstance(tool.get("name"), str):
-                        raw_schema = tool.get("inputSchema")
-                        cache[tool["name"]] = (
-                            [
-                                (path, header)
-                                for path, header, _ in iter_mcp_header_fields(raw_schema)
-                                if _HEADER_TOKEN.fullmatch(header)
-                            ]
-                            if isinstance(raw_schema, dict)
-                            else []
-                        )
-                next_cursor = result.get("nextCursor") if isinstance(result, dict) else None
-                if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen_cursors:
-                    break
-                seen_cursors.add(next_cursor)
-                cursor = next_cursor
+                return result if isinstance(result, dict) else None
+
+            cache: dict[str, list[tuple[tuple[str, ...], str]]] = {}
+            for tool in await _paginate_items(_fetch, "tools"):
+                if isinstance(tool, dict) and isinstance(tool.get("name"), str):
+                    raw_schema = tool.get("inputSchema")
+                    cache[tool["name"]] = (
+                        [
+                            (path, header)
+                            for path, header, _ in iter_mcp_header_fields(raw_schema)
+                            if _HEADER_TOKEN.fullmatch(header)
+                        ]
+                        if isinstance(raw_schema, dict)
+                        else []
+                    )
             self._tool_headers = cache
 
     async def _consume_sse_response(
