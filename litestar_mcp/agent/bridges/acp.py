@@ -408,7 +408,7 @@ def acp_to_a2a(
         path: Route path or absolute URL for the A2A JSON-RPC endpoint.
         cwd: Workspace working directory passed to `client.new_session` per A2A context.
         task_store: Optional A2A `TaskStore` override. Defaults to an owner-scoped
-            `InMemoryTaskStore`.
+            `BoundedInMemoryTaskStore`.
         owner_resolver: Optional callable resolving owner string from `ServerCallContext`.
         context_builder: Optional `(request, context)` callback forwarded to `A2AConfig`.
         auth: Optional authentication policy merged into `opt["auth"]` on A2A routes.
@@ -424,17 +424,25 @@ def acp_to_a2a(
     """
     try:
         from a2a.server.request_handlers import DefaultRequestHandler
-        from a2a.server.tasks import InMemoryTaskStore
         from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
     except ImportError as exc:
         raise MissingDependencyError(package="a2a-sdk", extra="a2a") from exc
 
-    from litestar_mcp.a2a import A2AConfig, LitestarA2A, build_a2a_plugins
+    from litestar_mcp.a2a import A2AConfig, BoundedInMemoryTaskStore, LitestarA2A, build_a2a_plugins
     from litestar_mcp.agent.bridges.a2a import _default_owner_resolver
 
-    effective_resolver = owner_resolver or _default_owner_resolver
-    effective_task_store = task_store or InMemoryTaskStore(owner_resolver=effective_resolver)
     route_path, interface_url = _resolve_a2a_endpoint(path, base_url)
+    config = A2AConfig(
+        path=route_path,
+        auth=auth,
+        context_builder=context_builder,
+        route_opt=dict(route_opt) if route_opt is not None else {},
+        enable_http_json=enable_http_json,
+    )
+    effective_resolver = owner_resolver or _default_owner_resolver
+    effective_task_store = task_store or BoundedInMemoryTaskStore(
+        owner_resolver=effective_resolver, max_tasks=config.max_tasks, ttl_seconds=config.task_ttl_seconds
+    )
 
     supported_interfaces = [AgentInterface(url=interface_url, protocol_binding="JSONRPC", protocol_version="1.0")]
     if enable_http_json:
@@ -458,12 +466,5 @@ def acp_to_a2a(
         task_store=effective_task_store,
         agent_card=card,
         plugins=build_a2a_plugins(telemetry),
-    )
-    config = A2AConfig(
-        path=route_path,
-        auth=auth,
-        context_builder=context_builder,
-        route_opt=dict(route_opt) if route_opt is not None else {},
-        enable_http_json=enable_http_json,
     )
     return LitestarA2A(agent_card=card, request_handler=request_handler, config=config)

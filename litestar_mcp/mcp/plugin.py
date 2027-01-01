@@ -14,8 +14,10 @@ from litestar.plugins import CLIPlugin, InitPlugin, ReceiveRoutePlugin
 
 from litestar_mcp._compat import (
     HAS_PROVIDER,
+    bind_owning_app,
     find_owning_app,
     get_app_dependency_scope,
+    has_single_plugin,
     iter_child_handlers,
     make_provider,
     prepare_dynamic_handlers,
@@ -359,6 +361,21 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         self._app = app
         if self._skill_catalog is not None:
             self._skill_catalog.bind_app(app, registry=self._registry)
+        self._bind_handlers_to_app(
+            (
+                *self._registry.tools.values(),
+                *self._registry.versioned_tools.values(),
+                *self._registry.resources.values(),
+                *(reg.handler for reg in self._registry.prompts.values() if reg.handler is not None),
+            ),
+            app,
+        )
+
+    @staticmethod
+    def _bind_handlers_to_app(handlers: "Any", app: "Litestar") -> "None":
+        changed = [handler for handler in handlers if bind_owning_app(handler, app)]
+        if changed:
+            clear_handler_schema_caches(changed)
 
     def receive_route(self, route: "BaseRoute") -> "None":
         """Capture the owning Litestar app and discover route-bound MCP primitives as routes mount."""
@@ -380,6 +397,8 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
 
         eligible = [h for h in handlers if not _is_options_only_handler(h)]
         if eligible:
+            if self._app is not None:
+                self._bind_handlers_to_app(eligible, self._app)
             self._discover_mcp_routes(eligible, mutate_handlers=False)
 
     def on_cli_init(self, cli: "Group") -> "None":
@@ -423,6 +442,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             return MCPRequestContext.from_request(request)
 
         app_scope = get_app_dependency_scope(app_config)
+        register_typed = has_single_plugin(app_config, type(self))
         register_provider(
             app_config,
             name="mcp_context",
@@ -436,22 +456,23 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
             app_config,
             name="skill_catalog",
             factory=provide_skill_catalog,
-            dep_type=SkillCatalog,
+            dep_type=SkillCatalog if register_typed else None,
             scope=app_scope,
             sync_to_thread=False,
         )
-        register_typed_provider(
-            app_config, dep_type=MCPConfig, factory=provide_mcp_config, scope=app_scope, sync_to_thread=False
-        )
-        register_typed_provider(
-            app_config, dep_type=Registry, factory=provide_registry, scope=app_scope, sync_to_thread=False
-        )
-        register_typed_provider(
-            app_config, dep_type=MCPTaskStore, factory=provide_task_store, scope=app_scope, sync_to_thread=False
-        )
+        if register_typed:
+            register_typed_provider(
+                app_config, dep_type=MCPConfig, factory=provide_mcp_config, scope=app_scope, sync_to_thread=False
+            )
+            register_typed_provider(
+                app_config, dep_type=Registry, factory=provide_registry, scope=app_scope, sync_to_thread=False
+            )
+            register_typed_provider(
+                app_config, dep_type=MCPTaskStore, factory=provide_task_store, scope=app_scope, sync_to_thread=False
+            )
         task_store_provider = (
             make_provider(provide_task_store_managed, key="task_store", scope=app_scope)
-            if HAS_PROVIDER
+            if HAS_PROVIDER and app_scope == "app"
             else make_provider(provide_task_store, key="task_store", scope=app_scope, sync_to_thread=False)
         )
         return {
@@ -563,6 +584,7 @@ class LitestarMCP(InitPlugin, CLIPlugin, ReceiveRoutePlugin):
         _logger.debug("Plugin on_startup executing...")
         self._subscription_manager.start()
         self._discover_mcp_routes(all_handlers, mutate_handlers=False)
+        self._bind_handlers_to_app(all_handlers, app)
         for handler in self._registry.versioned_tools.values():
             validate_mcp_header_schema(_tool_header_validation_schema(handler))
 

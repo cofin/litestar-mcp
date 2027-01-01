@@ -14,7 +14,7 @@ import anyio
 import msgspec
 from litestar.plugins import InitPlugin
 
-from litestar_mcp._compat import register_provider
+from litestar_mcp._compat import has_single_plugin, register_provider
 from litestar_mcp.agent.guards import BudgetExceededError, TurnBudget
 from litestar_mcp.agent.models import (
     GenerationOptions,
@@ -463,7 +463,11 @@ class AgentRuntime(InitPlugin):
             The updated application configuration.
         """
         register_provider(
-            app_config, name="runtime", factory=self._provide_runtime, dep_type=AgentRuntime, sync_to_thread=False
+            app_config,
+            name="runtime",
+            factory=self._provide_runtime,
+            dep_type=AgentRuntime if has_single_plugin(app_config, type(self)) else None,
+            sync_to_thread=False,
         )
         app_config.signature_namespace.setdefault("AgentRuntime", AgentRuntime)
         return app_config

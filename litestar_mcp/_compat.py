@@ -3,7 +3,7 @@
 import importlib
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, MutableMapping, Sequence
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Annotated, Any, cast
 
 from litestar import Controller, Litestar, Request, Router
 from litestar import constants as litestar_constants
@@ -39,6 +39,7 @@ __all__ = (
     "RESERVED_KWARGS",
     "TYPE_DEPENDENCY_CLASS",
     "V3_HANDLER_DISPATCH_ATTRS",
+    "bind_owning_app",
     "channels_plugin_supports_channel",
     "create_default_memory_store",
     "find_owning_app",
@@ -46,6 +47,7 @@ __all__ = (
     "get_handler_body_field",
     "get_provider_sync_to_thread",
     "handler_to_response",
+    "has_single_plugin",
     "import_v2_module",
     "invoke_route_handler",
     "is_di_shutdown_error",
@@ -151,18 +153,27 @@ def create_default_memory_store(
 
 
 def get_app_dependency_scope(app_config: "AppConfig | Any") -> str:
-    """Return the outermost dependency scope name configured on ``app_config``.
+    """Return the application dependency scope name configured on ``app_config``.
 
     Args:
         app_config: Litestar ``AppConfig`` passed to ``on_app_init``.
 
     Returns:
-        ``app_config.dependency_scopes[0]`` when configured and non-empty, otherwise ``"app"``.
+        ``"app"`` when present in ``app_config.dependency_scopes`` or when
+        ``dependency_scopes`` is empty/unset, otherwise ``str(app_config.dependency_scopes[0])``.
     """
     dependency_scopes = getattr(app_config, "dependency_scopes", None)
     if dependency_scopes:
+        if "app" in dependency_scopes:
+            return "app"
         return str(dependency_scopes[0])
     return "app"
+
+
+def has_single_plugin(app_config: "AppConfig | Any", plugin_cls: type[Any]) -> bool:
+    """Return ``True`` when ``app_config.plugins`` holds at most one instance of ``plugin_cls``."""
+    plugins = getattr(app_config, "plugins", ()) or ()
+    return sum(1 for plugin in plugins if isinstance(plugin, plugin_cls)) <= 1
 
 
 def make_provider(
@@ -227,20 +238,16 @@ def register_provider(
         use_cache: Optional Litestar 2 ``Provide(use_cache=...)`` flag.
     """
     effective_scope = scope if scope is not None else get_app_dependency_scope(app_config)
+    user_supplied_name = _has_dependency(app_config, name)
     named_provider = make_provider(
         factory, key=name, scope=effective_scope, sync_to_thread=sync_to_thread, use_cache=use_cache
     )
     _setdefault_dependency(app_config, name, named_provider)
 
     if HAS_PROVIDER and dep_type is not None:
-        register_typed_provider(
-            app_config,
-            dep_type=dep_type,
-            factory=factory,
-            scope=effective_scope,
-            sync_to_thread=sync_to_thread,
-            use_cache=use_cache,
-        )
+        alias_scope = "handler" if user_supplied_name else effective_scope
+        typed_provider = _build_type_alias_provider(named_key=name, target_type=dep_type, scope=alias_scope)
+        _setdefault_dependency(app_config, dep_type, typed_provider)
 
 
 def register_typed_provider(
@@ -250,7 +257,6 @@ def register_typed_provider(
     factory: Callable[..., Any],
     scope: str | None = None,
     sync_to_thread: bool | None = None,
-    use_cache: bool | None = None,
 ) -> bool:
     """Register a type-keyed ``Provider`` on ``app_config`` on Litestar 3 without overwriting user entries.
 
@@ -260,7 +266,6 @@ def register_typed_provider(
         factory: Dependency factory callable.
         scope: Dependency lifetime scope. Defaults to ``get_app_dependency_scope(app_config)``.
         sync_to_thread: Optional threadpool flag for synchronous providers.
-        use_cache: Unused on Litestar 3; retained for signature symmetry.
 
     Returns:
         ``True`` when running on Litestar 3 and registration was attempted, otherwise ``False``.
@@ -268,9 +273,7 @@ def register_typed_provider(
     if not HAS_PROVIDER:
         return False
     effective_scope = scope if scope is not None else get_app_dependency_scope(app_config)
-    typed_provider = make_provider(
-        factory, key=dep_type, scope=effective_scope, sync_to_thread=sync_to_thread, use_cache=use_cache
-    )
+    typed_provider = make_provider(factory, key=dep_type, scope=effective_scope, sync_to_thread=sync_to_thread)
     _setdefault_dependency(app_config, dep_type, typed_provider)
     return True
 
@@ -597,19 +600,44 @@ def get_handler_body_field(handler: Any) -> Any | None:
     return None
 
 
-def find_owning_app(handler: Any) -> Litestar | None:
-    """Find the owning ``Litestar`` instance on Litestar 2 via ``ownership_layers``.
+def bind_owning_app(handler: Any, app: Litestar) -> bool:
+    """Record the owning ``Litestar`` instance on ``handler.opt`` on Litestar 3.
 
-    Returns ``None`` on Litestar 3 where ``ownership_layers`` was removed.
+    No-op on Litestar 2 where ``ownership_layers`` already identifies the app.
+
+    Args:
+        handler: Litestar route handler instance.
+        app: Owning ``Litestar`` application instance.
+
+    Returns:
+        ``True`` when the bound app on ``handler.opt`` changed (callers should
+        evict cached schemas for ``handler``), otherwise ``False``.
+    """
+    if HAS_OWNERSHIP_LAYERS:
+        return False
+    opt = getattr(handler, "opt", None)
+    if not isinstance(opt, MutableMapping):
+        return False
+    previous = opt.get("_mcp_owning_app")
+    if previous is app:
+        return False
+    opt["_mcp_owning_app"] = app
+    return True
+
+
+def find_owning_app(handler: Any) -> Litestar | None:
+    """Find the owning ``Litestar`` instance via ``ownership_layers`` (v2) or ``handler.opt`` (v3).
 
     Args:
         handler: Litestar route handler instance.
 
     Returns:
-        The owning ``Litestar`` application instance on Litestar 2, or ``None``.
+        The owning ``Litestar`` application instance, or ``None``.
     """
     if not HAS_OWNERSHIP_LAYERS:
-        return None
+        opt = getattr(handler, "opt", None)
+        bound = opt.get("_mcp_owning_app") if isinstance(opt, Mapping) else None
+        return bound if isinstance(bound, Litestar) else None
     layers = getattr(handler, "ownership_layers", None)
     if not layers:
         return None
@@ -689,7 +717,7 @@ def iter_route_paths(entries: Iterable[Any], prefix: str = "") -> Iterator[str]:
         if isinstance(entry, type) and issubclass(entry, Controller):
             ctrl_path = getattr(entry, "path", "")
             ctrl_prefix = _join_route_path(prefix, ctrl_path if isinstance(ctrl_path, str) else "")
-            for _, member in inspect.getmembers(entry):
+            for _, member in inspect.getmembers_static(entry):
                 if isinstance(member, BaseRouteHandler):
                     for path in member.paths:
                         yield _join_route_path(ctrl_prefix, path)
@@ -759,23 +787,55 @@ def channels_plugin_supports_channel(plugin: Any, channel: str) -> bool:
     return False
 
 
+def _build_type_alias_provider(*, named_key: str, target_type: type[Any], scope: str) -> Any:
+    dependency_fn: Any = litestar_di.Dependency
+    provider_cls: Any = _PROVIDER_CLS
+    target_any: Any = target_type
+    value_annotation = Annotated[target_any, dependency_fn(key=named_key, kind="named")]
+
+    def provide_by_type(value: Any) -> Any:
+        return value
+
+    setattr(
+        provide_by_type,
+        "__signature__",
+        inspect.Signature(
+            parameters=[
+                inspect.Parameter("value", inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=value_annotation)
+            ],
+            return_annotation=target_type,
+        ),
+    )
+    provide_by_type.__annotations__ = {"value": value_annotation, "return": target_type}
+    return provider_cls(provide_by_type, key=target_type, kind="type", scope=scope, sync_to_thread=False)
+
+
+def _has_dependency(app_config: Any, key: Any) -> bool:
+    deps: Any = app_config.dependencies
+    if deps is None:
+        return False
+    if isinstance(deps, Mapping):
+        return key in deps or any(getattr(val, "key", None) == key for val in deps.values())
+    if isinstance(deps, Sequence) and not isinstance(deps, (str, bytes)):
+        return any(getattr(val, "key", None) == key for val in deps)
+    return False
+
+
 def _setdefault_dependency(app_config: Any, key: Any, provider: Any) -> None:
     """Insert ``provider`` into ``app_config.dependencies`` when ``key`` is absent."""
     deps: Any = app_config.dependencies
     if deps is None:
         cast("Any", app_config).dependencies = {key: provider}
         return
+    if _has_dependency(app_config, key):
+        return
     if isinstance(deps, Mapping):
-        if key in deps or any(getattr(val, "key", None) == key for val in deps.values()):
-            return
         if isinstance(deps, MutableMapping):
             deps[key] = provider
         else:
             cast("Any", app_config).dependencies = {**deps, key: provider}
         return
     if isinstance(deps, Sequence) and not isinstance(deps, (str, bytes)):
-        if any(getattr(val, "key", None) == key for val in deps):
-            return
         if isinstance(deps, list):
             deps.append(provider)
         else:

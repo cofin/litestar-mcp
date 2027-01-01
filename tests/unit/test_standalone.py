@@ -408,7 +408,7 @@ def test_standalone_tool_decorator_preserves_litestar_route_opt_kwargs() -> "Non
         opt={"exclude_from_auth": True},
         custom_flag="custom",
         response_headers=[ResponseHeader(name="X-Trace", description="Trace id", documentation_only=True)],
-        responses={202: ResponseSpec(None, description="Accepted")},
+        responses={202: ResponseSpec(None, description="Accepted", generate_examples=False)},
         summary="Optioned tool",
         tags=["Utility"],
         sync_to_thread=False,

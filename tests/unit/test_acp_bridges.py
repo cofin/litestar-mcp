@@ -702,3 +702,18 @@ def test_agent_bridges_init_lazy_exports_keep_acp_a2a_and_websockets_unloaded(sy
             if mod.startswith(prefixes):
                 sys.modules.pop(mod, None)
         sys.modules.update(saved_modules)
+
+
+def test_acp_to_a2a_uses_bounded_in_memory_task_store() -> None:
+    """acp_to_a2a defaults to BoundedInMemoryTaskStore with A2AConfig limits."""
+    pytest.importorskip("a2a")
+    from litestar_mcp.a2a import A2AConfig, BoundedInMemoryTaskStore
+
+    defaults = A2AConfig()
+    plugin = acp_to_a2a(
+        cast("Any", object()), name="bounded-acp", description="Bounded test", base_url="http://testserver"
+    )
+    task_store = getattr(plugin.request_handler, "task_store", None)
+    assert isinstance(task_store, BoundedInMemoryTaskStore)
+    assert task_store._max_tasks == defaults.max_tasks
+    assert task_store._ttl_seconds == defaults.task_ttl_seconds

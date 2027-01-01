@@ -347,7 +347,7 @@ def test_acp_proxy_rejects_unauthorized_or_invalid_handshakes_before_upstream(
 
     with (
         create_test_client(route_handlers=[controller]) as client,
-        pytest.raises(WebSocketDisconnect),
+        pytest.RaisesGroup(WebSocketDisconnect, allow_unwrapped=True, flatten_subgroups=True),
         client.websocket_connect("/acp/proxy", headers=headers) as ws,
     ):
         ws.receive_text()
@@ -620,7 +620,7 @@ def test_acp_proxy_controller_without_config_fails_cleanly() -> None:
     """Mounting bare ACPProxyController without proxy_config raises ImproperlyConfiguredException."""
     with (
         create_test_client(route_handlers=[ACPProxyController]) as client,
-        pytest.raises(WebSocketDisconnect),
+        pytest.RaisesGroup(WebSocketDisconnect, allow_unwrapped=True, flatten_subgroups=True),
         client.websocket_connect("/acp/proxy") as ws,
     ):
         ws.receive_text()

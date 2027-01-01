@@ -1018,8 +1018,9 @@ async def test_prefetch_receive_failure_aborts_and_awaits_producer_cleanup(caplo
     async def send(message: Any) -> None:
         sent.append(message)
 
-    with anyio.fail_after(1):
-        await app(scope, receive, send)
+    async with app.lifespan():
+        with anyio.fail_after(1):
+            await app(scope, receive, send)
     assert not sent
     assert finalized.is_set()
     assert "ASGI receive failed during stream prefetch" in caplog.text
@@ -2589,3 +2590,26 @@ async def test_context_builder_rule_blocks_an_operation_in_both_versions(
 
     assert response.status_code == 403
     assert handler.calls == []
+
+
+@pytest.mark.anyio
+async def test_litestar_a2a_shutdown_is_idempotent_and_resets_on_lifespan_reentry() -> None:
+    """LitestarA2A.on_shutdown runs once per lifespan and resets when the app lifespan restarts."""
+    close_calls = 0
+
+    class ClosingHandler(RecordingHandler):
+        async def aclose(self) -> None:
+            nonlocal close_calls
+            close_calls += 1
+
+    plugin = LitestarA2A(make_card(), ClosingHandler())
+    app = Litestar(plugins=[plugin])
+    async with app.lifespan():
+        pass
+    assert close_calls == 1
+    await plugin.on_shutdown(app)
+    assert close_calls == 1
+
+    async with app.lifespan():
+        pass
+    assert close_calls == 2

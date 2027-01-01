@@ -386,8 +386,9 @@ async def test_stream_disconnect_closes_handler_generator() -> None:
         if message["type"] == "http.response.body" and message.get("body"):
             first_chunk.set()
 
-    with anyio.fail_after(2):
-        await app(cast("Any", scope), cast("Any", receive), cast("Any", send))
+    async with app.lifespan():
+        with anyio.fail_after(2):
+            await app(cast("Any", scope), cast("Any", receive), cast("Any", send))
 
     assert closed_generator.is_set()
 
@@ -516,8 +517,9 @@ async def test_disconnect_awaits_handler_finalization(position: str) -> None:
             if position == "send":
                 await asyncio.Event().wait()
 
-    with anyio.fail_after(1):
-        await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
+    async with app.lifespan():
+        with anyio.fail_after(1):
+            await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
 
     assert finalized.is_set()
     assert len(set(tasks)) == 1
@@ -582,8 +584,9 @@ async def test_disconnect_with_a_full_buffer_awaits_handler_finalization(
             first_sent.set()
             await asyncio.Event().wait()
 
-    with anyio.fail_after(2):
-        await app(cast("Any", _stream_scope(path, version)), cast("Any", receive), cast("Any", send))
+    async with app.lifespan():
+        with anyio.fail_after(2):
+            await app(cast("Any", _stream_scope(path, version)), cast("Any", receive), cast("Any", send))
 
     assert finalized.is_set()
 
@@ -627,8 +630,9 @@ async def test_prefetch_disconnect_wins_ready_first_event(
     async def send(message: dict[str, Any]) -> None:
         sent.append(message)
 
-    with anyio.fail_after(1):
-        await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
+    async with app.lifespan():
+        with anyio.fail_after(1):
+            await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
 
     assert yielded.is_set()
     assert finalized.is_set()
@@ -669,8 +673,9 @@ async def test_send_failure_completes_async_handler_cleanup() -> None:
             msg = "client write failed"
             raise OSError(msg)
 
-    with anyio.fail_after(1), pytest.raises(LitestarException, match="Exception caught after response started"):
-        await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
+    async with app.lifespan():
+        with anyio.fail_after(1), pytest.raises(LitestarException, match="Exception caught after response started"):
+            await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
 
     assert finalized.is_set()
 
@@ -716,8 +721,9 @@ async def test_stream_cleanup_deadline_reports_incomplete_finalization(caplog: p
             await asyncio.Event().wait()
 
     try:
-        with anyio.fail_after(1):
-            await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
+        async with app.lifespan():
+            with anyio.fail_after(1):
+                await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
         assert "Stream producer cleanup incomplete" in caplog.text
         assert not finalized.is_set()
     finally:
@@ -764,12 +770,13 @@ async def test_external_cancellation_during_prefetch_propagates_after_cleanup() 
     async def send(message: dict[str, Any]) -> None:
         sent.append(message)
 
-    task = asyncio.create_task(app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send)))
-    with anyio.fail_after(1):
-        await entered.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
+    async with app.lifespan():
+        task = asyncio.create_task(app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send)))
+        with anyio.fail_after(1):
+            await entered.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
     assert finalized.is_set()
     assert watcher_finalized.is_set()
     assert not sent
@@ -817,8 +824,9 @@ async def test_prefetch_watcher_exits_before_native_sse_reads_disconnect() -> No
         if message["type"] == "http.response.body" and message.get("body"):
             first_sent.set()
 
-    with anyio.fail_after(1):
-        await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
+    async with app.lifespan():
+        with anyio.fail_after(1):
+            await app(cast("Any", _stream_scope()), cast("Any", receive), cast("Any", send))
     assert calls == 3
     assert active_reads == 0
 

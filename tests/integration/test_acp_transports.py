@@ -154,7 +154,7 @@ def test_acp_websocket_handshake_security_rejections(config_kwargs: dict[str, An
 
     with (
         create_test_client(route_handlers=[handler]) as client,
-        pytest.raises(WebSocketDisconnect),
+        pytest.RaisesGroup(WebSocketDisconnect, allow_unwrapped=True, flatten_subgroups=True),
         client.websocket_connect("/acp", headers=headers) as ws,
     ):
         ws.receive_text()

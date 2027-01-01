@@ -75,7 +75,7 @@ doc = [
 lint = ["mypy>=1.13.0", "pre-commit>=3.5.0", "ruff>=0.17.8", "slotscheck>=0.16.5", "zuban>=0.11.0"]
 test = [
     "litestar[standard,jwt]",
-    "pytest>=7.4.1",
+    "pytest>=8.4",
     "pytest-cov",
     "coverage",
     "pytest-asyncio",

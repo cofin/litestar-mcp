@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from litestar.plugins import CLIPlugin, InitPlugin
 
-from litestar_mcp._compat import register_provider
+from litestar_mcp._compat import has_single_plugin, register_provider
 from litestar_mcp.acp.config import ACPConfig
 from litestar_mcp.acp.http_transport import ACPHTTPConnectionManager
 from litestar_mcp.acp.routes import create_acp_http_controller, create_acp_websocket_handler
@@ -185,7 +185,11 @@ class LitestarACP(InitPlugin, CLIPlugin):
             )
             app_config.lifespan.append(self._http_lifespan)
         register_provider(
-            app_config, name="acp_service", factory=self._provide_service, dep_type=ACPService, sync_to_thread=False
+            app_config,
+            name="acp_service",
+            factory=self._provide_service,
+            dep_type=ACPService if has_single_plugin(app_config, type(self)) else None,
+            sync_to_thread=False,
         )
         app_config.signature_namespace.setdefault("ACPService", ACPService)
         return app_config

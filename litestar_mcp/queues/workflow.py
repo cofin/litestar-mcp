@@ -15,7 +15,7 @@ from litestar.exceptions import ImproperlyConfiguredException, SerializationExce
 from litestar.plugins import InitPlugin
 from litestar_queues import QueuePlugin, task
 
-from litestar_mcp._compat import register_provider
+from litestar_mcp._compat import has_single_plugin, register_provider
 from litestar_mcp.agent.spec import Agent
 from litestar_mcp.agent.workflow import (
     DynamicWorkflow,
@@ -327,7 +327,7 @@ class DurableWorkflowEngine(InitPlugin):
             app_config,
             name="workflow_engine",
             factory=self._provide_engine,
-            dep_type=DurableWorkflowEngine,
+            dep_type=DurableWorkflowEngine if has_single_plugin(app_config, type(self)) else None,
             sync_to_thread=False,
         )
         app_config.lifespan.append(self._lifespan)

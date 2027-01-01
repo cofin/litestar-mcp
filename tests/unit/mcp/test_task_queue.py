@@ -1592,17 +1592,21 @@ async def test_queued_resume_preserves_progress_and_store_log_level() -> None:
             worker = Worker(service, queue_plugin.config.worker)
             try:
                 await worker.run_once()
-                first_status = await session_client.request("tasks/get", {"taskId": task_id})
-                assert first_status["status"] == "input_required"
-
-                await session_client.set_logging_level("error")
-                assert session_client.session_id is not None
-                mcp_plugin.registry.subscription_manager.clear_session_log_level(session_client.session_id)
-
-                await session_client.request("tasks/update", {"taskId": task_id, "inputResponses": {"confirm": True}})
-                await worker.run_once()
             finally:
                 await worker.stop()
+            first_status = await session_client.request("tasks/get", {"taskId": task_id})
+            assert first_status["status"] == "input_required"
+
+            await session_client.set_logging_level("error")
+            assert session_client.session_id is not None
+            mcp_plugin.registry.subscription_manager.clear_session_log_level(session_client.session_id)
+
+            await session_client.request("tasks/update", {"taskId": task_id, "inputResponses": {"confirm": True}})
+            worker2 = Worker(service, queue_plugin.config.worker)
+            try:
+                await worker2.run_once()
+            finally:
+                await worker2.stop()
 
             await _assert_resumed_session_events(session_events)
 

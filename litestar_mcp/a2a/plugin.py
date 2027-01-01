@@ -1226,6 +1226,7 @@ class LitestarA2A(InitPlugin):
                 "Pass plugins=build_a2a_plugins(telemetry) to the handler instead."
             )
         _validate_card(effective_card, self.config.path)
+        self._shutdown_completed = False
 
     def _route_opt_with_asyncapi(self, base_opt: "dict[str, Any]", kind: "A2AAsyncAPIKind") -> "dict[str, Any]":
         opt = dict(base_opt)
@@ -1386,6 +1387,7 @@ class LitestarA2A(InitPlugin):
     @asynccontextmanager
     async def _lifespan(self, app: "Litestar") -> "AsyncIterator[None]":
         """Close the A2A request handler cleanly when the application shuts down."""
+        self._shutdown_completed = False
         try:
             yield
         finally:
@@ -1398,6 +1400,9 @@ class LitestarA2A(InitPlugin):
             app: The shutting-down Litestar application instance.
         """
         del app
+        if self._shutdown_completed:
+            return
+        self._shutdown_completed = True
         close = getattr(self.request_handler, "aclose", None)
         if close is not None:
             result = close()
