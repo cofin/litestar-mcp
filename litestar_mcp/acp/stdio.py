@@ -6,16 +6,17 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 import anyio
-from anyio.abc import ByteReceiveStream, ByteSendStream
-from anyio.to_thread import run_sync as run_sync_in_worker_thread
 
 from litestar_mcp.acp.connection import ACPConnection
 from litestar_mcp.acp.service import ACPConnectionState
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.core.context import ToolContext
+from litestar_mcp.mcp.bridge import _StdinByteReceiveStream, _StdoutByteSendStream
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+
+    from anyio.abc import ByteReceiveStream, ByteSendStream
 
     from litestar_mcp.acp.config import ACPConfig
     from litestar_mcp.acp.service import ACPService
@@ -39,42 +40,9 @@ class ACPStdioContext:
     """Optional initial state mapping copied into `ToolContext.state`."""
 
 
-class _StdinByteReceiveStream(ByteReceiveStream):
-    """AnyIO `ByteReceiveStream` adapter reading from `sys.stdin.buffer`."""
-
-    def __init__(self, buffer: "Any | None" = None) -> "None":
-        self._buffer = sys.stdin.buffer if buffer is None else buffer
-
-    async def receive(self, max_bytes: "int" = _DEFAULT_READ_CHUNK_BYTES) -> "bytes":
-        chunk = await run_sync_in_worker_thread(self._buffer.readline, max_bytes, abandon_on_cancel=True)
-        if not chunk:
-            raise anyio.EndOfStream
-        return bytes(chunk)
-
-    async def aclose(self) -> "None":
-        return None
-
-
-class _StdoutByteSendStream(ByteSendStream):
-    """AnyIO `ByteSendStream` adapter writing to a captured binary stdout buffer."""
-
-    def __init__(self, buffer: "Any | None" = None) -> "None":
-        self._buffer = sys.stdout.buffer if buffer is None else buffer
-
-    async def send(self, item: "bytes") -> "None":
-        def _write() -> "None":
-            self._buffer.write(item)
-            self._buffer.flush()
-
-        await run_sync_in_worker_thread(_write, abandon_on_cancel=True)
-
-    async def aclose(self) -> "None":
-        return None
-
-
 def create_stdin_stream() -> "ByteReceiveStream":
     """Capture `sys.stdin.buffer` as an AnyIO `ByteReceiveStream`."""
-    return _StdinByteReceiveStream(sys.stdin.buffer)
+    return _StdinByteReceiveStream(sys.stdin.buffer, raise_on_eof=True)
 
 
 def create_stdout_stream() -> "ByteSendStream":

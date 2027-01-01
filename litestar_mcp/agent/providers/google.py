@@ -17,6 +17,7 @@ from litestar_mcp.agent.models import (
     ModelCapabilities,
     ModelDelta,
     _build_interaction_input,
+    _extract_google_usage_counts,
     _parse_interaction_step,
 )
 from litestar_mcp.agent.providers._history import WireHistoryMemo
@@ -322,7 +323,7 @@ class GoogleProvider:
             if self._has_custom_base_url:
                 msg = "Vertex AI GoogleProvider requires token_provider, api_key, or client when base_url is customized"
                 raise ValueError(msg)
-            access_token = await self._resolve_adc_token()
+            access_token = await _resolve_adc_token()
             return {"Authorization": f"Bearer {access_token}"}
 
         if self.api_key:
@@ -331,15 +332,6 @@ class GoogleProvider:
             return {}
         msg = "Google Gemini API requires an API key"
         raise ValueError(msg)
-
-    async def _resolve_adc_token(self) -> "str":
-        try:
-            import google.auth
-            from google.auth.transport.requests import Request as GoogleAuthRequest
-        except ImportError as exc:
-            raise MissingDependencyError(package="google-auth", extra="google-genai") from exc
-
-        return await anyio.to_thread.run_sync(_fetch_adc_token, google.auth, GoogleAuthRequest)
 
     def _build_generate_payload(
         self,
@@ -578,7 +570,12 @@ class GoogleProvider:
 
         if raw_status == "requires_action" and not tool_calls:
             raise _incomplete_stream_error(_INCOMPLETE_MESSAGE, finish_reason)
-        usage = _extract_interaction_usage(interaction.get("usage") or interaction.get("usageMetadata"))
+        raw_usage = interaction.get("usage") or interaction.get("usageMetadata")
+        usage = _extract_usage(
+            raw_usage,
+            content_keys=isinstance(raw_usage, dict)
+            and ("promptTokenCount" in raw_usage or "prompt_token_count" in raw_usage),
+        )
         raw_model = interaction.get("model")
         response_model = raw_model if isinstance(raw_model, str) and raw_model else self.model
         interaction_id = interaction.get("id") if isinstance(interaction.get("id"), str) else None
@@ -783,6 +780,16 @@ def _resolve_vertex_base_url(location: "str") -> "str":
     return f"https://{location}-aiplatform.googleapis.com"
 
 
+async def _resolve_adc_token() -> "str":
+    try:
+        import google.auth
+        from google.auth.transport.requests import Request as GoogleAuthRequest
+    except ImportError as exc:
+        raise MissingDependencyError(package="google-auth", extra="google-genai") from exc
+
+    return await anyio.to_thread.run_sync(_fetch_adc_token, google.auth, GoogleAuthRequest)
+
+
 def _fetch_adc_token(google_auth: "Any", request_cls: "Any") -> "str":
     credentials, _ = google_auth.default(scopes=[_CLOUD_PLATFORM_SCOPE])
     if not credentials.valid or not credentials.token:
@@ -908,69 +915,19 @@ def _parse_interaction_tool_call(item: "dict[str, Any]") -> "ProviderToolCall":
     return ProviderToolCall(call_id=call_id, name=name, arguments=arguments)
 
 
-def _extract_usage(raw_usage: "dict[str, Any]") -> "ProviderUsage | None":
-    input_tokens = non_negative_int(
-        raw_usage.get("promptTokenCount")
-        if raw_usage.get("promptTokenCount") is not None
-        else raw_usage.get("prompt_token_count")
-    )
-    if input_tokens is None:
-        return None
-    output_tokens = non_negative_int(
-        raw_usage.get("candidatesTokenCount")
-        if raw_usage.get("candidatesTokenCount") is not None
-        else raw_usage.get("candidates_token_count")
-    )
-    thought_tokens = non_negative_int(
-        raw_usage.get("thoughtsTokenCount")
-        if raw_usage.get("thoughtsTokenCount") is not None
-        else raw_usage.get("thoughts_token_count")
-    )
-    cached_tokens = non_negative_int(
-        raw_usage.get("cachedContentTokenCount")
-        if raw_usage.get("cachedContentTokenCount") is not None
-        else raw_usage.get("cached_content_token_count")
-    )
-    return ProviderUsage(
-        input_tokens=input_tokens,
-        output_tokens=output_tokens if output_tokens is not None else 0,
-        thought_tokens=thought_tokens,
-        cached_input_tokens=cached_tokens,
-    )
-
-
-def _extract_interaction_usage(raw_usage: "Any") -> "ProviderUsage | None":
+def _extract_usage(raw_usage: "Any", *, content_keys: "bool" = True) -> "ProviderUsage | None":
     if not isinstance(raw_usage, dict):
         return None
-    if "promptTokenCount" in raw_usage or "prompt_token_count" in raw_usage:
-        return _extract_usage(raw_usage)
-    input_tokens = non_negative_int(
-        raw_usage.get("total_input_tokens")
-        if raw_usage.get("total_input_tokens") is not None
-        else raw_usage.get("input_tokens")
-    )
+    prompt, completion, thought, cached = _extract_google_usage_counts(raw_usage, content_keys=content_keys)
+    input_tokens = non_negative_int(prompt)
     if input_tokens is None:
         return None
-    output_tokens = non_negative_int(
-        raw_usage.get("total_output_tokens")
-        if raw_usage.get("total_output_tokens") is not None
-        else raw_usage.get("output_tokens")
-    )
-    thought_tokens = non_negative_int(
-        raw_usage.get("total_thought_tokens")
-        if raw_usage.get("total_thought_tokens") is not None
-        else raw_usage.get("thought_tokens")
-    )
-    cached_tokens = non_negative_int(
-        raw_usage.get("total_cached_tokens")
-        if raw_usage.get("total_cached_tokens") is not None
-        else raw_usage.get("cached_input_tokens")
-    )
+    output_tokens = non_negative_int(completion)
     return ProviderUsage(
         input_tokens=input_tokens,
         output_tokens=output_tokens if output_tokens is not None else 0,
-        thought_tokens=thought_tokens,
-        cached_input_tokens=cached_tokens,
+        thought_tokens=non_negative_int(thought),
+        cached_input_tokens=non_negative_int(cached),
     )
 
 

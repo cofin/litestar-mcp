@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from litestar_mcp.core.context import ToolContext
 
 
@@ -104,3 +106,23 @@ def test_tool_context_owner_key_isolation_and_items() -> None:
     ctx_roles = ToolContext.from_connection(conn_roles)
     assert ctx_roles.roles == ()
     assert ctx_roles.scopes == ("read", "write")
+
+
+@pytest.mark.parametrize(
+    "attr_name", ["dishka_container", "wireup_container", "svcs_registry", "di_container", "container"]
+)
+def test_tool_context_from_connection_container_attrs(attr_name: str) -> None:
+    """Verify ToolContext.from_connection resolves each supported container state attribute."""
+    sentinel = object()
+    conn = MagicMock()
+    conn.scope = {"state": {attr_name: sentinel}}
+    conn.state = MagicMock(spec=[])
+    conn.headers = {}
+    conn.user = None
+    conn.auth = None
+    conn.session = {}
+    conn.route_handler = MagicMock(spec=[])
+
+    ctx = ToolContext.from_connection(conn)
+    assert ctx.container is sentinel
+    assert ctx.dishka_container is sentinel

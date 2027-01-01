@@ -565,18 +565,31 @@ class _StreamableHTTPBridgeClient:
 
 
 class _StdinByteReceiveStream(ByteReceiveStream):
+    def __init__(self, buffer: Any | None = None, *, raise_on_eof: bool = False) -> None:
+        self._buffer = buffer
+        self._raise_on_eof = raise_on_eof
+
     async def receive(self, max_bytes: int = 65536) -> bytes:
-        return await run_sync_in_worker_thread(sys.stdin.buffer.readline, max_bytes, abandon_on_cancel=True)
+        target = sys.stdin.buffer if self._buffer is None else self._buffer
+        chunk = await run_sync_in_worker_thread(target.readline, max_bytes, abandon_on_cancel=True)
+        if not chunk and self._raise_on_eof:
+            raise EndOfStream
+        return bytes(chunk)
 
     async def aclose(self) -> None:
         return None
 
 
 class _StdoutByteSendStream(ByteSendStream):
+    def __init__(self, buffer: Any | None = None) -> None:
+        self._buffer = buffer
+
     async def send(self, item: bytes) -> None:
+        target = sys.stdout.buffer if self._buffer is None else self._buffer
+
         def write() -> None:
-            sys.stdout.buffer.write(item)
-            sys.stdout.buffer.flush()
+            target.write(item)
+            target.flush()
 
         await run_sync_in_worker_thread(write, abandon_on_cancel=True)
 

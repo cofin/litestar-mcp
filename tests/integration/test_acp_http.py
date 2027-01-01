@@ -694,3 +694,14 @@ def test_acp_http_prompt_maps_unexpected_provider_error_to_jsonrpc_internal_erro
             body = prompt_resp.json()
             assert body["id"] == 3
             assert body["error"]["code"] == INTERNAL_ERROR
+
+
+def test_acp_http_delete_openapi_status_is_204() -> None:
+    """ACPHTTPController.handle_delete advertises HTTP 204 in the generated OpenAPI schema."""
+    plugin = _build_plugin(ACPConfig(path="/acp", enable_http_transport=True, include_in_schema=True))
+
+    with create_test_client(route_handlers=[], plugins=[plugin]) as client:
+        schema = client.app.openapi_schema.to_schema()
+        delete_responses = schema["paths"]["/acp"]["delete"]["responses"]
+        assert "204" in delete_responses
+        assert "200" not in delete_responses

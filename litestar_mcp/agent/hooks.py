@@ -6,7 +6,7 @@ import inspect
 import logging
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -389,7 +389,6 @@ class ToolCallIntegrityHook(_BaseRuntimeHook):
 
     secret: "bytes | str"
     """Shared secret normalized to `bytes` used to compute HMAC-SHA256 tool call signatures."""
-    _secret_bytes: "bytes" = field(init=False, repr=False)
 
     def __post_init__(self) -> "None":
         """Normalize `secret` to `bytes` and reject empty values."""
@@ -398,12 +397,12 @@ class ToolCallIntegrityHook(_BaseRuntimeHook):
             msg = "ToolCallIntegrityHook secret must be non-empty"
             raise ValueError(msg)
         self.secret = normalized
-        self._secret_bytes = normalized
 
     def _compute_signature(self, call: "ToolCall") -> "str":
         """Compute canonical HMAC-SHA256 digest over a `ToolCall` identity and arguments."""
         payload = encode_json({"call_id": call.call_id, "name": call.name, "arguments": call.arguments})
-        return hmac.new(self._secret_bytes, payload, hashlib.sha256).hexdigest()
+        secret_bytes = self.secret if isinstance(self.secret, bytes) else self.secret.encode("utf-8")
+        return hmac.new(secret_bytes, payload, hashlib.sha256).hexdigest()
 
     def after_model(
         self, ctx: "HookContext", messages: "list[AgentMessage]", tool_calls: "list[ToolCall]", text: "str"

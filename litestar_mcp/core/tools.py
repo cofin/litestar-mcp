@@ -18,7 +18,7 @@ from litestar.exceptions import ImproperlyConfiguredException
 from litestar.serialization import get_serializer
 
 from litestar_mcp._compat import get_provider_sync_to_thread, is_provider, unwrap_provider_callable
-from litestar_mcp.core.context import MCP_REQUEST_CONTEXT_STATE_KEY, ToolContext
+from litestar_mcp.core.context import _GENERIC_CONTAINER_STATE_ATTRS, MCP_REQUEST_CONTEXT_STATE_KEY, ToolContext
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.schema_builder import (
     hoist_definitions,
@@ -862,7 +862,7 @@ def _find_generic_container(ctx: "ToolContext") -> "Any | None":
             state = getattr(state_owner, "state", None)
             if state is None:
                 continue
-            for attr in ("wireup_container", "svcs_registry", "di_container", "container"):
+            for attr in _GENERIC_CONTAINER_STATE_ATTRS:
                 val = getattr(state, attr, None)
                 if val is not None and not hasattr(val, "_mock_return_value"):
                     return val

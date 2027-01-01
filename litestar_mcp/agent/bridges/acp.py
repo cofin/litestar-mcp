@@ -4,7 +4,6 @@ import inspect
 from collections import OrderedDict
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 from uuid import uuid4
 
 import anyio
@@ -186,14 +185,6 @@ async def _create_acp_session(client: "ACPClient", cwd: str) -> str:
     return raw_sid
 
 
-def _resolve_a2a_endpoint(path: str, base_url: str) -> tuple[str, str]:
-    """Resolve `(route_path, interface_url)` from a relative or absolute A2A path."""
-    if path.startswith(("http://", "https://")):
-        return urlparse(path).path or "/a2a", path
-    route_path = path if path.startswith("/") else f"/{path}"
-    return route_path, f"{base_url.rstrip('/')}{route_path}"
-
-
 def _resolve_context_owner(call_context: Any, owner_resolver: "Callable[[Any], str]") -> str:
     """Resolve an owner key from an A2A `ServerCallContext`, defaulting to `ANONYMOUS_OWNER`."""
     if call_context is None:
@@ -298,27 +289,11 @@ def _build_acp_a2a_executor(
     """Create an `AgentExecutor` subclass bridging owner-isolated A2A contexts onto an `ACPClient`."""
     from a2a.server.agent_execution import AgentExecutor, RequestContext
     from a2a.server.events import EventQueue
-    from a2a.types import Artifact, Part, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus, TaskStatusUpdateEvent
+    from a2a.types import Task, TaskState, TaskStatus
+
+    from litestar_mcp.agent.bridges.a2a import _emit_artifact, _emit_status
 
     pool = _ACPSessionPool(client, cwd)
-
-    async def _emit_artifact(
-        event_queue: EventQueue, task_key: str, context_id: str, text: str, *, append: bool, last_chunk: bool
-    ) -> None:
-        await event_queue.enqueue_event(
-            TaskArtifactUpdateEvent(
-                task_id=task_key,
-                context_id=context_id,
-                artifact=Artifact(artifact_id="response", parts=[Part(text=text)]),
-                append=append,
-                last_chunk=last_chunk,
-            )
-        )
-
-    async def _emit_status(event_queue: EventQueue, task_key: str, context_id: str, state: TaskState) -> None:
-        await event_queue.enqueue_event(
-            TaskStatusUpdateEvent(task_id=task_key, context_id=context_id, status=TaskStatus(state=state))
-        )
 
     class _ACPBridgeAgentExecutor(AgentExecutor):
         async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
@@ -424,12 +399,16 @@ def acp_to_a2a(
     """
     try:
         from a2a.server.request_handlers import DefaultRequestHandler
-        from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
+        from a2a.types import AgentCapabilities, AgentCard, AgentSkill
     except ImportError as exc:
         raise MissingDependencyError(package="a2a-sdk", extra="a2a") from exc
 
     from litestar_mcp.a2a import A2AConfig, BoundedInMemoryTaskStore, LitestarA2A, build_a2a_plugins
-    from litestar_mcp.agent.bridges.a2a import _default_owner_resolver
+    from litestar_mcp.agent.bridges.a2a import (
+        _build_supported_interfaces,
+        _default_owner_resolver,
+        _resolve_a2a_endpoint,
+    )
 
     route_path, interface_url = _resolve_a2a_endpoint(path, base_url)
     config = A2AConfig(
@@ -444,12 +423,6 @@ def acp_to_a2a(
         owner_resolver=effective_resolver, max_tasks=config.max_tasks, ttl_seconds=config.task_ttl_seconds
     )
 
-    supported_interfaces = [AgentInterface(url=interface_url, protocol_binding="JSONRPC", protocol_version="1.0")]
-    if enable_http_json:
-        supported_interfaces.append(
-            AgentInterface(url=interface_url, protocol_binding="HTTP+JSON", protocol_version="1.0")
-        )
-
     card = AgentCard(
         name=name,
         description=description,
@@ -458,7 +431,7 @@ def acp_to_a2a(
         default_output_modes=["text/plain"],
         skills=[AgentSkill(id=name, name=name, description=description, tags=["acp"])],
         capabilities=AgentCapabilities(streaming=True),
-        supported_interfaces=supported_interfaces,
+        supported_interfaces=_build_supported_interfaces(interface_url, enable_http_json=enable_http_json),
     )
 
     request_handler = DefaultRequestHandler(

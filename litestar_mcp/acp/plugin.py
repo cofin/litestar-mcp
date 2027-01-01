@@ -187,7 +187,7 @@ class LitestarACP(InitPlugin, CLIPlugin):
         register_provider(
             app_config,
             name="acp_service",
-            factory=self._provide_service,
+            factory=lambda: self._service,
             dep_type=ACPService if has_single_plugin(app_config, type(self)) else None,
             sync_to_thread=False,
         )
@@ -203,9 +203,6 @@ class LitestarACP(InitPlugin, CLIPlugin):
         from litestar_mcp.acp.cli import acp_group
 
         cli.add_command(acp_group)
-
-    def _provide_service(self) -> ACPService:
-        return self._service
 
     @asynccontextmanager
     async def _http_lifespan(self, _app: "Litestar") -> "AsyncIterator[None]":

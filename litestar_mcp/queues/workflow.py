@@ -109,6 +109,7 @@ def _resolve_routed_output(record: NodeRecord) -> Any:
 
 
 SETTLED_NODE_STATUSES = frozenset(("completed", "skipped", "failed", "cancelled"))
+TERMINAL_RUN_STATUSES = frozenset(("completed", "failed", "cancelled"))
 
 
 def _collect_routing_state(nodes: Mapping[str, NodeRecord], index: "_GraphIndex") -> tuple[set[str], set[str]]:
@@ -326,7 +327,7 @@ class DurableWorkflowEngine(InitPlugin):
         register_provider(
             app_config,
             name="workflow_engine",
-            factory=self._provide_engine,
+            factory=lambda: self,
             dep_type=DurableWorkflowEngine if has_single_plugin(app_config, type(self)) else None,
             sync_to_thread=False,
         )
@@ -337,7 +338,7 @@ class DurableWorkflowEngine(InitPlugin):
     @asynccontextmanager
     async def _lifespan(self, app: "Litestar") -> AsyncIterator[None]:
         """Bind the running application for workflow queue service resolution and release it on shutdown."""
-        self._capture_app(app)
+        self._app = app
         try:
             yield
         finally:
@@ -498,7 +499,7 @@ class DurableWorkflowEngine(InitPlugin):
             attempt: 1-based execution attempt number.
         """
         run, nodes = await self._load_run(run_id)
-        if run is None or run.status in ("completed", "failed", "cancelled"):
+        if run is None or run.status in TERMINAL_RUN_STATUSES:
             return
         existing = nodes.get(node)
         if existing is not None and (existing.status != "retrying" or attempt < existing.attempt):
@@ -540,7 +541,7 @@ class DurableWorkflowEngine(InitPlugin):
     ) -> None:
         """Validate and persist a completed node outcome unless the run already terminated."""
         latest_run = await self.store.get_run_record(run_id)
-        if latest_run is None or latest_run.status in ("completed", "failed", "cancelled"):
+        if latest_run is None or latest_run.status in TERMINAL_RUN_STATUSES:
             return
         if isinstance(raw_output, RouteDecision):
             unwrapped_output = raw_output.output
@@ -569,7 +570,7 @@ class DurableWorkflowEngine(InitPlugin):
     async def _handle_node_interrupt(self, run_id: str, node: str, exc: RequestInput, attempt: int) -> None:
         """Publish the pause on the node key without replacing the shared run state."""
         latest_run = await self.store.get_run_record(run_id)
-        if latest_run is None or latest_run.status in ("completed", "failed", "cancelled"):
+        if latest_run is None or latest_run.status in TERMINAL_RUN_STATUSES:
             return
         if exc.response_schema is not None:
             self._interrupt_schemas[run_id, exc.interrupt_id] = exc.response_schema
@@ -614,7 +615,7 @@ class DurableWorkflowEngine(InitPlugin):
             terminal failure was written and `advance_workflow` should be enqueued.
         """
         latest_run = await self.store.get_run_record(run_id)
-        if latest_run is None or latest_run.status in ("completed", "failed", "cancelled"):
+        if latest_run is None or latest_run.status in TERMINAL_RUN_STATUSES:
             return True
         error_text = f"{type(exc).__name__}: {exc}"
         if node_def.retry is not None and node_def.retry.should_retry(exc, attempt):
@@ -825,7 +826,7 @@ class DurableWorkflowEngine(InitPlugin):
         if run is None:
             msg = f"Unknown workflow run: {run_id!r}"
             raise KeyError(msg)
-        if run.status in ("completed", "failed", "cancelled"):
+        if run.status in TERMINAL_RUN_STATUSES:
             return run.status
 
         updated_run = await self.store.set_run_status(run_id, "cancelled", cancel_reason=reason)
@@ -848,7 +849,7 @@ class DurableWorkflowEngine(InitPlugin):
         run = await self.store.get_run_record(run_id)
         if run is None:
             return None
-        if run.status in ("completed", "failed", "cancelled", "paused"):
+        if run.status in TERMINAL_RUN_STATUSES or run.status == "paused":
             return run.status
 
         service = self._queue_service()
@@ -880,14 +881,6 @@ class DurableWorkflowEngine(InitPlugin):
         """Reset attempt-scoped task reservations for all nodes in a workflow run."""
         for name, node_def in workflow.nodes.items():
             await _reset_node_attempt_identities(service, run_id, name, node_def, nodes.get(name))
-
-    def _capture_app(self, app: "Litestar") -> None:
-        """Remember the started application so queue services resolve from its state."""
-        self._app = app
-
-    def _provide_engine(self) -> "DurableWorkflowEngine":
-        """Return this engine for the ``workflow_engine`` dependency."""
-        return self
 
     def _queue_service(self) -> "QueueService":
         """Return the queue service of the application's ``QueuePlugin``.

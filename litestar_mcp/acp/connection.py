@@ -78,6 +78,20 @@ def _is_valid_request_id(value: "Any") -> "TypeGuard[int | str]":
     return isinstance(value, (int, str)) and not isinstance(value, bool)
 
 
+def _decode_jsonrpc_response(payload: "dict[str, Any]") -> "tuple[Any, ACPError | None]":
+    """Decode a JSON-RPC 2.0 response payload into `(result, error)`."""
+    if "error" in payload and payload["error"] is not None:
+        raw_error = payload["error"]
+        if isinstance(raw_error, dict):
+            raw_code = raw_error.get("code", INTERNAL_ERROR)
+            code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else INTERNAL_ERROR
+            return None, ACPError(
+                code=code, message=str(raw_error.get("message", "ACP error")), data=raw_error.get("data")
+            )
+        return None, ACPError(code=INTERNAL_ERROR, message="Malformed JSON-RPC error response")
+    return payload.get("result"), None
+
+
 class ACPConnection:
     """Bidirectional JSON-RPC 2.0 connection supporting concurrent requests and callbacks."""
 
@@ -336,18 +350,7 @@ class ACPConnection:
         if pending is None:
             _logger.debug("Ignoring ACP response for unknown request id: %r", raw_id)
             return
-        if "error" in payload and payload["error"] is not None:
-            raw_error = payload["error"]
-            if isinstance(raw_error, dict):
-                raw_code = raw_error.get("code", INTERNAL_ERROR)
-                code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else INTERNAL_ERROR
-                message = str(raw_error.get("message", "ACP error"))
-                data = raw_error.get("data")
-                pending.error = ACPError(code=code, message=message, data=data)
-            else:
-                pending.error = ACPError(code=INTERNAL_ERROR, message="Malformed JSON-RPC error response")
-        else:
-            pending.result = payload.get("result")
+        pending.result, pending.error = _decode_jsonrpc_response(payload)
         pending.event.set()
 
     async def _handle_request(self, req_id: "int | str", method: "str", params: "dict[str, Any]") -> "None":

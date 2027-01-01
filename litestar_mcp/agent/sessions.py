@@ -136,6 +136,18 @@ def _extract_scoped_updates(
     return session_state, merged_app_updates, merged_user_updates, temp_updates
 
 
+def _check_expected_revision(
+    owner: "str", session_id: "str", expected_revision: "int | None", current_revision: "int"
+) -> "None":
+    """Raise `SessionRevisionConflictError` when `expected_revision` mismatches `current_revision`."""
+    if expected_revision is not None and expected_revision != current_revision:
+        msg = (
+            f"Session revision conflict for ({owner!r}, {session_id!r}): "
+            f"expected {expected_revision}, actual {current_revision}"
+        )
+        raise SessionRevisionConflictError(msg)
+
+
 def _compute_rewound_snapshot(
     snapshot: "SessionSnapshot", *, to_index: "int | None" = None, turns: "int" = 1
 ) -> "SessionSnapshot":
@@ -369,12 +381,7 @@ class MemorySessionStore:
         async with self.lock(owner, session_id):
             existing = self._get_record(owner, session_id)
             current_revision = existing.revision if existing is not None else 0
-            if expected_revision is not None and expected_revision != current_revision:
-                msg = (
-                    f"Session revision conflict for ({owner!r}, {session_id!r}): "
-                    f"expected {expected_revision}, actual {current_revision}"
-                )
-                raise SessionRevisionConflictError(msg)
+            _check_expected_revision(owner, session_id, expected_revision, current_revision)
 
             session_state, app_updates, user_updates, _ = _extract_scoped_updates(snapshot)
             merged_app = self._get_app_state()
@@ -534,12 +541,7 @@ class LitestarStoreSessionStore:
             key = self._format_key(owner, session_id)
             raw = await self._store.get(key)
             current_revision = self._decode_record(raw).revision if raw is not None else 0
-            if expected_revision is not None and expected_revision != current_revision:
-                msg = (
-                    f"Session revision conflict for ({owner!r}, {session_id!r}): "
-                    f"expected {expected_revision}, actual {current_revision}"
-                )
-                raise SessionRevisionConflictError(msg)
+            _check_expected_revision(owner, session_id, expected_revision, current_revision)
 
             session_state, app_updates, user_updates, _ = _extract_scoped_updates(snapshot)
             if app_updates or user_updates:
@@ -764,12 +766,7 @@ class BufferedSessionStore:
                     self._revision_offsets.pop(key, None)
                     current_revision = 0
 
-            if expected_revision is not None and expected_revision != current_revision:
-                msg = (
-                    f"Session revision conflict for ({owner!r}, {session_id!r}): "
-                    f"expected {expected_revision}, actual {current_revision}"
-                )
-                raise SessionRevisionConflictError(msg)
+            _check_expected_revision(owner, session_id, expected_revision, current_revision)
 
             if key not in self._expected_revisions and expected_revision is not None:
                 self._expected_revisions[key] = self._baseline_revisions[key]

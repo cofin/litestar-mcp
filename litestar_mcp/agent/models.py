@@ -538,6 +538,35 @@ def _parse_interaction_outputs(outputs: "Sequence[Any]") -> "list[ModelDelta]":
     return deltas
 
 
+_GOOGLE_CONTENT_USAGE_KEYS: "tuple[tuple[str, ...], ...]" = (
+    ("promptTokenCount", "prompt_token_count"),
+    ("candidatesTokenCount", "candidates_token_count"),
+    ("thoughtsTokenCount", "thoughts_token_count"),
+    ("cachedContentTokenCount", "cached_content_token_count"),
+)
+_GOOGLE_INTERACTION_USAGE_KEYS: "tuple[tuple[str, ...], ...]" = (
+    ("total_input_tokens", "prompt_token_count", "input_tokens"),
+    ("total_output_tokens", "candidates_token_count", "output_tokens"),
+    ("total_thought_tokens", "thoughts_token_count", "thought_tokens"),
+    ("total_cached_tokens", "cached_content_token_count", "cached_input_tokens"),
+)
+
+
+def _extract_google_usage_counts(usage: "Any", *, content_keys: "bool" = False) -> "tuple[Any, Any, Any, Any]":
+    """Read `(input, output, thought, cached)` counts from a Google usage mapping or object."""
+    if usage is None:
+        return (None, None, None, None)
+    input_keys, output_keys, thought_keys, cached_keys = (
+        _GOOGLE_CONTENT_USAGE_KEYS if content_keys else _GOOGLE_INTERACTION_USAGE_KEYS
+    )
+    return (
+        next((value for key in input_keys if (value := _read_attr_or_key(usage, key)) is not None), None),
+        next((value for key in output_keys if (value := _read_attr_or_key(usage, key)) is not None), None),
+        next((value for key in thought_keys if (value := _read_attr_or_key(usage, key)) is not None), None),
+        next((value for key in cached_keys if (value := _read_attr_or_key(usage, key)) is not None), None),
+    )
+
+
 def _build_interaction_usage_delta(interaction: "Any", default_model: "str") -> "ModelDelta | None":
     """Extract terminal `usage` delta from an Interactions API response."""
     usage = _read_attr_or_key(interaction, "usage")
@@ -546,18 +575,7 @@ def _build_interaction_usage_delta(interaction: "Any", default_model: "str") -> 
         return None
     raw_model = _read_attr_or_key(interaction, "model")
     response_model = raw_model if isinstance(raw_model, str) and raw_model else default_model
-    prompt_tokens = _read_attr_or_key(usage, "total_input_tokens") if usage is not None else None
-    if prompt_tokens is None and usage is not None:
-        prompt_tokens = _read_attr_or_key(usage, "prompt_token_count")
-    completion_tokens = _read_attr_or_key(usage, "total_output_tokens") if usage is not None else None
-    if completion_tokens is None and usage is not None:
-        completion_tokens = _read_attr_or_key(usage, "candidates_token_count")
-    thought_tokens = _read_attr_or_key(usage, "total_thought_tokens") if usage is not None else None
-    if thought_tokens is None and usage is not None:
-        thought_tokens = _read_attr_or_key(usage, "thoughts_token_count")
-    cached_input_tokens = _read_attr_or_key(usage, "total_cached_tokens") if usage is not None else None
-    if cached_input_tokens is None and usage is not None:
-        cached_input_tokens = _read_attr_or_key(usage, "cached_content_token_count")
+    prompt_tokens, completion_tokens, thought_tokens, cached_input_tokens = _extract_google_usage_counts(usage)
     return ModelDelta(
         event_type="usage",
         prompt_tokens=prompt_tokens,

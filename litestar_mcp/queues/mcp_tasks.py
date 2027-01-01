@@ -92,7 +92,7 @@ class QueueTaskExecutor:
             (
                 plugin
                 for plugin in runtime.app.plugins
-                if isinstance(plugin, ChannelsPlugin) and self._is_compatible_channels_plugin(plugin)
+                if isinstance(plugin, ChannelsPlugin) and channels_plugin_supports_channel(plugin, _BROKER_CHANNEL)
             ),
             None,
         )
@@ -185,11 +185,6 @@ class QueueTaskExecutor:
             )
             raise ImproperlyConfiguredException(msg)
         return self._queue_plugin.config.get_service(self.runtime.app.state)
-
-    @staticmethod
-    def _is_compatible_channels_plugin(channels_plugin: ChannelsPlugin) -> bool:
-        """Return whether `channels_plugin` accepts the MCP subscription broker channel."""
-        return channels_plugin_supports_channel(channels_plugin, _BROKER_CHANNEL)
 
 
 @task(RUN_TOOL_TASK, queue="mcp", retries=0)

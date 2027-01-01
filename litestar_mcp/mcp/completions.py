@@ -367,19 +367,16 @@ def _is_async_callable(fn: "Callable[..., Any]") -> "bool":
 
 def _build_completion_tool_context(request: "Any", effective_app: "Any") -> "Any":
     """Construct a `ToolContext` from an inbound request or fallback app state."""
-    from litestar_mcp.core.context import ToolContext
+    from litestar_mcp.core.context import _CONTAINER_STATE_ATTRS, ToolContext
 
     if request is not None:
         return ToolContext.from_connection(request)
-    app_state = getattr(effective_app, "state", None) if effective_app is not None else None
-    dishka_container = getattr(app_state, "dishka_container", None) if app_state is not None else None
-    generic_container = None
-    if app_state is not None:
-        for attr in ("dishka_container", "wireup_container", "svcs_registry", "di_container", "container"):
-            val = getattr(app_state, attr, None)
-            if val is not None:
-                generic_container = val
-                break
+    app_state = getattr(effective_app, "state", None)
+    if app_state is None:
+        return ToolContext(request=None)
+    dishka_container = getattr(app_state, "dishka_container", None)
+    values = (getattr(app_state, attr, None) for attr in _CONTAINER_STATE_ATTRS)
+    generic_container = next((val for val in values if val is not None), None)
     return ToolContext(request=None, container=generic_container, dishka_container=dishka_container)
 
 

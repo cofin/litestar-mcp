@@ -17,7 +17,8 @@ __all__ = ("MCP_REQUEST_CONTEXT_STATE_KEY", "ToolContext")
 
 MCP_REQUEST_CONTEXT_STATE_KEY = "litestar_mcp.request_context"
 _USER_ID_FIELDS = ("id", "sub", "username", "pk", "user_id")
-_CONTAINER_STATE_ATTRS = ("dishka_container", "wireup_container", "svcs_registry", "di_container", "container")
+_GENERIC_CONTAINER_STATE_ATTRS = ("wireup_container", "svcs_registry", "di_container", "container")
+_CONTAINER_STATE_ATTRS = ("dishka_container", *_GENERIC_CONTAINER_STATE_ATTRS)
 
 
 @dataclass(slots=True)

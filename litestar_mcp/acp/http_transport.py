@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from litestar_mcp.acp.connection import _is_valid_request_id
+from litestar_mcp.acp.connection import _decode_jsonrpc_response, _is_valid_request_id
 from litestar_mcp.acp.models import ACP_REQUEST_CANCELLED, ACP_RESOURCE_NOT_FOUND, ACPError
 from litestar_mcp.acp.service import ACPConnectionState
 from litestar_mcp.core.jsonrpc import INTERNAL_ERROR
@@ -206,18 +206,11 @@ class ACPHTTPConnection:
         if future is None or future.done():
             return False
 
-        if "error" in payload and payload["error"] is not None:
-            raw_error = payload["error"]
-            if isinstance(raw_error, dict):
-                raw_code = raw_error.get("code", INTERNAL_ERROR)
-                code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else INTERNAL_ERROR
-                message = str(raw_error.get("message", "ACP error"))
-                data = raw_error.get("data")
-                future.set_exception(ACPError(code=code, message=message, data=data))
-            else:
-                future.set_exception(ACPError(code=INTERNAL_ERROR, message="Malformed JSON-RPC error response"))
+        result, error = _decode_jsonrpc_response(payload)
+        if error is not None:
+            future.set_exception(error)
         else:
-            future.set_result(payload.get("result"))
+            future.set_result(result)
         return True
 
     def close(self) -> "None":

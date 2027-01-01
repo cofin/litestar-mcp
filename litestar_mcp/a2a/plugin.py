@@ -63,7 +63,7 @@ from a2a.utils.errors import (
 )
 from a2a.utils.errors import InternalError as RestInternalError
 from a2a.utils.errors import InvalidParamsError as A2AInvalidParamsError
-from google.protobuf.json_format import MessageToDict, ParseDict, ParseError  # type: ignore[import-untyped]
+from google.protobuf.json_format import ParseDict, ParseError  # type: ignore[import-untyped]
 from litestar import Litestar, MediaType, Request, Response, delete, get, post, route
 from litestar.exceptions import HTTPException, SerializationException
 from litestar.params import FromPath  # noqa: TC002
@@ -75,6 +75,7 @@ from litestar_mcp._compat import iter_route_paths
 from litestar_mcp.a2a.a2ui import (
     A2UI_A2A_EXTENSION,
     X_A2A_EXTENSION_HEADER,
+    _message_to_dict,
     attach_a2ui_extension,
     extract_a2a_a2ui_capabilities,
     extract_a2a_a2ui_data_model,
@@ -150,10 +151,6 @@ _V03_ERROR_CODES = frozenset(
 )
 _SEND_METHODS = frozenset({"SendMessage", "SendStreamingMessage"})
 _STREAMING_METHODS = frozenset({"SendStreamingMessage", "SubscribeToTask"})
-
-
-def _message_to_dict(message: "Any", **kwargs: "Any") -> "dict[str, Any]":
-    return cast("dict[str, Any]", MessageToDict(message, **kwargs))
 
 
 def _success_response(request_id: "str | int | float | None", result: "Any") -> "dict[str, Any]":
@@ -769,7 +766,7 @@ class _JsonRpcTransport:
                 return self.error_payload(request_id, InvalidParamsError(data=str(exc)))
 
             context = await self.build_context(request, params, method, request_id)
-            if method in ("SendStreamingMessage", "SubscribeToTask"):
+            if method in _STREAMING_METHODS:
                 return await self._stream(request, method, params, context, request_id)
             result = await self.dispatch(method, params, context)
             return self.response(request, _success_response(request_id, result), context)
@@ -852,10 +849,6 @@ class _HttpJsonTransport:
     def __init__(self, rpc_transport: "_JsonRpcTransport") -> "None":
         self._rpc = rpc_transport
         self.config = rpc_transport.config
-
-    @staticmethod
-    def _query_params(request: "Request[Any, Any, Any]") -> "Any":
-        return _LitestarQueryParams(request.query_params)
 
     def json_response(
         self,
@@ -961,7 +954,7 @@ class _HttpJsonTransport:
                 context = await self._rpc.build_context(request, sub_params, "SubscribeToTask", None)
                 return await self._stream(request, "SubscribeToTask", sub_params, context)
             get_params = GetTaskRequest()
-            proto_utils.parse_params(self._query_params(request), get_params)
+            proto_utils.parse_params(_LitestarQueryParams(request.query_params), get_params)
             get_params.id = task_segment
         except (A2AError, ParseError) as exc:
             return self.error_response(request, exc, context)
@@ -1024,7 +1017,7 @@ class _HttpJsonTransport:
         try:
             self._rpc.validate_version(request)
             params = ListTasksRequest()
-            proto_utils.parse_params(self._query_params(request), params)
+            proto_utils.parse_params(_LitestarQueryParams(request.query_params), params)
         except (A2AError, ParseError) as exc:
             return self.error_response(request, exc, None)
         return await self._run_unary(request, "ListTasks", params, version_validated=True)
@@ -1049,7 +1042,7 @@ class _HttpJsonTransport:
         try:
             self._rpc.validate_version(request)
             params = ListTaskPushNotificationConfigsRequest()
-            proto_utils.parse_params(self._query_params(request), params)
+            proto_utils.parse_params(_LitestarQueryParams(request.query_params), params)
             params.task_id = task_id
         except (A2AError, ParseError) as exc:
             return self.error_response(request, exc, None)
@@ -1218,7 +1211,7 @@ class LitestarA2A(InitPlugin):
         if (
             self.config.telemetry is not None
             and self.config.telemetry.enable_spans
-            and self.request_handler is request_handler
+            and not isinstance(request_handler, AgentExecutor)
             and not traces_a2a_requests(getattr(request_handler, "plugins", None))
         ):
             logger.warning(

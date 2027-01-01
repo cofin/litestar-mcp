@@ -529,17 +529,16 @@ async def discover_mcp_tools(
             max_output_schema_chars=max_output_schema_chars,
         )
 
-    raw_target: Any = client_or_url
-    if not isinstance(raw_target, str):
-        msg = f"Unsupported MCP client or URL target: {type(raw_target).__name__}"
+    if not isinstance(client_or_url, str):
+        msg = f"Unsupported MCP client or URL target: {type(client_or_url).__name__}"
         raise TypeError(msg)
 
-    async with MCPStreamableHTTPClient(endpoint=raw_target) as discovery_client:
+    async with MCPStreamableHTTPClient(endpoint=client_or_url) as discovery_client:
         if initialize:
             await discovery_client.initialize()
         raw_tools = await discovery_client.list_tools()
     return mcp_to_tools(
-        _ScopedStreamableHTTPClient(raw_target),
+        _ScopedStreamableHTTPClient(client_or_url),
         tools=raw_tools,
         include_app_only=include_app_only,
         include_output_schema=include_output_schema,
@@ -727,11 +726,6 @@ def _resolve_owning_app(client: LitestarMCP, handlers: Sequence[Any]) -> Litesta
     return None
 
 
-def _resolve_handler_tags(handler: Any) -> set[str]:
-    """Resolve effective route tags including inherited router and controller tags."""
-    return resolve_handler_tags(handler)
-
-
 def _build_execution_request(app: Litestar, ctx: "ToolContext | None") -> Request[Any, Any, Any] | None:
     """Build a synthetic Litestar `Request` carrying `ToolContext` identity and request-scoped DI."""
     if ctx is None:
@@ -835,7 +829,7 @@ def _convert_local_handler(
     max_output_schema_chars: int,
 ) -> Tool | None:
     """Convert one local `LitestarMCP` handler into a callable `Tool`, or `None` when filtered out."""
-    if not should_include_handler(tool_name, _resolve_handler_tags(handler), client.config):
+    if not should_include_handler(tool_name, resolve_handler_tags(handler), client.config):
         return None
     if isinstance(handler, Tool):
         return (

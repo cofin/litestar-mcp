@@ -41,20 +41,15 @@ class FileUriPolicy(msgspec.Struct, frozen=True, kw_only=True):
     """Optional normalized POSIX path prefixes required when non-empty."""
 
 
-def _has_control_or_whitespace(value: "str") -> "bool":
-    """Return `True` when `value` contains whitespace or ASCII/C1 control characters."""
+def _has_control_chars(value: "str", *, disallow_whitespace: "bool" = False) -> "bool":
+    """Return `True` when `value` contains ASCII/C1 control characters (or whitespace if disallowed)."""
     for ch in value:
         code = ord(ch)
-        if ch.isspace() or code < _MIN_PRINTABLE_ASCII or _ASCII_DEL <= code <= _C1_CONTROL_MAX:
-            return True
-    return False
-
-
-def _has_control_chars(value: "str") -> "bool":
-    """Return `True` when `value` contains ASCII/C1 control characters."""
-    for ch in value:
-        code = ord(ch)
-        if code < _MIN_PRINTABLE_ASCII or _ASCII_DEL <= code <= _C1_CONTROL_MAX:
+        if (
+            (disallow_whitespace and ch.isspace())
+            or code < _MIN_PRINTABLE_ASCII
+            or _ASCII_DEL <= code <= _C1_CONTROL_MAX
+        ):
             return True
     return False
 
@@ -224,48 +219,39 @@ def _validate_path_and_prefixes(parsed: "urllib.parse.SplitResult", allowed_path
         raise FileUriPolicyError(msg)
 
 
-def _validate_network_host(parsed: "urllib.parse.SplitResult", scheme: "str", policy: "FileUriPolicy") -> "None":
-    """Validate host allowlist and SSRF IP constraints for network URI schemes."""
+def _validate_host(parsed: "urllib.parse.SplitResult", scheme: "str", policy: "FileUriPolicy") -> "None":
+    """Validate host allowlist and (for network schemes) SSRF IP constraints."""
+    default_port = _NETWORK_DEFAULT_PORTS.get(scheme)
+    is_network = default_port is not None
+    normalized_allowlist = _normalize_allowed_hosts(policy.allowed_hosts)
+    if not is_network and not normalized_allowlist:
+        return
     if not parsed.netloc or not parsed.hostname:
-        msg = "File URI must include a valid host"
+        msg = (
+            "File URI must include a valid host"
+            if is_network
+            else "File URI must include a host matching allowed_hosts"
+        )
         raise FileUriPolicyError(msg)
     port = _parse_port(parsed)
     hostname = _normalize_hostname(parsed.hostname)
     ip_literal = _parse_ip_literal(hostname)
-    effective_port = port if port is not None else _NETWORK_DEFAULT_PORTS[scheme]
-    normalized_allowlist = _normalize_allowed_hosts(policy.allowed_hosts)
-    if policy.require_host_allowlist and not normalized_allowlist:
+    if is_network and policy.require_host_allowlist and not normalized_allowlist:
         msg = "File URI rejected because allowed_hosts is empty under fail-closed policy"
         raise FileUriPolicyError(msg)
-    if normalized_allowlist:
-        candidates = _host_allowlist_candidates(hostname, effective_port, ip_literal)
-        if not (candidates & normalized_allowlist):
-            msg = f"File URI host {hostname!r} is not permitted by allowed_hosts"
-            raise FileUriPolicyError(msg)
-    if not policy.allow_private_networks:
+    effective_port = port if port is not None else default_port
+    if normalized_allowlist and not (
+        _host_allowlist_candidates(hostname, effective_port, ip_literal) & normalized_allowlist
+    ):
+        msg = f"File URI host {hostname!r} is not permitted by allowed_hosts"
+        raise FileUriPolicyError(msg)
+    if is_network and not policy.allow_private_networks:
         if hostname == "localhost" or hostname.endswith(".localhost"):
             msg = f"File URI host {hostname!r} targets a disallowed loopback host"
             raise FileUriPolicyError(msg)
         if ip_literal is not None and _is_disallowed_ip(ip_literal):
             msg = f"File URI targets a disallowed IP address: {ip_literal}"
             raise FileUriPolicyError(msg)
-
-
-def _validate_non_network_host(parsed: "urllib.parse.SplitResult", policy: "FileUriPolicy") -> "None":
-    """Enforce optional host allowlist matching for non-network URI schemes."""
-    normalized_allowlist = _normalize_allowed_hosts(policy.allowed_hosts)
-    if not normalized_allowlist:
-        return
-    if not parsed.netloc or not parsed.hostname:
-        msg = "File URI must include a host matching allowed_hosts"
-        raise FileUriPolicyError(msg)
-    port = _parse_port(parsed)
-    hostname = _normalize_hostname(parsed.hostname)
-    ip_literal = _parse_ip_literal(hostname)
-    candidates = _host_allowlist_candidates(hostname, port, ip_literal)
-    if not (candidates & normalized_allowlist):
-        msg = f"File URI host {hostname!r} is not permitted by allowed_hosts"
-        raise FileUriPolicyError(msg)
 
 
 def validate_file_uri(uri: "str", *, policy: "FileUriPolicy | None" = None) -> "str":
@@ -281,7 +267,7 @@ def validate_file_uri(uri: "str", *, policy: "FileUriPolicy | None" = None) -> "
     Raises:
         FileUriPolicyError: If the URI violates syntax, scheme, traversal, host allowlist, or SSRF rules.
     """
-    if not isinstance(uri, str) or not uri or _has_control_or_whitespace(uri):
+    if not isinstance(uri, str) or not uri or _has_control_chars(uri, disallow_whitespace=True):
         msg = "File URI must be a non-empty string without whitespace or control characters"
         raise FileUriPolicyError(msg)
     if "#" in uri:
@@ -307,10 +293,7 @@ def validate_file_uri(uri: "str", *, policy: "FileUriPolicy | None" = None) -> "
         _validate_authority(parsed)
     _validate_path_and_prefixes(parsed, effective_policy.allowed_path_prefixes)
 
-    if scheme in _NETWORK_DEFAULT_PORTS:
-        _validate_network_host(parsed, scheme, effective_policy)
-    else:
-        _validate_non_network_host(parsed, effective_policy)
+    _validate_host(parsed, scheme, effective_policy)
     return uri
 
 

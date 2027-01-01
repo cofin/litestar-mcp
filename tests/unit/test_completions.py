@@ -511,3 +511,54 @@ async def test_completion_registry_injects_generic_request_and_connection_annota
     )
     assert result.values == ("mcp",)
     assert captured["req"] is request
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "attr_name", ["dishka_container", "wireup_container", "svcs_registry", "di_container", "container"]
+)
+async def test_completion_registry_resolves_app_state_container(attr_name: str) -> None:
+    """CompletionRegistry resolves app-state containers without an inbound request."""
+
+    class _Service:
+        pass
+
+    expected = _Service()
+
+    class _Container:
+        def get(self, _type: Any) -> _Service:
+            return expected
+
+    app = Litestar(route_handlers=[])
+    setattr(app.state, attr_name, _Container())
+    seen: dict[str, Any] = {}
+
+    def handler(value: str, service: NamedDependency[_Service]) -> list[str]:
+        seen["service"] = service
+        return [value]
+
+    registry = CompletionRegistry()
+    (reg,) = registry.register(handler, prompt="review", argument="topic")
+    result = await registry.invoke(
+        reg,
+        ref=CompletionRef(type="ref/prompt", name="review"),
+        argument=CompletionArgument(name="topic", value="mcp"),
+        app=app,
+    )
+    assert result.values == ("mcp",)
+    assert seen["service"] is expected
+
+
+@pytest.mark.anyio
+async def test_completion_registry_invokes_without_request_or_app() -> None:
+    """CompletionRegistry succeeds without an inbound request or app state."""
+
+    def handler(value: str) -> list[str]:
+        return [f"{value}-ok"]
+
+    registry = CompletionRegistry()
+    (reg,) = registry.register(handler, prompt="review", argument="topic")
+    result = await registry.invoke(
+        reg, ref=CompletionRef(type="ref/prompt", name="review"), argument=CompletionArgument(name="topic", value="mcp")
+    )
+    assert result.values == ("mcp-ok",)

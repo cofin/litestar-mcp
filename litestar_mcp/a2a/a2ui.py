@@ -14,6 +14,7 @@ from litestar_mcp.mcp.ui.a2ui import (
     A2UI_BASIC_CATALOG_ID,
     A2UI_MIME_TYPE,
     A2UIMessage,
+    _normalize_non_empty_str_tuple,
     decode_a2ui_messages,
     encode_a2ui_messages,
 )
@@ -52,22 +53,8 @@ A2UI_RENDERER_DATA_MODEL_KEY: str = "a2uiRendererDataModel"
 """A2A `Message.metadata` key carrying per-turn synchronized A2UI surface data models."""
 
 
-def _normalize_catalog_ids(value: object) -> tuple[str, ...]:
-    is_valid_seq = isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
-    if not is_valid_seq:
-        msg = f"supported_catalog_ids must be a sequence of non-empty strings, not {type(value).__name__}"
-        raise ValueError(msg)
-    normalized: list[str] = []
-    for item in cast("Sequence[object]", value):
-        if not isinstance(item, str) or not item.strip():
-            msg = f"supported_catalog_ids entries must be non-empty strings, got {item!r}"
-            raise ValueError(msg)
-        normalized.append(item)
-    return tuple(normalized)
-
-
-def _message_to_dict(message: Any) -> dict[str, Any]:
-    return cast("dict[str, Any]", MessageToDict(message))
+def _message_to_dict(message: Any, **kwargs: Any) -> dict[str, Any]:
+    return cast("dict[str, Any]", MessageToDict(message, **kwargs))
 
 
 @dataclass(frozen=True, slots=True)
@@ -84,7 +71,7 @@ class A2AA2UIConfig:
     """Human-readable description published in `AgentCard.capabilities.extensions`."""
 
     def __post_init__(self) -> None:
-        normalized = _normalize_catalog_ids(self.supported_catalog_ids)
+        normalized = _normalize_non_empty_str_tuple(self.supported_catalog_ids, field_name="supported_catalog_ids")
         object.__setattr__(self, "supported_catalog_ids", normalized)
         raw_accepts: object = self.accepts_inline_catalogs
         if not isinstance(raw_accepts, bool):
@@ -234,8 +221,6 @@ def parse_a2a_extension_headers(headers: "Mapping[str, Any] | Sequence[str]") ->
 def _extract_message_metadata_mapping(
     message: "Message | Mapping[str, Any] | None", *, key: str
 ) -> "dict[str, Any] | None":
-    if message is None:
-        return None
     if isinstance(message, Message):
         message_dict: Mapping[str, Any] = _message_to_dict(message)
     elif isinstance(message, Mapping):

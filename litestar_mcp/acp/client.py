@@ -23,14 +23,13 @@ from litestar_mcp.acp.bridge import (
     _resolve_headers,
 )
 from litestar_mcp.acp.connection import ACPConnection
+from litestar_mcp.acp.handlers import _terminate_process
 from litestar_mcp.acp.models import ACP_PROTOCOL_VERSION, ACP_RESOURCE_NOT_FOUND, ACPError
 from litestar_mcp.acp.stdio import StdioACPTransport
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, METHOD_NOT_FOUND
 
 if TYPE_CHECKING:
     from typing import Self
-
-    from anyio.abc import Process
 
     from litestar_mcp.acp.handlers import FilesystemHandler, TerminalHandler
 
@@ -43,7 +42,6 @@ SessionUpdateHandler = Callable[[dict[str, Any]], Awaitable[None] | None]
 """Sync or async callback receiving streamed `session/update` payloads during `prompt`."""
 
 _DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
-_SUBPROCESS_GRACE_SECONDS = 1.0
 _CANCEL_NOTIFY_GRACE_SECONDS = 1.0
 
 
@@ -270,7 +268,9 @@ class ACPClient:
                 yield active_client
         finally:
             with anyio.CancelScope(shield=True):
-                await cls._terminate_subprocess(process)
+                await _terminate_process(process)
+                with contextlib.suppress(Exception):
+                    await process.aclose()
 
     @classmethod
     @asynccontextmanager
@@ -731,20 +731,6 @@ class ACPClient:
         if not isinstance(raw_args, list) or not all(isinstance(item, str) for item in raw_args):
             raise ACPError(INVALID_PARAMS, "Terminal 'args' must be a list of strings")
         return tuple(raw_args)
-
-    @staticmethod
-    async def _terminate_subprocess(process: "Process") -> None:
-        if process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                process.terminate()
-            with anyio.move_on_after(_SUBPROCESS_GRACE_SECONDS):
-                await process.wait()
-            if process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    process.kill()
-                await process.wait()
-        with contextlib.suppress(Exception):
-            await process.aclose()
 
     @staticmethod
     @asynccontextmanager
