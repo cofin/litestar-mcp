@@ -1,14 +1,14 @@
-"""Shared ``httpx2`` streaming transport and dialect abstractions for model providers."""
+"""Shared ``httpx`` streaming transport and dialect abstractions for model providers."""
 
 import math
 import re
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-import httpx2
 import msgspec
 from litestar.exceptions import SerializationException
 
+from litestar_mcp._http import http_module_for
 from litestar_mcp.agent.models import ModelDelta
 from litestar_mcp.agent.providers._eventstream import EventStreamDecoder, EventStreamFrameError
 from litestar_mcp.agent.providers._sigv4 import SigV4Credentials, sign_sigv4_headers
@@ -16,9 +16,12 @@ from litestar_mcp.agent.spec import ProviderReplay
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.schema_builder import type_to_output_schema, unwrap_root_object_schema
 from litestar_mcp.core.serialization import decode_json, encode_json
+from litestar_mcp.core.sse_client import EventSource, SSEError
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Collection
+
+    import httpx
 
     from litestar_mcp.agent.models import ServiceTier
     from litestar_mcp.agent.spec import AgentMessage
@@ -48,14 +51,7 @@ _HTTP_OK_MAX = 300
 _HTTP_OVERLOADED = 529
 _SCHEMA_NAME_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
-ProviderDialect = Literal[
-    "openai_chat",
-    "responses",
-    "anthropic",
-    "google",
-    "ollama_ndjson",
-    "bedrock_eventstream",
-]
+ProviderDialect = Literal["openai_chat", "responses", "anthropic", "google", "ollama_ndjson", "bedrock_eventstream"]
 
 
 class ProviderHTTPError(LitestarMCPError):
@@ -67,11 +63,7 @@ class ProviderHTTPError(LitestarMCPError):
     """Optional retry delay in seconds parsed from provider response headers."""
 
     def __init__(
-        self,
-        status_code: "int",
-        message: "str | None" = None,
-        *,
-        retry_after: "float | None" = None,
+        self, status_code: "int", message: "str | None" = None, *, retry_after: "float | None" = None
     ) -> "None":
         """Initialize the error with the provider HTTP status code and optional retry hint."""
         self.status_code = status_code
@@ -154,15 +146,15 @@ class DialectState(Protocol):
         """Finalize stream state and return the terminal summary."""
         ...
 
-    def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+    def map_error_status(self, status_code: "int", headers: "httpx.Headers", body: "bytes") -> "int | None":
         """Optionally remap a non-2xx HTTP status using provider headers or error body."""
         ...
 
 
 class ProviderTransport:
-    """Stream JSON model requests over ``httpx2.AsyncClient`` while preserving client ownership.
+    """Stream JSON model requests over ``httpx.AsyncClient`` while preserving client ownership.
 
-    Caller-supplied `httpx2.AsyncClient` instances are never closed by `aclose()`.
+    Caller-supplied `httpx.AsyncClient` instances are never closed by `aclose()`.
     Internally created clients disable HTTP redirect following to prevent leaking
     authentication headers across cross-origin redirects.
     """
@@ -171,21 +163,19 @@ class ProviderTransport:
 
     def __init__(
         self,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         *,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
-        timeout: "httpx2.Timeout | float | None" = None,
+        timeout: "httpx.Timeout | float | None" = None,
     ) -> "None":
-        """Initialize the transport with an optional shared ``httpx2.AsyncClient``."""
+        """Initialize the transport with an optional shared ``httpx.AsyncClient``."""
         if isinstance(max_frame_bytes, bool) or max_frame_bytes < _MIN_FRAME_BYTES:
             msg = f"max_frame_bytes must be an integer of at least {_MIN_FRAME_BYTES}"
             raise ValueError(msg)
         self._client = client
         self._owns_client = client is None
         self._max_frame_bytes = max_frame_bytes
-        self._timeout: httpx2.Timeout | float = (
-            httpx2.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0) if timeout is None else timeout
-        )
+        self._timeout: httpx.Timeout | float | None = timeout
 
     async def stream_deltas(
         self,
@@ -206,11 +196,7 @@ class ProviderTransport:
         request_headers = self._prepare_headers(url, headers, body, dialect, aws_sigv4)
 
         async with client.stream(
-            "POST",
-            url,
-            headers=request_headers,
-            content=body,
-            follow_redirects=False,
+            "POST", url, headers=request_headers, content=body, follow_redirects=False
         ) as response:
             if response.status_code < _HTTP_OK_MIN or response.status_code >= _HTTP_OK_MAX:
                 await self._raise_http_error(response, state)
@@ -236,10 +222,7 @@ class ProviderTransport:
             raise _incomplete_stream_error(incomplete_message, summary.finish_reason)
         for call in summary.tool_calls:
             yield ModelDelta(
-                event_type="tool_call",
-                call_id=call.call_id,
-                tool_name=call.name,
-                arguments=call.arguments,
+                event_type="tool_call", call_id=call.call_id, tool_name=call.name, arguments=call.arguments
             )
 
     async def post_json(
@@ -250,7 +233,7 @@ class ProviderTransport:
         payload: "Mapping[str, Any]",
         error_message: "str" = "Model provider returned invalid JSON",
     ) -> "dict[str, Any]":
-        """POST a JSON payload over ``httpx2.AsyncClient`` and decode a JSON object response."""
+        """POST a JSON payload over ``httpx.AsyncClient`` and decode a JSON object response."""
         client = self._ensure_client()
         response = await client.post(
             url,
@@ -263,32 +246,30 @@ class ProviderTransport:
         return decode_json_object(response.content, error_message)
 
     async def get_json(
-        self,
-        url: "str",
-        *,
-        headers: "Mapping[str, str]",
-        error_message: "str" = "Model provider returned invalid JSON",
+        self, url: "str", *, headers: "Mapping[str, str]", error_message: "str" = "Model provider returned invalid JSON"
     ) -> "dict[str, Any]":
-        """GET a JSON endpoint over ``httpx2.AsyncClient`` and decode a JSON object response."""
+        """GET a JSON endpoint over ``httpx.AsyncClient`` and decode a JSON object response."""
         client = self._ensure_client()
-        response = await client.get(
-            url,
-            headers={"Accept": "application/json", **headers},
-            follow_redirects=False,
-        )
+        response = await client.get(url, headers={"Accept": "application/json", **headers}, follow_redirects=False)
         if response.status_code < _HTTP_OK_MIN or response.status_code >= _HTTP_OK_MAX:
             raise ProviderHTTPError(response.status_code, retry_after=_parse_retry_after(response.headers))
         return decode_json_object(response.content, error_message)
 
     async def aclose(self) -> "None":
-        """Close an internally created ``httpx2.AsyncClient``."""
+        """Close an internally created ``httpx.AsyncClient``."""
         if self._client is not None and self._owns_client:
             client, self._client = self._client, None
             await client.aclose()
 
-    def _ensure_client(self) -> "httpx2.AsyncClient":
+    def _ensure_client(self) -> "httpx.AsyncClient":
         if self._client is None:
-            self._client = httpx2.AsyncClient(follow_redirects=False, timeout=self._timeout)
+            http_mod = http_module_for(self._timeout)
+            timeout = (
+                http_mod.Timeout(connect=10.0, read=300.0, write=30.0, pool=10.0)
+                if self._timeout is None
+                else self._timeout
+            )
+            self._client = http_mod.AsyncClient(follow_redirects=False, timeout=timeout)
         return self._client
 
     @staticmethod
@@ -314,7 +295,7 @@ class ProviderTransport:
         )
         return {"Content-Type": content_type, "Accept": accept, **headers}
 
-    async def _raise_http_error(self, response: "httpx2.Response", state: "DialectState") -> "None":
+    async def _raise_http_error(self, response: "httpx.Response", state: "DialectState") -> "None":
         status = response.status_code
         retry_after = _parse_retry_after(response.headers)
         error_body = b""
@@ -333,12 +314,8 @@ class ProviderTransport:
             raise ProviderHTTPError(resolved_status, msg, retry_after=retry_after)
         raise ProviderHTTPError(resolved_status, retry_after=retry_after)
 
-    async def _consume_sse(
-        self,
-        response: "httpx2.Response",
-        state: "DialectState",
-    ) -> "AsyncIterator[ModelDelta]":
-        event_source = httpx2.EventSource(response, max_event_size=self._max_frame_bytes)
+    async def _consume_sse(self, response: "httpx.Response", state: "DialectState") -> "AsyncIterator[ModelDelta]":
+        event_source = EventSource(response, max_event_size=self._max_frame_bytes)
         out: list[ModelDelta] = []
         try:
             async for sse in event_source:
@@ -352,15 +329,11 @@ class ProviderTransport:
                     out.clear()
                 if terminal:
                     return
-        except httpx2.SSEError as exc:
+        except SSEError as exc:
             msg = "Model provider SSE stream framing is invalid or exceeds the size limit"
             raise ProviderStreamError(msg) from exc
 
-    async def _consume_ndjson(
-        self,
-        response: "httpx2.Response",
-        state: "DialectState",
-    ) -> "AsyncIterator[ModelDelta]":
+    async def _consume_ndjson(self, response: "httpx.Response", state: "DialectState") -> "AsyncIterator[ModelDelta]":
         buffer = bytearray()
         out: list[ModelDelta] = []
         max_bytes = self._max_frame_bytes
@@ -406,9 +379,7 @@ class ProviderTransport:
                 out.clear()
 
     async def _consume_eventstream(
-        self,
-        response: "httpx2.Response",
-        state: "DialectState",
+        self, response: "httpx.Response", state: "DialectState"
     ) -> "AsyncIterator[ModelDelta]":
         decoder = EventStreamDecoder(self._max_frame_bytes)
         out: list[ModelDelta] = []
@@ -453,11 +424,7 @@ def non_negative_int(value: "Any") -> "int | None":
     return None
 
 
-def validate_service_tier(
-    tier: "ServiceTier | None",
-    supported: "Collection[str]",
-    provider: "str",
-) -> "str | None":
+def validate_service_tier(tier: "ServiceTier | None", supported: "Collection[str]", provider: "str") -> "str | None":
     """Validate an optional service tier against a provider's supported tier set."""
     if tier is None:
         return None
@@ -492,7 +459,7 @@ def _normalize_schema_name(raw_name: "Any") -> "str":
     return cleaned or "output"
 
 
-def _parse_retry_after(headers: "httpx2.Headers") -> "float | None":
+def _parse_retry_after(headers: "httpx.Headers") -> "float | None":
     raw = headers.get("retry-after")
     if not raw:
         return None

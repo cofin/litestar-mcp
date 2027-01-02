@@ -43,11 +43,7 @@ from litestar_mcp.mcp.ui import (
             A2UIMessage(create_surface=A2UICreateSurface(surface_id="s1")),
             {
                 "version": "1.0",
-                "createSurface": {
-                    "surfaceId": "s1",
-                    "catalogId": A2UI_BASIC_CATALOG_ID,
-                    "sendDataModel": False,
-                },
+                "createSurface": {"surfaceId": "s1", "catalogId": A2UI_BASIC_CATALOG_ID, "sendDataModel": False},
             },
         ),
         (
@@ -74,85 +70,43 @@ from litestar_mcp.mcp.ui import (
         (
             A2UIMessage(
                 update_components=A2UIUpdateComponents(
-                    surface_id="s1",
-                    components=[{"id": "card1", "component": "Card"}],
+                    surface_id="s1", components=[{"id": "card1", "component": "Card"}]
                 )
             ),
             {
                 "version": "1.0",
-                "updateComponents": {
-                    "surfaceId": "s1",
-                    "components": [{"id": "card1", "component": "Card"}],
-                },
+                "updateComponents": {"surfaceId": "s1", "components": [{"id": "card1", "component": "Card"}]},
             },
         ),
         (
             A2UIMessage(update_data_model=A2UIUpdateDataModel(surface_id="s1", value=None)),
-            {
-                "version": "1.0",
-                "updateDataModel": {
-                    "surfaceId": "s1",
-                    "path": "/",
-                    "value": None,
-                },
-            },
+            {"version": "1.0", "updateDataModel": {"surfaceId": "s1", "path": "/", "value": None}},
         ),
         (
             A2UIMessage(update_data_model=A2UIUpdateDataModel(surface_id="s1", path="/x")),
-            {
-                "version": "1.0",
-                "updateDataModel": {
-                    "surfaceId": "s1",
-                    "path": "/x",
-                },
-            },
+            {"version": "1.0", "updateDataModel": {"surfaceId": "s1", "path": "/x"}},
         ),
         (
             A2UIMessage(delete_surface=A2UIDeleteSurface(surface_id="s1")),
-            {
-                "version": "1.0",
-                "deleteSurface": {"surfaceId": "s1"},
-            },
+            {"version": "1.0", "deleteSurface": {"surfaceId": "s1"}},
         ),
         (
             A2UIMessage(
-                call_renderer_function=A2UICallRendererFunction(
-                    surface_id="s1",
-                    function_call_id="c1",
-                    name="fn",
-                )
+                call_renderer_function=A2UICallRendererFunction(surface_id="s1", function_call_id="c1", name="fn")
             ),
             {
                 "version": "1.0",
-                "callRendererFunction": {
-                    "surfaceId": "s1",
-                    "functionCallId": "c1",
-                    "name": "fn",
-                    "arguments": {},
-                },
+                "callRendererFunction": {"surfaceId": "s1", "functionCallId": "c1", "name": "fn", "arguments": {}},
             },
+        ),
+        (
+            A2UIMessage(agent_function_response=A2UIAgentFunctionResponse(function_call_id="c1", value=None)),
+            {"version": "1.0", "agentFunctionResponse": {"functionCallId": "c1", "value": None}},
         ),
         (
             A2UIMessage(
                 agent_function_response=A2UIAgentFunctionResponse(
-                    function_call_id="c1",
-                    value=None,
-                )
-            ),
-            {
-                "version": "1.0",
-                "agentFunctionResponse": {
-                    "functionCallId": "c1",
-                    "value": None,
-                },
-            },
-        ),
-        (
-            A2UIMessage(
-                agent_function_response=A2UIAgentFunctionResponse(
-                    function_call_id="c2",
-                    surface_id="s1",
-                    error={"code": "E_FAIL", "message": "boom"},
+                    function_call_id="c2", surface_id="s1", error={"code": "E_FAIL", "message": "boom"}
                 )
             ),
             {
@@ -166,10 +120,7 @@ from litestar_mcp.mcp.ui import (
         ),
     ],
 )
-def test_a2ui_message_roundtrip_and_wire_defaults(
-    message: A2UIMessage,
-    expected_wire: dict[str, Any],
-) -> None:
+def test_a2ui_message_roundtrip_and_wire_defaults(message: A2UIMessage, expected_wire: dict[str, Any]) -> None:
     """Round-tripping A2UIMessage preserves required wire defaults, camelCase keys, and explicit null vs UNSET."""
     encoded = encode_a2ui_messages([message])
     raw_items = decode_json(encoded)
@@ -215,8 +166,7 @@ def test_encode_raw_mapping_messages() -> None:
     [
         A2UIMessage,
         lambda: A2UIMessage(
-            create_surface=A2UICreateSurface(surface_id="s1"),
-            delete_surface=A2UIDeleteSurface(surface_id="s1"),
+            create_surface=A2UICreateSurface(surface_id="s1"), delete_surface=A2UIDeleteSurface(surface_id="s1")
         ),
         lambda: A2UIMessage(version="0.9", delete_surface=A2UIDeleteSurface(surface_id="s1")),
         lambda: A2UIAgentFunctionResponse(function_call_id="c1", value=1, error={"code": "E"}),
@@ -270,14 +220,7 @@ def test_decode_a2ui_messages_rejects_invalid_wire_payloads(raw_payload: Any) ->
 
 
 @pytest.mark.parametrize(
-    "bad_messages",
-    [
-        "[]",
-        b"[]",
-        {"version": "1.0"},
-        [{"createSurface": {"surfaceId": "s1"}}],
-        [123],
-    ],
+    "bad_messages", ["[]", b"[]", {"version": "1.0"}, [{"createSurface": {"surfaceId": "s1"}}], [123]]
 )
 def test_encode_a2ui_messages_rejects_invalid_inputs(bad_messages: Any) -> None:
     """encode_a2ui_messages rejects non-sequence containers and raw mappings missing version."""
@@ -339,9 +282,7 @@ def test_a2ui_config_rejects_invalid_catalog_or_version_sequences(kwargs: dict[s
 def test_a2ui_tool_meta_dual_ui_and_pure_a2ui() -> None:
     """a2ui_tool_meta supports dual A2UI + SEP-1865 metadata and omits ui for pure A2UI."""
     pure = a2ui_tool_meta(
-        resource_uri="a2ui://weather/card",
-        visibility=["model"],
-        structured_content_surface_id="weather_card",
+        resource_uri="a2ui://weather/card", visibility=["model"], structured_content_surface_id="weather_card"
     )
     assert pure == {
         A2UI_EXTENSION: {
@@ -367,10 +308,7 @@ def test_a2ui_tool_meta_dual_ui_and_pure_a2ui() -> None:
             "visibility": ["model", "app"],
             "structuredContentSurfaceId": "weather_card",
         },
-        "ui": {
-            "resourceUri": "ui://weather/card.html",
-            "visibility": ["model"],
-        },
+        "ui": {"resourceUri": "ui://weather/card.html", "visibility": ["model"]},
     }
 
 
@@ -400,10 +338,7 @@ def test_a2ui_tool_meta_validation_errors(kwargs: dict[str, Any]) -> None:
 def test_a2ui_reserved_tool_meta_and_schemas() -> None:
     """Reserved tool helpers emit dual app-only visibility and JSON Schema 2020-12 objects."""
     meta = a2ui_reserved_tool_meta()
-    assert meta == {
-        A2UI_EXTENSION: {"visibility": ["app"]},
-        "ui": {"visibility": ["app"]},
-    }
+    assert meta == {A2UI_EXTENSION: {"visibility": ["app"]}, "ui": {"visibility": ["app"]}}
     meta["ui"]["visibility"].append("model")
     assert a2ui_reserved_tool_meta()["ui"]["visibility"] == ["app"]
 
@@ -418,10 +353,7 @@ def test_a2ui_reserved_tool_meta_and_schemas() -> None:
 def test_a2ui_tool_result_channels_and_structured_content_omission() -> None:
     """a2ui_tool_result emits all A2UI delivery channels and omits structuredContent when None."""
     msg = A2UIMessage(update_data_model=A2UIUpdateDataModel(surface_id="s1", path="/temp", value=72))
-    caller_extra: dict[str, Any] = {
-        A2UI_EXTENSION: {"customFlag": True},
-        "trace": {"id": "abc"},
-    }
+    caller_extra: dict[str, Any] = {A2UI_EXTENSION: {"customFlag": True}, "trace": {"id": "abc"}}
     caller_structured = {"temp": 72}
 
     result = a2ui_tool_result(
@@ -448,10 +380,7 @@ def test_a2ui_tool_result_channels_and_structured_content_omission() -> None:
     assert wire["_meta"][A2UI_EXTENSION]["customFlag"] is True
     assert wire["_meta"][A2UI_EXTENSION]["structuredContentSurfaceId"] == "s1"
     assert wire["_meta"][A2UI_EXTENSION]["messages"] == [
-        {
-            "version": "1.0",
-            "updateDataModel": {"surfaceId": "s1", "path": "/temp", "value": 72},
-        }
+        {"version": "1.0", "updateDataModel": {"surfaceId": "s1", "path": "/temp", "value": 72}}
     ]
 
     wire["_meta"]["trace"]["id"] = "mutated"
@@ -509,27 +438,14 @@ def test_a2ui_tool_result_rejects_invalid_embed_uri() -> None:
             {"extensions": {A2UI_EXTENSION: {"supportedCatalogIds": ["from-session"]}}},
             {"supportedCatalogIds": ["from-session"]},
         ),
+        ({"a2ui": {"rendererDataModel": {"s1": {"x": 1}}}}, None, None, None),
         (
-            {"a2ui": {"rendererDataModel": {"s1": {"x": 1}}}},
-            None,
-            None,
-            None,
-        ),
-        (
-            {
-                "io.modelcontextprotocol/clientCapabilities": "invalid",
-                "a2ui": "invalid",
-            },
+            {"io.modelcontextprotocol/clientCapabilities": "invalid", "a2ui": "invalid"},
             cast("Any", "invalid"),
             {"extensions": {A2UI_EXTENSION: {"supportedCatalogIds": ["from-session"]}}},
             {"supportedCatalogIds": ["from-session"]},
         ),
-        (
-            {"a2ui": {"rendererCapabilities": "invalid"}},
-            None,
-            None,
-            None,
-        ),
+        ({"a2ui": {"rendererCapabilities": "invalid"}}, None, None, None),
     ],
 )
 def test_extract_a2ui_renderer_capabilities_precedence(
@@ -541,18 +457,14 @@ def test_extract_a2ui_renderer_capabilities_precedence(
     """extract_a2ui_renderer_capabilities enforces 2026-07-28 > _meta.a2ui > 2025-* precedence without mutation."""
     snapshot_meta = str(meta)
     extracted = extract_a2ui_renderer_capabilities(
-        meta=meta,
-        client_capabilities=client_capabilities,
-        session_capabilities=session_capabilities,
+        meta=meta, client_capabilities=client_capabilities, session_capabilities=session_capabilities
     )
     assert extracted == expected
     assert str(meta) == snapshot_meta
     if extracted is not None and "supportedCatalogIds" in extracted:
         extracted["supportedCatalogIds"].append("mutated")
         re_extracted = extract_a2ui_renderer_capabilities(
-            meta=meta,
-            client_capabilities=client_capabilities,
-            session_capabilities=session_capabilities,
+            meta=meta, client_capabilities=client_capabilities, session_capabilities=session_capabilities
         )
         assert re_extracted == expected
 
@@ -567,28 +479,16 @@ def test_extract_a2ui_renderer_capabilities_precedence(
             },
             {"s1": {"count": 2}},
         ),
+        ({"a2ui": {"rendererDataModel": {"s1": {"count": 1}}}}, {"s1": {"count": 1}}),
         (
-            {"a2ui": {"rendererDataModel": {"s1": {"count": 1}}}},
-            {"s1": {"count": 1}},
-        ),
-        (
-            {
-                A2UI_RENDERER_DATA_MODEL_META_KEY: "not-a-mapping",
-                "a2ui": {"rendererDataModel": {"s1": {"count": 3}}},
-            },
+            {A2UI_RENDERER_DATA_MODEL_META_KEY: "not-a-mapping", "a2ui": {"rendererDataModel": {"s1": {"count": 3}}}},
             {"s1": {"count": 3}},
         ),
-        (
-            {A2UI_RENDERER_DATA_MODEL_META_KEY: ["not-a-mapping"], "a2ui": "not-a-mapping"},
-            None,
-        ),
+        ({A2UI_RENDERER_DATA_MODEL_META_KEY: ["not-a-mapping"], "a2ui": "not-a-mapping"}, None),
         (None, None),
     ],
 )
-def test_extract_a2ui_renderer_data_model(
-    meta: dict[str, Any] | None,
-    expected: dict[str, Any] | None,
-) -> None:
+def test_extract_a2ui_renderer_data_model(meta: dict[str, Any] | None, expected: dict[str, Any] | None) -> None:
     """extract_a2ui_renderer_data_model prefers org.a2ui/rendererDataModel, falls back to meta.a2ui, and deep-copies."""
     extracted = extract_a2ui_renderer_data_model(meta)
     assert extracted == expected
@@ -606,9 +506,4 @@ def test_a2ui_constants_match_v1_spec() -> None:
     assert A2UI_RENDERER_DATA_MODEL_META_KEY == "org.a2ui/rendererDataModel"
     assert A2UI_BASIC_CATALOG_ID == "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json"
     assert A2UI_MCP_CATALOG_ID == "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json"
-    assert A2UI_RESERVED_TOOLS == (
-        "a2ui_action",
-        "a2ui_error",
-        "a2ui_call_function",
-        "a2ui_function_response",
-    )
+    assert A2UI_RESERVED_TOOLS == ("a2ui_action", "a2ui_error", "a2ui_call_function", "a2ui_function_response")

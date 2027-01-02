@@ -7,7 +7,7 @@ import importlib
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import quote
@@ -333,13 +333,7 @@ class MCPTaskStore:
         """Set the task-state notification callback."""
         self.status_callback = callback
 
-    async def create(
-        self,
-        owner_id: str | None,
-        ttl_ms: int | None = None,
-        *,
-        local: bool = True,
-    ) -> TaskRecord:
+    async def create(self, owner_id: str | None, ttl_ms: int | None = None, *, local: bool = True) -> TaskRecord:
         """Durably create a task before returning its handle."""
         resolved_ttl = self._resolve_ttl(ttl_ms)
         now = _utc_now()
@@ -452,11 +446,7 @@ class MCPTaskStore:
         return record
 
     async def list_tasks(
-        self,
-        owner_id: str | None,
-        *,
-        cursor: str | None = None,
-        limit: int = 100,
+        self, owner_id: str | None, *, cursor: str | None = None, limit: int = 100
     ) -> tuple[list[TaskRecord], str | None]:
         """List live tasks owned by ``owner_id`` in newest-first order with cursor pagination."""
         if isinstance(limit, bool) or limit <= 0:
@@ -510,10 +500,7 @@ class MCPTaskStore:
         return await self._transition(task_id, "failed", error=error, status_message=status_message or error.message)
 
     async def require_input(
-        self,
-        task_id: str,
-        input_requests: dict[str, dict[str, Any]] | None,
-        request_state: str | None,
+        self, task_id: str, input_requests: dict[str, dict[str, Any]] | None, request_state: str | None
     ) -> TaskRecord:
         """Pause a task until the client supplies input via ``tasks/update``."""
         return await self._transition(
@@ -543,10 +530,7 @@ class MCPTaskStore:
         return input_wait.result()
 
     async def update(
-        self,
-        task_id: str,
-        owner_id: str | None,
-        input_responses: dict[str, Any],
+        self, task_id: str, owner_id: str | None, input_responses: dict[str, Any]
     ) -> dict[str, Any] | None:
         """Submit client responses to a task waiting for input."""
         should_resume = False
@@ -748,11 +732,7 @@ def _decode_record(value: bytes) -> TaskRecord:
         request_state=payload.get("requestStateInternal"),
         result=payload.get("result"),
         error=(
-            JSONRPCError(
-                code=error_payload["code"],
-                message=error_payload["message"],
-                data=error_payload.get("data"),
-            )
+            JSONRPCError(code=error_payload["code"], message=error_payload["message"], data=error_payload.get("data"))
             if error_payload is not None
             else None
         ),
@@ -762,15 +742,15 @@ def _decode_record(value: bytes) -> TaskRecord:
 
 
 def _utc_now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _format_datetime(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _parse_datetime(value: str) -> datetime:
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return datetime.fromisoformat(value)
 
 
 @dataclass(frozen=True, slots=True)
@@ -885,13 +865,11 @@ def _serialize_restrictions(restrictions: Any) -> list[dict[str, Any]]:
         scopes = getattr(item, "scopes", None)
         tenant_ids = getattr(item, "tenant_ids", None)
         roles = getattr(item, "roles", None)
-        result.append(
-            {
-                "scopes": sorted(str(s) for s in scopes) if scopes is not None else None,
-                "tenant_ids": sorted(str(t) for t in tenant_ids) if tenant_ids is not None else None,
-                "roles": sorted(str(r) for r in roles) if roles is not None else None,
-            }
-        )
+        result.append({
+            "scopes": sorted(str(s) for s in scopes) if scopes is not None else None,
+            "tenant_ids": sorted(str(t) for t in tenant_ids) if tenant_ids is not None else None,
+            "roles": sorted(str(r) for r in roles) if roles is not None else None,
+        })
     return result
 
 
@@ -918,10 +896,7 @@ def _serialize_auth_snapshot(auth_obj: Any) -> dict[str, Any] | None:
 
 
 def extract_principal_snapshot(
-    user: Any,
-    auth: Any = None,
-    security_context: Any = None,
-    owner_id: str | None = None,
+    user: Any, auth: Any = None, security_context: Any = None, owner_id: str | None = None
 ) -> dict[str, Any] | None:
     """Capture a JSON-serializable snapshot of the authenticated request principal and security context."""
     if user is None and auth is None and security_context is None and owner_id is None:
@@ -966,7 +941,6 @@ def extract_principal_snapshot(
             else getattr(principal_wrapper, "restrictions", ())
         )
         sec_payload: dict[str, Any] = {
-            "has_principal": principal_wrapper is not None,
             "authorization": auth_snap,
             "restrictions": _serialize_restrictions(raw_restrictions),
         }
@@ -1026,9 +1000,7 @@ def _reconstruct_restrictions(raw_list: Any, restriction_cls: type[Any]) -> tupl
 
 
 def rehydrate_security_scope(
-    scope: dict[str, Any],
-    snapshot: dict[str, Any] | None,
-    owner_id: str | None = None,
+    scope: dict[str, Any], snapshot: dict[str, Any] | None, owner_id: str | None = None
 ) -> Any:
     """Rehydrate ``scope["user"]``, ``scope["auth"]``, and ``scope["litestar_security"]`` from a task snapshot."""
     if snapshot is None and owner_id is None:
@@ -1054,9 +1026,9 @@ def rehydrate_security_scope(
         if isinstance(raw_auth, Mapping):
             raw_tenant_roles = raw_auth.get("tenant_roles")
             tenant_roles = (
-                MappingProxyType(
-                    {str(k): frozenset(str(r) for r in v) for k, v in raw_tenant_roles.items() if isinstance(v, list)}
-                )
+                MappingProxyType({
+                    str(k): frozenset(str(r) for r in v) for k, v in raw_tenant_roles.items() if isinstance(v, list)
+                })
                 if isinstance(raw_tenant_roles, Mapping)
                 else MappingProxyType({})
             )
@@ -1085,11 +1057,7 @@ def rehydrate_security_scope(
                 attributes=MappingProxyType(dict(p_attrs) if isinstance(p_attrs, Mapping) else {}),
             )
 
-        security_ctx = sec_ctx_cls(
-            principal=principal_obj,
-            authorization=auth_snapshot,
-            restrictions=ctx_restrictions,
-        )
+        security_ctx = sec_ctx_cls(principal=principal_obj, authorization=auth_snapshot, restrictions=ctx_restrictions)
         resolved_scope_user = principal_obj if principal_obj is not None else rehydrated_user
         if resolved_scope_user is not None:
             scope["user"] = resolved_scope_user

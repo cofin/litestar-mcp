@@ -9,15 +9,20 @@ from typing import TYPE_CHECKING, Any, cast
 
 import anyio
 import anyio.to_thread
-import httpx2
 import msgspec
 
-from litestar_mcp.mcp._network import (
-    OutboundURLPolicy,
-    URLPolicyError,
-    resolve_and_validate_url,
-    validate_outbound_url,
+from litestar_mcp._http import http_module_for
+from litestar_mcp.mcp._http_headers import (
+    HOP_BY_HOP_HEADERS,
+    HTTP_ERROR_MIN,
+    HTTP_REDIRECT_MIN,
+    make_clear_cookies_hook,
+    set_header_ci,
+    strip_cookie_header,
+    validate_header_name,
+    validate_header_value,
 )
+from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
 from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.mcp.providers import ProxyProvider, RemoteMCPClient, ScopedProvider
@@ -26,6 +31,8 @@ from litestar_mcp.mcp.transforms import Namespace, Transform
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+
+    import httpx
 
     from litestar_mcp.mcp.bridge import TokenProvider
     from litestar_mcp.mcp.providers import Provider
@@ -42,29 +49,14 @@ __all__ = (
 )
 
 _DEFAULT_TIMEOUT = 30.0
-_HTTP_REDIRECT_MIN = 300
-_HTTP_ERROR_MIN = 400
-_FORBIDDEN_HEADERS: frozenset[str] = frozenset(
-    {
-        "host",
-        "content-length",
-        "transfer-encoding",
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailers",
-        "upgrade",
-        "cookie",
-        "accept",
-        "content-type",
-        "mcp-session-id",
-        "mcp-method",
-        "mcp-name",
-        "mcp-protocol-version",
-    }
-)
+_FORBIDDEN_HEADERS: frozenset[str] = HOP_BY_HOP_HEADERS | {
+    "accept",
+    "content-type",
+    "mcp-session-id",
+    "mcp-method",
+    "mcp-name",
+    "mcp-protocol-version",
+}
 
 
 def _is_forbidden_header(lower_name: "str") -> "bool":
@@ -124,39 +116,6 @@ class ProxyConfig(msgspec.Struct, frozen=True, kw_only=True):
             raise ValueError(msg)
 
 
-def _has_forbidden_header_chars(value: "str") -> "bool":
-    """Return `True` when `value` contains CR, LF, or NUL control characters."""
-    return "\r" in value or "\n" in value or "\x00" in value
-
-
-def _validate_header_name(name: "Any") -> "str":
-    """Validate an outbound HTTP header name against control characters, colons, and whitespace."""
-    if not isinstance(name, str):
-        msg = f"HTTP header name must be a string, got {type(name).__name__}"
-        raise TypeError(msg)
-    if (
-        not name
-        or _has_forbidden_header_chars(name)
-        or name != name.strip()
-        or ":" in name
-        or any(ch.isspace() for ch in name)
-    ):
-        msg = f"Invalid outbound HTTP header name: {name!r}"
-        raise ValueError(msg)
-    return name
-
-
-def _validate_header_value(value: "Any", *, header_name: "str") -> "str":
-    """Validate an outbound HTTP header value against CR, LF, and NUL injection."""
-    if not isinstance(value, str):
-        msg = f"HTTP header {header_name!r} value must be a string, got {type(value).__name__}"
-        raise TypeError(msg)
-    if _has_forbidden_header_chars(value):
-        msg = f"HTTP header {header_name!r} contains disallowed CR/LF or NUL characters"
-        raise ValueError(msg)
-    return value
-
-
 def _validate_header_policy(policy: "HeaderForwardingPolicy") -> "frozenset[str]":
     """Validate static `HeaderForwardingPolicy` fields and return normalized allowed header names."""
     raw_allowed: Any = policy.allowed_headers
@@ -165,7 +124,7 @@ def _validate_header_policy(policy: "HeaderForwardingPolicy") -> "frozenset[str]
         raise TypeError(msg)
     allowed_names: set[str] = set()
     for raw_entry in raw_allowed:
-        validated_name = _validate_header_name(raw_entry)
+        validated_name = validate_header_name(raw_entry)
         lower_name = validated_name.lower()
         if not _is_forbidden_header(lower_name) and lower_name != "authorization":
             allowed_names.add(lower_name)
@@ -175,30 +134,15 @@ def _validate_header_policy(policy: "HeaderForwardingPolicy") -> "frozenset[str]
         msg = f"static_headers must be a mapping, got {type(raw_static).__name__}"
         raise TypeError(msg)
     for raw_key, raw_val in raw_static.items():
-        _validate_header_name(raw_key)
-        _validate_header_value(raw_val, header_name=raw_key)
+        validate_header_name(raw_key)
+        validate_header_value(raw_val, header_name=raw_key)
 
-    auth_name = _validate_header_name(policy.auth_header_name)
+    auth_name = validate_header_name(policy.auth_header_name)
     if _is_forbidden_header(auth_name.lower()):
         msg = f"auth_header_name cannot target forbidden header {auth_name!r}"
         raise ValueError(msg)
-    _validate_header_value(policy.token_prefix, header_name=auth_name)
+    validate_header_value(policy.token_prefix, header_name=auth_name)
     return frozenset(allowed_names)
-
-
-def _set_header_ci(
-    resolved: "dict[str, str]",
-    key_by_lower: "dict[str, str]",
-    name: "str",
-    value: "str",
-) -> "None":
-    """Insert or replace a header case-insensitively without leaving duplicate-case keys."""
-    lower = name.lower()
-    previous = key_by_lower.get(lower)
-    if previous is not None and previous != name:
-        resolved.pop(previous, None)
-    resolved[name] = value
-    key_by_lower[lower] = name
 
 
 def _extract_connection_tokens(raw_headers: "Mapping[Any, Any]") -> "set[str]":
@@ -214,10 +158,7 @@ def _extract_connection_tokens(raw_headers: "Mapping[Any, Any]") -> "set[str]":
 
 
 def _collect_incoming_headers(
-    raw_headers: "Mapping[Any, Any]",
-    *,
-    allowed_names: "frozenset[str]",
-    forward_authorization: "bool",
+    raw_headers: "Mapping[Any, Any]", *, allowed_names: "frozenset[str]", forward_authorization: "bool"
 ) -> "dict[str, str]":
     """Extract and validate permitted incoming HTTP headers while stripping hop-by-hop fields."""
     blocked = _FORBIDDEN_HEADERS | _extract_connection_tokens(raw_headers)
@@ -231,8 +172,8 @@ def _collect_incoming_headers(
         is_allowed = forward_authorization if lower_key == "authorization" else lower_key in allowed_names
         if not is_allowed:
             continue
-        _validate_header_name(raw_key)
-        validated_val = _validate_header_value(raw_val, header_name=raw_key)
+        validate_header_name(raw_key)
+        validated_val = validate_header_value(raw_val, header_name=raw_key)
         collected_values.setdefault(lower_key, []).append(validated_val)
 
     merged: dict[str, str] = {}
@@ -254,7 +195,7 @@ async def _resolve_token(token_provider: "TokenProvider", *, auth_header_name: "
         raw_token = await anyio.to_thread.run_sync(token_provider)
     if inspect.isawaitable(raw_token):
         raw_token = await raw_token
-    return _validate_header_value(raw_token, header_name=auth_header_name)
+    return validate_header_value(raw_token, header_name=auth_header_name)
 
 
 async def resolve_forwarded_headers(
@@ -299,24 +240,22 @@ async def resolve_forwarded_headers(
     for static_name, static_val in policy.static_headers.items():
         if _is_forbidden_header(static_name.lower()):
             continue
-        _set_header_ci(resolved, key_by_lower, static_name, static_val)
+        set_header_ci(resolved, key_by_lower, static_name, static_val)
 
     request_obj = context.request if context is not None else None
     raw_headers: Any = getattr(request_obj, "headers", None) if request_obj is not None else None
     if isinstance(raw_headers, Mapping):
         incoming = _collect_incoming_headers(
-            raw_headers,
-            allowed_names=allowed_names,
-            forward_authorization=policy.forward_authorization,
+            raw_headers, allowed_names=allowed_names, forward_authorization=policy.forward_authorization
         )
         for header_name, header_val in incoming.items():
-            _set_header_ci(resolved, key_by_lower, header_name, header_val)
+            set_header_ci(resolved, key_by_lower, header_name, header_val)
 
     if token_provider is not None:
         token = await _resolve_token(token_provider, auth_header_name=policy.auth_header_name)
         auth_value = f"{policy.token_prefix}{token}"
-        _validate_header_value(auth_value, header_name=policy.auth_header_name)
-        _set_header_ci(resolved, key_by_lower, policy.auth_header_name, auth_value)
+        validate_header_value(auth_value, header_name=policy.auth_header_name)
+        set_header_ci(resolved, key_by_lower, policy.auth_header_name, auth_value)
 
     return resolved
 
@@ -326,39 +265,31 @@ def _build_url_proxy_provider(
     *,
     resolved_name: "str",
     token_provider: "TokenProvider | None",
-    transport: "httpx2.AsyncBaseTransport | None",
+    transport: "httpx.AsyncBaseTransport | None",
 ) -> "ProxyProvider":
-    """Construct a URL-backed `ProxyProvider` sharing one `httpx2.AsyncClient` pool safely."""
-    shared_http_client: httpx2.AsyncClient | None = None
+    """Construct a URL-backed `ProxyProvider` sharing one `httpx.AsyncClient` pool safely."""
+    shared_http_client: httpx.AsyncClient | None = None
     closed = False
 
-    async def _strip_shared_cookie(request: "httpx2.Request") -> "None":
-        if "cookie" in request.headers:
-            del request.headers["cookie"]
-
-    async def _on_response(response: "httpx2.Response") -> "None":
-        if shared_http_client is not None:
-            shared_http_client.cookies.clear()
-        if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
+    def _reject_redirect(response: "httpx.Response") -> "None":
+        if HTTP_REDIRECT_MIN <= response.status_code < HTTP_ERROR_MIN:
             location = response.headers.get("location", "")
             msg = f"Outbound proxy refused HTTP {response.status_code} redirect"
-            if location:
-                msg = f"{msg} to {location!r}"
-            raise URLPolicyError(msg)
+            raise URLPolicyError(f"{msg} to {location!r}" if location else msg)
 
-    def _get_shared_client() -> "httpx2.AsyncClient":
+    def _get_shared_client() -> "httpx.AsyncClient":
         nonlocal shared_http_client
         if closed:
             msg = f"ProxyProvider {resolved_name!r} is closed"
             raise RuntimeError(msg)
         if shared_http_client is None:
-            created: httpx2.AsyncClient = httpx2.AsyncClient(
+            created: httpx.AsyncClient = http_module_for(transport).AsyncClient(
                 follow_redirects=False,
                 timeout=proxy_config.timeout,
                 transport=transport,
                 event_hooks={
-                    "request": [_strip_shared_cookie],
-                    "response": [_on_response],
+                    "request": [strip_cookie_header],
+                    "response": [make_clear_cookies_hook(lambda: shared_http_client, after_clear=_reject_redirect)],
                 },
             )
             shared_http_client = created
@@ -369,19 +300,12 @@ def _build_url_proxy_provider(
         if closed:
             msg = f"ProxyProvider {resolved_name!r} is closed"
             raise RuntimeError(msg)
-        forwarded = await resolve_forwarded_headers(
-            proxy_config.header_policy,
-            context,
-            token_provider=token_provider,
-        )
+        forwarded = await resolve_forwarded_headers(proxy_config.header_policy, context, token_provider=token_provider)
         if transport is None:
             await resolve_and_validate_url(proxy_config.endpoint, policy=proxy_config.url_policy)
-        http_client: httpx2.AsyncClient = _get_shared_client()
+        http_client: httpx.AsyncClient = _get_shared_client()
         async with MCPStreamableHTTPClient(
-            proxy_config.endpoint,
-            client=http_client,
-            headers=forwarded,
-            protocol_version=proxy_config.protocol_version,
+            proxy_config.endpoint, client=http_client, headers=forwarded, protocol_version=proxy_config.protocol_version
         ) as req_client:
             if proxy_config.protocol_version != MCP_PROTOCOL_VERSION:
                 await req_client.initialize()
@@ -418,10 +342,7 @@ def _normalize_allowed_hosts_arg(allowed_hosts: "Sequence[str] | None") -> "tupl
     return tuple(normalized)
 
 
-def _resolve_proxy_transforms(
-    transforms: "Sequence[Transform] | None",
-    namespace: "str | None",
-) -> "list[Transform]":
+def _resolve_proxy_transforms(transforms: "Sequence[Transform] | None", namespace: "str | None") -> "list[Transform]":
     """Validate optional proxy `transforms` and append `Namespace(namespace)` when configured."""
     raw_transforms: Any = transforms
     composed_transforms: list[Transform] = []
@@ -452,7 +373,7 @@ def create_proxy(
     token_provider: "TokenProvider | None" = None,
     protocol_version: "str" = MCP_PROTOCOL_VERSION,
     timeout: "float" = _DEFAULT_TIMEOUT,
-    transport: "httpx2.AsyncBaseTransport | None" = None,
+    transport: "httpx.AsyncBaseTransport | None" = None,
     transforms: "Sequence[Transform] | None" = None,
 ) -> "Provider":
     """Create a fail-closed remote MCP proxy `Provider` with optional transforms and namespacing.
@@ -462,7 +383,7 @@ def create_proxy(
     enforces DNS resolution checks before live requests when `transport is None`,
     disables HTTP redirects (`follow_redirects=False`), isolates per-request
     forwarded headers and credentials across concurrent callers, and closes the
-    shared `httpx2.AsyncClient` cleanly when `close()` is called.
+    shared `httpx.AsyncClient` cleanly when `close()` is called.
 
     When `target` is an existing `RemoteMCPClient`, wraps it directly in a
     `ProxyProvider` without assuming ownership of the caller's client lifecycle.
@@ -479,7 +400,7 @@ def create_proxy(
         token_provider: Optional sync or async callable injecting upstream auth credentials.
         protocol_version: MCP protocol version used for upstream requests.
         timeout: Positive finite HTTP timeout in seconds.
-        transport: Optional custom `httpx2.AsyncBaseTransport` (such as `ASGIStreamingTransport`).
+        transport: Optional custom `httpx.AsyncBaseTransport` (such as `ASGIStreamingTransport`).
         transforms: Optional ordered inner transforms applied before any `namespace` prefix.
 
     Returns:
@@ -543,10 +464,7 @@ def create_proxy(
         )
         resolved_name = cleaned_name or namespace or urllib.parse.urlsplit(raw_target).hostname or "proxy"
         proxy = _build_url_proxy_provider(
-            proxy_config,
-            resolved_name=resolved_name,
-            token_provider=token_provider,
-            transport=transport,
+            proxy_config, resolved_name=resolved_name, token_provider=token_provider, transport=transport
         )
     elif isinstance(raw_target, RemoteMCPClient):
         resolved_name = cleaned_name or namespace or "proxy"

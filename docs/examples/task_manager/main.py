@@ -12,7 +12,7 @@ Features:
 """
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard]>=2.0",
 #   "litestar-mcp",
@@ -98,8 +98,7 @@ def register_prompts(store: "dict[int, Task]") -> "list[Any]":
 
     # --8<-- [start:example]
     @mcp_prompt(
-        title="Summarize tasks",
-        description="Ask the model to summarize the current task list in a chosen style.",
+        title="Summarize tasks", description="Ask the model to summarize the current task list in a chosen style."
     )
     async def summarize_tasks(style: "str" = "concise") -> "str":
         """Build a prompt summarizing the task store.
@@ -187,12 +186,7 @@ def build_app(tasks: "dict[int, Task] | None" = None) -> "Litestar":
 
     # --8<-- [start:example]
     app = Litestar(
-        route_handlers=[
-            *resource_handlers,
-            *tool_handlers,
-            root,
-            health_check,
-        ],
+        route_handlers=[*resource_handlers, *tool_handlers, root, health_check],
         plugins=[LitestarMCP(prompts=prompts)],
         openapi_config=OpenAPIConfig(
             title="Task Management API",

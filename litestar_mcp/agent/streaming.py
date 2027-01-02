@@ -1,12 +1,13 @@
-"""Typed SSE streaming frames and httpx2 EventSource consumer for agent execution."""
+"""Typed SSE streaming frames and EventSource consumer for agent execution."""
 
 from typing import TYPE_CHECKING, Any, Literal
 
-import httpx2
+import httpx
 import msgspec
 from litestar.response.sse import ServerSentEventMessage
 
 from litestar_mcp.core.serialization import decode_json, to_json
+from litestar_mcp.core.sse_client import DEFAULT_MAX_EVENT_SIZE_BYTES, EventSource, ServerSentEvent
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -16,15 +17,7 @@ if TYPE_CHECKING:
 __all__ = ("TERMINAL_EVENTS", "AgentStreamFrame", "StreamEventType", "iter_agent_stream")
 
 StreamEventType = Literal[
-    "session",
-    "thought",
-    "delta",
-    "tool_call",
-    "tool_result",
-    "agent_transfer",
-    "ping",
-    "complete",
-    "error",
+    "session", "thought", "delta", "tool_call", "tool_result", "agent_transfer", "ping", "complete", "error"
 ]
 TERMINAL_EVENTS: frozenset[str] = frozenset({"complete", "error"})
 
@@ -58,7 +51,7 @@ class AgentStreamFrame(msgspec.Struct, kw_only=True, omit_defaults=True):
         )
 
     @classmethod
-    def from_sse(cls, event: httpx2.ServerSentEvent) -> "AgentStreamFrame":
+    def from_sse(cls, event: ServerSentEvent) -> "AgentStreamFrame":
         """Decode an SSE event, taking seq from the event id when the payload omits it."""
         frame = decode_json(event.data, target_type=cls)
         if not frame.seq and event.id and event.id.isdigit():
@@ -67,12 +60,10 @@ class AgentStreamFrame(msgspec.Struct, kw_only=True, omit_defaults=True):
 
 
 async def iter_agent_stream(
-    response: httpx2.Response,
-    *,
-    max_event_size: int | None = 1048576,
+    response: httpx.Response, *, max_event_size: int | None = DEFAULT_MAX_EVENT_SIZE_BYTES
 ) -> "AsyncIterator[AgentStreamFrame]":
-    """Consume a streaming httpx2.Response using httpx2.EventSource and yield AgentStreamFrame objects."""
-    event_source = httpx2.EventSource(response, max_event_size=max_event_size)
+    """Consume a streaming httpx.Response using EventSource and yield AgentStreamFrame objects."""
+    event_source = EventSource(response, max_event_size=max_event_size)
     async for sse in event_source:
         if not sse.data:
             continue

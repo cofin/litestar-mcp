@@ -10,15 +10,7 @@ pytest.importorskip("a2a")
 from a2a.server.agent_execution import AgentExecutor
 from a2a.server.context import ServerCallContext
 from a2a.server.request_handlers import DefaultRequestHandler, RequestHandler
-from a2a.types import (
-    AgentCapabilities,
-    AgentCard,
-    AgentInterface,
-    AgentSkill,
-    Message,
-    Part,
-    Role,
-)
+from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill, Message, Part, Role
 from litestar import Litestar, Request
 from litestar.testing import AsyncTestClient
 
@@ -35,12 +27,7 @@ from litestar_mcp.a2a import (
     is_a2ui_data_part,
 )
 from litestar_mcp.core.serialization import decode_json
-from litestar_mcp.mcp.ui.a2ui import (
-    A2UI_BASIC_CATALOG_ID,
-    A2UICreateSurface,
-    A2UIMessage,
-    A2UIUpdateComponents,
-)
+from litestar_mcp.mcp.ui.a2ui import A2UI_BASIC_CATALOG_ID, A2UICreateSurface, A2UIMessage, A2UIUpdateComponents
 
 
 def _make_card(path: str = "/a2a") -> AgentCard:
@@ -53,11 +40,7 @@ def _make_card(path: str = "/a2a") -> AgentCard:
         skills=[AgentSkill(id="ui", name="UI", description="Render A2UI", tags=["ui"])],
         capabilities=AgentCapabilities(streaming=True, extended_agent_card=True),
         supported_interfaces=[
-            AgentInterface(
-                url=f"https://example.com{path}",
-                protocol_binding="JSONRPC",
-                protocol_version="1.0",
-            )
+            AgentInterface(url=f"https://example.com{path}", protocol_binding="JSONRPC", protocol_version="1.0")
         ],
     )
 
@@ -67,8 +50,7 @@ def _sample_a2ui_messages() -> list[A2UIMessage]:
         A2UIMessage(create_surface=A2UICreateSurface(surface_id="dash", send_data_model=True)),
         A2UIMessage(
             update_components=A2UIUpdateComponents(
-                surface_id="dash",
-                components=[{"id": "root", "component": "Text", "text": "Hello A2UI"}],
+                surface_id="dash", components=[{"id": "root", "component": "Text", "text": "Hello A2UI"}]
             )
         ),
     ]
@@ -88,9 +70,7 @@ class _StubA2UIHandler(RequestHandler):
         if context is not None:
             self.contexts.append(context)
         return Message(
-            message_id="a2ui-reply-1",
-            role=Role.ROLE_AGENT,
-            parts=[encode_a2ui_data_part(_sample_a2ui_messages())],
+            message_id="a2ui-reply-1", role=Role.ROLE_AGENT, parts=[encode_a2ui_data_part(_sample_a2ui_messages())]
         )
 
     async def on_message_send_stream(
@@ -99,9 +79,7 @@ class _StubA2UIHandler(RequestHandler):
         if context is not None:
             self.contexts.append(context)
         yield Message(
-            message_id="a2ui-stream-1",
-            role=Role.ROLE_AGENT,
-            parts=[encode_a2ui_data_part(_sample_a2ui_messages())],
+            message_id="a2ui-stream-1", role=Role.ROLE_AGENT, parts=[encode_a2ui_data_part(_sample_a2ui_messages())]
         )
 
     async def on_create_task_push_notification_config(
@@ -127,11 +105,7 @@ class _StubA2UIHandler(RequestHandler):
     ) -> AsyncGenerator[Any, None]:
         if context is not None:
             self.contexts.append(context)
-        yield Message(
-            message_id="a2ui-sub-1",
-            role=Role.ROLE_AGENT,
-            parts=[Part(text="subscribed")],
-        )
+        yield Message(message_id="a2ui-sub-1", role=Role.ROLE_AGENT, parts=[Part(text="subscribed")])
 
     async def on_get_extended_agent_card(self, params: Any, context: ServerCallContext | None = None) -> Any:
         return _make_card()
@@ -140,19 +114,13 @@ class _StubA2UIHandler(RequestHandler):
         raise NotImplementedError
 
 
-def _build_send_message_params(
-    capabilities: dict[str, Any],
-    data_model: dict[str, Any],
-) -> dict[str, Any]:
+def _build_send_message_params(capabilities: dict[str, Any], data_model: dict[str, Any]) -> dict[str, Any]:
     return {
         "message": {
             "messageId": "req-1",
             "role": "ROLE_USER",
             "parts": [{"text": "render dashboard"}],
-            "metadata": {
-                "a2uiRendererCapabilities": capabilities,
-                "a2uiRendererDataModel": data_model,
-            },
+            "metadata": {"a2uiRendererCapabilities": capabilities, "a2uiRendererDataModel": data_model},
         }
     }
 
@@ -160,10 +128,7 @@ def _build_send_message_params(
 @pytest.mark.anyio
 async def test_agent_card_advertises_a2ui_extension_without_mutating_caller_card() -> None:
     original_card = _make_card()
-    a2ui_cfg = A2AA2UIConfig(
-        supported_catalog_ids=(A2UI_BASIC_CATALOG_ID,),
-        accepts_inline_catalogs=True,
-    )
+    a2ui_cfg = A2AA2UIConfig(supported_catalog_ids=(A2UI_BASIC_CATALOG_ID,), accepts_inline_catalogs=True)
     app = Litestar(plugins=[LitestarA2A(original_card, _StubA2UIHandler(), A2AConfig(a2ui=a2ui_cfg))])
 
     assert len(original_card.capabilities.extensions) == 0
@@ -176,10 +141,7 @@ async def test_agent_card_advertises_a2ui_extension_without_mutating_caller_card
     extensions = card_json["capabilities"]["extensions"]
     assert len(extensions) == 1
     assert extensions[0]["uri"] == A2UI_A2A_EXTENSION
-    assert extensions[0]["params"] == {
-        "supportedCatalogIds": [A2UI_BASIC_CATALOG_ID],
-        "acceptsInlineCatalogs": True,
-    }
+    assert extensions[0]["params"] == {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID], "acceptsInlineCatalogs": True}
 
 
 def test_agent_executor_receives_a2ui_attached_card() -> None:
@@ -200,10 +162,7 @@ def test_agent_executor_receives_a2ui_attached_card() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize("header_name", ["A2A-Extensions", X_A2A_EXTENSION_HEADER])
 @pytest.mark.parametrize("transport", ["jsonrpc", "http_json"])
-async def test_a2ui_extension_negotiation_and_metadata_round_trip(
-    header_name: str,
-    transport: str,
-) -> None:
+async def test_a2ui_extension_negotiation_and_metadata_round_trip(header_name: str, transport: str) -> None:
     capabilities_payload = {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID], "inlineCatalogs": False}
     data_model_payload = {"dash": {"count": 7}}
     observed_in_builder: dict[str, Any] = {}
@@ -215,15 +174,7 @@ async def test_a2ui_extension_negotiation_and_metadata_round_trip(
         return prepared
 
     handler = _StubA2UIHandler()
-    app = Litestar(
-        plugins=[
-            LitestarA2A(
-                _make_card(),
-                handler,
-                A2AConfig(a2ui=True, context_builder=inspect_context),
-            )
-        ]
-    )
+    app = Litestar(plugins=[LitestarA2A(_make_card(), handler, A2AConfig(a2ui=True, context_builder=inspect_context))])
     params = _build_send_message_params(capabilities_payload, data_model_payload)
     headers = {"A2A-Version": "1.0", header_name: A2UI_A2A_EXTENSION}
 
@@ -259,19 +210,9 @@ async def test_a2ui_extension_negotiation_and_metadata_round_trip(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("transport", ["jsonrpc", "http_json"])
-async def test_required_a2ui_extension_rejects_missing_header_and_accepts_x_header(
-    transport: str,
-) -> None:
+async def test_required_a2ui_extension_rejects_missing_header_and_accepts_x_header(transport: str) -> None:
     handler = _StubA2UIHandler()
-    app = Litestar(
-        plugins=[
-            LitestarA2A(
-                _make_card(),
-                handler,
-                A2AConfig(a2ui=A2AA2UIConfig(required=True)),
-            )
-        ]
-    )
+    app = Litestar(plugins=[LitestarA2A(_make_card(), handler, A2AConfig(a2ui=A2AA2UIConfig(required=True)))])
     params = _build_send_message_params({"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID]}, {})
 
     async with AsyncTestClient(app=app) as client:
@@ -287,11 +228,7 @@ async def test_required_a2ui_extension_rejects_missing_header_and_accepts_x_head
                 json={"jsonrpc": "2.0", "id": 2, "method": "SendMessage", "params": params},
             )
         else:
-            rejected = await client.post(
-                "/a2a/message:send",
-                headers={"A2A-Version": "1.0"},
-                json=params,
-            )
+            rejected = await client.post("/a2a/message:send", headers={"A2A-Version": "1.0"}, json=params)
             accepted = await client.post(
                 "/a2a/message:send",
                 headers={"A2A-Version": "1.0", X_A2A_EXTENSION_HEADER: A2UI_A2A_EXTENSION},

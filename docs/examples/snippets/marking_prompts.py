@@ -18,20 +18,13 @@ async def summarize(text: str, style: str = "concise") -> str:
     return f"Summarise the following in a {style} style:\n\n{text}"
 
 
-@get(
-    "/prompts/code-review",
-    mcp_prompt=True,
-    mcp_prompt_description="Ask the model to review a code diff.",
-)
+@get("/prompts/code-review", mcp_prompt=True, mcp_prompt_description="Ask the model to review a code diff.")
 async def code_review(code: FromQuery[str]) -> dict[str, object]:
     """Handler-based prompt: routed under HTTP *and* exposed via ``prompts/get``."""
     return {"messages": [{"role": "user", "content": {"type": "text", "text": f"Review: {code}"}}]}
 
 
-app = Litestar(
-    route_handlers=[code_review],
-    plugins=[LitestarMCP(prompts=[summarize])],
-)
+app = Litestar(route_handlers=[code_review], plugins=[LitestarMCP(prompts=[summarize])])
 # --8<-- [end:example]
 
 

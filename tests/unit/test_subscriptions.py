@@ -7,7 +7,7 @@ import warnings
 from contextlib import asynccontextmanager
 from typing import TYPE_CHECKING, Any, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 from litestar.channels import ChannelsPlugin
@@ -25,6 +25,7 @@ from litestar_mcp.core.sse import (
     log_level_allows,
     validate_log_level,
 )
+from litestar_mcp.core.sse_client import EventSource
 from litestar_mcp.mcp.registry import Registry
 from litestar_mcp.mcp.routes import (
     MCP_OWNER_ID_SCOPE_KEY,
@@ -46,18 +47,14 @@ if TYPE_CHECKING:
 async def test_acknowledgement_is_first_and_uses_request_id() -> None:
     manager = SubscriptionManager()
     stream_id, stream = await manager.open(
-        "listen-1",
-        {"toolsListChanged": True, "resourceSubscriptions": ["file:///a"]},
+        "listen-1", {"toolsListChanged": True, "resourceSubscriptions": ["file:///a"]}
     )
 
     first = await stream.__anext__()
 
     assert first["method"] == "notifications/subscriptions/acknowledged"
     assert first["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"] == "listen-1"
-    assert first["params"]["notifications"] == {
-        "toolsListChanged": True,
-        "resourceSubscriptions": ["file:///a"],
-    }
+    assert first["params"]["notifications"] == {"toolsListChanged": True, "resourceSubscriptions": ["file:///a"]}
     await manager.disconnect(stream_id)
 
 
@@ -65,10 +62,7 @@ async def test_acknowledgement_is_first_and_uses_request_id() -> None:
 async def test_notifications_are_filtered_and_tagged() -> None:
     manager = SubscriptionManager()
     tools_id, tools = await manager.open("tools", {"toolsListChanged": True})
-    resource_id, resources = await manager.open(
-        "resource",
-        {"resourceSubscriptions": ["file:///selected"]},
-    )
+    resource_id, resources = await manager.open("resource", {"resourceSubscriptions": ["file:///selected"]})
     await tools.__anext__()
     await resources.__anext__()
 
@@ -108,15 +102,10 @@ async def test_stream_limit_and_graceful_shutdown() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("broker_channel", "expected_channel", "use_wait_published"),
-    [
-        (None, "litestar-mcp-subscriptions", False),
-        ("custom-mcp-bus", "custom-mcp-bus", True),
-    ],
+    [(None, "litestar-mcp-subscriptions", False), ("custom-mcp-bus", "custom-mcp-bus", True)],
 )
 async def test_channels_backend_fans_notifications_across_manager_instances(
-    broker_channel: str | None,
-    expected_channel: str,
-    use_wait_published: bool,
+    broker_channel: str | None, expected_channel: str, use_wait_published: bool
 ) -> None:
     observed_subscriptions: list[str] = []
     observed_publishes: list[str] = []
@@ -134,7 +123,7 @@ async def test_channels_backend_fans_notifications_across_manager_instances(
             self.subscribers: list[Subscriber] = []
 
         @asynccontextmanager
-        async def start_subscription(self, channel: str) -> "AsyncIterator[Subscriber]":
+        async def start_subscription(self, channel: str) -> "AsyncIterator[Any]":
             observed_subscriptions.append(channel)
             subscriber = Subscriber()
             self.subscribers.append(subscriber)
@@ -220,9 +209,7 @@ class _FlakyChannels:
 
 
 @pytest.mark.asyncio
-async def test_channels_broker_survives_backend_errors_and_undecodable_events(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_channels_broker_survives_backend_errors_and_undecodable_events(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("litestar_mcp.core.sse._BROKER_RETRY_INITIAL", 0)
     channels = _FlakyChannels()
     manager = SubscriptionManager(channels=channels)
@@ -252,13 +239,7 @@ async def test_channels_broker_survives_backend_errors_and_undecodable_events(
                 "notifications/resources/updated",
             ],
         ),
-        (
-            {"toolsListChanged": False},
-            [
-                "notifications/prompts/list_changed",
-                "notifications/resources/list_changed",
-            ],
-        ),
+        ({"toolsListChanged": False}, ["notifications/prompts/list_changed", "notifications/resources/list_changed"]),
         (
             None,
             [
@@ -270,14 +251,11 @@ async def test_channels_broker_survives_backend_errors_and_undecodable_events(
     ],
 )
 async def test_open_session_stream_seeds_list_changed_defaults_and_merges_overrides(
-    notifications_filter: dict[str, Any] | None,
-    expected_methods: list[str],
+    notifications_filter: dict[str, Any] | None, expected_methods: list[str]
 ) -> None:
     manager = SubscriptionManager()
     stream_id, stream = await manager.open_session_stream(
-        session_id="sess-merge",
-        owner_id="user:alice",
-        notifications=notifications_filter,
+        session_id="sess-merge", owner_id="user:alice", notifications=notifications_filter
     )
     state = manager._streams[stream_id]
     assert state.is_session_stream is True
@@ -288,18 +266,14 @@ async def test_open_session_stream_seeds_list_changed_defaults_and_merges_overri
     assert state.queue.empty()
 
     await manager.publish(
-        "notifications/tools/list_changed",
-        {"_meta": {"io.modelcontextprotocol/subscriptionId": "strip-only"}},
+        "notifications/tools/list_changed", {"_meta": {"io.modelcontextprotocol/subscriptionId": "strip-only"}}
     )
     await manager.publish("notifications/prompts/list_changed", {})
     await manager.publish("notifications/resources/list_changed", {})
     await manager.publish("notifications/resources/updated", {"uri": "doc://other"})
     await manager.publish(
         "notifications/resources/updated",
-        {
-            "uri": "doc://1",
-            "_meta": {"io.modelcontextprotocol/subscriptionId": "strip-me", "trace": "keep"},
-        },
+        {"uri": "doc://1", "_meta": {"io.modelcontextprotocol/subscriptionId": "strip-me", "trace": "keep"}},
     )
 
     received: list[dict[str, Any]] = []
@@ -349,11 +323,7 @@ async def test_close_session_stream_limit_and_overflow_suppress_2026_complete_on
 
     overflow_mgr = SubscriptionManager(queue_capacity=1)
     sess_id, sess_stream = await overflow_mgr.open_session_stream(session_id="slow-session")
-    listen_id, listen_stream = await overflow_mgr.open(
-        "sub-2026",
-        {"toolsListChanged": True},
-        owner_id="user:alice",
-    )
+    listen_id, listen_stream = await overflow_mgr.open("sub-2026", {"toolsListChanged": True}, owner_id="user:alice")
     assert overflow_mgr._streams[sess_id].is_session_stream is True
     assert overflow_mgr._streams[listen_id].is_session_stream is False
 
@@ -414,10 +384,7 @@ def _with_owner_header(app: "ASGIApp") -> "ASGIApp":
 
 @asynccontextmanager
 async def _open_http_sse_queue(
-    client: httpx2.AsyncClient,
-    url: str,
-    *,
-    headers: dict[str, str],
+    client: httpx.AsyncClient, url: str, *, headers: dict[str, str]
 ) -> "AsyncIterator[asyncio.Queue[dict[str, Any]]]":
     queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
     ready = asyncio.Event()
@@ -427,7 +394,7 @@ async def _open_http_sse_queue(
             async with client.stream("GET", url, headers=headers) as response:
                 assert response.status_code == 200
                 ready.set()
-                async for event in httpx2.EventSource(response):
+                async for event in EventSource(response):
                     if event.data:
                         payload = from_json(event.data)
                         if isinstance(payload, dict):
@@ -456,10 +423,7 @@ async def _open_http_sse_queue(
 )
 @pytest.mark.parametrize("via_channels", [False, True])
 async def test_subscription_manager_owner_scoped_fanout(
-    subscriber_owner: str | None,
-    publish_owner: str | None,
-    expect_delivered: bool,
-    via_channels: bool,
+    subscriber_owner: str | None, publish_owner: str | None, expect_delivered: bool, via_channels: bool
 ) -> None:
     channels = _InMemoryChannels() if via_channels else None
     publisher = SubscriptionManager(channels=channels)
@@ -470,9 +434,7 @@ async def test_subscription_manager_owner_scoped_fanout(
     await asyncio.sleep(0)
 
     stream_id, stream = await receiver.open_session_stream(
-        session_id="sess-owner",
-        owner_id=subscriber_owner,
-        notifications={"resourceSubscriptions": ["doc://1"]},
+        session_id="sess-owner", owner_id=subscriber_owner, notifications={"resourceSubscriptions": ["doc://1"]}
     )
 
     await publisher.publish("notifications/resources/updated", {"uri": "doc://1"}, owner_id=publish_owner)
@@ -488,10 +450,7 @@ async def test_subscription_manager_owner_scoped_fanout(
         assert first["method"] == "notifications/tools/list_changed"
 
     if channels is not None:
-        expected_envelope: dict[str, Any] = {
-            "method": "notifications/resources/updated",
-            "params": {"uri": "doc://1"},
-        }
+        expected_envelope: dict[str, Any] = {"method": "notifications/resources/updated", "params": {"uri": "doc://1"}}
         if publish_owner is not None:
             expected_envelope["owner_id"] = publish_owner
         assert channels.envelopes[0] == expected_envelope
@@ -516,8 +475,7 @@ async def test_subscription_manager_owner_scoped_fanout(
     ],
 )
 async def test_subscription_manager_authorization_predicates_gate_delivery_fail_closed(
-    mode: str,
-    expect_target_delivered: bool,
+    mode: str, expect_target_delivered: bool
 ) -> None:
     def _sync_manager_deny(_owner: str | None, method: str, params: dict[str, Any]) -> bool:
         return not (method == "notifications/resources/updated" and params.get("uri") == "secret://1")
@@ -574,9 +532,7 @@ async def test_subscription_manager_authorization_predicates_gate_delivery_fail_
         authorize=stream_predicates.get(mode),
     )
     control_id, control_stream = await manager.open_session_stream(
-        session_id="s-control",
-        owner_id="user:admin",
-        notifications={"resourceSubscriptions": ["public://ok"]},
+        session_id="s-control", owner_id="user:admin", notifications={"resourceSubscriptions": ["public://ok"]}
     )
 
     await manager.publish("notifications/resources/updated", {"uri": "secret://1"})
@@ -603,13 +559,9 @@ async def test_subscription_manager_authorization_predicates_gate_delivery_fail_
 async def test_session_stream_strips_subscription_id_meta_while_2026_listen_keeps_it() -> None:
     manager = SubscriptionManager()
     sess_id, sess_stream = await manager.open_session_stream(
-        session_id="sess-meta",
-        notifications={"resourceSubscriptions": ["file:///a", "file:///b"]},
+        session_id="sess-meta", notifications={"resourceSubscriptions": ["file:///a", "file:///b"]}
     )
-    listen_id, listen_stream = await manager.open(
-        "listen-42",
-        {"resourceSubscriptions": ["file:///a", "file:///b"]},
-    )
+    listen_id, listen_stream = await manager.open("listen-42", {"resourceSubscriptions": ["file:///a", "file:///b"]})
     await listen_stream.__anext__()
 
     await manager.publish(
@@ -679,9 +631,7 @@ async def test_subscription_manager_live_add_and_remove_resource_subscription() 
     ],
 )
 async def test_handler_service_capabilities_advertise_resource_subscribe_for_2025(
-    rpc_call: str,
-    protocol_version: str,
-    expected_resources: dict[str, bool],
+    rpc_call: str, protocol_version: str, expected_resources: dict[str, bool]
 ) -> None:
     plugin = LitestarMCP(MCPConfig())
     app = Litestar(plugins=[plugin])
@@ -703,14 +653,10 @@ async def test_handler_service_capabilities_advertise_resource_subscribe_for_202
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "bad_uri",
-    [None, 42, "", "not a uri", "nocolon", ":missing", "scheme:", "doc://has space"],
-)
+@pytest.mark.parametrize("bad_uri", [None, 42, "", "not a uri", "nocolon", ":missing", "scheme:", "doc://has space"])
 @pytest.mark.parametrize("method_name", ["resources_subscribe", "resources_unsubscribe"])
 async def test_resources_subscribe_and_unsubscribe_validate_uri_and_require_session(
-    bad_uri: Any,
-    method_name: str,
+    bad_uri: Any, method_name: str
 ) -> None:
     plugin = LitestarMCP(MCPConfig())
     app = Litestar(plugins=[plugin])
@@ -729,10 +675,7 @@ async def test_resources_subscribe_and_unsubscribe_validate_uri_and_require_sess
         await handler(
             {"uri": bad_uri},
             MCPRequestContext(
-                client_id="c",
-                session_id=session.session_id,
-                protocol_version="2025-11-25",
-                owner_id=None,
+                client_id="c", session_id=session.session_id, protocol_version="2025-11-25", owner_id=None
             ),
         )
     assert invalid_uri_exc.value.error.code == INVALID_PARAMS
@@ -749,10 +692,7 @@ async def test_resources_subscribe_and_unsubscribe_validate_uri_and_require_sess
         await handler(
             {"uri": "doc://1"},
             MCPRequestContext(
-                client_id="c",
-                session_id="nonexistent-session",
-                protocol_version="2025-11-25",
-                owner_id=None,
+                client_id="c", session_id="nonexistent-session", protocol_version="2025-11-25", owner_id=None
             ),
         )
     assert expired_session_exc.value.error.code == INVALID_PARAMS
@@ -804,7 +744,7 @@ async def test_http_resources_subscribe_unsubscribe_and_get_sse_live_delivery() 
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client,
     ):
         modern_sub = await client.post(
             "/mcp",
@@ -946,7 +886,7 @@ async def test_http_subscription_authorizer_denies_subscribe_and_isolates_owner_
     app = Litestar(plugins=[plugin])
     wrapped = _with_owner_header(app)
 
-    async def _init_owner(client: httpx2.AsyncClient, owner: str) -> str:
+    async def _init_owner(client: httpx.AsyncClient, owner: str) -> str:
         resp = await client.post(
             "/mcp",
             headers={
@@ -967,9 +907,9 @@ async def test_http_subscription_authorizer_denies_subscribe_and_isolates_owner_
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(wrapped), base_url="http://testserver") as raw_client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(wrapped), base_url="http://testserver") as raw_client,
     ):
-        client: httpx2.AsyncClient = raw_client
+        client: httpx.AsyncClient = raw_client
         alice_sid = await _init_owner(client, "user:alice")
         bob_sid = await _init_owner(client, "user:bob")
 
@@ -991,7 +931,7 @@ async def test_http_subscription_authorizer_denies_subscribe_and_isolates_owner_
             _open_http_sse_queue(client, "/mcp", headers=bob_sse_headers) as bob_events,
         ):
 
-            async def _subscribe(owner: str, sid: str, uri: str, req_id: int) -> httpx2.Response:
+            async def _subscribe(owner: str, sid: str, uri: str, req_id: int) -> httpx.Response:
                 return await client.post(
                     "/mcp",
                     headers={
@@ -1046,16 +986,7 @@ async def test_http_subscription_authorizer_denies_subscribe_and_isolates_owner_
     ],
 )
 def test_rfc5424_severity_order(message_level: str, threshold: str, expected: bool) -> None:
-    assert MCP_LOG_LEVELS == (
-        "debug",
-        "info",
-        "notice",
-        "warning",
-        "error",
-        "critical",
-        "alert",
-        "emergency",
-    )
+    assert MCP_LOG_LEVELS == ("debug", "info", "notice", "warning", "error", "critical", "alert", "emergency")
     assert LOG_LEVEL_SEVERITY["debug"] == 0
     assert LOG_LEVEL_SEVERITY["emergency"] == 7
     assert log_level_allows(message_level, threshold) is expected
@@ -1108,10 +1039,7 @@ def test_subscription_manager_channels_and_session_level_helpers() -> None:
         ({"toolsListChanged": True, "logging": False}, True),
     ],
 )
-async def test_listen_stream_no_log_leak(
-    listen_filter: dict[str, Any],
-    expect_tools_changed: bool,
-) -> None:
+async def test_listen_stream_no_log_leak(listen_filter: dict[str, Any], expect_tools_changed: bool) -> None:
     manager = SubscriptionManager()
     stream_id, stream = await manager.open("sub-no-log", listen_filter)
     ack = await stream.__anext__()
@@ -1142,10 +1070,7 @@ async def test_listen_stream_no_log_leak(
     ],
 )
 async def test_listen_stream_logging_variants(
-    listen_filter: dict[str, Any],
-    expected_level: str,
-    dropped_level: str,
-    accepted_level: str,
+    listen_filter: dict[str, Any], expected_level: str, dropped_level: str, accepted_level: str
 ) -> None:
     manager = SubscriptionManager(default_log_level="notice")
     stream_id, stream = await manager.open("sub-log", listen_filter)
@@ -1153,16 +1078,9 @@ async def test_listen_stream_logging_variants(
     assert ack["params"]["notifications"] == {"logLevel": expected_level}
 
     await manager.publish("notifications/message", {"level": dropped_level, "data": "drop"})
-    await manager.publish(
-        "notifications/message",
-        {"level": "emergency", "data": "session-only"},
-        session_id="sess-a",
-    )
+    await manager.publish("notifications/message", {"level": "emergency", "data": "session-only"}, session_id="sess-a")
     await manager.publish("notifications/message", {"level": "trace", "data": "unknown"})
-    await manager.publish(
-        "notifications/message",
-        {"level": accepted_level, "data": {"ok": True}, "logger": "audit"},
-    )
+    await manager.publish("notifications/message", {"level": accepted_level, "data": {"ok": True}, "logger": "audit"})
 
     event = await asyncio.wait_for(stream.__anext__(), timeout=0.5)
     assert event == {
@@ -1211,15 +1129,10 @@ async def test_session_owner_isolation_and_close_clears_log_level() -> None:
     b_id, b_stream = await manager.open_session_stream(session_id="sess-b", owner_id="user:bob")
 
     await manager.publish(
-        "notifications/message",
-        {"level": "warning", "data": "below-error"},
-        owner_id="user:alice",
-        session_id="sess-a",
+        "notifications/message", {"level": "warning", "data": "below-error"}, owner_id="user:alice", session_id="sess-a"
     )
     await manager.publish(
-        "notifications/message",
-        {"level": "info", "data": "global-alice-below-error"},
-        owner_id="user:alice",
+        "notifications/message", {"level": "info", "data": "global-alice-below-error"}, owner_id="user:alice"
     )
     await manager.publish(
         "notifications/message",
@@ -1271,9 +1184,7 @@ async def test_progress_never_leaks_to_listen_or_other_sessions() -> None:
 
     await manager.publish("notifications/progress", {"progressToken": "p0", "progress": 1})
     await manager.publish(
-        "notifications/progress",
-        {"progressToken": "p1", "progress": 5, "total": 10},
-        session_id="sess-a",
+        "notifications/progress", {"progressToken": "p1", "progress": 5, "total": 10}, session_id="sess-a"
     )
 
     progress_frame = await asyncio.wait_for(sess_a_stream.__anext__(), timeout=0.5)
@@ -1303,17 +1214,14 @@ async def test_channels_plugin_wait_published_session_fanout() -> None:
                 break
             await asyncio.sleep(0.005)
         else:
-            raise asyncio.TimeoutError
+            raise TimeoutError
 
         s1_id, s1_stream = await receiver.open_session_stream(session_id="sess-1", owner_id="user:alice")
         s2_id, _s2_stream = await receiver.open_session_stream(session_id="sess-2", owner_id="user:alice")
         bob_id, _bob_stream = await receiver.open_session_stream(session_id="sess-1", owner_id="user:bob")
 
         await publisher.publish(
-            "notifications/message",
-            {"level": "error", "data": "boom"},
-            owner_id="user:alice",
-            session_id="sess-1",
+            "notifications/message", {"level": "error", "data": "boom"}, owner_id="user:alice", session_id="sess-1"
         )
 
         event = await asyncio.wait_for(s1_stream.__anext__(), timeout=1.0)
@@ -1337,14 +1245,10 @@ async def test_channels_plugin_wait_published_session_fanout() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("subscription_filter", "expected_delivered"),
-    [
-        ({"skillsListChanged": True}, True),
-        ({"toolsListChanged": True}, False),
-    ],
+    [({"skillsListChanged": True}, True), ({"toolsListChanged": True}, False)],
 )
 async def test_skills_list_changed_subscription_filter(
-    subscription_filter: dict[str, Any],
-    expected_delivered: bool,
+    subscription_filter: dict[str, Any], expected_delivered: bool
 ) -> None:
     """Verify notifications/skills/list_changed requires skillsListChanged on listen streams."""
     manager = SubscriptionManager()
@@ -1365,22 +1269,15 @@ async def test_skills_list_changed_subscription_filter(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("notifications_filter", "expected_delivered"),
-    [
-        (None, True),
-        ({"skillsListChanged": False}, False),
-    ],
+    ("notifications_filter", "expected_delivered"), [(None, True), ({"skillsListChanged": False}, False)]
 )
 async def test_open_session_stream_skills_list_changed_defaults_and_override(
-    notifications_filter: dict[str, Any] | None,
-    expected_delivered: bool,
+    notifications_filter: dict[str, Any] | None, expected_delivered: bool
 ) -> None:
     """Verify session streams seed skillsListChanged=True and respect explicit False override."""
     manager = SubscriptionManager()
     stream_id, stream = await manager.open_session_stream(
-        session_id="sess-skills",
-        owner_id="user:alice",
-        notifications=notifications_filter,
+        session_id="sess-skills", owner_id="user:alice", notifications=notifications_filter
     )
     state = manager._streams[stream_id]
 
@@ -1440,9 +1337,7 @@ async def test_registry_notify_skills_list_changed_unbound_is_noop() -> None:
     ],
 )
 async def test_registry_configure_skill_notifications_gates_channels(
-    list_changed: bool,
-    expose_as_prompts: bool,
-    expected_methods: list[str],
+    list_changed: bool, expose_as_prompts: bool, expected_methods: list[str]
 ) -> None:
     """Verify configure_skill_notifications gates skills and prompt fanout independently of resources."""
     manager = SubscriptionManager()
@@ -1483,9 +1378,7 @@ async def test_strict_owner_and_session_isolation_for_logs_and_tasks(
     manager = SubscriptionManager()
     anon_id, anon_stream = await manager.open("anon-sub", {"logLevel": "info", "taskIds": ["t-iso"]}, owner_id=None)
     alice_id, alice_stream = await manager.open(
-        "alice-sub",
-        {"logLevel": "info", "taskIds": ["t-iso"]},
-        owner_id=listener_owner,
+        "alice-sub", {"logLevel": "info", "taskIds": ["t-iso"]}, owner_id=listener_owner
     )
     sess_id, _sess_stream = await manager.open_session_stream(session_id="sess-a", owner_id=listener_owner)
     assert manager.has_session_stream("sess-a") is True
@@ -1532,12 +1425,7 @@ async def test_sessionless_logging_set_level_raises_invalid_params() -> None:
         registry=Registry(),
         task_store=None,
     )
-    ctx = MCPRequestContext(
-        client_id="unit",
-        owner_id=None,
-        protocol_version="2025-11-25",
-        session_id=None,
-    )
+    ctx = MCPRequestContext(client_id="unit", owner_id=None, protocol_version="2025-11-25", session_id=None)
     with pytest.raises(JSONRPCErrorException) as exc_info:
         await service.logging_set_level({"level": "warning"}, ctx)
     assert exc_info.value.error.code == INVALID_PARAMS

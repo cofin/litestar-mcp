@@ -1,6 +1,6 @@
 [project]
 site_name = "Litestar MCP"
-site_description = "Model Context Protocol (MCP), Agent Runtime, Durable Workflows, and A2A 1.0 Integration for Litestar"
+site_description = "Turn Litestar routes into Model Context Protocol (MCP) tools, resources, and prompts for AI agents. Auth, guards, validation, and dependency injection keep working."
 site_author = "Litestar Organization"
 site_url = "https://cofin.github.io/litestar-mcp/"
 repo_name = "cofin/litestar-mcp"

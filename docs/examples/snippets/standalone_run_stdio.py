@@ -21,11 +21,5 @@ app = mcp.app
 
 if __name__ == "__main__":
     user_id = os.environ.get("MCP_USER_ID", "stdio")
-    mcp.run(
-        transport="stdio",
-        stdio_context=MCPStdioContext(
-            user=SimpleNamespace(id=user_id),
-            auth={"sub": user_id},
-        ),
-    )
+    mcp.run(transport="stdio", stdio_context=MCPStdioContext(user=SimpleNamespace(id=user_id), auth={"sub": user_id}))
 # --8<-- [end:example]

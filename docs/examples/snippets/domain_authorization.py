@@ -11,10 +11,7 @@ from litestar.params import FromPath
 from litestar_mcp import LitestarMCP
 
 
-async def require_workspace_owner(
-    workspace_owner_id: FromPath[str],
-    request: Request[Any, Any, Any],
-) -> None:
+async def require_workspace_owner(workspace_owner_id: FromPath[str], request: Request[Any, Any, Any]) -> None:
     """Reject a request for a workspace not owned by the authenticated user."""
     user_id = getattr(request.user, "id", None) or getattr(request.user, "sub", None)
     if user_id != workspace_owner_id:

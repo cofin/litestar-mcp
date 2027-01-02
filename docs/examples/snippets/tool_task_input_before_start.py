@@ -16,19 +16,10 @@ from litestar_mcp import (
 mcp_config = MCPConfig(tasks=True, tool_request_state=MCPRequestStateConfig())
 
 
-@mcp_tool(
-    task_support="required",
-    task_input_before_start=True,
-)
+@mcp_tool(task_support="required", task_input_before_start=True)
 @post("/reports")
-async def publish_report(
-    mcp_context: NamedDependency[MCPRequestContext],
-) -> MCPInputRequiredResult | dict[str, str]:
-    if challenge := confirm_tool_call(
-        "Publish this report?",
-        confirmation_id="publish-report",
-        context=mcp_context,
-    ):
+async def publish_report(mcp_context: NamedDependency[MCPRequestContext]) -> MCPInputRequiredResult | dict[str, str]:
+    if challenge := confirm_tool_call("Publish this report?", confirmation_id="publish-report", context=mcp_context):
         return challenge
     return {"status": "published"}
 

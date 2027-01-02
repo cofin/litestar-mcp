@@ -101,10 +101,7 @@ class AgentChatController(Controller):
 
     @post("/chat", middleware=[StreamCleanupMiddleware()], status_code=HTTP_200_OK)
     async def chat(
-        self,
-        request: "Request[Any, Any, Any]",
-        data: "JSONBody[ChatRequest]",
-        runtime: "NamedDependency[AgentRuntime]",
+        self, request: "Request[Any, Any, Any]", data: "JSONBody[ChatRequest]", runtime: "NamedDependency[AgentRuntime]"
     ) -> "ServerSentEvent":
         """Stream an agent turn over Server-Sent Events from a typed chat payload."""
         turn_req = self._turn(request, data)
@@ -114,10 +111,7 @@ class AgentChatController(Controller):
             await runtime.produce(turn_req, send)
 
         owner: StreamOwner[AgentStreamFrame, None] = start_stream(
-            request.scope,
-            _producer,
-            capacity=runtime.stream_buffer,
-            cleanup_timeout=DEFAULT_STREAM_CLEANUP_TIMEOUT,
+            request.scope, _producer, capacity=runtime.stream_buffer, cleanup_timeout=DEFAULT_STREAM_CLEANUP_TIMEOUT
         )
         try:
             first = await prefetch_stream(request.scope, request.receive, owner)
@@ -154,10 +148,7 @@ class AgentChatController(Controller):
                 except BudgetExceededError as exc:
                     if not terminal_yielded:
                         err_frame = AgentStreamFrame(
-                            event_type="error",
-                            turn_id=turn_id,
-                            seq=last_seq + 1,
-                            payload={"error": str(exc)},
+                            event_type="error", turn_id=turn_id, seq=last_seq + 1, payload={"error": str(exc)}
                         )
                         yield err_frame.to_sse_message(encoders)
                 except Exception:  # noqa: BLE001
@@ -176,10 +167,7 @@ class AgentChatController(Controller):
 
     @post("/turns", status_code=HTTP_200_OK)
     async def create_turn(
-        self,
-        request: "Request[Any, Any, Any]",
-        data: "JSONBody[ChatRequest]",
-        runtime: "NamedDependency[AgentRuntime]",
+        self, request: "Request[Any, Any, Any]", data: "JSONBody[ChatRequest]", runtime: "NamedDependency[AgentRuntime]"
     ) -> "TurnResult":
         """Execute an agent turn synchronously returning final TurnResult."""
         turn_req = self._turn(request, data)
@@ -198,17 +186,11 @@ class AgentChatController(Controller):
 
     @get("/sessions/{session_id:str}")
     async def get_session(
-        self,
-        request: "Request[Any, Any, Any]",
-        session_id: "FromPath[str]",
-        runtime: "NamedDependency[AgentRuntime]",
+        self, request: "Request[Any, Any, Any]", session_id: "FromPath[str]", runtime: "NamedDependency[AgentRuntime]"
     ) -> "SessionHistory":
         """Return conversation history for a session scoped to caller identity."""
         tool_ctx = ToolContext.from_connection(request)
         messages = await runtime.get_history(tool_ctx, session_id)
         if messages is None:
             raise SessionNotFoundError(session_id)
-        return SessionHistory(
-            session_id=session_id,
-            messages=messages,
-        )
+        return SessionHistory(session_id=session_id, messages=messages)

@@ -31,11 +31,7 @@ from litestar import Controller, Litestar, Response, delete, get, post
 from litestar.di import NamedDependency
 from litestar.exceptions import NotAuthorizedException
 from litestar.params import FromPath, FromQuery, JSONBody, QueryParameter
-from litestar.status_codes import (
-    HTTP_200_OK,
-    HTTP_422_UNPROCESSABLE_ENTITY,
-    HTTP_503_SERVICE_UNAVAILABLE,
-)
+from litestar.status_codes import HTTP_200_OK, HTTP_422_UNPROCESSABLE_ENTITY, HTTP_503_SERVICE_UNAVAILABLE
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, _compat, tool
@@ -98,13 +94,11 @@ def test_typed_tool_json_feeds_overlapping_provider_fields_per_registration() ->
 
     first_plugin, second_plugin = LitestarMCP(), LitestarMCP()
     first_plugin.register_tool(
-        localize,
-        dependencies={"translation": _compat.make_provider(first, key="translation", scope="handler")},
+        localize, dependencies={"translation": _compat.make_provider(first, key="translation", scope="handler")}
     )
     first_app = Litestar(plugins=[first_plugin])
     second_plugin.register_tool(
-        localize,
-        dependencies={"translation": _compat.make_provider(second, key="translation", scope="handler")},
+        localize, dependencies={"translation": _compat.make_provider(second, key="translation", scope="handler")}
     )
     second_app = Litestar(plugins=[second_plugin])
     inputs = {"lang": "en", "values": [{"message": "hello"}]}
@@ -179,14 +173,7 @@ def test_request_body_serialization_uses_route_type_encoders() -> "None":
     app = Litestar(route_handlers=[encoded_body], plugins=[LitestarMCP()])
     handler = get_handler_from_app(app, "/encoded", "POST")
 
-    result = asyncio.run(
-        execute_tool(
-            handler,
-            app,
-            {"data": {"workspace_id": WorkspaceId("6bc9e12e")}},
-            request=None,
-        )
-    )
+    result = asyncio.run(execute_tool(handler, app, {"data": {"workspace_id": WorkspaceId("6bc9e12e")}}, request=None))
 
     assert result["workspace_id"] == "6bc9e12e"
 
@@ -198,12 +185,7 @@ def test_path_param_routes_through_scope() -> "None":
     with ``note_id="abc"`` via normal path-param parsing.
     """
 
-    @delete(
-        "/notes/{note_id:str}",
-        status_code=HTTP_200_OK,
-        opt={"mcp_tool": "delete_note"},
-        sync_to_thread=False,
-    )
+    @delete("/notes/{note_id:str}", status_code=HTTP_200_OK, opt={"mcp_tool": "delete_note"}, sync_to_thread=False)
     def delete_note(note_id: "FromPath[str]") -> "dict[str, str]":
         return {"id": note_id}
 
@@ -337,11 +319,7 @@ def test_query_param_routes_through_scope() -> "None":
 def test_mixed_path_data_and_query_params() -> "None":
     """Path param + ``data`` struct + scalar kwarg all populate from one tool_args."""
 
-    @post(
-        "/notes/{note_id:str}",
-        opt={"mcp_tool": "update_note"},
-        sync_to_thread=False,
-    )
+    @post("/notes/{note_id:str}", opt={"mcp_tool": "update_note"}, sync_to_thread=False)
     def update_note(
         note_id: "FromPath[str]", data: "JSONBody[UpdateInput]", notify: "FromQuery[bool]" = False
     ) -> "dict[str, object]":
@@ -350,11 +328,7 @@ def test_mixed_path_data_and_query_params() -> "None":
     app = Litestar(route_handlers=[update_note], plugins=[LitestarMCP()])
 
     with TestClient(app=app) as client:
-        resp = _call_tool(
-            client,
-            "update_note",
-            {"note_id": "abc", "body": "updated", "notify": True},
-        )
+        resp = _call_tool(client, "update_note", {"note_id": "abc", "body": "updated", "notify": True})
 
     assert resp["result"]["isError"] is False
     text = resp["result"]["content"][0]["text"]
@@ -566,10 +540,7 @@ def test_guards_run_in_stdio_mode() -> "None":
         pytest.param(HTTP_503_SERVICE_UNAVAILABLE, False, id="5xx"),
     ),
 )
-def test_execute_tool_captures_handler_status_code(
-    status_code: "int",
-    expected_is_client_error: "bool",
-) -> "None":
+def test_execute_tool_captures_handler_status_code(status_code: "int", expected_is_client_error: "bool") -> "None":
     """Regression sentinel for the executor refactor in PR #46.
 
     ``MCPToolErrorResult.status_code`` is the load-bearing field that the

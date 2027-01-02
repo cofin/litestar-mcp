@@ -31,10 +31,7 @@ class TestShouldIncludeHandler:
         assert should_include_handler("delete_user", set(), config) is False
 
     def test_exclude_takes_precedence_over_include(self) -> "None":
-        config = MCPConfig(
-            include_operations=["list_users", "delete_user"],
-            exclude_operations=["delete_user"],
-        )
+        config = MCPConfig(include_operations=["list_users", "delete_user"], exclude_operations=["delete_user"])
         assert should_include_handler("list_users", set(), config) is True
         assert should_include_handler("delete_user", set(), config) is False
 
@@ -50,18 +47,12 @@ class TestShouldIncludeHandler:
         assert should_include_handler("bar", {"internal"}, config) is False
 
     def test_tags_take_precedence_over_operations(self) -> "None":
-        config = MCPConfig(
-            include_operations=["admin_tool"],
-            exclude_tags=["internal"],
-        )
+        config = MCPConfig(include_operations=["admin_tool"], exclude_tags=["internal"])
         # admin_tool matches include_operations, but "internal" tag should exclude
         assert should_include_handler("admin_tool", {"internal"}, config) is False
 
     def test_include_tags_and_include_operations(self) -> "None":
-        config = MCPConfig(
-            include_operations=["list_users"],
-            include_tags=["public"],
-        )
+        config = MCPConfig(include_operations=["list_users"], include_tags=["public"])
         # Must match tag filter (tags > operations)
         assert should_include_handler("list_users", set(), config) is False
         assert should_include_handler("list_users", {"public"}, config) is True

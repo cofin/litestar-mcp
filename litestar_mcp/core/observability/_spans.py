@@ -182,11 +182,7 @@ class SpanManager:
         return self._start_span(span_name, attrs)
 
     def start_tool_span(
-        self,
-        tool_name: str = "",
-        call_id: str | None = None,
-        *,
-        attributes: dict[str, Any] | None = None,
+        self, tool_name: str = "", call_id: str | None = None, *, attributes: dict[str, Any] | None = None
     ) -> Any:
         """Start a span representing a single tool execution."""
         if not self._can_emit():
@@ -369,6 +365,3 @@ class SpanManager:
             return
         self._tracer = trace.get_tracer(self._tracer_name)
         self._enabled = True
-
-
-__all__ = ("SpanManager",)

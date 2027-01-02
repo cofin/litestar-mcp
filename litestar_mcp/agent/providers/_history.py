@@ -32,12 +32,7 @@ class WireHistoryMemo:
         self._entries: OrderedDict[tuple[int, Hashable], tuple[AgentMessage, Any]] = OrderedDict()
         self._lock = threading.Lock()
 
-    def fragment(
-        self,
-        message: "AgentMessage",
-        variant: "Hashable",
-        build: "Callable[[AgentMessage], _T]",
-    ) -> "_T":
+    def fragment(self, message: "AgentMessage", variant: "Hashable", build: "Callable[[AgentMessage], _T]") -> "_T":
         """Return the cached fragment for this message object, building it on a miss.
 
         Args:

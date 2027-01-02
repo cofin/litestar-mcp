@@ -5,12 +5,12 @@ from collections.abc import Callable, Mapping, Sequence
 from graphlib import CycleError, TopologicalSorter
 from typing import TYPE_CHECKING, Any, Literal, cast
 
-import httpx2
 from litestar import Litestar, Request
 from litestar.exceptions import SerializationException
 from litestar.handlers import BaseRouteHandler
 
 from litestar_mcp._compat import find_owning_app, resolve_handler_tags
+from litestar_mcp._http import ASYNC_CLIENT_TYPES
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.spec import Agent, AgentGroup
 from litestar_mcp.agent.workflow import WorkflowContext, WorkflowEngine, _collect_workflow_edges
@@ -58,18 +58,14 @@ from litestar_mcp.utils.handler_signature import get_typed_tool_parameters
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
+    import httpx
+
     from litestar_mcp.agent.workflow import DynamicWorkflow
     from litestar_mcp.mcp.config import MCPOptKeys
 
 DEFAULT_MAX_OUTPUT_SCHEMA_CHARS = 16_384
 
-__all__ = (
-    "DEFAULT_MAX_OUTPUT_SCHEMA_CHARS",
-    "agent_to_mcp",
-    "discover_mcp_tools",
-    "mcp_to_tools",
-    "workflow_to_mcp",
-)
+__all__ = ("DEFAULT_MAX_OUTPUT_SCHEMA_CHARS", "agent_to_mcp", "discover_mcp_tools", "mcp_to_tools", "workflow_to_mcp")
 
 
 def _validate_max_output_schema_chars(max_output_schema_chars: int) -> int:
@@ -81,10 +77,7 @@ def _validate_max_output_schema_chars(max_output_schema_chars: int) -> int:
 
 
 def _filter_output_schema(
-    output_schema: dict[str, Any] | None,
-    *,
-    include_output_schema: bool,
-    max_output_schema_chars: int,
+    output_schema: dict[str, Any] | None, *, include_output_schema: bool, max_output_schema_chars: int
 ) -> dict[str, Any] | None:
     """Return `output_schema` when enabled and within `max_output_schema_chars`, else `None`."""
     if not include_output_schema or output_schema is None:
@@ -104,10 +97,7 @@ def _resolve_bridge_output_schema(raw_output_schema: Any) -> dict[str, Any] | No
 
 
 def _tool_with_filtered_output_schema(
-    tool_obj: Tool,
-    *,
-    include_output_schema: bool,
-    max_output_schema_chars: int,
+    tool_obj: Tool, *, include_output_schema: bool, max_output_schema_chars: int
 ) -> Tool:
     """Return `tool_obj` or a copy with `output_schema` cleared when excluded or oversized."""
     if tool_obj.output_schema is None:
@@ -171,17 +161,10 @@ def _build_agent_tool_plugin(
     output_schema = _resolve_bridge_output_schema(root_agent.output_schema)
 
     async def _invoke_agent_tool(
-        prompt: str,
-        session_id: str | None = None,
-        *,
-        _tool_context: ToolContext | None = None,
+        prompt: str, session_id: str | None = None, *, _tool_context: ToolContext | None = None
     ) -> Any:
         turn_res = await effective_runtime.run_turn(
-            TurnRequest(
-                user_message=prompt,
-                session_id=session_id,
-                context=_tool_context,
-            )
+            TurnRequest(user_message=prompt, session_id=session_id, context=_tool_context)
         )
         if output_schema is not None and isinstance(turn_res.output, str):
             try:
@@ -239,13 +222,7 @@ def agent_to_mcp(
         raise ValueError(msg)
 
     if mode == "tool":
-        return _build_agent_tool_plugin(
-            agent_or_group,
-            path,
-            runtime=runtime,
-            name=name,
-            description=description,
-        )
+        return _build_agent_tool_plugin(agent_or_group, path, runtime=runtime, name=name, description=description)
 
     agents: list[Agent] = (
         [agent_or_group]
@@ -385,10 +362,7 @@ def workflow_to_mcp(
     output_schema = _resolve_bridge_output_schema(raw_output_schema)
 
     async def _invoke_workflow_tool(
-        *,
-        _tool_context: ToolContext | None = None,
-        _mcp_context: MCPRequestContext | None = None,
-        **kwargs: Any,
+        *, _tool_context: ToolContext | None = None, _mcp_context: MCPRequestContext | None = None, **kwargs: Any
     ) -> dict[str, Any]:
         if raw_input_schema is not None:
             initial_state = dict(kwargs)
@@ -502,7 +476,7 @@ class _ScopedStreamableHTTPClient:
 
 
 async def discover_mcp_tools(
-    client_or_url: MCPStreamableHTTPClient | MCPClientTransport | httpx2.AsyncClient | str,
+    client_or_url: "MCPStreamableHTTPClient | MCPClientTransport | httpx.AsyncClient | str",
     *,
     url: str = "/mcp",
     include_app_only: bool = False,
@@ -510,10 +484,10 @@ async def discover_mcp_tools(
     include_output_schema: bool = True,
     max_output_schema_chars: int = DEFAULT_MAX_OUTPUT_SCHEMA_CHARS,
 ) -> list[Tool]:
-    """Asynchronously discover tools from an MCP client, transport, ClientGroup, httpx2 client, or URL.
+    """Asynchronously discover tools from an MCP client, transport, ClientGroup, httpx client, or URL.
 
     Caller-owned `MCPStreamableHTTPClient`, `MCPClientTransport`, `ClientGroup`, and
-    `httpx2.AsyncClient` instances are never closed by this helper because the returned `Tool`
+    `httpx.AsyncClient` instances are never closed by this helper because the returned `Tool`
     instances invoke `client.call_tool(...)` on later turns. When `client_or_url` is a URL string,
     discovery runs inside a scoped `MCPStreamableHTTPClient` context and each returned `Tool`
     opens and closes its own `MCPStreamableHTTPClient` per call so no HTTP pool is leaked.
@@ -521,8 +495,8 @@ async def discover_mcp_tools(
     Args:
         client_or_url: An `MCPStreamableHTTPClient`, any `MCPClientTransport` (including
             `StreamableHTTPTransport`, `StdioClientTransport`, `LegacySSEClientTransport`,
-            and `ClientGroup`), an `httpx2.AsyncClient`, or an MCP Streamable HTTP URL string.
-        url: Endpoint path or URL used when `client_or_url` is an `httpx2.AsyncClient`.
+            and `ClientGroup`), an `httpx.AsyncClient`, or an MCP Streamable HTTP URL string.
+        url: Endpoint path or URL used when `client_or_url` is an `httpx.AsyncClient`.
         include_app_only: When `True`, include SEP-1865 app-only tools whose `_meta.ui.visibility`
             omits `"model"`.
         initialize: When `True`, run `await client.initialize()` before listing tools.
@@ -538,11 +512,11 @@ async def discover_mcp_tools(
         ValueError: If `max_output_schema_chars` is not a positive integer.
     """
     _validate_max_output_schema_chars(max_output_schema_chars)
-    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport, httpx2.AsyncClient)):
+    if isinstance(client_or_url, (MCPStreamableHTTPClient, MCPClientTransport, *ASYNC_CLIENT_TYPES)):
         active_client: MCPStreamableHTTPClient | MCPClientTransport = (
-            MCPStreamableHTTPClient(endpoint=url, client=client_or_url)
-            if isinstance(client_or_url, httpx2.AsyncClient)
-            else client_or_url
+            MCPStreamableHTTPClient(endpoint=url, client=cast("Any", client_or_url))
+            if isinstance(client_or_url, ASYNC_CLIENT_TYPES)
+            else cast("MCPStreamableHTTPClient | MCPClientTransport", client_or_url)
         )
         if initialize:
             await active_client.initialize()
@@ -555,9 +529,8 @@ async def discover_mcp_tools(
             max_output_schema_chars=max_output_schema_chars,
         )
 
-    raw_target: Any = client_or_url
-    if not isinstance(raw_target, str):
-        msg = f"Unsupported MCP client or URL target: {type(raw_target).__name__}"
+    if not isinstance(client_or_url, str):
+        msg = f"Unsupported MCP client or URL target: {type(client_or_url).__name__}"
         raise TypeError(msg)
 
     async with MCPStreamableHTTPClient(endpoint=client_or_url) as discovery_client:
@@ -753,11 +726,6 @@ def _resolve_owning_app(client: LitestarMCP, handlers: Sequence[Any]) -> Litesta
     return None
 
 
-def _resolve_handler_tags(handler: Any) -> set[str]:
-    """Resolve effective route tags including inherited router and controller tags."""
-    return resolve_handler_tags(handler)
-
-
 def _build_execution_request(app: Litestar, ctx: "ToolContext | None") -> Request[Any, Any, Any] | None:
     """Build a synthetic Litestar `Request` carrying `ToolContext` identity and request-scoped DI."""
     if ctx is None:
@@ -824,10 +792,7 @@ def _normalize_local_tool_result(result: Any, *, max_blob_bytes: int | None) -> 
 
 
 def _make_local_call(
-    handler: BaseRouteHandler,
-    app: Litestar,
-    client: LitestarMCP,
-    tool_name: str,
+    handler: BaseRouteHandler, app: Litestar, client: LitestarMCP, tool_name: str
 ) -> Callable[..., Any]:
     """Build an async delegate executing an app-bound route tool through `execute_tool`."""
 
@@ -864,14 +829,12 @@ def _convert_local_handler(
     max_output_schema_chars: int,
 ) -> Tool | None:
     """Convert one local `LitestarMCP` handler into a callable `Tool`, or `None` when filtered out."""
-    if not should_include_handler(tool_name, _resolve_handler_tags(handler), client.config):
+    if not should_include_handler(tool_name, resolve_handler_tags(handler), client.config):
         return None
     if isinstance(handler, Tool):
         return (
             _tool_with_filtered_output_schema(
-                handler,
-                include_output_schema=include_output_schema,
-                max_output_schema_chars=max_output_schema_chars,
+                handler, include_output_schema=include_output_schema, max_output_schema_chars=max_output_schema_chars
             )
             if is_model_visible_tool_meta(handler.meta, include_app_only=include_app_only)
             else None
@@ -885,11 +848,7 @@ def _convert_local_handler(
     raw_opt_tool = (getattr(handler, "opt", None) or {}).get("_mcp_tool_instance")
     fallback_tool = skill_tools_by_name.get(tool_name) or (raw_opt_tool if isinstance(raw_opt_tool, Tool) else None)
     title, icons, meta = resolve_descriptor_fields(
-        handler,
-        kind="tool",
-        opt_keys=opt_keys,
-        metadata=metadata,
-        fallback_source=fallback_tool,
+        handler, kind="tool", opt_keys=opt_keys, metadata=metadata, fallback_source=fallback_tool
     )
     if not is_model_visible_tool_meta(meta, include_app_only=include_app_only):
         return None
@@ -922,9 +881,7 @@ def _convert_local_handler(
 
     return (
         _tool_with_filtered_output_schema(
-            fallback_tool,
-            include_output_schema=include_output_schema,
-            max_output_schema_chars=max_output_schema_chars,
+            fallback_tool, include_output_schema=include_output_schema, max_output_schema_chars=max_output_schema_chars
         )
         if fallback_tool is not None
         else Tool(

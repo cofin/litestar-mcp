@@ -35,8 +35,7 @@ def _targets_mcp_tool(handler: "BaseRouteHandler") -> "bool":
 
 
 def requires_authenticated_user(
-    connection: "ASGIConnection[Any, Any, Any, Any]",
-    handler: "BaseRouteHandler",
+    connection: "ASGIConnection[Any, Any, Any, Any]", handler: "BaseRouteHandler"
 ) -> "None":
     if not _targets_mcp_tool(handler):
         return
@@ -44,10 +43,7 @@ def requires_authenticated_user(
         raise PermissionDeniedException(_UNAUTHENTICATED)
 
 
-def require_email_domain(
-    connection: "ASGIConnection[Any, Any, Any, Any]",
-    handler: "BaseRouteHandler",
-) -> "None":
+def require_email_domain(connection: "ASGIConnection[Any, Any, Any, Any]", handler: "BaseRouteHandler") -> "None":
     if not _targets_mcp_tool(handler):
         return
     auth = connection.scope.get("auth") or {}
@@ -58,11 +54,7 @@ def require_email_domain(
         raise PermissionDeniedException(_DOMAIN_DENIED)
 
 
-def _rpc(
-    client: "TestClient[Any]",
-    method: "str",
-    params: "dict[str, Any] | None" = None,
-) -> "dict[str, Any]":
+def _rpc(client: "TestClient[Any]", method: "str", params: "dict[str, Any] | None" = None) -> "dict[str, Any]":
     body: dict[str, Any] = {"jsonrpc": "2.0", "id": 1, "method": method}
     if params is not None:
         body["params"] = params

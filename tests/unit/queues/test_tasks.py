@@ -12,29 +12,16 @@ from litestar.exceptions import ImproperlyConfiguredException
 
 from litestar_mcp.agent.runtime import AgentRuntime, TurnRequest
 from litestar_mcp.agent.streaming import AgentStreamFrame
-from litestar_mcp.core.exceptions import MissingDependencyError
-from litestar_mcp.queues import tasks as tasks_mod
 from litestar_mcp.queues.tasks import (
     AgentRegistry,
     PrincipalSnapshot,
     QueuedTurnManager,
     _run_agent_turn_body,
     get_channels_service,
-    get_queues_module,
     run_agent_turn,
     set_agent_registry,
     set_channels_service,
 )
-
-
-def test_get_queues_module_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
-    """get_queues_module raises MissingDependencyError when litestar_queues is absent."""
-    monkeypatch.setattr(tasks_mod, "litestar_queues", None)
-    monkeypatch.setattr(tasks_mod, "_missing_queues_exc", ImportError("No module named litestar_queues"))
-    with pytest.raises(MissingDependencyError) as exc_info:
-        get_queues_module()
-    assert exc_info.value.package == "litestar-queues"
-    assert exc_info.value.extra == "queues"
 
 
 @pytest.mark.anyio
@@ -96,14 +83,7 @@ async def test_queued_turn_manager_enqueue() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    "dynamic_context",
-    [
-        None,
-        "extra system rules",
-        {"region": "us-central1"},
-    ],
-)
+@pytest.mark.parametrize("dynamic_context", [None, "extra system rules", {"region": "us-central1"}])
 async def test_run_agent_turn_body_forwards_dynamic_context_and_principal_roles_scopes(
     dynamic_context: dict[str, Any] | str | None,
 ) -> None:
@@ -127,12 +107,7 @@ async def test_run_agent_turn_body_forwards_dynamic_context_and_principal_roles_
         "user_message": "Check context",
         "agent_name": "worker",
         "dynamic_context": dynamic_context,
-        "principal": {
-            "user_id": "user-7",
-            "tenant": "acme",
-            "roles": ["admin", "ops"],
-            "scopes": ["read", "write"],
-        },
+        "principal": {"user_id": "user-7", "tenant": "acme", "roles": ["admin", "ops"], "scopes": ["read", "write"]},
     }
 
     await _run_agent_turn_body(envelope)
@@ -177,25 +152,20 @@ async def test_run_agent_turn_body_reports_failed_on_error_frame() -> None:
     mock_channels = AsyncMock()
     set_channels_service(mock_channels)
 
-    res = await _run_agent_turn_body(
-        {
-            "session_id": "s-err",
-            "turn_id": "t-err",
-            "user_message": "fail",
-            "agent_name": "worker",
-        }
-    )
+    res = await _run_agent_turn_body({
+        "session_id": "s-err",
+        "turn_id": "t-err",
+        "user_message": "fail",
+        "agent_name": "worker",
+    })
     assert res["status"] == "failed"
     assert mock_channels.wait_published.await_args.kwargs["channels"] == ["litestar_mcp:agent:anonymous:t-err"]
     set_channels_service(None)
 
 
 @pytest.mark.anyio
-async def test_queued_turn_manager_raises_without_queue_service_or_enqueue(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """QueuedTurnManager.enqueue_turn raises ImproperlyConfiguredException when no backend is available."""
-    monkeypatch.setattr(tasks_mod, "run_agent_turn", object())
+async def test_queued_turn_manager_raises_without_queue_service_or_enqueue() -> None:
+    """QueuedTurnManager.enqueue_turn raises ImproperlyConfiguredException when queue_service is None."""
     manager = QueuedTurnManager(queue_service=None)
     with pytest.raises(ImproperlyConfiguredException, match="queue_service"):
         await manager.enqueue_turn(session_id="s1", user_message="hi")

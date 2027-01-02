@@ -45,14 +45,14 @@ Both POST routes accept a `ChatRequest` body with a required message string and 
 
 Every SSE event encodes an `AgentStreamFrame` carrying a sequential event ID, turn ID, and event type. Turns emit seven core events: `session`, `thought`, `delta`, `tool_call`, `tool_result`, `agent_transfer`, and `complete`. Idle streams also emit ping keepalives, and failed turns end with an error event.
 
-Use `iter_agent_stream` with an `httpx2` streaming response to decode SSE events directly into typed frames:
+Use `iter_agent_stream` with an `httpx` streaming response to decode SSE events directly into typed frames:
 
 ```python title="stream_client.py"
-import httpx2
+import httpx
 from litestar_mcp.agent import iter_agent_stream
 
 
-async def stream_chat(client: httpx2.AsyncClient, prompt_text: str) -> str:
+async def stream_chat(client: httpx.AsyncClient, prompt_text: str) -> str:
     """Stream an agent turn and return the concatenated assistant reply."""
     chunks: list[str] = []
     async with client.stream(

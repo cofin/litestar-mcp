@@ -131,8 +131,7 @@ def build_sqlspec(database_path: "str") -> "tuple[SQLSpec, AiosqliteConfig]":
     sqlspec = SQLSpec()
     config = sqlspec.add_config(
         AiosqliteConfig(
-            connection_config={"database": database_path},
-            extension_config={"litestar": {"commit_mode": "autocommit"}},
+            connection_config={"database": database_path}, extension_config={"litestar": {"commit_mode": "autocommit"}}
         )
     )
     return sqlspec, config

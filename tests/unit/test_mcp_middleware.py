@@ -102,10 +102,7 @@ class _RecordingProvider:
 
 def _make_context(*, session_id: str | None = "sess-1", protocol_version: str = "2026-07-28") -> MCPRequestContext:
     return MCPRequestContext(
-        client_id="client-1",
-        owner_id="user-1",
-        protocol_version=protocol_version,
-        session_id=session_id,
+        client_id="client-1", owner_id="user-1", protocol_version=protocol_version, session_id=session_id
     )
 
 
@@ -121,10 +118,7 @@ async def test_mcp_middleware_subclass_intercepts_call_tool_only() -> None:
 
     class ToolCallAuditMiddleware(MCPMiddleware):
         async def on_call_tool(
-            self,
-            request: JSONRPCRequest,
-            context: MCPRequestContext,
-            call_next: DispatchNext,
+            self, request: JSONRPCRequest, context: MCPRequestContext, call_next: DispatchNext
         ) -> dict[str, Any] | None:
             intercepted_methods.append(request.method)
             result = await call_next(request, context)
@@ -144,13 +138,9 @@ async def test_mcp_middleware_subclass_intercepts_call_tool_only() -> None:
     ctx = _make_context()
 
     call_resp = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/call", params={"name": "greet"}),
-        ctx,
+        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/call", params={"name": "greet"}), ctx
     )
-    list_resp = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"),
-        ctx,
-    )
+    list_resp = await router.dispatch(JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"), ctx)
 
     assert intercepted_methods == ["tools/call"]
     assert call_resp == {"jsonrpc": "2.0", "id": 1, "result": {"tool": "greet", "audited": True}}
@@ -228,11 +218,7 @@ async def test_error_handling_middleware_maps_exceptions_in_insertion_order_and_
         raise KeyError(msg)
 
     middleware = ErrorHandlingMiddleware(
-        error_map={
-            KeyError: (-32001, "Missing item"),
-            LookupError: (-32002, "Lookup failed"),
-        },
-        on_error=on_error,
+        error_map={KeyError: (-32001, "Missing item"), LookupError: (-32002, "Lookup failed")}, on_error=on_error
     )
     router = JSONRPCRouter(middleware=[middleware])
     router.register("tools/call", fail_key_error)
@@ -243,11 +229,7 @@ async def test_error_handling_middleware_maps_exceptions_in_insertion_order_and_
     assert resp == {
         "jsonrpc": "2.0",
         "id": 7,
-        "error": {
-            "code": -32001,
-            "message": "Missing item",
-            "data": {"error": "KeyError"},
-        },
+        "error": {"code": -32001, "message": "Missing item", "data": {"error": "KeyError"}},
     }
 
 
@@ -297,11 +279,7 @@ async def test_error_handling_middleware_jsonrpc_error_passthrough_and_hook(hand
 
     resp = await router.dispatch(JSONRPCRequest(jsonrpc="2.0", id=3, method="tools/call"), _make_context())
 
-    assert resp == {
-        "jsonrpc": "2.0",
-        "id": 3,
-        "error": {"code": INVALID_PARAMS, "message": "Invalid argument"},
-    }
+    assert resp == {"jsonrpc": "2.0", "id": 3, "error": {"code": INVALID_PARAMS, "message": "Invalid argument"}}
     expected_hooks = ["JSONRPCErrorException"] if handle_jsonrpc_errors else []
     assert hook_calls == expected_hooks
 
@@ -330,8 +308,7 @@ async def test_error_handling_middleware_does_not_catch_cancelled_error() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("should_fail", [False, True])
 async def test_timing_middleware_records_duration_on_success_and_failure(
-    should_fail: bool,
-    caplog: pytest.LogCaptureFixture,
+    should_fail: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """TimingMiddleware reports non-negative duration on both success and failure and re-raises."""
     timings: list[tuple[str, float, Exception | None]] = []
@@ -376,35 +353,23 @@ async def test_timing_middleware_records_duration_on_success_and_failure(
 @pytest.mark.parametrize("async_hook", [False, True])
 @pytest.mark.parametrize("raise_jsonrpc", [False, True])
 async def test_timing_middleware_hook_failure_never_masks_result_or_jsonrpc_error(
-    async_hook: bool,
-    raise_jsonrpc: bool,
-    caplog: pytest.LogCaptureFixture,
+    async_hook: bool, raise_jsonrpc: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """A failing on_timing callback logs a warning and never masks an RPC result or JSONRPCErrorException."""
 
-    def sync_broken_hook(
-        req: JSONRPCRequest,
-        ctx: MCPRequestContext,
-        duration: float,
-        exc: Exception | None,
-    ) -> None:
+    def sync_broken_hook(req: JSONRPCRequest, ctx: MCPRequestContext, duration: float, exc: Exception | None) -> None:
         msg = "metrics backend down"
         raise RuntimeError(msg)
 
     async def async_broken_hook(
-        req: JSONRPCRequest,
-        ctx: MCPRequestContext,
-        duration: float,
-        exc: Exception | None,
+        req: JSONRPCRequest, ctx: MCPRequestContext, duration: float, exc: Exception | None
     ) -> None:
         msg = "async metrics backend down"
         raise RuntimeError(msg)
 
     logger = logging.getLogger("litestar_mcp.test.timing.hook_failure")
     mw = TimingMiddleware(
-        on_timing=async_broken_hook if async_hook else sync_broken_hook,
-        logger=logger,
-        log_level=logging.INFO,
+        on_timing=async_broken_hook if async_hook else sync_broken_hook, logger=logger, log_level=logging.INFO
     )
     req = JSONRPCRequest(jsonrpc="2.0", id=21, method="tools/call")
     ctx = _make_context()
@@ -455,8 +420,7 @@ async def test_timing_middleware_tracks_cancellation_separately(caplog: pytest.L
 @pytest.mark.asyncio
 @pytest.mark.parametrize("include_payloads", [False, True])
 async def test_logging_middleware_payload_visibility_and_truncation(
-    include_payloads: bool,
-    caplog: pytest.LogCaptureFixture,
+    include_payloads: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
     """LoggingMiddleware omits payloads by default and truncates them when include_payloads=True."""
     secret_param = "super-secret-value-" + ("x" * 100)
@@ -469,10 +433,7 @@ async def test_logging_middleware_payload_visibility_and_truncation(
     router = JSONRPCRouter(
         middleware=[
             LoggingMiddleware(
-                logger=logger,
-                level=logging.INFO,
-                include_payloads=include_payloads,
-                max_payload_length=24,
+                logger=logger, level=logging.INFO, include_payloads=include_payloads, max_payload_length=24
             )
         ]
     )
@@ -540,25 +501,12 @@ async def test_logging_middleware_logs_failures_and_reraises(caplog: pytest.LogC
             "resources/read",
             {MCP_RESOURCE_URI: "file:///docs/guide.md"},
         ),
-        (
-            "prompts/get",
-            {"name": "summarize"},
-            "prompts/get summarize",
-            {MCP_PROMPT_NAME: "summarize"},
-        ),
-        (
-            "tools/list",
-            {},
-            "tools/list",
-            {},
-        ),
+        ("prompts/get", {"name": "summarize"}, "prompts/get summarize", {MCP_PROMPT_NAME: "summarize"}),
+        ("tools/list", {}, "tools/list", {}),
     ],
 )
 async def test_telemetry_middleware_emits_mcp_and_jsonrpc_attributes(
-    method: str,
-    params: dict[str, Any],
-    expected_span_name: str,
-    expected_target_attrs: dict[str, Any],
+    method: str, params: dict[str, Any], expected_span_name: str, expected_target_attrs: dict[str, Any]
 ) -> None:
     """TelemetryMiddleware emits expected span names, MCP attributes, and activates current span."""
     provider = _RecordingProvider()
@@ -707,23 +655,17 @@ async def test_composed_middleware_pipeline_on_jsonrpc_router(caplog: pytest.Log
 
     with caplog.at_level(logging.INFO, logger="litestar_mcp.test.composed"):
         ok_resp = await router.dispatch(
-            JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/call", params={"name": "greet", "fail": False}),
-            ctx,
+            JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/call", params={"name": "greet", "fail": False}), ctx
         )
         err_resp = await router.dispatch(
-            JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/call", params={"name": "greet", "fail": True}),
-            ctx,
+            JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/call", params={"name": "greet", "fail": True}), ctx
         )
 
     assert ok_resp == {"jsonrpc": "2.0", "id": 1, "result": {"greeting": "hello greet"}}
     assert err_resp == {
         "jsonrpc": "2.0",
         "id": 2,
-        "error": {
-            "code": INVALID_PARAMS,
-            "message": "Invalid greet arguments",
-            "data": {"error": "ValueError"},
-        },
+        "error": {"code": INVALID_PARAMS, "message": "Invalid greet arguments", "data": {"error": "ValueError"}},
     }
     assert len(timings) == 2
     assert timings[0][2] is None

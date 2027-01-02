@@ -15,9 +15,9 @@ import msgspec
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
+    from typing import Self
 
     from anyio.abc import Process
-    from typing_extensions import Self
 
 __all__ = (
     "FilesystemHandler",
@@ -353,10 +353,7 @@ class SubprocessTerminalHandler:
         return self
 
     async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: object,
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: object
     ) -> None:
         """Exit the async context manager and release all active terminals."""
         await self.aclose()
@@ -576,18 +573,22 @@ class SubprocessTerminalHandler:
         return entry
 
     async def _terminate_entry(self, entry: _TerminalProcess) -> None:
-        if entry.process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                entry.process.terminate()
-            with anyio.move_on_after(_RELEASE_GRACE_SECONDS):
-                await entry.process.wait()
-            if entry.process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    entry.process.kill()
-                await entry.process.wait()
+        await _terminate_process(entry.process)
         if entry.drain_task is not None:
             if not entry.drain_task.done():
                 entry.drain_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await entry.drain_task
         await entry.process.aclose()
+
+
+async def _terminate_process(process: "Process") -> None:
+    if process.returncode is None:
+        with contextlib.suppress(ProcessLookupError):
+            process.terminate()
+        with anyio.move_on_after(_RELEASE_GRACE_SECONDS):
+            await process.wait()
+        if process.returncode is None:
+            with contextlib.suppress(ProcessLookupError):
+                process.kill()
+            await process.wait()

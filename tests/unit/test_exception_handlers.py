@@ -44,12 +44,7 @@ def _handler_returns_2xx(_request: "Request[Any, Any, Any]", exc: "DomainError")
 def test_exception_handler_error_response_becomes_is_error_true() -> "None":
     nope = "nope"
 
-    @post(
-        "/x",
-        exception_handlers={DomainError: _handler_returns_4xx},
-        mcp_tool="x",
-        sync_to_thread=False,
-    )
+    @post("/x", exception_handlers={DomainError: _handler_returns_4xx}, mcp_tool="x", sync_to_thread=False)
     def tool() -> "dict[str, str]":
         raise DomainError(nope)
 
@@ -65,12 +60,7 @@ def test_exception_handler_error_response_becomes_is_error_true() -> "None":
 def test_exception_handler_2xx_response_recovers_to_is_error_false() -> "None":
     soft = "soft fail"
 
-    @post(
-        "/x",
-        exception_handlers={DomainError: _handler_returns_2xx},
-        mcp_tool="x",
-        sync_to_thread=False,
-    )
+    @post("/x", exception_handlers={DomainError: _handler_returns_2xx}, mcp_tool="x", sync_to_thread=False)
     def tool() -> "dict[str, str]":
         raise DomainError(soft)
 
@@ -87,12 +77,7 @@ def test_exception_handler_mro_matches_subclass() -> "None":
 
     child_msg = "child raised"
 
-    @post(
-        "/x",
-        exception_handlers={DomainError: _handler_returns_4xx},
-        mcp_tool="x",
-        sync_to_thread=False,
-    )
+    @post("/x", exception_handlers={DomainError: _handler_returns_4xx}, mcp_tool="x", sync_to_thread=False)
     def tool() -> "dict[str, str]":
         raise DomainChildError(child_msg)
 
@@ -127,12 +112,7 @@ def test_unhandled_exception_falls_through_to_blanket_catch() -> "None":
 def test_exception_handler_resolves_from_ownership_layer(layer: "str") -> "None":
     if layer == "route":
 
-        @post(
-            "/x",
-            exception_handlers={DomainError: _handler_returns_4xx},
-            mcp_tool="x",
-            sync_to_thread=False,
-        )
+        @post("/x", exception_handlers={DomainError: _handler_returns_4xx}, mcp_tool="x", sync_to_thread=False)
         def route_tool() -> "dict[str, str]":
             raise DomainError(layer)
 
@@ -156,11 +136,7 @@ def test_exception_handler_resolves_from_ownership_layer(layer: "str") -> "None"
         def rt_tool() -> "dict[str, str]":
             raise DomainError(layer)
 
-        router = Router(
-            path="/api",
-            route_handlers=[rt_tool],
-            exception_handlers={DomainError: _handler_returns_4xx},
-        )
+        router = Router(path="/api", route_handlers=[rt_tool], exception_handlers={DomainError: _handler_returns_4xx})
         app = Litestar(route_handlers=[router], plugins=[LitestarMCP()])
 
     else:
@@ -170,9 +146,7 @@ def test_exception_handler_resolves_from_ownership_layer(layer: "str") -> "None"
             raise DomainError(layer)
 
         app = Litestar(
-            route_handlers=[app_tool],
-            plugins=[LitestarMCP()],
-            exception_handlers={DomainError: _handler_returns_4xx},
+            route_handlers=[app_tool], plugins=[LitestarMCP()], exception_handlers={DomainError: _handler_returns_4xx}
         )
 
     with TestClient(app=app) as client:

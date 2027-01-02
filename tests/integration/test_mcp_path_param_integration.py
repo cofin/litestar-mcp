@@ -23,11 +23,7 @@ pytestmark = pytest.mark.integration
 
 
 def _build_app(captured: "dict[str, Any]") -> "Litestar":
-    @get(
-        "/workspaces/{workspace_id:uuid}/files",
-        mcp_tool="list_files",
-        sync_to_thread=False,
-    )
+    @get("/workspaces/{workspace_id:uuid}/files", mcp_tool="list_files", sync_to_thread=False)
     def list_files(workspace_id: "FromPath[UUID]") -> "dict[str, Any]":
         captured["workspace_id"] = workspace_id
         captured["type"] = type(workspace_id).__name__
@@ -44,10 +40,7 @@ def test_tools_call_coerces_uuid_path_param_end_to_end() -> "None":
         response = rpc(
             client,
             "tools/call",
-            {
-                "name": "list_files",
-                "arguments": {"workspace_id": "6bc9e12e-0000-0000-0000-000000000000"},
-            },
+            {"name": "list_files", "arguments": {"workspace_id": "6bc9e12e-0000-0000-0000-000000000000"}},
         )
 
     assert response["result"]["isError"] is False

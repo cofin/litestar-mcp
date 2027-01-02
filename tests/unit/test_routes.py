@@ -5,7 +5,7 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import Annotated, Any
+from typing import Annotated, Any, NotRequired
 
 import msgspec
 import pytest
@@ -15,7 +15,7 @@ from litestar.exceptions import HTTPException
 from litestar.params import FromPath, FromQuery, QueryParameter
 from litestar.testing import AsyncTestClient, TestClient
 from pydantic import BaseModel, ConfigDict
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from litestar_mcp import (
     MCP,
@@ -143,11 +143,7 @@ def test_resource_read_preserves_mcp_app_mime_parameter() -> None:
     explorer_entry = next(item for item in resources if item["uri"] == "ui://demo/explorer.html")
     assert explorer_entry["mimeType"] == "text/html;profile=mcp-app"
     assert read_resp["result"]["contents"] == [
-        {
-            "uri": "ui://demo/explorer.html",
-            "mimeType": "text/html;profile=mcp-app",
-            "text": APP_HTML,
-        }
+        {"uri": "ui://demo/explorer.html", "mimeType": "text/html;profile=mcp-app", "text": APP_HTML}
     ]
 
 
@@ -195,12 +191,7 @@ def test_resource_read_preserves_mcp_app_mime_parameter() -> None:
     ],
 )
 def test_resources_read_preserves_mime_parameters_and_decodes_utf8_text(
-    uri: str,
-    declared_mime: str,
-    response_media_type: str,
-    payload: Any,
-    expected_mime: str,
-    expected_text: str,
+    uri: str, declared_mime: str, response_media_type: str, payload: Any, expected_mime: str, expected_text: str
 ) -> None:
     """Parameterized MIME types preserve non-charset parameters and decode UTF-8 bodies as text."""
 
@@ -248,11 +239,7 @@ def test_resource_template_read_preserves_declared_mime_parameters_on_bare_respo
     template_entry = next(item for item in templates if item["name"] == "view_ui")
     assert template_entry["mimeType"] == "text/html;profile=mcp-app"
     assert read_resp["result"]["contents"] == [
-        {
-            "uri": "ui://demo/inspector.html",
-            "mimeType": "text/html;profile=mcp-app",
-            "text": "<main>inspector</main>",
-        }
+        {"uri": "ui://demo/inspector.html", "mimeType": "text/html;profile=mcp-app", "text": "<main>inspector</main>"}
     ]
 
 
@@ -266,9 +253,7 @@ def test_resource_template_read_preserves_declared_mime_parameters_on_bare_respo
     ],
 )
 def test_raw_str_handlers_preserve_explicit_mcp_mime_over_litestar_text_plain_default(
-    mode: str,
-    read_uri: str,
-    expected_text: str,
+    mode: str, read_uri: str, expected_text: str
 ) -> None:
     """Raw str static and templated handlers preserve explicit parameterized MIME over implicit text/plain."""
     mime = "text/html;profile=mcp-app"
@@ -333,13 +318,7 @@ def test_raw_str_handlers_preserve_explicit_mcp_mime_over_litestar_text_plain_de
         assert entry["mimeType"] == mime
         assert templates_resp["result"]["resourceTemplates"] == []
 
-    assert read_resp["result"]["contents"] == [
-        {
-            "uri": read_uri,
-            "mimeType": mime,
-            "text": expected_text,
-        }
-    ]
+    assert read_resp["result"]["contents"] == [{"uri": read_uri, "mimeType": mime, "text": expected_text}]
 
 
 @pytest.mark.parametrize(
@@ -350,20 +329,11 @@ def test_raw_str_handlers_preserve_explicit_mcp_mime_over_litestar_text_plain_de
     ],
 )
 def test_dict_resource_explicit_mime_preserves_json_text_readability(
-    res_name: str,
-    declared_mime: str,
-    payload: dict[str, str],
-    expected_list_mime: str,
-    expected_read_mime: str,
+    res_name: str, declared_mime: str, payload: dict[str, str], expected_list_mime: str, expected_read_mime: str
 ) -> None:
     """Dict resources honor text-compatible +json MIME overrides while keeping binary MIME dicts readable as JSON."""
 
-    @get(
-        "/dict-res",
-        mcp_resource=res_name,
-        mcp_resource_mime_type=declared_mime,
-        sync_to_thread=False,
-    )
+    @get("/dict-res", mcp_resource=res_name, mcp_resource_mime_type=declared_mime, sync_to_thread=False)
     def dict_handler() -> dict[str, str]:
         return payload
 
@@ -399,34 +369,10 @@ def test_dict_resource_explicit_mime_preserves_json_text_readability(
             ("T", "d"),
             {"itemName": "beta", "leaf": {"leafCode": "L2"}, "totalCount": 2},
         ),
-        (
-            "dc_out",
-            {"label", "active"},
-            set(),
-            None,
-            {"label": "ready", "active": True},
-        ),
-        (
-            "pyd_out",
-            {"slug", "score"},
-            set(),
-            None,
-            {"slug": "fast", "score": 9},
-        ),
-        (
-            "td_out",
-            {"order_id", "notes"},
-            set(),
-            None,
-            {"order_id": "ord-1"},
-        ),
-        (
-            "dict_block",
-            set(),
-            set(),
-            None,
-            {"type": "text", "text": "domain text", "extra": 7},
-        ),
+        ("dc_out", {"label", "active"}, set(), None, {"label": "ready", "active": True}),
+        ("pyd_out", {"slug", "score"}, set(), None, {"slug": "fast", "score": 9}),
+        ("td_out", {"order_id", "notes"}, set(), None, {"order_id": "ord-1"}),
+        ("dict_block", set(), set(), None, {"type": "text", "text": "domain text", "extra": 7}),
     ],
     ids=["camel_struct", "annotated_struct", "dataclass", "pydantic", "typed_dict", "dict_with_text_keys"],
 )
@@ -471,8 +417,7 @@ def test_routes_auto_output_schema_models_populate_structured_content(
     ids=["opted_out", "scalar_str", "none_ret"],
 )
 def test_routes_auto_output_schema_omits_opted_out_scalar_and_none_returns(
-    tool_name: str,
-    expected_structured: dict[str, Any] | None,
+    tool_name: str, expected_structured: dict[str, Any] | None
 ) -> None:
     app = _make_auto_output_schema_app()
     with TestClient(app=app) as client:
@@ -489,10 +434,7 @@ def test_routes_auto_output_schema_omits_opted_out_scalar_and_none_returns(
         assert json.loads(called["content"][0]["text"]) == expected_structured
 
 
-@pytest.mark.parametrize(
-    "surface",
-    ["mcp_tool_decorator", "standalone_mcp", "registered_tool", "controller_tool"],
-)
+@pytest.mark.parametrize("surface", ["mcp_tool_decorator", "standalone_mcp", "registered_tool", "controller_tool"])
 def test_routes_explicit_output_schema_across_registration_surfaces(surface: str) -> None:
     expected_payload = {"itemName": "gamma", "leaf": {"leafCode": "L3"}, "totalCount": 5}
 
@@ -552,19 +494,12 @@ async def test_routes_background_task_populates_structured_content() -> None:
     async def bg_item() -> _RouteCamelOut:
         return _RouteCamelOut(item_name="bg", leaf=_RouteLeaf(leaf_code="LT"), total_count=3)
 
-    app = Litestar(
-        route_handlers=[bg_item],
-        plugins=[LitestarMCP(MCPConfig(tasks=True, auto_output_schema=True))],
-    )
+    app = Litestar(route_handlers=[bg_item], plugins=[LitestarMCP(MCPConfig(tasks=True, auto_output_schema=True))])
     task_meta = {"io.modelcontextprotocol/clientCapabilities": TASKS_CAPABILITIES}
 
     async with AsyncTestClient(app=app) as client:
         start = (
-            await mcp_post_async(
-                client,
-                "tools/call",
-                {"name": "bg_item", "arguments": {}, "_meta": task_meta},
-            )
+            await mcp_post_async(client, "tools/call", {"name": "bg_item", "arguments": {}, "_meta": task_meta})
         ).json()["result"]
         assert start["resultType"] == "task"
         task_id = start["taskId"]
@@ -572,13 +507,9 @@ async def test_routes_background_task_populates_structured_content() -> None:
         record: dict[str, Any] = {}
         while record.get("status") not in {"completed", "failed", "cancelled"}:
             await asyncio.sleep(0.01)
-            record = (
-                await mcp_post_async(
-                    client,
-                    "tasks/get",
-                    {"taskId": task_id, "_meta": task_meta},
-                )
-            ).json()["result"]
+            record = (await mcp_post_async(client, "tasks/get", {"taskId": task_id, "_meta": task_meta})).json()[
+                "result"
+            ]
 
     assert record["status"] == "completed"
     task_result = record["result"]
@@ -602,13 +533,9 @@ async def test_routes_background_task_populates_structured_content() -> None:
     ids=["str", "list", "int", "null_json", "blob_resource", "tool_result_str", "tool_result_none"],
 )
 def test_routes_object_output_schema_rejects_non_object_returns(
-    non_object_payload: Any,
-    expected_type_name: str,
+    non_object_payload: Any, expected_type_name: str
 ) -> None:
-    @mcp_tool(
-        "strict_obj",
-        output_schema={"type": "object", "properties": {"id": {"type": "string"}}},
-    )
+    @mcp_tool("strict_obj", output_schema={"type": "object", "properties": {"id": {"type": "string"}}})
     @get("/strict-obj", sync_to_thread=False)
     def strict_obj() -> Any:
         return non_object_payload
@@ -728,8 +655,7 @@ def test_routes_errors_and_renamed_output_schema_opt_key() -> None:
     ids=["dict", "empty_dict", "camel_struct", "dataclass", "pydantic", "domain_type_key", "vendor_plus_json"],
 )
 def test_routes_json_object_without_output_schema_emits_structured_content(
-    payload: Any,
-    expected_structured: dict[str, Any],
+    payload: Any, expected_structured: dict[str, Any]
 ) -> None:
     @get("/plain-obj", mcp_tool="plain_obj", sync_to_thread=False)
     def plain_obj() -> Any:
@@ -775,8 +701,7 @@ def test_routes_json_object_without_output_schema_emits_structured_content(
     ],
 )
 def test_routes_non_object_without_output_schema_omits_structured_content(
-    payload: Any,
-    expected_text: str | None,
+    payload: Any, expected_text: str | None
 ) -> None:
     @get("/non-obj", mcp_tool="non_obj", sync_to_thread=False)
     def non_obj() -> Any:
@@ -792,10 +717,7 @@ def test_routes_non_object_without_output_schema_omits_structured_content(
         assert called["content"][0]["text"] == expected_text
 
 
-@pytest.mark.parametrize(
-    "mode",
-    ["exception", "http_exception", "status_400_json_object", "invalid_arguments"],
-)
+@pytest.mark.parametrize("mode", ["exception", "http_exception", "status_400_json_object", "invalid_arguments"])
 def test_routes_errors_without_output_schema_omit_structured_content(mode: str) -> None:
     @get("/err-plain", mcp_tool="err_plain", sync_to_thread=False)
     def err_plain(count: FromQuery[int] = 0) -> Any:
@@ -845,19 +767,12 @@ async def test_routes_background_task_without_output_schema_populates_structured
     async def bg_plain() -> _RouteCamelOut:
         return _RouteCamelOut(item_name="bg-plain", leaf=_RouteLeaf(leaf_code="LP"), total_count=2)
 
-    app = Litestar(
-        route_handlers=[bg_plain],
-        plugins=[LitestarMCP(MCPConfig(tasks=True))],
-    )
+    app = Litestar(route_handlers=[bg_plain], plugins=[LitestarMCP(MCPConfig(tasks=True))])
     task_meta = {"io.modelcontextprotocol/clientCapabilities": TASKS_CAPABILITIES}
 
     async with AsyncTestClient(app=app) as client:
         start = (
-            await mcp_post_async(
-                client,
-                "tools/call",
-                {"name": "bg_plain", "arguments": {}, "_meta": task_meta},
-            )
+            await mcp_post_async(client, "tools/call", {"name": "bg_plain", "arguments": {}, "_meta": task_meta})
         ).json()["result"]
         assert start["resultType"] == "task"
         task_id = start["taskId"]
@@ -865,13 +780,9 @@ async def test_routes_background_task_without_output_schema_populates_structured
         record: dict[str, Any] = {}
         while record.get("status") not in {"completed", "failed", "cancelled"}:
             await asyncio.sleep(0.01)
-            record = (
-                await mcp_post_async(
-                    client,
-                    "tasks/get",
-                    {"taskId": task_id, "_meta": task_meta},
-                )
-            ).json()["result"]
+            record = (await mcp_post_async(client, "tasks/get", {"taskId": task_id, "_meta": task_meta})).json()[
+                "result"
+            ]
 
     assert record["status"] == "completed"
     task_result = record["result"]
@@ -1007,8 +918,7 @@ def _build_ui_capability_app(scenario: str) -> Litestar:
     ],
 )
 def test_routes_server_discover_and_initialize_gate_ui_extension_capability(
-    scenario: str,
-    expected_ui: dict[str, Any] | None,
+    scenario: str, expected_ui: dict[str, Any] | None
 ) -> None:
     app = _build_ui_capability_app(scenario)
     with TestClient(app=app) as client:
@@ -1042,16 +952,11 @@ def test_routes_server_discover_and_initialize_gate_ui_extension_capability(
     ids=["none", "empty_caps", "empty_extensions", "non_mapping_ui", "negotiated_ui", "explicit_override"],
 )
 def test_mcp_request_context_extracts_ui_capabilities(
-    client_caps: dict[str, Any] | None,
-    explicit_ui: dict[str, Any] | None,
-    expected: dict[str, Any] | None,
+    client_caps: dict[str, Any] | None, explicit_ui: dict[str, Any] | None, expected: dict[str, Any] | None
 ) -> None:
     caps_copy = json.loads(json.dumps(client_caps)) if client_caps is not None else None
     ctx = MCPRequestContext(
-        client_id="client-1",
-        owner_id=None,
-        client_capabilities=caps_copy,
-        ui_capabilities=explicit_ui,
+        client_id="client-1", owner_id=None, client_capabilities=caps_copy, ui_capabilities=explicit_ui
     )
     if isinstance(caps_copy, dict) and isinstance(caps_copy.get("extensions", {}).get(UI_EXTENSION), dict):
         caps_copy["extensions"][UI_EXTENSION]["mimeTypes"].append("mutated")
@@ -1065,9 +970,7 @@ def test_routes_tool_handler_reads_live_ui_capabilities() -> None:
 
     app = Litestar(route_handlers=[ui_check], plugins=[LitestarMCP()])
     ui_meta = {
-        "io.modelcontextprotocol/clientCapabilities": {
-            "extensions": {UI_EXTENSION: {"mimeTypes": [UI_MIME_TYPE]}},
-        }
+        "io.modelcontextprotocol/clientCapabilities": {"extensions": {UI_EXTENSION: {"mimeTypes": [UI_MIME_TYPE]}}}
     }
     with TestClient(app=app) as client:
         plain_call = mcp_post(client, "tools/call", {"name": "ui_check", "arguments": {}}).json()["result"]
@@ -1158,34 +1061,16 @@ def test_routes_emit_and_omit_descriptor_fields_across_lists(populated: bool) ->
 
 @pytest.mark.parametrize(
     ("is_template", "with_meta"),
-    [
-        (False, True),
-        (True, True),
-        (False, False),
-        (True, False),
-    ],
+    [(False, True), (True, True), (False, False), (True, False)],
     ids=["static_with_meta", "template_with_meta", "static_without_meta", "template_without_meta"],
 )
-def test_resources_read_forwards_resource_meta_onto_content_entry(
-    is_template: bool,
-    with_meta: bool,
-) -> None:
-    expected_meta = {
-        "ui": {
-            "csp": {"connectDomains": ["https://api.example.com"]},
-            "prefersBorder": True,
-        }
-    }
+def test_resources_read_forwards_resource_meta_onto_content_entry(is_template: bool, with_meta: bool) -> None:
+    expected_meta = {"ui": {"csp": {"connectDomains": ["https://api.example.com"]}, "prefersBorder": True}}
     meta_arg = expected_meta if with_meta else None
 
     if is_template:
 
-        @mcp_resource(
-            "demo_view",
-            uri="ui://demo/{view}.html",
-            mime_type=UI_MIME_TYPE,
-            meta=meta_arg,
-        )
+        @mcp_resource("demo_view", uri="ui://demo/{view}.html", mime_type=UI_MIME_TYPE, meta=meta_arg)
         @get("/ui-meta/{view:str}", sync_to_thread=False)
         def tpl_handler(view: FromPath[str]) -> str:
             return f"<main>{view}</main>"
@@ -1195,12 +1080,7 @@ def test_resources_read_forwards_resource_meta_onto_content_entry(
         expected_text = "<main>inspector</main>"
     else:
 
-        @mcp_resource(
-            "demo_app",
-            uri="ui://demo/app.html",
-            mime_type=UI_MIME_TYPE,
-            meta=meta_arg,
-        )
+        @mcp_resource("demo_app", uri="ui://demo/app.html", mime_type=UI_MIME_TYPE, meta=meta_arg)
         @get("/ui-meta-static", sync_to_thread=False)
         def static_handler() -> str:
             return APP_HTML
@@ -1298,12 +1178,7 @@ async def test_mcp_request_context_log_validation_and_threshold_gating(bad_level
 
 @pytest.mark.parametrize(
     ("level", "use_progress", "expect_error"),
-    [
-        ("error", False, False),
-        ("error", True, False),
-        ("bad", False, True),
-        ("bad", True, True),
-    ],
+    [("error", False, False), ("error", True, False), ("bad", False, True), ("bad", True, True)],
 )
 def test_routes_ctx_log_when_logging_disabled(level: str, use_progress: bool, expect_error: bool) -> None:
     @get("/log-disabled", mcp_tool="log_disabled")
@@ -1383,11 +1258,7 @@ def test_routes_ctx_log_positional_and_keyword_logger() -> None:
     ],
 )
 def test_filter_app_only_tools_visibility_cache_scope_and_direct_call(
-    filter_enabled: bool,
-    protocol: str,
-    ui_capable: bool,
-    expected_names: set[str],
-    expect_private_cache: bool,
+    filter_enabled: bool, protocol: str, ui_capable: bool, expected_names: set[str], expect_private_cache: bool
 ) -> None:
     """Verify filter_app_only_tools omits app-only tools for non-UI clients while keeping tools/call runnable."""
 
@@ -1409,10 +1280,7 @@ def test_filter_app_only_tools_visibility_cache_scope_and_direct_call(
 
     with TestClient(app=app) as client:
         if protocol == "2026-07-28":
-            body, headers = mcp_envelope(
-                "tools/list",
-                {"_meta": {"io.modelcontextprotocol/clientCapabilities": caps}},
-            )
+            body, headers = mcp_envelope("tools/list", {"_meta": {"io.modelcontextprotocol/clientCapabilities": caps}})
             list_resp = client.post("/mcp", json=body, headers=headers).json()["result"]
         else:
             init_resp = client.post(
@@ -1439,13 +1307,7 @@ def test_filter_app_only_tools_visibility_cache_scope_and_direct_call(
 
 
 @pytest.mark.parametrize(
-    ("mode", "expect_ui_cap"),
-    [
-        ("template", True),
-        ("static_skill", True),
-        ("tool_ui", True),
-        ("tool_ui_none", False),
-    ],
+    ("mode", "expect_ui_cap"), [("template", True), ("static_skill", True), ("tool_ui", True), ("tool_ui_none", False)]
 )
 def test_auto_detected_ui_server_capability_sources(tmp_path: Any, mode: str, expect_ui_cap: bool) -> None:
     """Verify server extensions UI capability detects templates, static skills, and valid tool _meta.ui."""
@@ -1530,10 +1392,7 @@ def test_auto_output_schema_omits_schema_and_succeeds_for_type_encoded_returns(r
 
     app = Litestar(
         route_handlers=[handler],
-        type_encoders={
-            _OpaqueReceipt: lambda r: {"code": r.code},
-            _PydanticWithOpaqueField: _encode_model,
-        },
+        type_encoders={_OpaqueReceipt: lambda r: {"code": r.code}, _PydanticWithOpaqueField: _encode_model},
         plugins=[LitestarMCP(MCPConfig(auto_output_schema=True))],
     )
     with TestClient(app=app) as client:
@@ -1563,10 +1422,7 @@ def test_auto_output_schema_omits_schema_and_succeeds_for_type_encoded_returns(r
     ],
 )
 def test_allowed_hosts_enforces_host_header_on_mcp_endpoints(
-    allowed_hosts: list[str],
-    host_header: str,
-    method: str,
-    expected_status: int,
+    allowed_hosts: list[str], host_header: str, method: str, expected_status: int
 ) -> None:
     """Verify MCPConfig.allowed_hosts enforces exact and wildcard-port host matches across HTTP verbs."""
     app = Litestar(plugins=[LitestarMCP(MCPConfig(allowed_hosts=allowed_hosts))])
@@ -1580,10 +1436,7 @@ def test_allowed_hosts_enforces_host_header_on_mcp_endpoints(
                 headers={"Accept": "text/event-stream", "MCP-Protocol-Version": "2025-11-25", "Host": host_header},
             )
         else:
-            response = client.delete(
-                "/mcp",
-                headers={"MCP-Protocol-Version": "2026-07-28", "Host": host_header},
-            )
+            response = client.delete("/mcp", headers={"MCP-Protocol-Version": "2026-07-28", "Host": host_header})
     assert response.status_code == expected_status
     if expected_status == 403:
         assert response.json()["error"]["message"] == "Host not allowed"
@@ -1601,10 +1454,7 @@ def test_allowed_hosts_enforces_host_header_on_mcp_endpoints(
         ({"user": SimpleNamespace(id="   ", sub="")}, None),
     ],
 )
-def test_request_subject_handles_principals_and_skips_blank_ids(
-    scope: dict[str, Any],
-    expected: str | None,
-) -> None:
+def test_request_subject_handles_principals_and_skips_blank_ids(scope: dict[str, Any], expected: str | None) -> None:
     """Verify _request_subject resolves Principal/SecurityContext subjects and ignores empty/whitespace IDs."""
     fake_request: Any = SimpleNamespace(scope=scope)
     assert _request_subject(fake_request) == expected
@@ -1666,10 +1516,7 @@ def test_executor_path_substitution_and_scope_query_encoding() -> None:
         ("tasks_cancel", {"taskId": True}),
     ],
 )
-async def test_service_rejects_non_string_identifiers_with_invalid_params(
-    method: str,
-    params: dict[str, Any],
-) -> None:
+async def test_service_rejects_non_string_identifiers_with_invalid_params(method: str, params: dict[str, Any]) -> None:
     """Verify tools/prompts/tasks handlers reject non-string name and taskId parameters with -32602."""
     plugin = LitestarMCP(MCPConfig(tasks=True))
     app = Litestar(plugins=[plugin])
@@ -1706,16 +1553,9 @@ def test_normalize_content_block_enforces_blob_cap_across_media_blocks(block: di
         normalize_content_block(block, max_blob_bytes=3)
 
 
-@pytest.mark.parametrize(
-    ("openapi_disabled", "exclude_operations"),
-    [
-        (True, None),
-        (False, ["openapi"]),
-    ],
-)
+@pytest.mark.parametrize(("openapi_disabled", "exclude_operations"), [(True, None), (False, ["openapi"])])
 def test_openapi_resource_omitted_when_disabled_or_excluded(
-    openapi_disabled: bool,
-    exclude_operations: list[str] | None,
+    openapi_disabled: bool, exclude_operations: list[str] | None
 ) -> None:
     """Verify litestar://openapi is omitted from resources/list and resources/read when disabled or excluded."""
     kwargs: dict[str, Any] = {"openapi_config": None} if openapi_disabled else {}

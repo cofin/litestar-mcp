@@ -1,7 +1,7 @@
 """JWT-authenticated Advanced Alchemy + Dishka reference notes example."""
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard,jwt]>=2.25.0",
 #   "litestar-mcp",
@@ -17,11 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from advanced_alchemy.extensions.litestar import (
-    AsyncSessionConfig,
-    SQLAlchemyAsyncConfig,
-    SQLAlchemyPlugin,
-)
+from advanced_alchemy.extensions.litestar import AsyncSessionConfig, SQLAlchemyAsyncConfig, SQLAlchemyPlugin
 from advanced_alchemy.service import OffsetPagination
 from dishka import Provider, Scope, make_async_container, provide
 from dishka.integrations.litestar import FromDishka, LitestarProvider, inject, setup_dishka
@@ -119,17 +115,11 @@ def create_app(
         resolved_user: NamedDependency[AuthenticatedIdentity],
     ) -> "Note":
         note = await note_service.create(
-            {"title": data.title, "body": data.body, "owner_sub": resolved_user.sub},
-            auto_commit=True,
+            {"title": data.title, "body": data.body, "owner_sub": resolved_user.sub}, auto_commit=True
         )
         return note_service.to_schema(note, schema_type=Note)
 
-    @delete(
-        "/notes/{note_id:str}",
-        status_code=HTTP_200_OK,
-        mcp_tool=True,
-        dependencies=resolved_user_dep,
-    )
+    @delete("/notes/{note_id:str}", status_code=HTTP_200_OK, mcp_tool=True, dependencies=resolved_user_dep)
     @inject
     async def delete_note(
         note_id: FromPath[str],

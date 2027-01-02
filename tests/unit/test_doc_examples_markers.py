@@ -8,12 +8,7 @@ comments, and snippets that fail to compile as standalone Python.
 from pathlib import Path
 
 import pytest
-from tools.ci.validate_doc_markers import (
-    find_disallowed_comments,
-    iter_marker_blocks,
-    main,
-    validate_file,
-)
+from tools.ci.validate_doc_markers import find_disallowed_comments, iter_marker_blocks, main, validate_file
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -32,11 +27,7 @@ def test_iter_marker_blocks_parses_pymdownx_snippet_sections() -> None:
 
 
 @pytest.mark.parametrize(
-    "source",
-    [
-        "# --8<-- [start:example]\nx = 1\n",
-        "# --8<-- [start:example]\nx = 1\n# --8<-- [end:other]\n",
-    ],
+    "source", ["# --8<-- [start:example]\nx = 1\n", "# --8<-- [start:example]\nx = 1\n# --8<-- [end:other]\n"]
 )
 def test_iter_marker_blocks_rejects_unterminated_section(source: str) -> None:
     """iter_marker_blocks raises ValueError when # --8<-- [end:example] is missing or mismatched."""
@@ -48,7 +39,7 @@ def test_find_disallowed_comments_allows_pep723_and_markers_only(tmp_path: Path)
     """find_disallowed_comments permits PEP 723 headers and # --8<-- markers but rejects inline comments."""
     valid_source = (
         "# /// script\n"
-        '# requires-python = ">=3.10"\n'
+        '# requires-python = ">=3.11"\n'
         "# ///\n"
         "# --8<-- [start:example]\n"
         'url = "https://example.com/#anchor"\n'

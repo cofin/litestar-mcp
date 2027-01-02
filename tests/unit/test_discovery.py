@@ -25,10 +25,7 @@ def _make_custom_base_path_discovery_app() -> "Litestar":
         """Check service health."""
         return {"status": "ok"}
 
-    return Litestar(
-        route_handlers=[check_health],
-        plugins=[LitestarMCP(MCPConfig(base_path="/api/mcp"))],
-    )
+    return Litestar(route_handlers=[check_health], plugins=[LitestarMCP(MCPConfig(base_path="/api/mcp"))])
 
 
 def test_mcp_does_not_own_agent_card_endpoint() -> "None":

@@ -29,7 +29,7 @@ from litestar_mcp.mcp.request_state import MCPRequestStateConfig, RequestStateMa
 from litestar_mcp.mcp.service import MCPRequestContext
 
 
-class _DeployEnv(str, enum.Enum):
+class _DeployEnv(enum.StrEnum):
     STAGING = "staging"
     PRODUCTION = "production"
 
@@ -169,11 +169,7 @@ def test_elicitation_module_imports_without_cycle_dependencies() -> None:
 def test_build_elicitation_schema_scalars(annotation: Any, expected_prop_schema: dict[str, Any]) -> None:
     schema, unwrap = build_elicitation_schema(annotation, param_name="choice")
     assert unwrap is True
-    assert schema == {
-        "type": "object",
-        "properties": {"choice": expected_prop_schema},
-        "required": ["choice"],
-    }
+    assert schema == {"type": "object", "properties": {"choice": expected_prop_schema}, "required": ["choice"]}
 
 
 def test_build_elicitation_schema_structured_models() -> None:
@@ -200,11 +196,7 @@ def test_build_elicitation_schema_structured_models() -> None:
 
 
 def test_build_elicitation_schema_explicit_override() -> None:
-    explicit = {
-        "type": "object",
-        "properties": {"reason": {"type": "string", "minLength": 3}},
-        "required": ["reason"],
-    }
+    explicit = {"type": "object", "properties": {"reason": {"type": "string", "minLength": 3}}, "required": ["reason"]}
     schema, unwrap = build_elicitation_schema(str, param_name="reason", explicit_schema=explicit)
     assert unwrap is True
     assert schema == explicit
@@ -219,15 +211,7 @@ def test_build_elicitation_schema_explicit_override() -> None:
 
 
 @pytest.mark.parametrize(
-    "bad_annotation",
-    [
-        _NestedParent,
-        _ParentDataclass,
-        _ParentTypedDict,
-        _NumbersStruct,
-        list[int],
-        _NestedDataclass,
-    ],
+    "bad_annotation", [_NestedParent, _ParentDataclass, _ParentTypedDict, _NumbersStruct, list[int], _NestedDataclass]
 )
 def test_build_elicitation_schema_rejects_nested_or_unsupported_types(bad_annotation: Any) -> None:
     with pytest.raises(ValueError, match="flat"):
@@ -264,11 +248,7 @@ async def test_resolve_declarative_elicitations_form_round_trip() -> None:
     ) -> None:
         return None
 
-    ctx_round1 = MCPRequestContext(
-        client_id="c1",
-        owner_id="alice",
-        client_capabilities={"elicitation": {}},
-    )
+    ctx_round1 = MCPRequestContext(client_id="c1", owner_id="alice", client_capabilities={"elicitation": {}})
     challenge, values1 = await resolve_declarative_elicitations(deploy, {"service": "api"}, ctx_round1)
     assert values1 == {}
     assert isinstance(challenge, MCPInputRequiredResult)
@@ -313,9 +293,7 @@ async def test_resolve_declarative_elicitations_decline_and_cancel_semantics(dec
     ) -> None:
         return None
 
-    async def wrapper_tool(
-        approval: Annotated[ElicitationResponse, Elicit("Approve?")],
-    ) -> None:
+    async def wrapper_tool(approval: Annotated[ElicitationResponse, Elicit("Approve?")]) -> None:
         return None
 
     ctx = MCPRequestContext(
@@ -356,28 +334,17 @@ async def test_resolve_declarative_elicitations_url_mode_and_capabilities() -> N
             ElicitationResponse,
             Elicit("Authorize static", mode="url", url="https://auth.example.com/static", elicitation_id="eid-static"),
         ],
-        dynamic_auth: Annotated[
-            ElicitationResponse,
-            Elicit("Authorize dynamic", mode="url", url=build_auth_url),
-        ],
+        dynamic_auth: Annotated[ElicitationResponse, Elicit("Authorize dynamic", mode="url", url=build_auth_url)],
     ) -> None:
         return None
 
-    empty_cap_ctx = MCPRequestContext(
-        client_id="c1",
-        owner_id="alice",
-        client_capabilities={"elicitation": {}},
-    )
+    empty_cap_ctx = MCPRequestContext(client_id="c1", owner_id="alice", client_capabilities={"elicitation": {}})
     with pytest.raises(JSONRPCErrorException) as err_info:
         await resolve_declarative_elicitations(connect, {"tenant": "acme"}, empty_cap_ctx)
     assert err_info.value.error.code == MISSING_REQUIRED_CLIENT_CAPABILITY
     assert err_info.value.error.data == {"requiredCapabilities": {"elicitation": {"url": {}}}}
 
-    url_cap_ctx = MCPRequestContext(
-        client_id="c1",
-        owner_id="alice",
-        client_capabilities={"elicitation": {"url": {}}},
-    )
+    url_cap_ctx = MCPRequestContext(client_id="c1", owner_id="alice", client_capabilities={"elicitation": {"url": {}}})
     challenge, values = await resolve_declarative_elicitations(connect, {"tenant": "acme"}, url_cap_ctx)
     assert values == {}
     assert isinstance(challenge, MCPInputRequiredResult)
@@ -401,10 +368,7 @@ async def test_resolve_declarative_elicitations_url_mode_and_capabilities() -> N
         client_id="c1",
         owner_id="alice",
         client_capabilities={"elicitation": {"url": {}}},
-        input_responses={
-            "static_auth": {"action": "accept"},
-            "dynamic_auth": {"action": "accept", "content": None},
-        },
+        input_responses={"static_auth": {"action": "accept"}, "dynamic_auth": {"action": "accept", "content": None}},
     )
     done_challenge, done_values = await resolve_declarative_elicitations(connect, {"tenant": "acme"}, accepted_ctx)
     assert done_challenge is None
@@ -429,9 +393,7 @@ async def test_resolve_declarative_elicitations_rejects_unsafe_dynamic_url() -> 
 @pytest.mark.asyncio
 async def test_resolve_marker_and_combined_batching() -> None:
     async def resolve_ticket(
-        project: str,
-        context: MCPRequestContext,
-        input_responses: dict[str, Any] | None = None,
+        project: str, context: MCPRequestContext, input_responses: dict[str, Any] | None = None
     ) -> "MCPInputRequiredResult | dict[str, str]":
         if context.request_state != "ticket-round-1" or not input_responses or "ticket_form" not in input_responses:
             return MCPInputRequiredResult(
@@ -489,16 +451,14 @@ async def test_resolve_multiple_resolvers_isolate_request_states() -> None:
         async def _resolver(context: MCPRequestContext) -> "MCPInputRequiredResult | str":
             if context.request_state != f"state-{label}":
                 return MCPInputRequiredResult(
-                    input_requests={label: {"method": "elicitation/create"}},
-                    request_state=f"state-{label}",
+                    input_requests={label: {"method": "elicitation/create"}}, request_state=f"state-{label}"
                 )
             return f"resolved-{label}"
 
         return _resolver
 
     async def dual(
-        first: Annotated[str, Resolve(make_resolver("a"))],
-        second: Annotated[str, Resolve(make_resolver("b"))],
+        first: Annotated[str, Resolve(make_resolver("a"))], second: Annotated[str, Resolve(make_resolver("b"))]
     ) -> None:
         return None
 
@@ -554,10 +514,7 @@ async def test_request_state_redeem_allows_url_none_content_and_guards_confirm_t
     redeemed = await manager.redeem(
         url_issued["requestState"],
         binding,
-        {
-            "accept_omit": {"action": "accept"},
-            "decline_none": {"action": "decline", "content": None},
-        },
+        {"accept_omit": {"action": "accept"}, "decline_none": {"action": "decline", "content": None}},
     )
     assert redeemed.responses == {
         "accept_omit": {"action": "accept"},
@@ -575,9 +532,7 @@ async def test_request_state_redeem_allows_url_none_content_and_guards_confirm_t
     )
     with pytest.raises(JSONRPCErrorException) as exc_info:
         await manager.redeem(
-            confirm_issued["requestState"],
-            binding,
-            {"confirmation": {"action": "accept", "content": None}},
+            confirm_issued["requestState"], binding, {"confirmation": {"action": "accept", "content": None}}
         )
     assert exc_info.value.error.code == INVALID_PARAMS
 
@@ -628,32 +583,27 @@ async def test_resolve_single_stateful_resolver_isolates_sibling_request_state()
     observed_states: list[tuple[str, str | None]] = []
 
     async def stateful_first(
-        context: MCPRequestContext,
-        input_responses: dict[str, Any] | None = None,
+        context: MCPRequestContext, input_responses: dict[str, Any] | None = None
     ) -> "MCPInputRequiredResult | str":
         observed_states.append(("first", context.request_state))
         if context.request_state != "first-round-1" or not input_responses or "first_key" not in input_responses:
             return MCPInputRequiredResult(
-                input_requests={"first_key": {"method": "elicitation/create"}},
-                request_state="first-round-1",
+                input_requests={"first_key": {"method": "elicitation/create"}}, request_state="first-round-1"
             )
         return "first-ok"
 
     async def stateless_second(
-        context: MCPRequestContext,
-        input_responses: dict[str, Any] | None = None,
+        context: MCPRequestContext, input_responses: dict[str, Any] | None = None
     ) -> "MCPInputRequiredResult | str":
         observed_states.append(("second", context.request_state))
         if not input_responses or "second_key" not in input_responses:
             return MCPInputRequiredResult(
-                input_requests={"second_key": {"method": "elicitation/create"}},
-                request_state=None,
+                input_requests={"second_key": {"method": "elicitation/create"}}, request_state=None
             )
         return "second-ok"
 
     async def dual(
-        first: Annotated[str, Resolve(stateful_first)],
-        second: Annotated[str, Resolve(stateless_second)],
+        first: Annotated[str, Resolve(stateful_first)], second: Annotated[str, Resolve(stateless_second)]
     ) -> None:
         return None
 
@@ -671,12 +621,7 @@ async def test_resolve_single_stateful_resolver_isolates_sibling_request_state()
     done, values = await resolve_declarative_elicitations(dual, {}, ctx2)
     assert done is None
     assert values == {"first": "first-ok", "second": "second-ok"}
-    assert observed_states == [
-        ("first", None),
-        ("second", None),
-        ("first", "first-round-1"),
-        ("second", None),
-    ]
+    assert observed_states == [("first", None), ("second", None), ("first", "first-round-1"), ("second", None)]
 
 
 @pytest.mark.asyncio
@@ -694,20 +639,17 @@ async def test_resolve_batching_rejects_colliding_input_request_keys(collision_m
         return MCPInputRequiredResult(input_requests={"first_res": {"method": "elicitation/create"}})
 
     async def tool_elicit_collide(
-        confirm: Annotated[bool, Elicit("Confirm?")],
-        other: Annotated[str, Resolve(collide_elicit)],
+        confirm: Annotated[bool, Elicit("Confirm?")], other: Annotated[str, Resolve(collide_elicit)]
     ) -> None:
         return None
 
     async def tool_sibling_emitted(
-        first_res: Annotated[str, Resolve(emit_shared)],
-        second_res: Annotated[str, Resolve(emit_shared)],
+        first_res: Annotated[str, Resolve(emit_shared)], second_res: Annotated[str, Resolve(emit_shared)]
     ) -> None:
         return None
 
     async def tool_sibling_spec(
-        first_res: Annotated[str, Resolve(emit_shared)],
-        second_res: Annotated[str, Resolve(emit_sibling_name)],
+        first_res: Annotated[str, Resolve(emit_shared)], second_res: Annotated[str, Resolve(emit_sibling_name)]
     ) -> None:
         return None
 

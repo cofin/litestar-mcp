@@ -45,15 +45,8 @@ class NotesSchema(msgspec.Struct, kw_only=True):
 
     entity: "str" = "Note"
     fields: "tuple[str, ...]" = ("id", "title", "body")
-    tools: "tuple[str, ...]" = (
-        LIST_NOTES_TOOL_NAME,
-        CREATE_NOTE_TOOL_NAME,
-        DELETE_NOTE_TOOL_NAME,
-    )
-    resources: "tuple[str, ...]" = (
-        NOTES_SCHEMA_RESOURCE_NAME,
-        APP_INFO_RESOURCE_NAME,
-    )
+    tools: "tuple[str, ...]" = (LIST_NOTES_TOOL_NAME, CREATE_NOTE_TOOL_NAME, DELETE_NOTE_TOOL_NAME)
+    resources: "tuple[str, ...]" = (NOTES_SCHEMA_RESOURCE_NAME, APP_INFO_RESOURCE_NAME)
 
 
 class AppInfo(msgspec.Struct, kw_only=True):
@@ -66,11 +59,7 @@ class AppInfo(msgspec.Struct, kw_only=True):
 
 
 def build_app_info(
-    *,
-    backend: "str",
-    auth_mode: "str",
-    supports_dishka: "bool" = False,
-    name: "str" = "notes",
+    *, backend: "str", auth_mode: "str", supports_dishka: "bool" = False, name: "str" = "notes"
 ) -> "AppInfo":
     """Construct the shared ``app_info`` payload for reference note variants.
 
@@ -78,9 +67,4 @@ def build_app_info(
     :class:`AppInfo` inline so cross-variant diffs stay focused on the
     teachable deltas (backend, auth, DI).
     """
-    return AppInfo(
-        name=name,
-        backend=backend,
-        auth_mode=auth_mode,
-        supports_dishka=supports_dishka,
-    )
+    return AppInfo(name=name, backend=backend, auth_mode=auth_mode, supports_dishka=supports_dishka)

@@ -58,8 +58,7 @@ def _write_skill(root: Path, name: str, description: str, *, tags: tuple[str, ..
     tags_yaml = "\n".join(f"  - {tag}" for tag in tags)
     tags_block = f"tags:\n{tags_yaml}\n" if tags else ""
     (skill_dir / "SKILL.md").write_text(
-        f"---\nname: {name}\ndescription: {description}\n{tags_block}---\n\n# {name}\n\nGuidance.\n",
-        encoding="utf-8",
+        f"---\nname: {name}\ndescription: {description}\n{tags_block}---\n\n# {name}\n\nGuidance.\n", encoding="utf-8"
     )
     (skill_dir / "notes.txt").write_text("extra detail", encoding="utf-8")
     return skill_dir
@@ -69,8 +68,7 @@ def _build_full_app(skills_dir: Path) -> tuple[Litestar, LitestarMCP]:
     @get("/run-job")
     @mcp_tool(name="run_job", task_support="optional", output_schema=True)
     async def run_job(
-        job_name: FromQuery[str],
-        reason: Annotated[str, Elicit("Provide reason for running job")],
+        job_name: FromQuery[str], reason: Annotated[str, Elicit("Provide reason for running job")]
     ) -> _TaskOutput:
         """Execute a background-capable job with elicitation."""
         return _TaskOutput(status=f"{job_name}:{reason}")
@@ -120,10 +118,7 @@ def _build_full_app(skills_dir: Path) -> tuple[Litestar, LitestarMCP]:
         ),
         prompts=[standalone_summary],
     )
-    app = Litestar(
-        route_handlers=[run_job, handbook, item_detail, review_handler],
-        plugins=[plugin],
-    )
+    app = Litestar(route_handlers=[run_job, handbook, item_detail, review_handler], plugins=[plugin])
     return app, plugin
 
 
@@ -157,37 +152,18 @@ def test_build_inspect_report_full_app_introspection(tmp_path: Path) -> None:
         ),
     )
     assert report.resources == (
+        InspectResourceSummary(name="handbook", uri="docs://handbook", mime_type="text/markdown", is_template=False),
         InspectResourceSummary(
-            name="handbook",
-            uri="docs://handbook",
-            mime_type="text/markdown",
-            is_template=False,
+            name="item_detail", uri="items://{item_id}", mime_type="application/json", is_template=True
         ),
         InspectResourceSummary(
-            name="item_detail",
-            uri="items://{item_id}",
-            mime_type="application/json",
-            is_template=True,
-        ),
-        InspectResourceSummary(
-            name="openapi",
-            uri="litestar://openapi",
-            mime_type="application/json",
-            is_template=False,
+            name="openapi", uri="litestar://openapi", mime_type="application/json", is_template=False
         ),
     )
     assert report.prompts == (
+        InspectPromptSummary(name="deploy-guide", description="Deployment instructions", arguments=(), source="skill"),
         InspectPromptSummary(
-            name="deploy-guide",
-            description="Deployment instructions",
-            arguments=(),
-            source="skill",
-        ),
-        InspectPromptSummary(
-            name="review_handler",
-            description="Review handler prompt.",
-            arguments=("topic",),
-            source="handler",
+            name="review_handler", description="Review handler prompt.", arguments=("topic",), source="handler"
         ),
         InspectPromptSummary(
             name="standalone_summary",
@@ -197,12 +173,7 @@ def test_build_inspect_report_full_app_introspection(tmp_path: Path) -> None:
         ),
     )
     assert report.skills == (
-        InspectSkillSummary(
-            name="deploy-guide",
-            description="Deployment instructions",
-            tags=("ops",),
-            file_count=2,
-        ),
+        InspectSkillSummary(name="deploy-guide", description="Deployment instructions", tags=("ops",), file_count=2),
     )
     assert report.completions == (
         InspectCompletionSummary(ref_type="*", target="*", argument="*"),
@@ -381,12 +352,7 @@ def test_inspect_command_handles_empty_app_without_errors() -> None:
         (
             {"app_path": None, "endpoint": "http://127.0.0.1:8000/mcp"},
             "/usr/local/bin/npx",
-            (
-                "/usr/local/bin/npx",
-                "--yes",
-                "@modelcontextprotocol/inspector",
-                "http://127.0.0.1:8000/mcp",
-            ),
+            ("/usr/local/bin/npx", "--yes", "@modelcontextprotocol/inspector", "http://127.0.0.1:8000/mcp"),
         ),
         (
             {
@@ -400,10 +366,7 @@ def test_inspect_command_handles_empty_app_without_errors() -> None:
     ],
 )
 def test_build_inspector_launch_argv_valid_modes(
-    monkeypatch: pytest.MonkeyPatch,
-    kwargs: dict[str, Any],
-    npx_path: str | None,
-    expected: tuple[str, ...],
+    monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], npx_path: str | None, expected: tuple[str, ...]
 ) -> None:
     monkeypatch.setattr("litestar_mcp.cli.inspect.shutil.which", lambda name: npx_path if name == "npx" else None)
 
@@ -517,17 +480,11 @@ def test_build_inspect_report_covers_standalone_tool_wrappers_and_task_opt_keys(
     mcp = MCP("Standalone App")
 
     @mcp.tool(name="mcp_wrapped")
-    async def mcp_wrapped(
-        item: str,
-        approval: Annotated[bool, Elicit("Approve action?")],
-    ) -> str:
+    async def mcp_wrapped(item: str, approval: Annotated[bool, Elicit("Approve action?")]) -> str:
         return f"{item}:{approval}"
 
     @tool(name="tool_instance")
-    async def tool_instance(
-        target: str,
-        token: Annotated[str, Elicit("Provide token")],
-    ) -> str:
+    async def tool_instance(target: str, token: Annotated[str, Elicit("Provide token")]) -> str:
         return f"{target}:{token}"
 
     @get("/required-task", mcp_tool="required_task", mcp_task_support="required")

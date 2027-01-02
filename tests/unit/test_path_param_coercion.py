@@ -127,11 +127,7 @@ def test_mixed_typed_and_untyped_path_params() -> "None":
 
     app = Litestar(route_handlers=[tool], plugins=[LitestarMCP()])
     with TestClient(app=app) as client:
-        resp = _call_tool(
-            client,
-            "get_project",
-            {"org_id": "6bc9e12e-0000-0000-0000-000000000000", "project": "atlas"},
-        )
+        resp = _call_tool(client, "get_project", {"org_id": "6bc9e12e-0000-0000-0000-000000000000", "project": "atlas"})
 
     assert resp["result"]["isError"] is False
     assert isinstance(captured["org_id"], UUID)
@@ -194,10 +190,7 @@ def test_guard_sees_coerced_uuid_path_param() -> "None":
 
     observed: dict[str, Any] = {}
 
-    def requires_uuid(
-        connection: "ASGIConnection[Any, Any, Any, Any]",
-        _handler: "BaseRouteHandler",
-    ) -> "None":
+    def requires_uuid(connection: "ASGIConnection[Any, Any, Any, Any]", _handler: "BaseRouteHandler") -> "None":
         observed["type"] = type(connection.path_params["workspace_id"]).__name__
         if not isinstance(connection.path_params["workspace_id"], UUID):
             message = f"guard saw raw {observed['type']}, expected UUID"
@@ -215,11 +208,7 @@ def test_guard_sees_coerced_uuid_path_param() -> "None":
     app = Litestar(route_handlers=[list_files], plugins=[LitestarMCP()])
 
     with TestClient(app=app) as client:
-        resp = _call_tool(
-            client,
-            "list_workspace_files",
-            {"workspace_id": "6bc9e12e-0000-0000-0000-000000000000"},
-        )
+        resp = _call_tool(client, "list_workspace_files", {"workspace_id": "6bc9e12e-0000-0000-0000-000000000000"})
 
     assert observed["type"] == "UUID", f"guard saw {observed['type']!r} — #43 fix missing"
     assert resp["result"]["isError"] is False

@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator, Sequence
 from types import SimpleNamespace
 from typing import Any, cast
 
-import httpx2
+import httpx
 import msgspec
 import pytest
 
@@ -39,8 +39,7 @@ def _has_google_genai() -> bool:
 
 _HAS_GOOGLE_GENAI = _has_google_genai()
 _requires_google_genai = pytest.mark.skipif(
-    not _HAS_GOOGLE_GENAI,
-    reason="google-genai optional extra is not installed",
+    not _HAS_GOOGLE_GENAI, reason="google-genai optional extra is not installed"
 )
 types: Any = importlib.import_module("google.genai.types") if _HAS_GOOGLE_GENAI else None
 
@@ -106,33 +105,17 @@ async def test_mock_model_client() -> None:
             ModelDelta(event_type="thought", text="Thinking about greeting"),
             ModelDelta(event_type="delta", text="Hello world!"),
         ],
-        [
-            ModelDelta(event_type="tool_call", tool_name="search", call_id="c1", arguments={"q": "litestar"}),
-        ],
+        [ModelDelta(event_type="tool_call", tool_name="search", call_id="c1", arguments={"q": "litestar"})],
     ]
     client = MockModelClient(responses=responses)
 
-    chunks_turn1 = [
-        chunk
-        async for chunk in client.stream_turn(
-            system_instruction="Be helpful",
-            messages=[],
-            tools=[],
-        )
-    ]
+    chunks_turn1 = [chunk async for chunk in client.stream_turn(system_instruction="Be helpful", messages=[], tools=[])]
     assert len(chunks_turn1) == 2
     assert chunks_turn1[0].text == "Thinking about greeting"
     assert chunks_turn1[1].text == "Hello world!"
     assert len(client.call_history) == 1
 
-    chunks_turn2 = [
-        chunk
-        async for chunk in client.stream_turn(
-            system_instruction="Be helpful",
-            messages=[],
-            tools=[],
-        )
-    ]
+    chunks_turn2 = [chunk async for chunk in client.stream_turn(system_instruction="Be helpful", messages=[], tools=[])]
     assert len(chunks_turn2) == 1
     assert chunks_turn2[0].tool_name == "search"
 
@@ -172,7 +155,7 @@ def test_google_genai_client_default_model_and_capabilities() -> None:
 @_requires_google_genai
 def test_google_client_defaults_and_http_options() -> None:
     """GoogleGenAIClient configures HttpOptions when google.genai is available."""
-    mock_http_client = httpx2.AsyncClient()
+    mock_http_client = httpx.AsyncClient()
     client_with_http = GoogleGenAIClient(http_client=mock_http_client)
     http_opts = client_with_http._build_http_options(types)
     assert http_opts is not None
@@ -191,17 +174,13 @@ async def test_google_history_round_trips_thought_signature_and_call_id() -> Non
                     role="model",
                     parts=[
                         types.Part(
-                            function_call=types.FunctionCall(
-                                id="call-xyz",
-                                name="add",
-                                args={"a": 1, "b": 2},
-                            ),
+                            function_call=types.FunctionCall(id="call-xyz", name="add", args={"a": 1, "b": 2}),
                             thought_signature=b"test_thought_signature_bytes",
-                        ),
+                        )
                     ],
-                ),
-            ),
-        ],
+                )
+            )
+        ]
     )
     fake_sdk = FakeStreamClient([chunk1])
     client = GoogleGenAIClient(client=fake_sdk)
@@ -209,9 +188,7 @@ async def test_google_history_round_trips_thought_signature_and_call_id() -> Non
     deltas = [
         d
         async for d in client.stream_turn(
-            system_instruction=None,
-            messages=[AgentMessage(role="user", content="compute 1+2")],
-            tools=[],
+            system_instruction=None, messages=[AgentMessage(role="user", content="compute 1+2")], tools=[]
         )
     ]
 
@@ -228,31 +205,12 @@ async def test_google_history_round_trips_thought_signature_and_call_id() -> Non
         arguments=call_delta.arguments or {},
         provider_metadata=call_delta.provider_metadata,
     )
-    assistant_msg = AgentMessage(
-        role="assistant",
-        content="",
-        tool_calls=[tool_call_obj],
-    )
-    tool_result_obj = ToolResult(
-        call_id=tool_call_obj.call_id,
-        name="add",
-        content={"result": 3},
-    )
-    tool_msg = AgentMessage(
-        role="tool",
-        content="",
-        tool_results=[tool_result_obj],
-    )
+    assistant_msg = AgentMessage(role="assistant", content="", tool_calls=[tool_call_obj])
+    tool_result_obj = ToolResult(call_id=tool_call_obj.call_id, name="add", content={"result": 3})
+    tool_msg = AgentMessage(role="tool", content="", tool_results=[tool_result_obj])
 
     chunk2 = types.GenerateContentResponse(
-        candidates=[
-            types.Candidate(
-                content=types.Content(
-                    role="model",
-                    parts=[types.Part(text="Result is 3")],
-                ),
-            ),
-        ],
+        candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text="Result is 3")]))]
     )
     fake_sdk.chunks = [chunk2]
 
@@ -260,11 +218,7 @@ async def test_google_history_round_trips_thought_signature_and_call_id() -> Non
         d
         async for d in client.stream_turn(
             system_instruction=None,
-            messages=[
-                AgentMessage(role="user", content="compute 1+2"),
-                assistant_msg,
-                tool_msg,
-            ],
+            messages=[AgentMessage(role="user", content="compute 1+2"), assistant_msg, tool_msg],
             tools=[],
         )
     ]
@@ -364,14 +318,7 @@ async def test_google_contents_skip_empty_and_fold_system() -> None:
         AgentMessage(role="user", content="User prompt"),
     ]
 
-    _ = [
-        d
-        async for d in client.stream_turn(
-            system_instruction="Base prompt",
-            messages=messages,
-            tools=[],
-        )
-    ]
+    _ = [d async for d in client.stream_turn(system_instruction="Base prompt", messages=messages, tools=[])]
 
     recorded_call = fake_sdk.recorded_calls[0]
     config: Any = recorded_call["config"]
@@ -402,14 +349,7 @@ async def test_declarations_use_parameters_json_schema() -> None:
     t1 = Tool(tool_with_args)
     t2 = Tool(tool_without_args)
 
-    _ = [
-        d
-        async for d in client.stream_turn(
-            system_instruction=None,
-            messages=[],
-            tools=[t1, t2],
-        )
-    ]
+    _ = [d async for d in client.stream_turn(system_instruction=None, messages=[], tools=[t1, t2])]
 
     recorded_call = fake_sdk.recorded_calls[0]
     config: Any = recorded_call["config"]
@@ -434,14 +374,10 @@ async def test_declarations_use_parameters_json_schema() -> None:
 async def test_usage_counted_once_per_model_call() -> None:
     """Multiple stream chunks with cumulative usage produce exactly one final usage delta."""
     u1 = types.GenerateContentResponseUsageMetadata(
-        prompt_token_count=10,
-        candidates_token_count=5,
-        thoughts_token_count=2,
+        prompt_token_count=10, candidates_token_count=5, thoughts_token_count=2
     )
     u2 = types.GenerateContentResponseUsageMetadata(
-        prompt_token_count=10,
-        candidates_token_count=15,
-        thoughts_token_count=6,
+        prompt_token_count=10, candidates_token_count=15, thoughts_token_count=6
     )
     chunk1 = types.GenerateContentResponse(
         candidates=[types.Candidate(content=types.Content(role="model", parts=[types.Part(text="hello ")]))],
@@ -472,10 +408,7 @@ async def test_thought_parts_stream_as_thoughts() -> None:
             types.Candidate(
                 content=types.Content(
                     role="model",
-                    parts=[
-                        types.Part(text="Thinking step 1", thought=True),
-                        types.Part(text="Answering directly"),
-                    ],
+                    parts=[types.Part(text="Thinking step 1", thought=True), types.Part(text="Answering directly")],
                 )
             )
         ]
@@ -496,11 +429,7 @@ async def test_thought_parts_stream_as_thoughts() -> None:
 async def test_thinking_config_includes_only_set_fields() -> None:
     """ThinkingConfig is built with only the non-None thinking parameters."""
     fake_sdk = FakeStreamClient([])
-    client = GoogleGenAIClient(
-        client=fake_sdk,
-        thinking_budget=2048,
-        include_thoughts=True,
-    )
+    client = GoogleGenAIClient(client=fake_sdk, thinking_budget=2048, include_thoughts=True)
 
     _ = [d async for d in client.stream_turn(system_instruction=None, messages=[], tools=[])]
     recorded_call = fake_sdk.recorded_calls[0]
@@ -537,9 +466,7 @@ async def test_google_genai_client_generation_options() -> None:
     assert config.thinking_config.include_thoughts is True
 
 
-def test_google_genai_client_with_injected_client_raises_missing_dependency(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_google_genai_client_with_injected_client_raises_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
     """GoogleGenAIClient raises MissingDependencyError when google.genai.types is missing even with client=."""
     monkeypatch.setitem(sys.modules, "google.genai.types", None)
     client = GoogleGenAIClient(client=object())
@@ -558,7 +485,7 @@ async def test_google_genai_client_null_provider_metadata_and_stream_aclose() ->
         def __init__(self) -> None:
             self._yielded = False
 
-        def __aiter__(self) -> "_ClosableStream":
+        def __aiter__(self) -> "Any":
             return self
 
         async def __anext__(self) -> Any:
@@ -586,9 +513,7 @@ async def test_google_genai_client_null_provider_metadata_and_stream_aclose() ->
     client = GoogleGenAIClient(client=_StubClient())
     call_obj = ToolCall(name="op", call_id="c1", arguments={}, provider_metadata=cast("Any", {"google": None}))
     gen = client.stream_turn(
-        system_instruction=None,
-        messages=[AgentMessage(role="assistant", tool_calls=[call_obj])],
-        tools=[],
+        system_instruction=None, messages=[AgentMessage(role="assistant", tool_calls=[call_obj])], tools=[]
     )
     first = await anext(gen)
     assert first.text == "first"
@@ -603,19 +528,9 @@ class _LegacyThreeKwargClient:
         self.calls: list[dict[str, Any]] = []
 
     async def stream_turn(
-        self,
-        *,
-        system_instruction: str | None,
-        messages: Sequence[AgentMessage],
-        tools: Sequence[Tool],
+        self, *, system_instruction: str | None, messages: Sequence[AgentMessage], tools: Sequence[Tool]
     ) -> AsyncIterator[ModelDelta]:
-        self.calls.append(
-            {
-                "system_instruction": system_instruction,
-                "messages": list(messages),
-                "tools": list(tools),
-            }
-        )
+        self.calls.append({"system_instruction": system_instruction, "messages": list(messages), "tools": list(tools)})
         for delta in self._deltas:
             yield delta
 
@@ -626,21 +541,14 @@ class _VarKwargsClient:
         self.calls: list[dict[str, Any]] = []
 
     async def stream_turn(
-        self,
-        *,
-        system_instruction: str | None,
-        messages: Sequence[AgentMessage],
-        tools: Sequence[Tool],
-        **kwargs: Any,
+        self, *, system_instruction: str | None, messages: Sequence[AgentMessage], tools: Sequence[Tool], **kwargs: Any
     ) -> AsyncIterator[ModelDelta]:
-        self.calls.append(
-            {
-                "system_instruction": system_instruction,
-                "messages": list(messages),
-                "tools": list(tools),
-                "kwargs": kwargs,
-            }
-        )
+        self.calls.append({
+            "system_instruction": system_instruction,
+            "messages": list(messages),
+            "tools": list(tools),
+            "kwargs": kwargs,
+        })
         for delta in self._deltas:
             yield delta
 
@@ -696,10 +604,7 @@ def test_model_capabilities_defaults_and_immutability() -> None:
         cast("Any", caps).thinking = True
 
 
-@pytest.mark.parametrize(
-    "service_tier",
-    [None, "flex", "standard", "priority", "deferred"],
-)
+@pytest.mark.parametrize("service_tier", [None, "flex", "standard", "priority", "deferred"])
 def test_generation_options_valid_service_tiers(service_tier: Any) -> None:
     """GenerationOptions accepts every valid ServiceTier value and None."""
     assert frozenset({"flex", "standard", "priority", "deferred"}) == VALID_SERVICE_TIERS
@@ -761,43 +666,19 @@ async def test_stream_turn_with_options_inspects_signature() -> None:
     opts = GenerationOptions(service_tier="priority", max_tokens=128)
     legacy = _LegacyThreeKwargClient([ModelDelta(event_type="delta", text="legacy")])
     legacy_deltas = [
-        d
-        async for d in stream_turn_with_options(
-            legacy,
-            system_instruction="sys",
-            messages=[],
-            tools=[],
-            options=opts,
-        )
+        d async for d in stream_turn_with_options(legacy, system_instruction="sys", messages=[], tools=[], options=opts)
     ]
     assert [d.text for d in legacy_deltas] == ["legacy"]
     assert len(legacy.calls) == 1
 
     mock = MockModelClient(
-        responses=[
-            [ModelDelta(event_type="delta", text="with-opts")],
-            [ModelDelta(event_type="delta", text="no-opts")],
-        ]
+        responses=[[ModelDelta(event_type="delta", text="with-opts")], [ModelDelta(event_type="delta", text="no-opts")]]
     )
     deltas_with_opts = [
-        d
-        async for d in stream_turn_with_options(
-            mock,
-            system_instruction=None,
-            messages=[],
-            tools=[],
-            options=opts,
-        )
+        d async for d in stream_turn_with_options(mock, system_instruction=None, messages=[], tools=[], options=opts)
     ]
     deltas_no_opts = [
-        d
-        async for d in stream_turn_with_options(
-            mock,
-            system_instruction=None,
-            messages=[],
-            tools=[],
-            options=None,
-        )
+        d async for d in stream_turn_with_options(mock, system_instruction=None, messages=[], tools=[], options=None)
     ]
     assert [d.text for d in deltas_with_opts] == ["with-opts"]
     assert [d.text for d in deltas_no_opts] == ["no-opts"]
@@ -806,14 +687,7 @@ async def test_stream_turn_with_options_inspects_signature() -> None:
 
     varkw = _VarKwargsClient([ModelDelta(event_type="delta", text="varkw")])
     varkw_deltas = [
-        d
-        async for d in stream_turn_with_options(
-            varkw,
-            system_instruction=None,
-            messages=[],
-            tools=[],
-            options=opts,
-        )
+        d async for d in stream_turn_with_options(varkw, system_instruction=None, messages=[], tools=[], options=opts)
     ]
     assert [d.text for d in varkw_deltas] == ["varkw"]
     assert varkw.calls[0]["kwargs"] == {"options": opts}
@@ -821,15 +695,10 @@ async def test_stream_turn_with_options_inspects_signature() -> None:
 
 @pytest.mark.parametrize(
     ("models", "retryable_statuses"),
-    [
-        ((), None),
-        ([MockModelClient()], frozenset({408})),
-        ([MockModelClient()], frozenset({429, 408})),
-    ],
+    [((), None), ([MockModelClient()], frozenset({408})), ([MockModelClient()], frozenset({429, 408}))],
 )
 def test_fallback_model_provider_init_validation(
-    models: Sequence[ModelClient],
-    retryable_statuses: frozenset[int] | None,
+    models: Sequence[ModelClient], retryable_statuses: frozenset[int] | None
 ) -> None:
     """FallbackModelProvider rejects empty models and HTTP 408 retry statuses."""
     with pytest.raises(ValueError):
@@ -903,8 +772,7 @@ def test_fallback_model_provider_init_validation(
     ],
 )
 def test_fallback_model_provider_capabilities_and_models(
-    clients: list[ModelClient],
-    expected: ModelCapabilities,
+    clients: list[ModelClient], expected: ModelCapabilities
 ) -> None:
     """FallbackModelProvider exposes immutable models tuple and conservative capabilities intersection."""
     provider = FallbackModelProvider(clients)
@@ -937,8 +805,8 @@ def test_fallback_model_provider_provider_name(client: ModelClient, expected_nam
         ProviderHTTPError(503),
         ProviderHTTPError(504),
         ProviderHTTPError(529),
-        httpx2.ConnectError("connection failed"),
-        httpx2.ReadTimeout("read timeout"),
+        httpx.ConnectError("connection failed"),
+        httpx.ReadTimeout("read timeout"),
         TimeoutError("timed out"),
         ConnectionError("reset by peer"),
     ],
@@ -957,10 +825,7 @@ async def test_fallback_model_provider_fails_over_before_first_delta(error: Exce
     deltas = [
         d
         async for d in provider.stream_turn(
-            system_instruction="sys",
-            messages=[],
-            tools=[],
-            options=GenerationOptions(service_tier="standard"),
+            system_instruction="sys", messages=[], tools=[], options=GenerationOptions(service_tier="standard")
         )
     ]
 
@@ -998,10 +863,7 @@ async def test_fallback_model_provider_propagates_non_retryable_status(status_co
     backup = MockModelClient(responses=[[ModelDelta(event_type="delta", text="unused")]])
     failover_calls: list[Exception] = []
 
-    provider = FallbackModelProvider(
-        [primary, backup],
-        on_failover=lambda _a, _b, exc: failover_calls.append(exc),
-    )
+    provider = FallbackModelProvider([primary, backup], on_failover=lambda _a, _b, exc: failover_calls.append(exc))
 
     with pytest.raises(ProviderHTTPError) as exc_info:
         _ = [d async for d in provider.stream_turn(system_instruction=None, messages=[], tools=[])]
@@ -1039,16 +901,10 @@ async def test_fallback_model_provider_wraps_legacy_three_kwarg_client() -> None
 @pytest.mark.anyio
 async def test_fallback_model_provider_mid_stream_error_propagates() -> None:
     """FallbackModelProvider propagates errors immediately once at least one delta is yielded."""
-    primary = _FailingStreamClient(
-        ProviderHTTPError(503),
-        pre_deltas=[ModelDelta(event_type="delta", text="partial")],
-    )
+    primary = _FailingStreamClient(ProviderHTTPError(503), pre_deltas=[ModelDelta(event_type="delta", text="partial")])
     backup = MockModelClient(responses=[[ModelDelta(event_type="delta", text="backup")]])
     failover_calls: list[Exception] = []
-    provider = FallbackModelProvider(
-        [primary, backup],
-        on_failover=lambda _a, _b, exc: failover_calls.append(exc),
-    )
+    provider = FallbackModelProvider([primary, backup], on_failover=lambda _a, _b, exc: failover_calls.append(exc))
 
     stream = provider.stream_turn(system_instruction=None, messages=[], tools=[])
     first = await anext(stream)
@@ -1089,11 +945,7 @@ async def test_fallback_model_provider_aclose_closes_wrapped_clients() -> None:
             self.closed = False
 
         async def stream_turn(
-            self,
-            *,
-            system_instruction: str | None,
-            messages: Sequence[AgentMessage],
-            tools: Sequence[Tool],
+            self, *, system_instruction: str | None, messages: Sequence[AgentMessage], tools: Sequence[Tool]
         ) -> AsyncIterator[ModelDelta]:
             yield ModelDelta(event_type="delta", text="")
 
@@ -1105,11 +957,7 @@ async def test_fallback_model_provider_aclose_closes_wrapped_clients() -> None:
             self.closed = False
 
         async def stream_turn(
-            self,
-            *,
-            system_instruction: str | None,
-            messages: Sequence[AgentMessage],
-            tools: Sequence[Tool],
+            self, *, system_instruction: str | None, messages: Sequence[AgentMessage], tools: Sequence[Tool]
         ) -> AsyncIterator[ModelDelta]:
             yield ModelDelta(event_type="delta", text="")
 
@@ -1296,11 +1144,7 @@ class _FakeInteractionsClient:
 async def test_google_genai_service_tier_and_caching_config(tier: ServiceTier) -> None:
     """GoogleGenAIClient forwards ServiceTier and cached_content overrides to GenerateContentConfig."""
     fake_sdk = FakeStreamClient([])
-    client = GoogleGenAIClient(
-        client=fake_sdk,
-        service_tier="standard",
-        cached_content="cachedContents/init-cache",
-    )
+    client = GoogleGenAIClient(client=fake_sdk, service_tier="standard", cached_content="cachedContents/init-cache")
     options = GenerationOptions(service_tier=tier, cache_key="cachedContents/turn-cache")
 
     _ = [d async for d in client.stream_turn(system_instruction=None, messages=[], tools=[], options=options)]
@@ -1311,10 +1155,7 @@ async def test_google_genai_service_tier_and_caching_config(tier: ServiceTier) -
     _ = [
         d
         async for d in client.stream_turn(
-            system_instruction=None,
-            messages=[],
-            tools=[],
-            options=GenerationOptions(prompt_caching=False),
+            system_instruction=None, messages=[], tools=[], options=GenerationOptions(prompt_caching=False)
         )
     ]
     suppressed_config: Any = fake_sdk.recorded_calls[1]["config"]
@@ -1368,10 +1209,7 @@ async def test_google_genai_multimodal_parts_and_usage_metadata() -> None:
             )
         ],
         usage_metadata=types.GenerateContentResponseUsageMetadata(
-            prompt_token_count=20,
-            candidates_token_count=8,
-            thoughts_token_count=3,
-            cached_content_token_count=12,
+            prompt_token_count=20, candidates_token_count=8, thoughts_token_count=3, cached_content_token_count=12
         ),
     )
     fake_sdk = FakeStreamClient([final_chunk])
@@ -1422,18 +1260,14 @@ async def test_google_genai_multimodal_parts_and_usage_metadata() -> None:
 )
 @pytest.mark.anyio
 async def test_google_genai_deferred_tier_rejects_streaming(
-    client_tier: ServiceTier | None,
-    options: GenerationOptions | None,
+    client_tier: ServiceTier | None, options: GenerationOptions | None
 ) -> None:
     """GoogleGenAIClient fails closed with ValueError when service_tier='deferred' is combined with streaming."""
     fake_sdk = _FakeInteractionsClient()
     client = GoogleGenAIClient(client=fake_sdk, service_tier=client_tier)
 
     stream = client.stream_turn(
-        system_instruction=None,
-        messages=[AgentMessage(role="user", content="hello")],
-        tools=[],
-        options=options,
+        system_instruction=None, messages=[AgentMessage(role="user", content="hello")], tools=[], options=options
     )
     with pytest.raises(ValueError, match="deferred"):
         _ = [d async for d in stream]
@@ -1454,17 +1288,11 @@ async def test_google_genai_deferred_tier_uses_interactions_create_when_non_stre
             SimpleNamespace(type="function_call", id="fc-1", name="lookup", arguments={"id": "42"}),
         ],
         usage=SimpleNamespace(
-            total_input_tokens=30,
-            total_output_tokens=14,
-            total_thought_tokens=5,
-            total_cached_tokens=10,
+            total_input_tokens=30, total_output_tokens=14, total_thought_tokens=5, total_cached_tokens=10
         ),
     )
     fake_sdk = _FakeInteractionsClient(interaction_response=interaction)
-    client = GoogleGenAIClient(
-        client=fake_sdk,
-        cached_content="cachedContents/deferred-cache",
-    )
+    client = GoogleGenAIClient(client=fake_sdk, cached_content="cachedContents/deferred-cache")
     client._types_module = _MinimalTypesDouble()
 
     def lookup(record_id: str) -> str:
@@ -1563,10 +1391,7 @@ async def test_google_genai_minimal_types_double_and_unary_non_deferred() -> Non
             )
         ],
         usage_metadata=SimpleNamespace(
-            prompt_token_count=7,
-            candidates_token_count=2,
-            thoughts_token_count=0,
-            cached_content_token_count=4,
+            prompt_token_count=7, candidates_token_count=2, thoughts_token_count=0, cached_content_token_count=4
         ),
     )
     fake_sdk = _FakeInteractionsClient(unary_response=unary)
@@ -1612,14 +1437,14 @@ async def test_google_genai_minimal_types_double_and_unary_non_deferred() -> Non
 @pytest.mark.anyio
 async def test_google_genai_client_aclose_ownership_semantics() -> None:
     """GoogleGenAIClient.aclose closes owned resources only and never closes caller-supplied clients."""
-    caller_http = httpx2.AsyncClient()
+    caller_http = httpx.AsyncClient()
     fake_sdk = _FakeInteractionsClient()
     borrowed_client = GoogleGenAIClient(client=fake_sdk, http_client=caller_http)
     await borrowed_client.aclose()
     assert fake_sdk.aio_closed is False
     assert caller_http.is_closed is False
 
-    owned_http = httpx2.AsyncClient()
+    owned_http = httpx.AsyncClient()
     owned_sdk = _FakeInteractionsClient()
     owned_wrapper = GoogleGenAIClient(api_key="test-token-placeholder")
     owned_wrapper._client = owned_sdk
@@ -1636,7 +1461,7 @@ async def test_google_genai_client_aclose_ownership_semantics() -> None:
 @pytest.mark.anyio
 async def test_google_genai_client_real_sdk_aclose_preserves_caller_http_client() -> None:
     """GoogleGenAIClient closes internally constructed SDK client without closing caller http_client."""
-    caller_http = httpx2.AsyncClient()
+    caller_http = httpx.AsyncClient()
     client = GoogleGenAIClient(api_key="test-token-placeholder", http_client=caller_http)
     sdk_client, _ = client._ensure_client()
     assert sdk_client is not None
@@ -1654,18 +1479,14 @@ async def test_google_genai_three_kwarg_and_stream_turn_with_options_compatibili
         usage_metadata=None,
         model_version="gemini-4-hydrogen",
     )
-    fake_sdk = _FakeInteractionsClient(
-        stream_chunks=[unary],
-    )
+    fake_sdk = _FakeInteractionsClient(stream_chunks=[unary])
     client = GoogleGenAIClient(client=fake_sdk)
     client._types_module = _MinimalTypesDouble()
 
     direct_deltas = [
         d
         async for d in client.stream_turn(
-            system_instruction="sys",
-            messages=[AgentMessage(role="user", content="ping")],
-            tools=[],
+            system_instruction="sys", messages=[AgentMessage(role="user", content="ping")], tools=[]
         )
     ]
     opts_deltas = [

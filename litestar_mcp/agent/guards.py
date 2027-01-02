@@ -37,7 +37,4 @@ class TurnBudget:
             raise ValueError(msg)
 
 
-__all__ = (
-    "BudgetExceededError",
-    "TurnBudget",
-)
+__all__ = ("BudgetExceededError", "TurnBudget")

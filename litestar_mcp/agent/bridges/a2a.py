@@ -8,7 +8,7 @@ from urllib.parse import quote, urlparse
 from uuid import uuid4
 
 import anyio
-import httpx2
+import httpx
 
 from litestar_mcp.core.exceptions import MissingDependencyError
 
@@ -134,6 +134,26 @@ def _collect_agent_skills(agent_or_group: Agent | AgentGroup) -> list[AgentSkill
     return skills_list
 
 
+async def _emit_artifact(
+    event_queue: EventQueue, task_key: str, context_id: str, text: str, *, append: bool, last_chunk: bool
+) -> None:
+    await event_queue.enqueue_event(
+        TaskArtifactUpdateEvent(
+            task_id=task_key,
+            context_id=context_id,
+            artifact=Artifact(artifact_id="response", parts=[Part(text=text)]),
+            append=append,
+            last_chunk=last_chunk,
+        )
+    )
+
+
+async def _emit_status(event_queue: EventQueue, task_key: str, context_id: str, state: TaskState) -> None:
+    await event_queue.enqueue_event(
+        TaskStatusUpdateEvent(task_id=task_key, context_id=context_id, status=TaskStatus(state=state))
+    )
+
+
 class _BridgeAgentExecutor(AgentExecutor):
     """A2A ``AgentExecutor`` dispatching turns through an ``AgentRuntime``."""
 
@@ -150,47 +170,7 @@ class _BridgeAgentExecutor(AgentExecutor):
         )
         tenant_id = _extract_tenant(call_context) if call_context is not None else None
         user_obj: dict[str, Any] | None = {"id": resolved_uid} if resolved_uid is not None else None
-        return ToolContext(
-            user=user_obj,
-            tenant_id=tenant_id,
-            session_id=context.context_id,
-            turn_id=context.task_id,
-        )
-
-    @staticmethod
-    async def _emit_artifact(
-        event_queue: EventQueue,
-        task_key: str,
-        context_id: str,
-        text: str,
-        *,
-        append: bool,
-        last_chunk: bool,
-    ) -> None:
-        await event_queue.enqueue_event(
-            TaskArtifactUpdateEvent(
-                task_id=task_key,
-                context_id=context_id,
-                artifact=Artifact(artifact_id="response", parts=[Part(text=text)]),
-                append=append,
-                last_chunk=last_chunk,
-            )
-        )
-
-    @staticmethod
-    async def _emit_status(
-        event_queue: EventQueue,
-        task_key: str,
-        context_id: str,
-        state: TaskState,
-    ) -> None:
-        await event_queue.enqueue_event(
-            TaskStatusUpdateEvent(
-                task_id=task_key,
-                context_id=context_id,
-                status=TaskStatus(state=state),
-            )
-        )
+        return ToolContext(user=user_obj, tenant_id=tenant_id, session_id=context.context_id, turn_id=context.task_id)
 
     async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
         task_key = context.task_id or ""
@@ -224,18 +204,13 @@ class _BridgeAgentExecutor(AgentExecutor):
                 if self._streaming:
                     async for frame in self._runtime.stream(turn_req):
                         if frame.event_type == "delta" and frame.text and not had_error:
-                            await self._emit_artifact(
-                                event_queue,
-                                task_key,
-                                context_id,
-                                frame.text,
-                                append=chunk_count > 0,
-                                last_chunk=False,
+                            await _emit_artifact(
+                                event_queue, task_key, context_id, frame.text, append=chunk_count > 0, last_chunk=False
                             )
                             chunk_count += 1
                         elif frame.event_type == "error" and not had_error:
                             had_error = True
-                            await self._emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_FAILED)
+                            await _emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_FAILED)
                 else:
                     turn_res = await self._runtime.run_turn(turn_req)
         except TurnCancelledError:
@@ -250,28 +225,14 @@ class _BridgeAgentExecutor(AgentExecutor):
             return
 
         if self._streaming:
-            await self._emit_artifact(
-                event_queue,
-                task_key,
-                context_id,
-                "",
-                append=chunk_count > 0,
-                last_chunk=True,
-            )
-            await self._emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_COMPLETED)
+            await _emit_artifact(event_queue, task_key, context_id, "", append=chunk_count > 0, last_chunk=True)
+            await _emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_COMPLETED)
             return
 
         if turn_res is None:
             return
-        await self._emit_artifact(
-            event_queue,
-            task_key,
-            context_id,
-            turn_res.content,
-            append=False,
-            last_chunk=True,
-        )
-        await self._emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_COMPLETED)
+        await _emit_artifact(event_queue, task_key, context_id, turn_res.content, append=False, last_chunk=True)
+        await _emit_status(event_queue, task_key, context_id, TaskState.TASK_STATE_COMPLETED)
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue) -> None:
         task_key = context.task_id or ""
@@ -280,7 +241,23 @@ class _BridgeAgentExecutor(AgentExecutor):
             active_scope, active_event = active
             active_event.set()
             active_scope.cancel()
-        await self._emit_status(event_queue, task_key, context.context_id or "", TaskState.TASK_STATE_CANCELED)
+        await _emit_status(event_queue, task_key, context.context_id or "", TaskState.TASK_STATE_CANCELED)
+
+
+def _resolve_a2a_endpoint(path: str, base_url: str) -> tuple[str, str]:
+    """Resolve ``(route_path, interface_url)`` from a relative or absolute A2A path."""
+    if path.startswith(("http://", "https://")):
+        return urlparse(path).path or "/a2a", path
+    route_path = path if path.startswith("/") else f"/{path}"
+    return route_path, f"{base_url.rstrip('/')}{route_path}"
+
+
+def _build_supported_interfaces(interface_url: str, *, enable_http_json: bool) -> list[AgentInterface]:
+    """Build A2A 1.0 ``supported_interfaces`` entries for JSON-RPC and optional HTTP+JSON."""
+    interfaces = [AgentInterface(url=interface_url, protocol_binding="JSONRPC", protocol_version="1.0")]
+    if enable_http_json:
+        interfaces.append(AgentInterface(url=interface_url, protocol_binding="HTTP+JSON", protocol_version="1.0"))
+    return interfaces
 
 
 def _build_agent_card(
@@ -294,21 +271,6 @@ def _build_agent_card(
 ) -> AgentCard:
     """Build an A2A 1.0 ``AgentCard`` from an ``Agent`` or ``AgentGroup``."""
     agent = agent_or_group if isinstance(agent_or_group, Agent) else agent_or_group.coordinator
-    supported_interfaces = [
-        AgentInterface(
-            url=interface_url,
-            protocol_binding="JSONRPC",
-            protocol_version="1.0",
-        )
-    ]
-    if enable_http_json:
-        supported_interfaces.append(
-            AgentInterface(
-                url=interface_url,
-                protocol_binding="HTTP+JSON",
-                protocol_version="1.0",
-            )
-        )
     card_kwargs: dict[str, Any] = {
         "name": agent.name,
         "description": agent.description or "Autonomous Litestar Agent",
@@ -317,7 +279,7 @@ def _build_agent_card(
         "default_output_modes": ["text/plain"],
         "skills": _collect_agent_skills(agent_or_group),
         "capabilities": AgentCapabilities(streaming=streaming),
-        "supported_interfaces": supported_interfaces,
+        "supported_interfaces": _build_supported_interfaces(interface_url, enable_http_json=enable_http_json),
     }
     if security_schemes:
         card_kwargs["security_schemes"] = security_schemes
@@ -381,17 +343,10 @@ def agent_to_a2a(
     effective_runtime = runtime if runtime is not None else AgentRuntime(target=agent_or_group)
     effective_resolver = owner_resolver or _default_owner_resolver
     effective_task_store = task_store or BoundedInMemoryTaskStore(
-        owner_resolver=effective_resolver,
-        max_tasks=max_tasks,
-        ttl_seconds=task_ttl_seconds,
+        owner_resolver=effective_resolver, max_tasks=max_tasks, ttl_seconds=task_ttl_seconds
     )
 
-    if path.startswith(("http://", "https://")):
-        interface_url = path
-        route_path = urlparse(path).path or "/a2a"
-    else:
-        route_path = path if path.startswith("/") else f"/{path}"
-        interface_url = f"{base_url.rstrip('/')}{route_path}"
+    route_path, interface_url = _resolve_a2a_endpoint(path, base_url)
 
     card = _build_agent_card(
         agent_or_group,
@@ -419,11 +374,7 @@ def agent_to_a2a(
         max_tasks=max_tasks,
         task_ttl_seconds=task_ttl_seconds,
     )
-    return LitestarA2A(
-        agent_card=card,
-        request_handler=request_handler,
-        config=config,
-    )
+    return LitestarA2A(agent_card=card, request_handler=request_handler, config=config)
 
 
 def _validate_card_urls(card: AgentCard, url_policy: "OutboundURLPolicy") -> None:
@@ -432,16 +383,10 @@ def _validate_card_urls(card: AgentCard, url_policy: "OutboundURLPolicy") -> Non
         interface_url = getattr(interface, "url", None)
         if isinstance(interface_url, str) and interface_url:
             validate_outbound_url(interface_url, policy=url_policy)
-    legacy_url = getattr(card, "url", None)
-    if isinstance(legacy_url, str) and legacy_url:
-        validate_outbound_url(legacy_url, policy=url_policy)
 
 
 async def _discover_agent_card(
-    url: str,
-    *,
-    httpx_client: "httpx2.AsyncClient | None",
-    relative_card_path: str | None,
+    url: str, *, httpx_client: "httpx.AsyncClient | None", relative_card_path: str | None
 ) -> AgentCard:
     """Resolve an ``AgentCard`` from a remote A2A agent URL."""
     if relative_card_path is None:
@@ -451,11 +396,11 @@ async def _discover_agent_card(
         discovery_base_url = url.rstrip("/")
 
     if httpx_client is not None:
-        resolver = A2ACardResolver(cast("Any", httpx_client), discovery_base_url)
+        resolver = A2ACardResolver(httpx_client, discovery_base_url)
         return await resolver.get_agent_card(relative_card_path=relative_card_path)
 
-    async with httpx2.AsyncClient() as temp_client:
-        resolver = A2ACardResolver(cast("Any", temp_client), discovery_base_url)
+    async with httpx.AsyncClient() as temp_client:
+        resolver = A2ACardResolver(temp_client, discovery_base_url)
         return await resolver.get_agent_card(relative_card_path=relative_card_path)
 
 
@@ -469,9 +414,7 @@ def _extract_parts_text(parts: Any) -> list[str]:
     return texts
 
 
-def _extract_event_details(
-    event: Any,
-) -> tuple[str | None, str | None, str | None, list[str], list[str]]:
+def _extract_event_details(event: Any) -> tuple[str | None, str | None, str | None, list[str], list[str]]:
     """Extract ``(task_id, context_id, state_name, stream_chunks, task_chunks)`` from an A2A event."""
     payload: Any = event
     if isinstance(event, StreamResponse):
@@ -500,13 +443,7 @@ def _extract_event_details(
         state_name = TaskState.Name(payload.status.state) if has_status else None
         return payload.task_id or None, payload.context_id or None, state_name, [], []
     if isinstance(payload, Message):
-        return (
-            payload.task_id or None,
-            payload.context_id or None,
-            None,
-            _extract_parts_text(payload.parts),
-            [],
-        )
+        return (payload.task_id or None, payload.context_id or None, None, _extract_parts_text(payload.parts), [])
     if isinstance(payload, Task):
         has_status = payload.HasField("status")
         state_name = TaskState.Name(payload.status.state) if has_status else None
@@ -520,7 +457,7 @@ def _extract_event_details(
 async def _resolve_a2a_target(
     client_or_url: "str | AgentCard | Client",
     *,
-    httpx_client: "httpx2.AsyncClient | None",
+    httpx_client: "httpx.AsyncClient | None",
     relative_card_path: str | None,
     url_policy: "OutboundURLPolicy | None",
 ) -> tuple[AgentCard | None, Client | None]:
@@ -532,14 +469,12 @@ async def _resolve_a2a_target(
         if url_policy is not None:
             validate_outbound_url(client_or_url, policy=url_policy)
         card = await _discover_agent_card(
-            client_or_url,
-            httpx_client=httpx_client,
-            relative_card_path=relative_card_path,
+            client_or_url, httpx_client=httpx_client, relative_card_path=relative_card_path
         )
     elif isinstance(client_or_url, AgentCard):
         card = client_or_url
     elif isinstance(client_or_url, Client) or callable(getattr(client_or_url, "send_message", None)):
-        caller_client = cast("Client", client_or_url)
+        caller_client = client_or_url
         maybe_card = getattr(caller_client, "_card", None)
         if isinstance(maybe_card, AgentCard):
             card = maybe_card
@@ -554,24 +489,18 @@ async def _resolve_a2a_target(
 
 
 def _resolve_client_config(
-    *,
-    streaming: bool,
-    httpx_client: "httpx2.AsyncClient | None",
-    client_config: "ClientConfig | None",
+    *, streaming: bool, httpx_client: "httpx.AsyncClient | None", client_config: "ClientConfig | None"
 ) -> ClientConfig:
     """Build an effective ``ClientConfig`` preserving caller-supplied HTTP clients."""
     if client_config is None:
-        return ClientConfig(streaming=streaming, httpx_client=cast("Any", httpx_client))
+        return ClientConfig(streaming=streaming, httpx_client=httpx_client)
     if httpx_client is not None and client_config.httpx_client is None:
-        return dataclasses.replace(client_config, httpx_client=cast("Any", httpx_client))
+        return dataclasses.replace(client_config, httpx_client=httpx_client)
     return client_config
 
 
 async def _collect_a2a_response(
-    active_client: Client,
-    request: SendMessageRequest,
-    *,
-    on_event: "Callable[[Any], Any] | None",
+    active_client: Client, request: SendMessageRequest, *, on_event: "Callable[[Any], Any] | None"
 ) -> tuple[str | None, str | None, str | None, str]:
     """Send an A2A ``SendMessageRequest`` and aggregate streamed text and metadata."""
     task_id: str | None = None
@@ -605,7 +534,7 @@ async def a2a_to_tools(
     name: "str | None" = None,
     description: "str | None" = None,
     streaming: "bool" = True,
-    httpx_client: "httpx2.AsyncClient | None" = None,
+    httpx_client: "httpx.AsyncClient | None" = None,
     client_config: "ClientConfig | None" = None,
     relative_card_path: "str | None" = None,
     context_id: "str | None" = None,
@@ -619,7 +548,7 @@ async def a2a_to_tools(
         name: Optional logical tool name overriding the discovered card name.
         description: Optional tool description overriding the discovered card description.
         streaming: Whether newly constructed clients request streaming A2A responses.
-        httpx_client: Optional caller-owned ``httpx2.AsyncClient`` reused without closing.
+        httpx_client: Optional caller-owned ``httpx.AsyncClient`` reused without closing.
         client_config: Optional ``a2a.client.ClientConfig`` overriding default client settings.
         relative_card_path: Optional agent card path relative to ``client_or_url`` when resolving a URL.
         context_id: Optional default A2A context identifier pinned on tool calls.
@@ -636,18 +565,13 @@ async def a2a_to_tools(
     effective_httpx = (
         httpx_client
         if httpx_client is not None
-        else (cast("httpx2.AsyncClient | None", client_config.httpx_client) if client_config is not None else None)
+        else (cast("httpx.AsyncClient | None", client_config.httpx_client) if client_config is not None else None)
     )
     card, caller_client = await _resolve_a2a_target(
-        client_or_url,
-        httpx_client=effective_httpx,
-        relative_card_path=relative_card_path,
-        url_policy=url_policy,
+        client_or_url, httpx_client=effective_httpx, relative_card_path=relative_card_path, url_policy=url_policy
     )
     effective_client_config = _resolve_client_config(
-        streaming=streaming,
-        httpx_client=effective_httpx,
-        client_config=client_config,
+        streaming=streaming, httpx_client=effective_httpx, client_config=client_config
     )
 
     tool_name = name or (card.name if card is not None and card.name else "a2a_agent")
@@ -663,14 +587,8 @@ async def a2a_to_tools(
     parameters: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "prompt": {
-                "type": "string",
-                "description": "Prompt text to send to the remote A2A agent.",
-            },
-            "context_id": {
-                "type": "string",
-                "description": "Optional A2A context identifier.",
-            },
+            "prompt": {"type": "string", "description": "Prompt text to send to the remote A2A agent."},
+            "context_id": {"type": "string", "description": "Optional A2A context identifier."},
         },
         "required": ["prompt"],
     }
@@ -688,9 +606,7 @@ async def a2a_to_tools(
 
         if caller_client is not None:
             task_id, resolved_context_id, state_name, text = await _collect_a2a_response(
-                caller_client,
-                request,
-                on_event=on_event,
+                caller_client, request, on_event=on_event
             )
         else:
             if card is None:
@@ -698,9 +614,7 @@ async def a2a_to_tools(
                 raise RuntimeError(msg)
             async with ClientFactory(effective_client_config).create(card) as managed_client:
                 task_id, resolved_context_id, state_name, text = await _collect_a2a_response(
-                    managed_client,
-                    request,
-                    on_event=on_event,
+                    managed_client, request, on_event=on_event
                 )
 
         return {
@@ -711,10 +625,5 @@ async def a2a_to_tools(
         }
 
     return [
-        Tool.from_schema(
-            name=tool_name,
-            description=tool_description,
-            parameters=parameters,
-            call=_invoke_a2a_agent,
-        )
+        Tool.from_schema(name=tool_name, description=tool_description, parameters=parameters, call=_invoke_a2a_agent)
     ]

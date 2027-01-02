@@ -48,11 +48,7 @@ def test_malformed_body_returns_parse_error() -> "None":
     """Malformed JSON should produce a JSON-RPC ParseError (-32700)."""
     app = _make_app()
     with TestClient(app=app) as client:
-        resp = client.post(
-            "/mcp",
-            content=b"{not valid json",
-            headers={"content-type": "application/json"},
-        )
+        resp = client.post("/mcp", content=b"{not valid json", headers={"content-type": "application/json"})
     assert resp.status_code == 400
     payload = resp.json()
     assert payload["error"]["code"] == -32700
@@ -120,18 +116,14 @@ def test_valid_request_id_is_preserved_for_results_and_errors(request_id: Any, m
             "_meta": {
                 "io.modelcontextprotocol/protocolVersion": "2026-07-28",
                 "io.modelcontextprotocol/clientCapabilities": {},
-            },
+            }
         },
     }
     with TestClient(app=_make_app()) as client:
         response = client.post(
             "/mcp",
             content=json.dumps(body),
-            headers={
-                "content-type": "application/json",
-                "MCP-Protocol-Version": "2026-07-28",
-                "Mcp-Method": method,
-            },
+            headers={"content-type": "application/json", "MCP-Protocol-Version": "2026-07-28", "Mcp-Method": method},
         )
 
     assert response.json()["id"] == request_id
@@ -145,17 +137,11 @@ def test_valid_request_id_is_preserved_for_results_and_errors(request_id: Any, m
 
 @pytest.mark.parametrize("surface", ["litestar_route", "standalone_mcp"])
 def test_mcp_tool_result_applies_route_type_encoders_and_struct_rename(surface: str) -> None:
-    encoders: dict[Any, Any] = {
-        _Money: lambda money: f"${money.cents / 100:.2f}",
-        bytes: lambda raw: raw.hex(),
-    }
+    encoders: dict[Any, Any] = {_Money: lambda money: f"${money.cents / 100:.2f}", bytes: lambda raw: raw.hex()}
 
     def build_result() -> MCPToolResult:
         return MCPToolResult(
-            content=[
-                MCPBlobResource(uri="app://receipt", data=b"\x01\x02"),
-                {"fee": _Money(250), "sig": b"\xca\xfe"},
-            ],
+            content=[MCPBlobResource(uri="app://receipt", data=b"\x01\x02"), {"fee": _Money(250), "sig": b"\xca\xfe"}],
             structured_content={
                 "price": _Money(500),
                 "raw": b"\xab\xcd",
@@ -191,21 +177,14 @@ def test_mcp_tool_result_applies_route_type_encoders_and_struct_rename(surface: 
     }
     assert result["content"][0] == {
         "type": "resource",
-        "resource": {
-            "uri": "app://receipt",
-            "mimeType": "application/octet-stream",
-            "blob": "AQI=",
-        },
+        "resource": {"uri": "app://receipt", "mimeType": "application/octet-stream", "blob": "AQI="},
     }
     assert json.loads(result["content"][1]["text"]) == {"fee": "$2.50", "sig": "cafe"}
 
 
 def test_mcp_tool_result_unset_structured_content_preserved_with_type_encoders() -> None:
     @post(
-        "/fee",
-        mcp_tool="fee",
-        type_encoders={_Money: lambda money: f"${money.cents / 100:.2f}"},
-        sync_to_thread=False,
+        "/fee", mcp_tool="fee", type_encoders={_Money: lambda money: f"${money.cents / 100:.2f}"}, sync_to_thread=False
     )
     def fee() -> MCPToolResult:
         return MCPToolResult(content={"fee": _Money(250)})

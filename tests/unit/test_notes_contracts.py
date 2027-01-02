@@ -37,12 +37,7 @@ def test_reference_notes_shared_auth_normalizes_validated_identity_claims() -> "
     """Validated JWT and IAP claims should map to one shared identity shape."""
     from docs.examples.notes.shared.auth import AuthenticatedIdentity, identity_from_claims
 
-    identity = identity_from_claims(
-        {
-            "sub": "user-123",
-            "email": "accounts.google.com:alice@example.com",
-        }
-    )
+    identity = identity_from_claims({"sub": "user-123", "email": "accounts.google.com:alice@example.com"})
 
     assert isinstance(identity, AuthenticatedIdentity)
     assert identity.sub == "user-123"

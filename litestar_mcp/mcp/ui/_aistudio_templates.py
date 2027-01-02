@@ -10,11 +10,7 @@ from typing import Any
 
 from litestar_mcp.core.serialization import format_json, schema_dump
 
-__all__ = (
-    "build_tool_mocks",
-    "generate_mock_value_from_schema",
-    "render_aistudio_project_files",
-)
+__all__ = ("build_tool_mocks", "generate_mock_value_from_schema", "render_aistudio_project_files")
 
 _DEFAULT_PACKAGE_NAME = "litestar-mcp-studio-app"
 _MAX_ARRAY_MOCK_ITEMS = 3
@@ -65,9 +61,7 @@ def _walk_pointer(container: "Any", segments: "Sequence[str]") -> "Mapping[str, 
 
 
 def _resolve_json_ref(
-    ref: "str",
-    root_defs: "Mapping[str, Any]",
-    root_schema: "Mapping[str, Any]",
+    ref: "str", root_defs: "Mapping[str, Any]", root_schema: "Mapping[str, Any]"
 ) -> "Mapping[str, Any] | None":
     """Resolve a local JSON Schema `$ref` pointer against `$defs` or root schema."""
     if ref == "#":
@@ -495,12 +489,7 @@ def _build_resource_mocks(resources: "Sequence[Mapping[str, Any]]") -> "dict[str
                                 "subtitle": uri,
                                 "children": [f"{surface_id}-desc"],
                             },
-                            {
-                                "id": f"{surface_id}-desc",
-                                "component": "Text",
-                                "text": description,
-                                "variant": "body",
-                            },
+                            {"id": f"{surface_id}-desc", "component": "Text", "text": description, "variant": "body"},
                         ],
                     },
                 },
@@ -530,15 +519,7 @@ def _build_resource_mocks(resources: "Sequence[Mapping[str, Any]]") -> "dict[str
             text = format_json({"uri": uri, "name": name, "description": description, "mode": "mock"})
         else:
             text = f"{name}: {description}"
-        resource_mocks[uri] = {
-            "contents": [
-                {
-                    "uri": uri,
-                    "mimeType": mime_type,
-                    "text": text,
-                }
-            ]
-        }
+        resource_mocks[uri] = {"contents": [{"uri": uri, "mimeType": mime_type, "text": text}]}
     return resource_mocks
 
 
@@ -557,12 +538,7 @@ def _render_package_json(package_name: "str") -> "str":
             "start": "NODE_ENV=production tsx server.ts",
             "typecheck": "tsc --noEmit",
         },
-        "dependencies": {
-            "express": "^4.21.2",
-            "lucide-react": "^0.475.0",
-            "react": "^19.0.0",
-            "react-dom": "^19.0.0",
-        },
+        "dependencies": {"express": "^4.21.2", "lucide-react": "^0.475.0", "react": "^19.0.0", "react-dom": "^19.0.0"},
         "devDependencies": {
             "@tailwindcss/vite": "^4.0.0",
             "@types/express": "^5.0.0",
@@ -581,11 +557,7 @@ def _render_package_json(package_name: "str") -> "str":
 
 def _render_metadata_json(app_name: "str", description: "str") -> "str":
     """Render `metadata.json` for Google AI Studio Build."""
-    payload = {
-        "name": app_name,
-        "description": description,
-        "requestFramePermissions": [],
-    }
+    payload = {"name": app_name, "description": description, "requestFramePermissions": []}
     return format_json(payload) + "\n"
 
 
@@ -1140,10 +1112,7 @@ def _render_generated_catalog_ts(
     )
 
 
-def _render_mcp_mocks_ts(
-    tools: "Sequence[Mapping[str, Any]]",
-    resources: "Sequence[Mapping[str, Any]]",
-) -> "str":
+def _render_mcp_mocks_ts(tools: "Sequence[Mapping[str, Any]]", resources: "Sequence[Mapping[str, Any]]") -> "str":
     """Render `src/mocks/mcpMocks.ts` with schema-derived tool and resource fixtures."""
     tool_mocks = build_tool_mocks(tools)
     resource_mocks = _build_resource_mocks(resources)

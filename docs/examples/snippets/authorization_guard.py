@@ -21,10 +21,7 @@ if TYPE_CHECKING:
 _UNAUTHENTICATED = "Unauthenticated"
 
 
-def requires_authenticated_user(
-    connection: "ASGIConnection[Any, Any, Any, Any]",
-    handler: "BaseRouteHandler",
-) -> None:
+def requires_authenticated_user(connection: "ASGIConnection[Any, Any, Any, Any]", handler: "BaseRouteHandler") -> None:
     """Reject callers whose middleware did not populate ``scope['auth']``."""
     _ = handler
     if connection.scope.get("auth") is None:

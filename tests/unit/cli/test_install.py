@@ -57,10 +57,7 @@ def _load_toml_parser() -> Any:
     ],
 )
 def test_resolve_host_config_path_user_scope(
-    tmp_path: Path,
-    target: HostTargetName,
-    platform_name: str,
-    expected_parts: tuple[str, ...],
+    tmp_path: Path, target: HostTargetName, platform_name: str, expected_parts: tuple[str, ...]
 ) -> None:
     home_dir = tmp_path / "home"
     resolved = resolve_host_config_path(target, scope="user", home=home_dir, platform_name=platform_name)
@@ -69,8 +66,7 @@ def test_resolve_host_config_path_user_scope(
 
 
 def test_resolve_host_config_path_windows_uses_appdata_when_home_omitted(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     appdata_dir = tmp_path / "RoamingAppData"
     monkeypatch.setenv("APPDATA", str(appdata_dir))
@@ -89,9 +85,7 @@ def test_resolve_host_config_path_windows_uses_appdata_when_home_omitted(
     ],
 )
 def test_resolve_host_config_path_project_scope(
-    tmp_path: Path,
-    target: HostTargetName,
-    expected_parts: tuple[str, ...],
+    tmp_path: Path, target: HostTargetName, expected_parts: tuple[str, ...]
 ) -> None:
     project_dir = tmp_path / "repo"
     resolved = resolve_host_config_path(target, scope="project", cwd=project_dir)
@@ -100,10 +94,7 @@ def test_resolve_host_config_path_project_scope(
 
 
 @pytest.mark.parametrize("target", ["claude-desktop", "antigravity"])
-def test_resolve_host_config_path_rejects_unsupported_project_scope(
-    tmp_path: Path,
-    target: HostTargetName,
-) -> None:
+def test_resolve_host_config_path_rejects_unsupported_project_scope(tmp_path: Path, target: HostTargetName) -> None:
     with pytest.raises(ValueError, match="does not support project scope"):
         resolve_host_config_path(target, scope="project", cwd=tmp_path)
 
@@ -122,10 +113,7 @@ def test_resolve_host_config_path_explicit_override(tmp_path: Path) -> None:
     ],
 )
 def test_plan_host_install_stdio_runners(
-    tmp_path: Path,
-    runner: Literal["litestar", "uv", "python"],
-    expected_command: str,
-    expected_args: list[str],
+    tmp_path: Path, runner: Literal["litestar", "uv", "python"], expected_command: str, expected_args: list[str]
 ) -> None:
     config_file = tmp_path / "mcp.json"
     plan = plan_host_install(
@@ -186,9 +174,7 @@ def test_plan_host_install_bridge_mode(tmp_path: Path) -> None:
     ],
 )
 def test_plan_host_install_http_host_url_keys(
-    tmp_path: Path,
-    target: HostTargetName,
-    expected_entry: dict[str, Any],
+    tmp_path: Path, target: HostTargetName, expected_entry: dict[str, Any]
 ) -> None:
     plan = plan_host_install(
         target=target,
@@ -236,11 +222,7 @@ def test_json_merge_idempotency_backup_and_dry_run(tmp_path: Path) -> None:
     dry_result = apply_host_install(dry_plan, dry_run=True)
 
     assert dry_result == InstallResult(
-        target="gemini-cli",
-        server_name="app-one",
-        config_path=str(config_file),
-        status="dry-run",
-        backup_path=None,
+        target="gemini-cli", server_name="app-one", config_path=str(config_file), status="dry-run", backup_path=None
     )
     assert not config_file.exists()
     assert not config_file.parent.exists()
@@ -285,11 +267,7 @@ def test_json_merge_idempotency_backup_and_dry_run(tmp_path: Path) -> None:
 def test_apply_host_install_creates_new_file_without_backup_and_supports_no_backup(tmp_path: Path) -> None:
     config_file = tmp_path / "new_dir" / "mcp.json"
     create_plan = plan_host_install(
-        target="cursor",
-        server_name="my-app",
-        mode="stdio",
-        app_path="my_app:app",
-        config_path=config_file,
+        target="cursor", server_name="my-app", mode="stdio", app_path="my_app:app", config_path=config_file
     )
     create_result = apply_host_install(create_plan, backup=True)
 
@@ -319,21 +297,13 @@ def test_apply_host_install_creates_new_file_without_backup_and_supports_no_back
         ('{"mcpServers": "not-an-object"}', "Expected 'mcpServers' to be a JSON object"),
     ],
 )
-def test_malformed_json_fails_without_modifying_disk(
-    tmp_path: Path,
-    raw_content: str,
-    expected_match: str,
-) -> None:
+def test_malformed_json_fails_without_modifying_disk(tmp_path: Path, raw_content: str, expected_match: str) -> None:
     config_file = tmp_path / "mcp.json"
     config_file.write_text(raw_content, encoding="utf-8")
 
     with pytest.raises(ValueError, match=expected_match):
         plan_host_install(
-            target="claude-code",
-            server_name="my-app",
-            mode="stdio",
-            app_path="my_app:app",
-            config_path=config_file,
+            target="claude-code", server_name="my-app", mode="stdio", app_path="my_app:app", config_path=config_file
         )
 
     assert config_file.read_text(encoding="utf-8") == raw_content
@@ -436,8 +406,7 @@ def test_toml_update_replaces_existing_server_and_subtables_preserving_comments_
 
 
 def test_toml_allows_new_file_and_fails_closed_on_existing_when_toml_parser_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr("litestar_mcp.cli.install._load_toml_module", lambda: None)
     empty_toml_file = tmp_path / "new.toml"
@@ -473,29 +442,19 @@ def test_toml_allows_new_file_and_fails_closed_on_existing_when_toml_parser_unav
     ],
     ids=["inline-table-under-section", "dotted-key-under-section", "root-dotted-key"],
 )
-def test_toml_rewrites_existing_inline_table_and_dotted_key_entries(
-    tmp_path: Path,
-    original_toml: str,
-) -> None:
+def test_toml_rewrites_existing_inline_table_and_dotted_key_entries(tmp_path: Path, original_toml: str) -> None:
     toml_file = tmp_path / "config.toml"
     toml_file.write_text(original_toml, encoding="utf-8")
 
     plan = plan_host_install(
-        target="claude-code",
-        server_name="my-app",
-        mode="stdio",
-        app_path="my_app:app",
-        config_path=toml_file,
+        target="claude-code", server_name="my-app", mode="stdio", app_path="my_app:app", config_path=toml_file
     )
     result = apply_host_install(plan)
     assert result.status == "updated"
 
     toml_parser = _load_toml_parser()
     parsed = toml_parser.loads(toml_file.read_text(encoding="utf-8"))
-    assert parsed["mcp_servers"]["my-app"] == {
-        "command": "litestar",
-        "args": ["--app", "my_app:app", "mcp", "stdio"],
-    }
+    assert parsed["mcp_servers"]["my-app"] == {"command": "litestar", "args": ["--app", "my_app:app", "mcp", "stdio"]}
     assert parsed["mcp_servers"]["other"]["command"] == "npx"
 
 
@@ -506,11 +465,7 @@ def test_toml_rejects_root_inline_servers_table_without_modifying_disk(tmp_path:
 
     with pytest.raises(ValueError, match="Cannot merge into inline table"):
         plan_host_install(
-            target="claude-code",
-            server_name="my-app",
-            mode="stdio",
-            app_path="my_app:app",
-            config_path=toml_file,
+            target="claude-code", server_name="my-app", mode="stdio", app_path="my_app:app", config_path=toml_file
         )
 
     assert toml_file.read_text(encoding="utf-8") == original_toml
@@ -528,25 +483,16 @@ def test_toml_rejects_root_inline_servers_table_without_modifying_disk(tmp_path:
         ({"base_url": "https:///"}, "Invalid base_url"),
     ],
 )
-def test_plan_host_install_rejects_invalid_http_urls(
-    tmp_path: Path,
-    url_kwargs: dict[str, Any],
-    match: str,
-) -> None:
+def test_plan_host_install_rejects_invalid_http_urls(tmp_path: Path, url_kwargs: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
         plan_host_install(
-            target="claude-code",
-            server_name="remote",
-            mode="http",
-            config_path=tmp_path / "mcp.json",
-            **url_kwargs,
+            target="claude-code", server_name="remote", mode="http", config_path=tmp_path / "mcp.json", **url_kwargs
         )
 
 
 @pytest.mark.parametrize("symlink_role", ["target-valid", "target-dangling", "backup"])
 def test_apply_host_install_rejects_symlinked_target_and_backup_paths(
-    tmp_path: Path,
-    symlink_role: Literal["target-valid", "target-dangling", "backup"],
+    tmp_path: Path, symlink_role: Literal["target-valid", "target-dangling", "backup"]
 ) -> None:
     config_file = tmp_path / "mcp.json"
     real_target = tmp_path / "dotfiles" / "mcp.json"
@@ -556,11 +502,7 @@ def test_apply_host_install_rejects_symlinked_target_and_backup_paths(
     if symlink_role == "target-valid":
         config_file.symlink_to(real_target)
         plan = plan_host_install(
-            target="claude-code",
-            server_name="my-app",
-            mode="stdio",
-            app_path="my_app:app",
-            config_path=config_file,
+            target="claude-code", server_name="my-app", mode="stdio", app_path="my_app:app", config_path=config_file
         )
         with pytest.raises(ValueError, match="symlinked configuration path"):
             apply_host_install(plan)
@@ -568,11 +510,7 @@ def test_apply_host_install_rejects_symlinked_target_and_backup_paths(
     elif symlink_role == "target-dangling":
         config_file.symlink_to(tmp_path / "missing-target.json")
         plan = plan_host_install(
-            target="claude-code",
-            server_name="my-app",
-            mode="stdio",
-            app_path="my_app:app",
-            config_path=config_file,
+            target="claude-code", server_name="my-app", mode="stdio", app_path="my_app:app", config_path=config_file
         )
         with pytest.raises(ValueError, match="symlinked configuration path"):
             apply_host_install(plan)
@@ -581,11 +519,7 @@ def test_apply_host_install_rejects_symlinked_target_and_backup_paths(
         bak_file = config_file.with_name("mcp.json.bak")
         bak_file.symlink_to(real_target)
         plan = plan_host_install(
-            target="claude-code",
-            server_name="my-app",
-            mode="stdio",
-            app_path="my_app:app",
-            config_path=config_file,
+            target="claude-code", server_name="my-app", mode="stdio", app_path="my_app:app", config_path=config_file
         )
         with pytest.raises(ValueError, match="symlinked backup path"):
             apply_host_install(plan, backup=True)
@@ -600,20 +534,13 @@ def test_malformed_toml_fails_without_modifying_disk(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="Malformed TOML"):
         plan_host_install(
-            target="claude-code",
-            server_name="my-app",
-            mode="stdio",
-            app_path="my_app:app",
-            config_path=toml_file,
+            target="claude-code", server_name="my-app", mode="stdio", app_path="my_app:app", config_path=toml_file
         )
 
     assert toml_file.read_text(encoding="utf-8") == broken_content
 
 
-def test_security_bearer_env_never_expands_secret_value(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_security_bearer_env_never_expands_secret_value(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     secret_value = "test-token-placeholder-super-secret"
     monkeypatch.setenv("SECRET_VAR", secret_value)
     assert os.environ["SECRET_VAR"] == secret_value
@@ -648,25 +575,16 @@ def test_security_bearer_env_never_expands_secret_value(
     ],
 )
 def test_plan_host_install_rejects_injection_and_invalid_inputs(
-    tmp_path: Path,
-    kwargs: dict[str, Any],
-    match: str,
+    tmp_path: Path, kwargs: dict[str, Any], match: str
 ) -> None:
-    params: dict[str, Any] = {
-        "target": "claude-code",
-        "server_name": "my-app",
-        "config_path": tmp_path / "mcp.json",
-    }
+    params: dict[str, Any] = {"target": "claude-code", "server_name": "my-app", "config_path": tmp_path / "mcp.json"}
     params.update(kwargs)
 
     with pytest.raises(ValueError, match=match):
         plan_host_install(**params)
 
 
-def test_install_command_cli_runner_dry_run_and_write(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
+def test_install_command_cli_runner_dry_run_and_write(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setenv("MCP_SECRET", "test-token-placeholder")
     config_file = tmp_path / "claude.json"
     runner = CliRunner()
@@ -749,15 +667,7 @@ def test_install_command_uses_litestar_env_app_path_and_base_path(tmp_path: Path
     runner = CliRunner()
     result = runner.invoke(
         install_command,
-        [
-            "cursor",
-            "--mode",
-            "bridge",
-            "--base-url",
-            "https://service.local",
-            "--config-path",
-            str(config_file),
-        ],
+        ["cursor", "--mode", "bridge", "--base-url", "https://service.local", "--config-path", str(config_file)],
         obj=env,
     )
 
@@ -765,14 +675,7 @@ def test_install_command_uses_litestar_env_app_path_and_base_path(tmp_path: Path
     parsed = decode_json(config_file.read_text(encoding="utf-8"))
     assert parsed["mcpServers"]["litestar-mcp"] == {
         "command": "litestar",
-        "args": [
-            "--app",
-            "demo.app:app",
-            "mcp",
-            "bridge",
-            "--endpoint",
-            "https://service.local/api/mcp",
-        ],
+        "args": ["--app", "demo.app:app", "mcp", "bridge", "--endpoint", "https://service.local/api/mcp"],
     }
 
 
@@ -785,11 +688,7 @@ def test_install_command_uses_litestar_env_app_path_and_base_path(tmp_path: Path
         (["claude-code", "--header", "X-Bad: line1\nline2"], "newline or NUL"),
     ],
 )
-def test_install_command_error_exits_non_zero(
-    tmp_path: Path,
-    cli_args: list[str],
-    expected_text: str,
-) -> None:
+def test_install_command_error_exits_non_zero(tmp_path: Path, cli_args: list[str], expected_text: str) -> None:
     config_file = tmp_path / "err.json"
     runner = CliRunner()
     result = runner.invoke(install_command, [*cli_args, "--config-path", str(config_file)])

@@ -90,7 +90,7 @@ def is_dataclass(obj: "Any") -> "TypeGuard[DataclassProtocol]":
             return False
         return True
     try:
-        _ = type(obj).__dataclass_fields__  # pyright: ignore
+        _ = type(obj).__dataclass_fields__
     except AttributeError:
         return False
     return True

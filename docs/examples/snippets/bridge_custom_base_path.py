@@ -5,9 +5,7 @@ from litestar import Litestar
 
 from litestar_mcp import LitestarMCP, MCPConfig
 
-app = Litestar(
-    plugins=[LitestarMCP(MCPConfig(base_path="/api/mcp"))],
-)
+app = Litestar(plugins=[LitestarMCP(MCPConfig(base_path="/api/mcp"))])
 # --8<-- [end:example]
 
 

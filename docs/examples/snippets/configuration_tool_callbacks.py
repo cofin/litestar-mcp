@@ -21,12 +21,7 @@ async def after_tool_call(
     duration: float,
 ) -> None:
     _ = arguments, request, result
-    logger.info(
-        "mcp tool=%s duration=%0.4f failed=%s",
-        tool_name,
-        duration,
-        exception is not None,
-    )
+    logger.info("mcp tool=%s duration=%0.4f failed=%s", tool_name, duration, exception is not None)
 
 
 config = MCPConfig(after_tool_call=after_tool_call)

@@ -21,13 +21,7 @@ from litestar_mcp.core.jsonrpc import (
 )
 from litestar_mcp.core.serialization import decode_json, encode_json
 
-__all__ = (
-    "ACPConnection",
-    "ACPPeer",
-    "ACPTransport",
-    "NotificationHandler",
-    "RequestHandler",
-)
+__all__ = ("ACPConnection", "ACPPeer", "ACPTransport", "NotificationHandler", "RequestHandler")
 
 _logger = logging.getLogger(__name__)
 
@@ -55,13 +49,7 @@ class ACPPeer(Protocol):
         """Send an outbound JSON-RPC 2.0 notification."""
         ...
 
-    async def send_request(
-        self,
-        method: "str",
-        params: "Any" = None,
-        *,
-        timeout: "float | None" = None,
-    ) -> "Any":
+    async def send_request(self, method: "str", params: "Any" = None, *, timeout: "float | None" = None) -> "Any":
         """Send an outbound JSON-RPC 2.0 request and await the correlated response."""
         ...
 
@@ -88,6 +76,20 @@ class _PendingRequest:
 def _is_valid_request_id(value: "Any") -> "TypeGuard[int | str]":
     """Return True when value is a valid non-null, non-boolean JSON-RPC 2.0 id."""
     return isinstance(value, (int, str)) and not isinstance(value, bool)
+
+
+def _decode_jsonrpc_response(payload: "dict[str, Any]") -> "tuple[Any, ACPError | None]":
+    """Decode a JSON-RPC 2.0 response payload into `(result, error)`."""
+    if "error" in payload and payload["error"] is not None:
+        raw_error = payload["error"]
+        if isinstance(raw_error, dict):
+            raw_code = raw_error.get("code", INTERNAL_ERROR)
+            code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else INTERNAL_ERROR
+            return None, ACPError(
+                code=code, message=str(raw_error.get("message", "ACP error")), data=raw_error.get("data")
+            )
+        return None, ACPError(code=INTERNAL_ERROR, message="Malformed JSON-RPC error response")
+    return payload.get("result"), None
 
 
 class ACPConnection:
@@ -158,10 +160,7 @@ class ACPConnection:
         return self._task_group is not None
 
     def set_handlers(
-        self,
-        *,
-        on_request: "RequestHandler | None" = None,
-        on_notification: "NotificationHandler | None" = None,
+        self, *, on_request: "RequestHandler | None" = None, on_notification: "NotificationHandler | None" = None
     ) -> "None":
         """Attach or replace the inbound request and notification handlers.
 
@@ -189,13 +188,7 @@ class ACPConnection:
             payload["params"] = params
         await self._send_payload(payload)
 
-    async def send_request(
-        self,
-        method: "str",
-        params: "Any" = None,
-        *,
-        timeout: "float | None" = None,
-    ) -> "Any":
+    async def send_request(self, method: "str", params: "Any" = None, *, timeout: "float | None" = None) -> "Any":
         """Send an outbound JSON-RPC 2.0 request and await the correlated response.
 
         Args:
@@ -271,11 +264,7 @@ class ACPConnection:
             await self._transport.send_message(encoded)
 
     async def _send_error(
-        self,
-        msg_id: "int | str | None",
-        code: "int",
-        message: "str",
-        data: "Any | None" = None,
+        self, msg_id: "int | str | None", code: "int", message: "str", data: "Any | None" = None
     ) -> "None":
         error_obj: dict[str, Any] = {"code": code, "message": message}
         if data is not None:
@@ -361,31 +350,18 @@ class ACPConnection:
         if pending is None:
             _logger.debug("Ignoring ACP response for unknown request id: %r", raw_id)
             return
-        if "error" in payload and payload["error"] is not None:
-            raw_error = payload["error"]
-            if isinstance(raw_error, dict):
-                raw_code = raw_error.get("code", INTERNAL_ERROR)
-                code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else INTERNAL_ERROR
-                message = str(raw_error.get("message", "ACP error"))
-                data = raw_error.get("data")
-                pending.error = ACPError(code=code, message=message, data=data)
-            else:
-                pending.error = ACPError(code=INTERNAL_ERROR, message="Malformed JSON-RPC error response")
-        else:
-            pending.result = payload.get("result")
+        pending.result, pending.error = _decode_jsonrpc_response(payload)
         pending.event.set()
 
     async def _handle_request(self, req_id: "int | str", method: "str", params: "dict[str, Any]") -> "None":
         try:
             if self._on_request is None:
                 reflected = method[:_MAX_METHOD_REFLECTION_LEN]
-                await self._send_response_safe(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "error": {"code": METHOD_NOT_FOUND, "message": f"Method not found: {reflected}"},
-                    }
-                )
+                await self._send_response_safe({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": METHOD_NOT_FOUND, "message": f"Method not found: {reflected}"},
+                })
                 return
 
             try:
@@ -394,13 +370,11 @@ class ACPConnection:
                 await self._send_response_safe({"jsonrpc": "2.0", "id": req_id, "error": exc.to_dict()})
             except Exception:
                 _logger.exception("ACP request handler %r raised", method)
-                await self._send_response_safe(
-                    {
-                        "jsonrpc": "2.0",
-                        "id": req_id,
-                        "error": {"code": INTERNAL_ERROR, "message": "Internal error"},
-                    }
-                )
+                await self._send_response_safe({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": {"code": INTERNAL_ERROR, "message": "Internal error"},
+                })
             else:
                 await self._send_response_safe({"jsonrpc": "2.0", "id": req_id, "result": result})
         finally:

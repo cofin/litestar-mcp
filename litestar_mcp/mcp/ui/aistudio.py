@@ -106,11 +106,7 @@ class AIStudioExportResult(msgspec.Struct, frozen=True, kw_only=True):
 
 
 def _attach_descriptor_fields(
-    entry: "dict[str, Any]",
-    *,
-    title: "str | None",
-    icons: "list[dict[str, Any]] | None",
-    meta: "dict[str, Any] | None",
+    entry: "dict[str, Any]", *, title: "str | None", icons: "list[dict[str, Any]] | None", meta: "dict[str, Any] | None"
 ) -> "None":
     """Attach optional `title`, `icons`, and `_meta` fields onto an MCP descriptor."""
     if title is not None:
@@ -129,8 +125,7 @@ def _surface_id_from_uri(uri: "str", *, fallback: "str") -> "str":
 
 
 def _collect_surfaces(
-    tools: "tuple[dict[str, Any], ...]",
-    resources: "tuple[dict[str, Any], ...]",
+    tools: "tuple[dict[str, Any], ...]", resources: "tuple[dict[str, Any], ...]"
 ) -> "tuple[AIStudioSurfaceLink, ...]":
     """Extract linked A2UI and SEP-1865 UI surfaces from discovered tools and resources."""
     surfaces: list[AIStudioSurfaceLink] = []
@@ -205,9 +200,7 @@ def _collect_surfaces(
     return tuple(surfaces)
 
 
-def _resolve_app_and_plugin(
-    app_or_plugin: "Litestar | LitestarMCP | MCP",
-) -> "tuple[Litestar | None, LitestarMCP]":
+def _resolve_app_and_plugin(app_or_plugin: "Litestar | LitestarMCP | MCP") -> "tuple[Litestar | None, LitestarMCP]":
     """Resolve `(app_ref, plugin)` from a `Litestar`, `LitestarMCP`, or `MCP` object."""
     from litestar import Litestar
 
@@ -245,11 +238,7 @@ def _collect_resources(plugin: "LitestarMCP") -> "tuple[dict[str, Any], ...]":
             "uri": uri,
             "name": name,
             "description": render_description(
-                handler,
-                fn,
-                kind="resource",
-                fallback_name=name,
-                opt_keys=plugin.config.opt_keys,
+                handler, fn, kind="resource", fallback_name=name, opt_keys=plugin.config.opt_keys
             ),
             "mimeType": _resource_mime_type(handler, plugin.config, uri=uri),
         }
@@ -274,10 +263,7 @@ def _collect_resources(plugin: "LitestarMCP") -> "tuple[dict[str, Any], ...]":
             "mimeType": _resource_mime_type(template_entry.handler, plugin.config, uri=template_entry.template),
         }
         title, icons, meta = resolve_descriptor_fields(
-            template_entry.handler,
-            kind="resource",
-            opt_keys=plugin.config.opt_keys,
-            override_source=template_entry,
+            template_entry.handler, kind="resource", opt_keys=plugin.config.opt_keys, override_source=template_entry
         )
         _attach_descriptor_fields(template_dict, title=title, icons=icons, meta=meta)
         resources_list.append(template_dict)
@@ -307,9 +293,7 @@ def _collect_skills(plugin: "LitestarMCP") -> "tuple[dict[str, Any], ...]":
 
 
 def inspect_app_for_aistudio(
-    app_or_plugin: "Litestar | LitestarMCP | MCP",
-    *,
-    config: "AIStudioExportConfig | None" = None,
+    app_or_plugin: "Litestar | LitestarMCP | MCP", *, config: "AIStudioExportConfig | None" = None
 ) -> "AIStudioExportSpec":
     """Introspect a Litestar, `LitestarMCP`, or `MCP` application for AI Studio export.
 
@@ -411,9 +395,7 @@ def _validate_relative_export_path(rel_path: "str") -> "PurePosixPath":
 
 
 def render_aistudio_files(
-    spec: "AIStudioExportSpec",
-    *,
-    extra_files: "Mapping[str, str] | None" = None,
+    spec: "AIStudioExportSpec", *, extra_files: "Mapping[str, str] | None" = None
 ) -> "dict[str, str]":
     """Render and validate all relative POSIX file paths for an AI Studio Build project.
 
@@ -454,10 +436,7 @@ def render_aistudio_files(
 
 
 def _write_aistudio_zip(
-    output_path: "Path",
-    validated_entries: "list[tuple[PurePosixPath, str]]",
-    *,
-    overwrite: "bool",
+    output_path: "Path", validated_entries: "list[tuple[PurePosixPath, str]]", *, overwrite: "bool"
 ) -> "Path":
     """Write validated project files into a deterministic stdlib ZIP archive."""
     if output_path.is_symlink():
@@ -481,10 +460,7 @@ def _write_aistudio_zip(
 
 
 def _write_aistudio_dir(
-    output_path: "Path",
-    validated_entries: "list[tuple[PurePosixPath, str]]",
-    *,
-    overwrite: "bool",
+    output_path: "Path", validated_entries: "list[tuple[PurePosixPath, str]]", *, overwrite: "bool"
 ) -> "Path":
     """Validate directory symlinks/containment and write exported project files."""
     if output_path.is_symlink():
@@ -523,22 +499,6 @@ def _write_aistudio_dir(
     return root_resolved
 
 
-def _write_aistudio_files(
-    output_path: "Path",
-    files: "Mapping[str, str]",
-    *,
-    output_format: "Literal['dir', 'zip']",
-    overwrite: "bool",
-) -> "Path":
-    """Validate target filesystem invariants and write rendered project files safely."""
-    validated_entries: list[tuple[PurePosixPath, str]] = [
-        (_validate_relative_export_path(rel_path), content) for rel_path, content in sorted(files.items())
-    ]
-    if output_format == "zip":
-        return _write_aistudio_zip(output_path, validated_entries, overwrite=overwrite)
-    return _write_aistudio_dir(output_path, validated_entries, overwrite=overwrite)
-
-
 def export_aistudio_project(
     app_or_plugin: "Litestar | LitestarMCP | MCP",
     output_path: "str | Path",
@@ -574,7 +534,12 @@ def export_aistudio_project(
     resolved_format: Literal["dir", "zip"] = (
         "zip" if output_format == "zip" or (output_format == "auto" and target_path.suffix.lower() == ".zip") else "dir"
     )
-    written_path = _write_aistudio_files(target_path, files, output_format=resolved_format, overwrite=overwrite)
+    validated_entries = [(PurePosixPath(rel_path), content) for rel_path, content in files.items()]
+    written_path = (
+        _write_aistudio_zip(target_path, validated_entries, overwrite=overwrite)
+        if resolved_format == "zip"
+        else _write_aistudio_dir(target_path, validated_entries, overwrite=overwrite)
+    )
     return AIStudioExportResult(
         output_path=written_path,
         output_format=resolved_format,

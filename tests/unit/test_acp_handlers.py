@@ -5,16 +5,12 @@ import os
 import signal
 import sys
 import time
+import tomllib
 from pathlib import Path
 from typing import Any
 
 import anyio
 import pytest
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 from litestar_mcp.acp import handlers as acp_handlers_module
 from litestar_mcp.acp.handlers import (
@@ -46,12 +42,7 @@ def test_handlers_satisfy_runtime_protocols(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize(
     ("kwargs",),
-    [
-        ({"max_read_bytes": -1},),
-        ({"max_write_bytes": -1},),
-        ({"max_read_bytes": True},),
-        ({"max_write_bytes": False},),
-    ],
+    [({"max_read_bytes": -1},), ({"max_write_bytes": -1},), ({"max_read_bytes": True},), ({"max_write_bytes": False},)],
 )
 def test_workspace_fs_invalid_init_raises(tmp_path: Path, kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
@@ -71,11 +62,7 @@ def test_workspace_fs_invalid_init_raises(tmp_path: Path, kwargs: dict[str, Any]
     ],
 )
 async def test_workspace_fs_read_text_file_happy_paths(
-    tmp_path: Path,
-    rel_path: str,
-    line: int | None,
-    limit: int | None,
-    expected: str,
+    tmp_path: Path, rel_path: str, line: int | None, limit: int | None, expected: str
 ) -> None:
     sample = tmp_path / "sample.txt"
     sample.write_text("line1\nline2\nline3\nline4\n", encoding="utf-8")
@@ -88,11 +75,7 @@ async def test_workspace_fs_read_text_file_happy_paths(
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("target_rel", "content"),
-    [
-        ("direct.txt", "hello world"),
-        ("nested/deep/file.txt", "nested content\n"),
-    ],
+    ("target_rel", "content"), [("direct.txt", "hello world"), ("nested/deep/file.txt", "nested content\n")]
 )
 async def test_workspace_fs_write_text_file_happy_paths(tmp_path: Path, target_rel: str, content: str) -> None:
     handler = WorkspaceFilesystemHandler(tmp_path)
@@ -149,16 +132,7 @@ async def test_workspace_fs_blocks_escapes_and_symlinks(tmp_path: Path, case: st
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("line", "limit"),
-    [
-        (0, None),
-        (-1, None),
-        (None, -1),
-        (True, None),
-        (None, False),
-    ],
-)
+@pytest.mark.parametrize(("line", "limit"), [(0, None), (-1, None), (None, -1), (True, None), (None, False)])
 async def test_workspace_fs_read_invalid_slice_args(tmp_path: Path, line: int | None, limit: int | None) -> None:
     (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
     handler = WorkspaceFilesystemHandler(tmp_path)
@@ -191,14 +165,7 @@ async def test_workspace_fs_enforces_read_and_write_byte_limits(tmp_path: Path) 
     assert file_path.read_text(encoding="utf-8") == "0123456789"
 
 
-@pytest.mark.parametrize(
-    ("kwargs",),
-    [
-        ({"max_terminals": 0},),
-        ({"max_terminals": -2},),
-        ({"max_output_bytes": -1},),
-    ],
-)
+@pytest.mark.parametrize(("kwargs",), [({"max_terminals": 0},), ({"max_terminals": -2},), ({"max_output_bytes": -1},)])
 def test_subprocess_terminal_invalid_init_raises(tmp_path: Path, kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         SubprocessTerminalHandler(tmp_path, **kwargs)
@@ -208,8 +175,7 @@ def test_subprocess_terminal_invalid_init_raises(tmp_path: Path, kwargs: dict[st
 async def test_subprocess_terminal_create_output_wait_and_release(tmp_path: Path) -> None:
     async with SubprocessTerminalHandler(tmp_path) as handler:
         tid = await handler.create(
-            sys.executable,
-            args=["-c", "import sys; print('stdout-ok'); print('stderr-ok', file=sys.stderr)"],
+            sys.executable, args=["-c", "import sys; print('stdout-ok'); print('stderr-ok', file=sys.stderr)"]
         )
         exit_result = await handler.wait_for_exit(tid)
         assert exit_result.exit_code == 0
@@ -237,19 +203,8 @@ async def test_subprocess_terminal_nonzero_exit_code(tmp_path: Path) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("output_byte_limit", "payload_expr"),
-    [
-        (32, "'A' * 200"),
-        (16, "'é' * 30"),
-        (0, "'hello'"),
-    ],
-)
-async def test_subprocess_terminal_output_truncation(
-    tmp_path: Path,
-    output_byte_limit: int,
-    payload_expr: str,
-) -> None:
+@pytest.mark.parametrize(("output_byte_limit", "payload_expr"), [(32, "'A' * 200"), (16, "'é' * 30"), (0, "'hello'")])
+async def test_subprocess_terminal_output_truncation(tmp_path: Path, output_byte_limit: int, payload_expr: str) -> None:
     async with SubprocessTerminalHandler(tmp_path, max_output_bytes=1024) as handler:
         tid = await handler.create(
             sys.executable,
@@ -275,8 +230,7 @@ async def test_subprocess_terminal_command_allowlist(tmp_path: Path) -> None:
 
 @pytest.mark.anyio
 async def test_subprocess_terminal_env_allowlist_filters_inherited_and_agent_env(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("ACP_TEST_INHERITED_ALLOWED", "keep-me")
     monkeypatch.setenv("ACP_TEST_INHERITED_BLOCKED", "drop-me")
@@ -294,10 +248,7 @@ async def test_subprocess_terminal_env_allowlist_filters_inherited_and_agent_env
                     "print(json.dumps({k: os.environ.get(k) for k in keys}))"
                 ),
             ],
-            env={
-                "ACP_TEST_AGENT_ALLOWED": "agent-ok",
-                "ACP_TEST_AGENT_BLOCKED": "agent-nope",
-            },
+            env={"ACP_TEST_AGENT_ALLOWED": "agent-ok", "ACP_TEST_AGENT_BLOCKED": "agent-nope"},
         )
         await handler.wait_for_exit(tid)
         out = await handler.output(tid)
@@ -381,9 +332,7 @@ async def test_subprocess_terminal_unknown_id_raises_key_error(tmp_path: Path, m
 @pytest.mark.anyio
 @pytest.mark.parametrize("action", ["wait_for_exit", "kill"])
 async def test_subprocess_terminal_returns_promptly_when_grandchild_holds_stdout(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    action: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, action: str
 ) -> None:
     """wait_for_exit, kill, and output stay bounded when a grandchild inherits stdout after child exit."""
     monkeypatch.setattr(acp_handlers_module, "_RELEASE_GRACE_SECONDS", 0.2)

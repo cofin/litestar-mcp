@@ -47,13 +47,7 @@ def test_mcp_resource_decorator_storage() -> "None":
 
 
 def test_mcp_tool_stores_description_kwargs() -> "None":
-    @mcp_tool(
-        "t",
-        description="d",
-        agent_instructions="ai",
-        when_to_use="wtu",
-        returns="r",
-    )
+    @mcp_tool("t", description="d", agent_instructions="ai", when_to_use="wtu", returns="r")
     @get("/", sync_to_thread=False)
     def handler() -> "str":
         return ""
@@ -67,13 +61,7 @@ def test_mcp_tool_stores_description_kwargs() -> "None":
 
 
 def test_mcp_resource_stores_description_kwargs() -> "None":
-    @mcp_resource(
-        "r",
-        description="d",
-        agent_instructions="ai",
-        when_to_use="wtu",
-        returns="ret",
-    )
+    @mcp_resource("r", description="d", agent_instructions="ai", when_to_use="wtu", returns="ret")
     @get("/", sync_to_thread=False)
     def handler() -> "str":
         return ""
@@ -194,9 +182,7 @@ def test_opt_true_registers_primitives_under_function_names() -> "None":
     ],
 )
 def test_classify_resource_uri(
-    uri: "str | None",
-    uri_template: "str | None",
-    expected: "tuple[str | None, str | None]",
+    uri: "str | None", uri_template: "str | None", expected: "tuple[str | None, str | None]"
 ) -> "None":
     assert classify_resource_uri(uri=uri, uri_template=uri_template) == expected
 
@@ -209,9 +195,7 @@ def test_classify_resource_uri(
     ],
 )
 def test_mcp_resource_static_uri_classification_and_discovery(
-    res_name: "str",
-    kwargs: "dict[str, Any]",
-    expected_uri: "str",
+    res_name: "str", kwargs: "dict[str, Any]", expected_uri: "str"
 ) -> "None":
     @mcp_resource(res_name, **kwargs)
     @get("/static", sync_to_thread=False)
@@ -237,9 +221,7 @@ def test_mcp_resource_static_uri_classification_and_discovery(
     ],
 )
 def test_mcp_resource_template_uri_classification_and_discovery(
-    res_name: "str",
-    kwargs: "dict[str, Any]",
-    expected_template: "str",
+    res_name: "str", kwargs: "dict[str, Any]", expected_template: "str"
 ) -> "None":
     @mcp_resource(res_name, **kwargs)
     @get("/items/{item_id:str}", sync_to_thread=False)
@@ -289,9 +271,7 @@ def test_mcp_resource_without_uri_omits_uri_keys() -> "None":
     ],
 )
 def test_mcp_resource_rejects_invalid_or_conflicting_uris(
-    uri: "str | None",
-    uri_template: "str | None",
-    expected_match: "str",
+    uri: "str | None", uri_template: "str | None", expected_match: "str"
 ) -> "None":
     with pytest.raises(ValueError, match=expected_match):
         mcp_resource("bad", uri=uri, uri_template=uri_template)
@@ -305,8 +285,7 @@ def test_mcp_resource_rejects_invalid_or_conflicting_uris(
     ],
 )
 def test_route_opt_brace_free_uri_registers_strictly_as_static_resource(
-    res_name: "str",
-    opt_kwargs: "dict[str, Any]",
+    res_name: "str", opt_kwargs: "dict[str, Any]"
 ) -> "None":
     @get("/cfg-opt", mcp_resource=res_name, sync_to_thread=False, **opt_kwargs)
     def cfg_opt_handler() -> "dict[str, bool]":
@@ -327,8 +306,7 @@ def test_route_opt_brace_free_uri_registers_strictly_as_static_resource(
     ],
 )
 def test_plugin_discovery_rejects_invalid_or_conflicting_resource_opts(
-    opt_kwargs: "dict[str, Any]",
-    expected_match: "str",
+    opt_kwargs: "dict[str, Any]", expected_match: "str"
 ) -> "None":
     @get("/conflict", mcp_resource="conflict", sync_to_thread=False, **opt_kwargs)
     def conflict_handler() -> "str":
@@ -344,13 +322,7 @@ def test_plugin_discovery_rejects_conflicting_metadata_uri_keys() -> "None":
         return "x"
 
     set_mcp_metadata(
-        dual_handler,
-        {
-            "type": "resource",
-            "name": "dual",
-            "resource_uri": "ui://a",
-            "resource_template": "ui://{b}",
-        },
+        dual_handler, {"type": "resource", "name": "dual", "resource_uri": "ui://a", "resource_template": "ui://{b}"}
     )
     with pytest.raises(ValueError, match="Cannot specify both"):
         Litestar(route_handlers=[dual_handler], plugins=[LitestarMCP()])
@@ -427,9 +399,7 @@ def test_mcp_tool_deep_copies_mutable_output_schema_mapping() -> None:
     ids=["str", "int", "list", "string_schema", "array_schema", "empty_dict", "dangling_ref", "cyclic_ref"],
 )
 def test_mcp_tool_rejects_invalid_output_schema(
-    bad_schema: Any,
-    exc_type: type[Exception],
-    expected_match: str,
+    bad_schema: Any, exc_type: type[Exception], expected_match: str
 ) -> None:
     with pytest.raises(exc_type, match=expected_match):
         mcp_tool("invalid_tool", output_schema=bad_schema)

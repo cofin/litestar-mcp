@@ -75,7 +75,7 @@ Identity-Aware Proxy verifies users at the load balancer and sends a signed JWT 
 
 If your app already uses `litestar-security`, configure `GoogleIAPConfig` directly on `SecurityConfig` instead of writing custom verification middleware. See [First-Party litestar-security Integration](litestar-security.md) for setup details.
 
-When writing custom Litestar middleware, fetch Google's public JWKS over `httpx2` and verify the signature, issuer, and backend audience:
+When writing custom Litestar middleware, fetch Google's public JWKS over `httpx` and verify the signature, issuer, and backend audience:
 
 === "IAP Middleware"
 

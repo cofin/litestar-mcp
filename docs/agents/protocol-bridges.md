@@ -74,12 +74,12 @@ Once the plugin is attached to an app, bridged local tools dispatch through `exe
 To load tools from an external Streamable HTTP server, pass an `MCPStreamableHTTPClient` to `discover_mcp_tools`:
 
 ```python title="remote_tools.py"
-import httpx2
+import httpx
 from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 from litestar_mcp.agent import Agent, discover_mcp_tools
 
 
-async def build_remote_agent(http_client: httpx2.AsyncClient) -> Agent:
+async def build_remote_agent(http_client: httpx.AsyncClient) -> Agent:
     """Discover remote MCP tools over HTTP and attach them to an agent."""
     mcp_client = MCPStreamableHTTPClient(
         endpoint="https://mcp.internal.example.com/mcp",

@@ -26,9 +26,9 @@ from litestar_mcp.core.serialization import to_json
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from typing import Self
 
-    import httpx2
-    from typing_extensions import Self
+    import httpx
 
     from litestar_mcp.agent.models import GenerationOptions, ServiceTier
     from litestar_mcp.agent.spec import AgentMessage, ContentPart
@@ -42,11 +42,7 @@ _HTTP_OVERLOADED = 529
 _TERMINAL_EVENTS: "frozenset[str]" = frozenset({"response.completed", "response.failed", "response.incomplete"})
 _AZURE_TRUSTED_SUFFIXES: "tuple[str, ...]" = (".openai.azure.com", ".services.ai.azure.com")
 _SUPPORTED_SERVICE_TIERS: "tuple[str, ...]" = ("flex", "standard", "priority")
-_SERVICE_TIER_MAP: "dict[str, str]" = {
-    "flex": "flex",
-    "standard": "default",
-    "priority": "priority",
-}
+_SERVICE_TIER_MAP: "dict[str, str]" = {"flex": "flex", "standard": "default", "priority": "priority"}
 _ERROR_STATUS_MAP: "dict[str, int]" = {
     "overloaded": _HTTP_OVERLOADED,
     "overloaded_error": _HTTP_OVERLOADED,
@@ -80,7 +76,7 @@ class OpenAIProvider:
         reasoning: "OpenAIReasoning | None" = None,
         service_tier: "ServiceTier | None" = None,
         prompt_cache_key: "str | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
     ) -> "None":
@@ -160,12 +156,7 @@ class OpenAIProvider:
         if options is not None and options.response_schema is not None:
             schema_name, unwrapped_schema = normalize_output_schema(options.response_schema)
             payload["text"] = {
-                "format": {
-                    "type": "json_schema",
-                    "name": schema_name,
-                    "schema": unwrapped_schema,
-                    "strict": True,
-                }
+                "format": {"type": "json_schema", "name": schema_name, "schema": unwrapped_schema, "strict": True}
             }
         effective_cache_key = (
             options.cache_key if options is not None and options.cache_key is not None else self.prompt_cache_key
@@ -244,12 +235,7 @@ class OpenAIProvider:
         elif message.content:
             items.append({"role": message.role, "content": message.content})
         items.extend(
-            {
-                "type": "function_call",
-                "call_id": call.call_id,
-                "name": call.name,
-                "arguments": to_json(call.arguments),
-            }
+            {"type": "function_call", "call_id": call.call_id, "name": call.name, "arguments": to_json(call.arguments)}
             for call in message.tool_calls
         )
         return items
@@ -270,7 +256,7 @@ class AzureOpenAIProvider(OpenAIProvider):
         reasoning: "OpenAIReasoning | None" = None,
         service_tier: "ServiceTier | None" = None,
         prompt_cache_key: "str | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
     ) -> "None":
@@ -373,7 +359,7 @@ class _ResponsesDialectState:
             raise ProviderStreamError(msg)
         return self._summary
 
-    def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+    def map_error_status(self, status_code: "int", headers: "httpx.Headers", body: "bytes") -> "int | None":
         if status_code == _HTTP_OVERLOADED:
             return _HTTP_OVERLOADED
         if not body:
@@ -384,12 +370,7 @@ class _ResponsesDialectState:
             return None
         return _resolve_error_status(parsed)
 
-    def _build_terminal(
-        self,
-        kind: "str",
-        raw_response: "Any",
-        out: "list[ModelDelta]",
-    ) -> "ProviderStreamSummary":
+    def _build_terminal(self, kind: "str", raw_response: "Any", out: "list[ModelDelta]") -> "ProviderStreamSummary":
         response = raw_response if isinstance(raw_response, dict) else {}
         raw_status = response.get("status")
         status = raw_status if isinstance(raw_status, str) and raw_status else kind.rsplit(".", 1)[-1]
@@ -398,12 +379,7 @@ class _ResponsesDialectState:
         model = raw_model if isinstance(raw_model, str) else None
 
         if kind != "response.completed" or status != "completed":
-            return ProviderStreamSummary(
-                finish_reason=status,
-                response_model=model,
-                usage=usage,
-                complete=False,
-            )
+            return ProviderStreamSummary(finish_reason=status, response_model=model, usage=usage, complete=False)
 
         raw_output = response.get("output")
         if raw_output is None:

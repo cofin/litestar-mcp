@@ -12,10 +12,7 @@ from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCError, JSONRPCError
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.config import A2UI_EXTENSION, A2UI_MIME_TYPE, UI_EXTENSION, UI_MIME_TYPE, A2UIConfig
 from litestar_mcp.mcp.executor import MCPToolErrorResult
-from litestar_mcp.mcp.service import (
-    MISSING_REQUIRED_CLIENT_CAPABILITY,
-    MCPRequestContext,
-)
+from litestar_mcp.mcp.service import MISSING_REQUIRED_CLIENT_CAPABILITY, MCPRequestContext
 from litestar_mcp.mcp.ui.a2ui import (
     A2UI_BASIC_CATALOG_ID,
     A2UI_PROTOCOL_VERSION,
@@ -40,9 +37,7 @@ SAMPLE_MESSAGE = A2UIMessage(
 
 
 async def _init_2025_session(
-    client: AsyncTestClient[Any],
-    *,
-    capabilities: dict[str, Any] | None = None,
+    client: AsyncTestClient[Any], *, capabilities: dict[str, Any] | None = None
 ) -> tuple[str, dict[str, str]]:
     resp = await client.post(
         "/mcp",
@@ -106,10 +101,7 @@ async def test_dual_ui_tool_listing_exposes_both_a2ui_and_sep1865_meta() -> None
         "ui": {"resourceUri": "ui://cards/order.html"},
     }
     assert tools_by_name["report_view"]["_meta"] == {
-        A2UI_EXTENSION: {
-            "resourceUri": "a2ui://reports/view",
-            "mimeType": A2UI_MIME_TYPE,
-        },
+        A2UI_EXTENSION: {"resourceUri": "a2ui://reports/view", "mimeType": A2UI_MIME_TYPE},
         "ui": {"resourceUri": "ui://reports/view.html"},
     }
 
@@ -150,10 +142,7 @@ async def test_per_call_a2ui_result_channels_and_surface_id_propagation() -> Non
     @get(
         "/plain-dict-card",
         mcp_tool="plain_dict_card",
-        mcp_tool_meta=a2ui_tool_meta(
-            resource_uri="a2ui://cards/order",
-            structured_content_surface_id="order_card",
-        ),
+        mcp_tool_meta=a2ui_tool_meta(resource_uri="a2ui://cards/order", structured_content_surface_id="order_card"),
         sync_to_thread=False,
     )
     def plain_dict_card() -> dict[str, Any]:
@@ -266,9 +255,7 @@ async def test_per_call_a2ui_result_channels_and_surface_id_propagation() -> Non
     ],
 )
 async def test_filter_app_only_tools_honors_a2ui_and_sep1865_capabilities(
-    protocol: str,
-    caps: dict[str, Any],
-    expected_names: set[str],
+    protocol: str, caps: dict[str, Any], expected_names: set[str]
 ) -> None:
     """Hide app-only and reserved `a2ui_*` tools when both UI capability extensions are absent."""
 
@@ -288,26 +275,18 @@ async def test_filter_app_only_tools_honors_a2ui_and_sep1865_capabilities(
     def handle_action(args: dict[str, Any], ctx: MCPRequestContext) -> dict[str, Any]:
         return {"handled": args}
 
-    cfg = MCPConfig(
-        cache_scope="public",
-        filter_app_only_tools=True,
-        a2ui=A2UIConfig(action_handler=handle_action),
-    )
+    cfg = MCPConfig(cache_scope="public", filter_app_only_tools=True, a2ui=A2UIConfig(action_handler=handle_action))
     app = Litestar(route_handlers=[public_tool, app_only_a2ui], plugins=[LitestarMCP(cfg)])
 
     async with AsyncTestClient(app=app) as client:
         if protocol == "2026-07-28":
             resp = await mcp_post_async(
-                client,
-                "tools/list",
-                {"_meta": {"io.modelcontextprotocol/clientCapabilities": caps}},
+                client, "tools/list", {"_meta": {"io.modelcontextprotocol/clientCapabilities": caps}}
             )
         else:
             _, headers_2025 = await _init_2025_session(client, capabilities=caps)
             resp = await client.post(
-                "/mcp",
-                json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-                headers=headers_2025,
+                "/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}, headers=headers_2025
             )
             await client.delete("/mcp", headers=headers_2025)
 
@@ -326,10 +305,7 @@ async def test_filter_app_only_tools_honors_a2ui_and_sep1865_capabilities(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", A2UI_RESERVED_TOOLS)
 @pytest.mark.parametrize("handler_mode", ["sync", "async"])
-async def test_reserved_a2ui_tools_capability_enforcement_and_dispatch(
-    tool_name: str,
-    handler_mode: str,
-) -> None:
+async def test_reserved_a2ui_tools_capability_enforcement_and_dispatch(tool_name: str, handler_mode: str) -> None:
     """Enforce UI capability checks (-32021 / -32602) and invoke sync/async reserved handlers with live context."""
     observed: list[tuple[dict[str, Any], dict[str, Any] | None, MCPRequestContext | None]] = []
 
@@ -353,11 +329,7 @@ async def test_reserved_a2ui_tools_capability_enforcement_and_dispatch(
     data_model = {"surfaceId": "s1", "count": 7}
 
     async with AsyncTestClient(app=app) as client:
-        modern_denied = await mcp_post_async(
-            client,
-            "tools/call",
-            {"name": tool_name, "arguments": sample_args},
-        )
+        modern_denied = await mcp_post_async(client, "tools/call", {"name": tool_name, "arguments": sample_args})
         assert modern_denied.status_code == 400
         modern_error = modern_denied.json()["error"]
         assert modern_error["code"] == MISSING_REQUIRED_CLIENT_CAPABILITY
@@ -388,7 +360,7 @@ async def test_reserved_a2ui_tools_capability_enforcement_and_dispatch(
                 "arguments": sample_args,
                 "_meta": {
                     "io.modelcontextprotocol/clientCapabilities": {
-                        "extensions": {A2UI_EXTENSION: {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID]}},
+                        "extensions": {A2UI_EXTENSION: {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID]}}
                     },
                     A2UI_RENDERER_DATA_MODEL_META_KEY: data_model,
                 },
@@ -397,15 +369,10 @@ async def test_reserved_a2ui_tools_capability_enforcement_and_dispatch(
         assert modern_ok.status_code == 200
         modern_result = modern_ok.json()["result"]
         assert modern_result["isError"] is False
-        assert modern_result["structuredContent"] == {
-            "tool": tool_name,
-            "dataModel": data_model,
-            "args": sample_args,
-        }
+        assert modern_result["structuredContent"] == {"tool": tool_name, "dataModel": data_model, "args": sample_args}
 
         _, a2ui_headers = await _init_2025_session(
-            client,
-            capabilities={"extensions": {A2UI_EXTENSION: {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID]}}},
+            client, capabilities={"extensions": {A2UI_EXTENSION: {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID]}}}
         )
         legacy_a2ui_ok = await client.post(
             "/mcp",
@@ -422,8 +389,7 @@ async def test_reserved_a2ui_tools_capability_enforcement_and_dispatch(
         assert legacy_a2ui_ok.json()["result"]["isError"] is False
 
         _, sep_headers = await _init_2025_session(
-            client,
-            capabilities={"extensions": {UI_EXTENSION: {"mimeTypes": [UI_MIME_TYPE]}}},
+            client, capabilities={"extensions": {UI_EXTENSION: {"mimeTypes": [UI_MIME_TYPE]}}}
         )
         legacy_sep_ok = await client.post(
             "/mcp",
@@ -475,13 +441,7 @@ async def test_route_registered_reserved_tool_enforces_app_visibility_and_capabi
         visible_list = await mcp_post_async(
             client,
             "tools/list",
-            {
-                "_meta": {
-                    "io.modelcontextprotocol/clientCapabilities": {
-                        "extensions": {A2UI_EXTENSION: {}},
-                    },
-                },
-            },
+            {"_meta": {"io.modelcontextprotocol/clientCapabilities": {"extensions": {A2UI_EXTENSION: {}}}}},
         )
         assert visible_list.status_code == 200
         listed_tools = visible_list.json()["result"]["tools"]
@@ -492,9 +452,7 @@ async def test_route_registered_reserved_tool_enforces_app_visibility_and_capabi
         }
 
         denied_resp = await mcp_post_async(
-            client,
-            "tools/call",
-            {"name": "a2ui_action", "arguments": {"name": "click", "surface_id": "s1"}},
+            client, "tools/call", {"name": "a2ui_action", "arguments": {"name": "click", "surface_id": "s1"}}
         )
         assert denied_resp.status_code == 400
         assert denied_resp.json()["error"]["code"] == MISSING_REQUIRED_CLIENT_CAPABILITY
@@ -520,11 +478,7 @@ async def test_route_registered_reserved_tool_enforces_app_visibility_and_capabi
             {
                 "name": "a2ui_action",
                 "arguments": {"name": "click", "surface_id": "s1"},
-                "_meta": {
-                    "io.modelcontextprotocol/clientCapabilities": {
-                        "extensions": {A2UI_EXTENSION: {}},
-                    },
-                },
+                "_meta": {"io.modelcontextprotocol/clientCapabilities": {"extensions": {A2UI_EXTENSION: {}}}},
             },
         )
         assert allowed_resp.status_code == 200
@@ -566,14 +520,11 @@ async def test_reserved_a2ui_handler_edge_cases() -> None:
         "io.modelcontextprotocol/clientCapabilities": {"extensions": {A2UI_EXTENSION: {}}}
     }
     enabled_app = Litestar(
-        route_handlers=[],
-        plugins=[LitestarMCP(MCPConfig(a2ui=A2UIConfig(action_handler=error_action)))],
+        route_handlers=[], plugins=[LitestarMCP(MCPConfig(a2ui=A2UIConfig(action_handler=error_action)))]
     )
     async with AsyncTestClient(app=enabled_app) as client:
         non_dict_resp = await mcp_post_async(
-            client,
-            "tools/call",
-            {"name": "a2ui_action", "arguments": ["not-an-object"], "_meta": a2ui_caps_meta},
+            client, "tools/call", {"name": "a2ui_action", "arguments": ["not-an-object"], "_meta": a2ui_caps_meta}
         )
         assert non_dict_resp.status_code == 200
         assert non_dict_resp.json()["result"]["isError"] is True
@@ -582,18 +533,14 @@ async def test_reserved_a2ui_handler_edge_cases() -> None:
         }
 
         tool_err_resp = await mcp_post_async(
-            client,
-            "tools/call",
-            {"name": "a2ui_action", "arguments": {"mode": "tool_error"}, "_meta": a2ui_caps_meta},
+            client, "tools/call", {"name": "a2ui_action", "arguments": {"mode": "tool_error"}, "_meta": a2ui_caps_meta}
         )
         assert tool_err_resp.status_code == 200
         assert tool_err_resp.json()["result"]["isError"] is True
         assert decode_json(tool_err_resp.json()["result"]["content"][0]["text"]) == {"error": "domain failure"}
 
         exc_resp = await mcp_post_async(
-            client,
-            "tools/call",
-            {"name": "a2ui_action", "arguments": {"mode": "exception"}, "_meta": a2ui_caps_meta},
+            client, "tools/call", {"name": "a2ui_action", "arguments": {"mode": "exception"}, "_meta": a2ui_caps_meta}
         )
         assert exc_resp.status_code == 200
         assert exc_resp.json()["result"]["isError"] is True
@@ -609,22 +556,15 @@ async def test_reserved_a2ui_handler_edge_cases() -> None:
         assert rpc_resp.json()["error"]["message"] == "explicit rpc failure"
 
     disabled_app = Litestar(
-        route_handlers=[],
-        plugins=[LitestarMCP(MCPConfig(a2ui=A2UIConfig(enabled=False, action_handler=error_action)))],
+        route_handlers=[], plugins=[LitestarMCP(MCPConfig(a2ui=A2UIConfig(enabled=False, action_handler=error_action)))]
     )
     async with AsyncTestClient(app=disabled_app) as client:
-        list_resp = await mcp_post_async(
-            client,
-            "tools/list",
-            {"_meta": a2ui_caps_meta},
-        )
+        list_resp = await mcp_post_async(client, "tools/list", {"_meta": a2ui_caps_meta})
         assert list_resp.status_code == 200
         assert list_resp.json()["result"]["tools"] == []
 
         call_resp = await mcp_post_async(
-            client,
-            "tools/call",
-            {"name": "a2ui_action", "arguments": {}, "_meta": a2ui_caps_meta},
+            client, "tools/call", {"name": "a2ui_action", "arguments": {}, "_meta": a2ui_caps_meta}
         )
         assert call_resp.status_code == 400
         assert call_resp.json()["error"]["code"] == INVALID_PARAMS

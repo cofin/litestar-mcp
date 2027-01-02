@@ -35,29 +35,17 @@ def _tool_error_data(err: "MCPToolErrorResult") -> "dict[str, Any]":
 
 def mcp_error_for_prompt_execution(err: "MCPToolErrorResult") -> "JSONRPCError":
     """Map prompt handler execution failures to an internal JSON-RPC error."""
-    return JSONRPCError(
-        code=INTERNAL_ERROR,
-        message="Prompt execution failed",
-        data=_tool_error_data(err),
-    )
+    return JSONRPCError(code=INTERNAL_ERROR, message="Prompt execution failed", data=_tool_error_data(err))
 
 
 def mcp_error_for_resource_not_found(uri: "str") -> "JSONRPCError":
     """Return the MCP resources/read not-found error."""
-    return JSONRPCError(
-        code=RESOURCE_NOT_FOUND,
-        message="Resource not found",
-        data={"uri": uri},
-    )
+    return JSONRPCError(code=RESOURCE_NOT_FOUND, message="Resource not found", data={"uri": uri})
 
 
 def mcp_error_for_skill_not_found(uri: "str") -> "JSONRPCError":
     """Return the MCP skills/get not-found error."""
-    return JSONRPCError(
-        code=RESOURCE_NOT_FOUND,
-        message="Skill not found",
-        data={"uri": uri},
-    )
+    return JSONRPCError(code=RESOURCE_NOT_FOUND, message="Skill not found", data={"uri": uri})
 
 
 def mcp_error_for_skill_file_unreadable(uri: "str") -> "JSONRPCError":
@@ -66,17 +54,11 @@ def mcp_error_for_skill_file_unreadable(uri: "str") -> "JSONRPCError":
     The underlying ``OSError`` is not forwarded because its text carries the
     server's filesystem path.
     """
-    return JSONRPCError(
-        code=INTERNAL_ERROR,
-        message="Resource read failed",
-        data={"uri": uri},
-    )
+    return JSONRPCError(code=INTERNAL_ERROR, message="Resource read failed", data={"uri": uri})
 
 
 def mcp_error_for_resource_read(
-    err: "MCPToolErrorResult | Exception",
-    *,
-    detail: "str | None" = None,
+    err: "MCPToolErrorResult | Exception", *, detail: "str | None" = None
 ) -> "JSONRPCError":
     """Map resource read failures to an internal JSON-RPC error without leaking raw exception text."""
     if isinstance(err, MCPToolErrorResult):
@@ -85,8 +67,4 @@ def mcp_error_for_resource_read(
         data = {"error": type(err).__name__}
         if detail is not None:
             data["detail"] = detail
-    return JSONRPCError(
-        code=INTERNAL_ERROR,
-        message="Resource read failed",
-        data=data,
-    )
+    return JSONRPCError(code=INTERNAL_ERROR, message="Resource read failed", data=data)

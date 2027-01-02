@@ -100,18 +100,13 @@ async def test_registry_notify_resources_list_changed(registry: "Registry") -> "
     ],
 )
 async def test_registry_notify_resource_updated_owner_scoping(
-    registry: "Registry",
-    subscriber_owner: "str | None",
-    publish_owner: "str | None",
-    expect_delivered: "bool",
+    registry: "Registry", subscriber_owner: "str | None", publish_owner: "str | None", expect_delivered: "bool"
 ) -> "None":
     subscription_manager = SubscriptionManager()
     registry.set_subscription_manager(subscription_manager)
 
     stream_id, stream = await subscription_manager.open_session_stream(
-        session_id="sess-1",
-        owner_id=subscriber_owner,
-        notifications={"resourceSubscriptions": ["doc://1"]},
+        session_id="sess-1", owner_id=subscriber_owner, notifications={"resourceSubscriptions": ["doc://1"]}
     )
 
     await registry.notify_resource_updated("doc://1", owner_id=publish_owner)
@@ -172,10 +167,7 @@ async def test_registry_publish_notification_owner_and_session(
     s1_bob_id, s1_bob_stream = await manager.open_session_stream(session_id="sess-1", owner_id="user:bob")
 
     await registry.publish_notification(
-        "notifications/message",
-        {"level": "error", "data": "ok"},
-        owner_id=target_owner,
-        session_id=target_session,
+        "notifications/message", {"level": "error", "data": "ok"}, owner_id=target_owner, session_id=target_session
     )
 
     if expect_s1_alice:

@@ -50,11 +50,7 @@ def _make_card() -> AgentCard:
         skills=[AgentSkill(id="ui", name="UI", description="Render UI", tags=["ui"])],
         capabilities=AgentCapabilities(streaming=True),
         supported_interfaces=[
-            AgentInterface(
-                url="https://example.com/a2a",
-                protocol_binding="JSONRPC",
-                protocol_version="1.0",
-            )
+            AgentInterface(url="https://example.com/a2a", protocol_binding="JSONRPC", protocol_version="1.0")
         ],
     )
 
@@ -86,14 +82,7 @@ def test_a2a_a2ui_constants_and_config_normalization() -> None:
 
 @pytest.mark.parametrize(
     "bad_catalogs",
-    [
-        "https://a2ui.org/cat.json",
-        b"https://a2ui.org/cat.json",
-        "",
-        [""],
-        ["   "],
-        [A2UI_BASIC_CATALOG_ID, 42],
-    ],
+    ["https://a2ui.org/cat.json", b"https://a2ui.org/cat.json", "", [""], ["   "], [A2UI_BASIC_CATALOG_ID, 42]],
 )
 def test_a2a_a2ui_config_rejects_invalid_catalog_ids(bad_catalogs: Any) -> None:
     with pytest.raises(ValueError, match="supported_catalog_ids"):
@@ -126,10 +115,7 @@ def test_build_a2ui_agent_extension_default_and_custom() -> None:
     default_dict = cast("dict[str, Any]", MessageToDict(default_ext))
     assert default_ext.uri == A2UI_A2A_EXTENSION
     assert default_ext.required is False
-    assert default_dict["params"] == {
-        "supportedCatalogIds": [A2UI_BASIC_CATALOG_ID],
-        "acceptsInlineCatalogs": False,
-    }
+    assert default_dict["params"] == {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID], "acceptsInlineCatalogs": False}
 
     custom_cfg = A2AA2UIConfig(
         supported_catalog_ids=[A2UI_BASIC_CATALOG_ID, A2UI_MCP_CATALOG_ID],
@@ -213,7 +199,7 @@ def test_parse_a2a_extension_headers_rejects_invalid_inputs(bad_headers: Any) ->
 
 
 def test_extract_a2a_a2ui_capabilities_and_data_model_protobuf_and_mapping() -> None:
-    caps_payload = {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID], "inlineCatalogs": []}
+    caps_payload: dict[str, Any] = {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID], "inlineCatalogs": []}
     model_payload = {"user": {"name": "Ada"}, "count": 3}
 
     proto_msg = ParseDict(
@@ -221,10 +207,7 @@ def test_extract_a2a_a2ui_capabilities_and_data_model_protobuf_and_mapping() -> 
             "messageId": "msg-1",
             "role": "ROLE_USER",
             "parts": [{"text": "render card"}],
-            "metadata": {
-                A2UI_RENDERER_CAPABILITIES_KEY: caps_payload,
-                A2UI_RENDERER_DATA_MODEL_KEY: model_payload,
-            },
+            "metadata": {A2UI_RENDERER_CAPABILITIES_KEY: caps_payload, A2UI_RENDERER_DATA_MODEL_KEY: model_payload},
         },
         Message(),
     )
@@ -235,14 +218,12 @@ def test_extract_a2a_a2ui_capabilities_and_data_model_protobuf_and_mapping() -> 
     assert extracted_model == model_payload
 
     nested_flag: dict[str, Any] = {"flag": True}
-    dict_msg = MappingProxyType(
-        {
-            "metadata": {
-                A2UI_RENDERER_CAPABILITIES_KEY: {"supportedCatalogIds": [A2UI_MCP_CATALOG_ID]},
-                A2UI_RENDERER_DATA_MODEL_KEY: {"nested": nested_flag},
-            }
+    dict_msg = MappingProxyType({
+        "metadata": {
+            A2UI_RENDERER_CAPABILITIES_KEY: {"supportedCatalogIds": [A2UI_MCP_CATALOG_ID]},
+            A2UI_RENDERER_DATA_MODEL_KEY: {"nested": nested_flag},
         }
-    )
+    })
     dict_caps = extract_a2a_a2ui_capabilities(dict_msg)
     dict_model = extract_a2a_a2ui_data_model(dict_msg)
     assert dict_caps == {"supportedCatalogIds": [A2UI_MCP_CATALOG_ID]}
@@ -273,8 +254,7 @@ def test_encode_and_decode_a2ui_data_part_round_trip() -> None:
         A2UIMessage(create_surface=A2UICreateSurface(surface_id="dash", send_data_model=True)),
         A2UIMessage(
             update_components=A2UIUpdateComponents(
-                surface_id="dash",
-                components=[{"id": "root", "component": "Text", "text": "Ready"}],
+                surface_id="dash", components=[{"id": "root", "component": "Text", "text": "Ready"}]
             )
         ),
         A2UIMessage(update_data_model=A2UIUpdateDataModel(surface_id="dash", path="/selected", value=None)),
@@ -293,8 +273,7 @@ def test_encode_and_decode_a2ui_data_part_round_trip() -> None:
     assert len(decoded) == 3
     assert decoded[0].create_surface == A2UICreateSurface(surface_id="dash", send_data_model=True)
     assert decoded[1].update_components == A2UIUpdateComponents(
-        surface_id="dash",
-        components=[{"id": "root", "component": "Text", "text": "Ready"}],
+        surface_id="dash", components=[{"id": "root", "component": "Text", "text": "Ready"}]
     )
     assert decoded[2].update_data_model == A2UIUpdateDataModel(surface_id="dash", path="/selected", value=None)
 

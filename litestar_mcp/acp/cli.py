@@ -6,17 +6,9 @@ from typing import TYPE_CHECKING
 
 import anyio
 
-from litestar_mcp._cli_compat import (
-    load_click_core,
-    load_click_module,
-    load_litestar_cli_primitives,
-)
+from litestar_mcp._cli_compat import load_click_module, load_litestar_cli_primitives
 from litestar_mcp.acp import bridge as bridge_transport
-from litestar_mcp.acp.bridge import (
-    BEARER_TOKEN_PREFIX,
-    DEFAULT_ACP_MAX_MESSAGE_BYTES,
-    DEFAULT_AUTH_HEADER_NAME,
-)
+from litestar_mcp.acp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_ACP_MAX_MESSAGE_BYTES, DEFAULT_AUTH_HEADER_NAME
 from litestar_mcp.acp.stdio import create_stdin_stream, create_stdout_stream, run_acp_stdio_async
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.mcp.cli import (
@@ -38,14 +30,9 @@ else:
     click = load_click_module()
     LitestarGroup = load_litestar_cli_primitives().group
 
-_, ClickExit = load_click_core()
+ClickExit = click.exceptions.Exit
 
-__all__ = (
-    "acp_bridge",
-    "acp_group",
-    "acp_stdio",
-    "get_acp_plugin",
-)
+__all__ = ("acp_bridge", "acp_group", "acp_stdio", "get_acp_plugin")
 
 
 def get_acp_plugin(app: "Litestar") -> "LitestarACP":
@@ -71,12 +58,7 @@ def get_acp_plugin(app: "Litestar") -> "LitestarACP":
     raise RuntimeError(msg)
 
 
-def _resolve_acp_bridge_url(
-    *,
-    ctx: "click.Context",
-    endpoint: "str | None",
-    base_url: "str | None",
-) -> "str":
+def _resolve_acp_bridge_url(*, ctx: "click.Context", endpoint: "str | None", base_url: "str | None") -> "str":
     if endpoint:
         return endpoint
     plugin = get_acp_plugin(_get_ctx_app(ctx))
@@ -128,10 +110,7 @@ def _acp_stdio_callback(app: "Litestar") -> "None":
     async def _serve() -> "None":
         async with app.lifespan():
             await run_acp_stdio_async(
-                plugin.service,
-                config=plugin.config,
-                receive_stream=inbound,
-                send_stream=outbound,
+                plugin.service, config=plugin.config, receive_stream=inbound, send_stream=outbound
             )
 
     with contextlib.redirect_stdout(sys.stderr), contextlib.suppress(KeyboardInterrupt):
@@ -152,16 +131,10 @@ def _acp_stdio_callback(app: "Litestar") -> "None":
 @click.option("--bearer-env", default=None, help="Environment variable containing the bearer token.")
 @click.option("--bearer-cmd", default=None, help="Command whose stdout returns the bearer token.")
 @click.option(
-    "--header-name",
-    default=DEFAULT_AUTH_HEADER_NAME,
-    show_default=True,
-    help="Header used for bearer tokens.",
+    "--header-name", default=DEFAULT_AUTH_HEADER_NAME, show_default=True, help="Header used for bearer tokens."
 )
 @click.option(
-    "--token-prefix",
-    default=BEARER_TOKEN_PREFIX,
-    show_default=True,
-    help="Prefix prepended to bearer token values.",
+    "--token-prefix", default=BEARER_TOKEN_PREFIX, show_default=True, help="Prefix prepended to bearer token values."
 )
 @click.option(
     "--max-message-size",

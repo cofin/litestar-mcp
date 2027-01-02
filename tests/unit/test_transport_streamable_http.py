@@ -4,7 +4,7 @@ import socket
 from collections.abc import AsyncGenerator, Callable
 from typing import Any
 
-import httpx2
+import httpx
 import pytest
 
 from litestar_mcp.core.serialization import encode_json
@@ -25,11 +25,11 @@ async def test_client_waits_for_tasks_result_without_a_read_timeout(method: str,
     """`tasks/result` answers when the task finishes, so only that call has no read limit."""
     timeouts: list[dict[str, float | None]] = []
 
-    async def handler(request: httpx2.Request) -> httpx2.Response:
+    async def handler(request: httpx.Request) -> httpx.Response:
         timeouts.append(request.extensions["timeout"])
-        return httpx2.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}}, request=request)
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {}}, request=request)
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler), timeout=7.0) as http:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler), timeout=7.0) as http:
         client = MCPStreamableHTTPClient("https://example.com/mcp", client=http, protocol_version="2025-11-25")
         await client.request(method, {"taskId": "task-1"})
 
@@ -53,20 +53,14 @@ def _build_test_mcp_server() -> MCP:
     @server.tool("explode")
     async def explode(reason: str) -> MCPToolResult:
         """Return an MCP `isError: true` tool result."""
-        return MCPToolResult(
-            content=[{"type": "text", "text": f"tool failed: {reason}"}],
-            is_error=True,
-        )
+        return MCPToolResult(content=[{"type": "text", "text": f"tool failed: {reason}"}], is_error=True)
 
     @server.tool("echo_header", output_schema=True)
     async def echo_header(mcp_context: MCPRequestContext) -> dict[str, Any]:
         """Return incoming `x-custom` and `authorization` headers seen by the server."""
         req = mcp_context.request
-        headers = req.headers if req is not None else {}
-        return {
-            "x_custom": headers.get("x-custom"),
-            "authorization": headers.get("authorization"),
-        }
+        headers: Any = req.headers if req is not None else {}
+        return {"x_custom": headers.get("x-custom"), "authorization": headers.get("authorization")}
 
     @server.resource("demo://status", name="status", mime_type="application/json")
     async def status_resource() -> dict[str, Any]:
@@ -111,14 +105,14 @@ class _InMemoryTransport(BaseMCPClientTransport):
         return None
 
 
-class _TrackingAuth(httpx2.Auth):
-    """Minimal `httpx2.Auth` implementation tracking close calls and injecting a header."""
+class _TrackingAuth(httpx.Auth):
+    """Minimal `httpx.Auth` implementation tracking close calls and injecting a header."""
 
     def __init__(self, header_value: str) -> None:
         self._header_value = header_value
         self.closed = False
 
-    async def async_auth_flow(self, request: httpx2.Request) -> AsyncGenerator[httpx2.Request, httpx2.Response]:
+    async def async_auth_flow(self, request: httpx.Request) -> AsyncGenerator[httpx.Request, httpx.Response]:
         request.headers["Authorization"] = self._header_value
         yield request
 
@@ -138,11 +132,7 @@ def test_streamable_http_transport_satisfies_protocols_and_lazy_package_exports(
     assert transport.server_capabilities == {}
     assert transport.server_info == {}
 
-    assert set(transports_pkg.__all__) >= {
-        "BaseMCPClientTransport",
-        "MCPClientTransport",
-        "StreamableHTTPTransport",
-    }
+    assert set(transports_pkg.__all__) >= {"BaseMCPClientTransport", "MCPClientTransport", "StreamableHTTPTransport"}
     assert "StreamableHTTPTransport" in dir(transports_pkg)
     assert transports_pkg.StreamableHTTPTransport is StreamableHTTPTransport
     assert transports_pkg.BaseMCPClientTransport is BaseMCPClientTransport
@@ -150,8 +140,7 @@ def test_streamable_http_transport_satisfies_protocols_and_lazy_package_exports(
 
     missing_name = "NonExistentTransport"
     with pytest.raises(
-        AttributeError,
-        match=r"module 'litestar_mcp\.mcp\.transports' has no attribute 'NonExistentTransport'",
+        AttributeError, match=r"module 'litestar_mcp\.mcp\.transports' has no attribute 'NonExistentTransport'"
     ):
         getattr(transports_pkg, missing_name)
 
@@ -208,8 +197,8 @@ async def test_streamable_http_transport_full_surface_over_asgi(protocol_version
     observed_methods: list[str] = []
     inner_transport = ASGIStreamingTransport(server.app)
 
-    class _RecordingTransport(httpx2.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+    class _RecordingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             observed_methods.append(request.method)
             return await inner_transport.handle_async_request(request)
 
@@ -262,8 +251,7 @@ async def test_streamable_http_transport_lazy_open_and_explicit_close() -> None:
     """Calling an RPC without `async with` lazily opens the owned HTTP client and `close()` releases it."""
     server = _build_test_mcp_server()
     transport: MCPClientTransport = StreamableHTTPTransport(
-        "https://mcp.test/mcp",
-        transport=ASGIStreamingTransport(server.app),
+        "https://mcp.test/mcp", transport=ASGIStreamingTransport(server.app)
     )
     assert isinstance(transport, StreamableHTTPTransport)
     try:
@@ -288,10 +276,7 @@ async def test_streamable_http_transport_lazy_open_and_explicit_close() -> None:
         ("https://169.254.169.254/latest", OutboundURLPolicy(allowed_hosts=("169.254.169.254",))),
         ("https://10.0.0.1/mcp", OutboundURLPolicy(allowed_hosts=("10.0.0.1",))),
         ("https://[::1]/mcp", OutboundURLPolicy(allowed_hosts=("[::1]",))),
-        (
-            "https://[::ffff:169.254.169.254]/mcp",
-            OutboundURLPolicy(allowed_hosts=("[::ffff:169.254.169.254]",)),
-        ),
+        ("https://[::ffff:169.254.169.254]/mcp", OutboundURLPolicy(allowed_hosts=("[::ffff:169.254.169.254]",))),
         ("https://localhost/mcp", OutboundURLPolicy(allowed_hosts=("localhost",))),
         ("https://user:pass@api.example.com/mcp", OutboundURLPolicy(allowed_hosts=("api.example.com",))),
         ("ftp://api.example.com/mcp", OutboundURLPolicy(allowed_hosts=("api.example.com",))),
@@ -306,8 +291,7 @@ def test_streamable_http_transport_url_policy_sync_rejection(endpoint: str, poli
 @pytest.mark.asyncio
 @pytest.mark.parametrize("open_mode", ["aenter", "lazy_request"])
 async def test_streamable_http_transport_dns_ssrf_rejection_on_open_and_lazy_rpc(
-    monkeypatch: pytest.MonkeyPatch,
-    open_mode: str,
+    monkeypatch: pytest.MonkeyPatch, open_mode: str
 ) -> None:
     """Live DNS resolution to a private IP raises `URLPolicyError` on both `__aenter__` and lazy RPC open."""
 
@@ -350,28 +334,19 @@ async def test_streamable_http_transport_dns_ssrf_rejection_on_open_and_lazy_rpc
         ("bad_url_policy", TypeError),
     ],
 )
-async def test_streamable_http_transport_constructor_validation(
-    case_name: str,
-    expected_exc: type[Exception],
-) -> None:
+async def test_streamable_http_transport_constructor_validation(case_name: str, expected_exc: type[Exception]) -> None:
     """Invalid or mutually exclusive constructor options fail fast instead of being silently ignored."""
-    custom_client = httpx2.AsyncClient() if case_name.startswith("client_and_") else None
+    custom_client = httpx.AsyncClient() if case_name.startswith("client_and_") else None
     cases: dict[str, dict[str, Any]] = {
         "auth_and_token_provider": {
             "auth": _TrackingAuth("Bearer test-token-placeholder"),
             "token_provider": lambda: "test-token-placeholder",
         },
-        "client_and_auth": {
-            "client": custom_client,
-            "auth": _TrackingAuth("Bearer test-token-placeholder"),
-        },
-        "client_and_token_provider": {
-            "client": custom_client,
-            "token_provider": lambda: "test-token-placeholder",
-        },
+        "client_and_auth": {"client": custom_client, "auth": _TrackingAuth("Bearer test-token-placeholder")},
+        "client_and_token_provider": {"client": custom_client, "token_provider": lambda: "test-token-placeholder"},
         "client_and_transport": {
             "client": custom_client,
-            "transport": httpx2.MockTransport(lambda _req: httpx2.Response(200, json={"jsonrpc": "2.0", "result": {}})),
+            "transport": httpx.MockTransport(lambda _req: httpx.Response(200, json={"jsonrpc": "2.0", "result": {}})),
         },
         "timeout_zero": {"timeout": 0.0},
         "timeout_negative": {"timeout": -5.0},
@@ -411,12 +386,12 @@ async def test_streamable_http_transport_token_provider_injects_bearer_and_retri
     async def _async_provider() -> str:
         return next(issued_tokens)
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         auth_header = request.headers.get("authorization")
         seen_auth_headers.append(auth_header)
         if auth_header == "Bearer test-token-placeholder-expired":
-            return httpx2.Response(401, json={"error": {"code": -32000, "message": "expired"}})
-        return httpx2.Response(
+            return httpx.Response(401, json={"error": {"code": -32000, "message": "expired"}})
+        return httpx.Response(
             200,
             content=encode_json({"jsonrpc": "2.0", "id": "1", "result": {"tools": [{"name": "ping"}]}}),
             headers={"content-type": "application/json"},
@@ -424,17 +399,12 @@ async def test_streamable_http_transport_token_provider_injects_bearer_and_retri
 
     provider: Any = _async_provider if is_async_provider else _sync_provider
     async with StreamableHTTPTransport(
-        "https://api.example.com/mcp",
-        transport=httpx2.MockTransport(_handler),
-        token_provider=provider,
+        "https://api.example.com/mcp", transport=httpx.MockTransport(_handler), token_provider=provider
     ) as transport:
         tools = await transport.list_tools()
 
     assert tools == [{"name": "ping"}]
-    assert seen_auth_headers == [
-        "Bearer test-token-placeholder-expired",
-        "Bearer test-token-placeholder-fresh",
-    ]
+    assert seen_auth_headers == ["Bearer test-token-placeholder-expired", "Bearer test-token-placeholder-fresh"]
 
 
 @pytest.mark.asyncio
@@ -442,10 +412,10 @@ async def test_streamable_http_transport_token_provider_does_not_loop_on_persist
     """A persistent 401 stops after a single retry instead of looping indefinitely."""
     attempts = 0
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         attempts += 1
-        return httpx2.Response(
+        return httpx.Response(
             401,
             content=encode_json({"jsonrpc": "2.0", "id": "1", "error": {"code": -32001, "message": "unauthorized"}}),
             headers={"content-type": "application/json"},
@@ -453,7 +423,7 @@ async def test_streamable_http_transport_token_provider_does_not_loop_on_persist
 
     async with StreamableHTTPTransport(
         "https://api.example.com/mcp",
-        transport=httpx2.MockTransport(_handler),
+        transport=httpx.MockTransport(_handler),
         token_provider=lambda: "test-token-placeholder",
     ) as transport:
         with pytest.raises(MCPClientError, match="unauthorized"):
@@ -464,24 +434,20 @@ async def test_streamable_http_transport_token_provider_does_not_loop_on_persist
 
 @pytest.mark.asyncio
 async def test_streamable_http_transport_does_not_close_caller_client_or_auth() -> None:
-    """Caller-supplied `httpx2.AsyncClient` and `httpx2.Auth` instances remain open after `close()`."""
+    """Caller-supplied `httpx.AsyncClient` and `httpx.Auth` instances remain open after `close()`."""
     server = _build_test_mcp_server()
     custom_auth = _TrackingAuth("Bearer test-token-placeholder")
     async with StreamableHTTPTransport(
-        "https://mcp.test/mcp",
-        transport=ASGIStreamingTransport(server.app),
-        auth=custom_auth,
+        "https://mcp.test/mcp", transport=ASGIStreamingTransport(server.app), auth=custom_auth
     ) as auth_transport:
         echoed = await auth_transport.call_tool("echo_header")
         assert echoed["authorization"] == "Bearer test-token-placeholder"
     assert custom_auth.closed is False
 
-    custom_client = httpx2.AsyncClient(transport=ASGIStreamingTransport(server.app))
+    custom_client = httpx.AsyncClient(transport=ASGIStreamingTransport(server.app))
     try:
         async with StreamableHTTPTransport(
-            "https://mcp.test/mcp",
-            client=custom_client,
-            headers={"X-Custom": "via-custom-client"},
+            "https://mcp.test/mcp", client=custom_client, headers={"X-Custom": "via-custom-client"}
         ) as client_transport:
             echoed_custom = await client_transport.call_tool("echo_header")
             assert echoed_custom["x_custom"] == "via-custom-client"
@@ -493,26 +459,20 @@ async def test_streamable_http_transport_does_not_close_caller_client_or_auth() 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("policy", "expected_exc"),
-    [
-        (OutboundURLPolicy(allowed_hosts=("api.example.com",)), URLPolicyError),
-        (None, MCPClientError),
-    ],
+    [(OutboundURLPolicy(allowed_hosts=("api.example.com",)), URLPolicyError), (None, MCPClientError)],
 )
 async def test_streamable_http_transport_refuses_redirects_without_following(
-    policy: OutboundURLPolicy | None,
-    expected_exc: type[Exception],
+    policy: OutboundURLPolicy | None, expected_exc: type[Exception]
 ) -> None:
     """Internally owned clients set `follow_redirects=False` and refuse HTTP 3xx responses."""
     requested_urls: list[str] = []
 
-    def _handler(request: httpx2.Request) -> httpx2.Response:
+    def _handler(request: httpx.Request) -> httpx.Response:
         requested_urls.append(str(request.url))
-        return httpx2.Response(302, headers={"location": "http://169.254.169.254/latest"}, json={})
+        return httpx.Response(302, headers={"location": "http://169.254.169.254/latest"}, json={})
 
     async with StreamableHTTPTransport(
-        "https://api.example.com/mcp",
-        transport=httpx2.MockTransport(_handler),
-        url_policy=policy,
+        "https://api.example.com/mcp", transport=httpx.MockTransport(_handler), url_policy=policy
     ) as transport:
         with pytest.raises(expected_exc, match="redirect"):
             await transport.list_tools()
@@ -530,25 +490,11 @@ async def test_streamable_http_transport_refuses_redirects_without_following(
             },
             {"ok": True, "count": 3},
         ),
+        ({"structuredContent": {}}, {}),
+        ({"content": [{"type": "text", "text": "single block"}]}, "single block"),
         (
-            {"structuredContent": {}},
-            {},
-        ),
-        (
-            {"content": [{"type": "text", "text": "single block"}]},
-            "single block",
-        ),
-        (
-            {
-                "content": [
-                    {"type": "text", "text": "part one"},
-                    {"type": "text", "text": "part two"},
-                ]
-            },
-            [
-                {"type": "text", "text": "part one"},
-                {"type": "text", "text": "part two"},
-            ],
+            {"content": [{"type": "text", "text": "part one"}, {"type": "text", "text": "part two"}]},
+            [{"type": "text", "text": "part one"}, {"type": "text", "text": "part two"}],
         ),
         (
             {
@@ -557,19 +503,10 @@ async def test_streamable_http_transport_refuses_redirects_without_following(
                     {"type": "image", "mimeType": "image/png", "data": "AAAA"},
                 ]
             },
-            [
-                {"type": "text", "text": "caption"},
-                {"type": "image", "mimeType": "image/png", "data": "AAAA"},
-            ],
+            [{"type": "text", "text": "caption"}, {"type": "image", "mimeType": "image/png", "data": "AAAA"}],
         ),
-        (
-            {"content": []},
-            [],
-        ),
-        (
-            {"raw": 42},
-            {"raw": 42},
-        ),
+        ({"content": []}, []),
+        ({"raw": 42}, {"raw": 42}),
     ],
 )
 def test_extract_tool_call_result_success_variants(response: dict[str, Any], expected: Any) -> None:
@@ -580,33 +517,17 @@ def test_extract_tool_call_result_success_variants(response: dict[str, Any], exp
 @pytest.mark.parametrize(
     ("response", "expected_message"),
     [
+        ({"isError": True, "content": [{"type": "text", "text": "boom"}]}, "boom"),
         (
-            {"isError": True, "content": [{"type": "text", "text": "boom"}]},
-            "boom",
-        ),
-        (
-            {
-                "isError": True,
-                "content": [
-                    {"type": "text", "text": "line 1"},
-                    {"type": "text", "text": "line 2"},
-                ],
-            },
+            {"isError": True, "content": [{"type": "text", "text": "line 1"}, {"type": "text", "text": "line 2"}]},
             "line 1\nline 2",
         ),
-        (
-            {"isError": True, "content": [{"type": "image", "data": "AAAA"}]},
-            "Tool execution failed",
-        ),
-        (
-            {"isError": True},
-            "Tool execution failed",
-        ),
+        ({"isError": True, "content": [{"type": "image", "data": "AAAA"}]}, "Tool execution failed"),
+        ({"isError": True}, "Tool execution failed"),
     ],
 )
 def test_extract_tool_call_result_is_error_raises_mcp_client_error(
-    response: dict[str, Any],
-    expected_message: str,
+    response: dict[str, Any], expected_message: str
 ) -> None:
     """Truthy `isError` raises `MCPClientError` carrying the raw response in `data`."""
     with pytest.raises(MCPClientError) as exc_info:
@@ -627,9 +548,7 @@ async def test_base_transport_pagination_follows_cursors_and_breaks_cycles() -> 
         None: {"resources": [{"uri": "r://1"}], "nextCursor": "loop"},
         "loop": {"resources": [{"uri": "r://2"}], "nextCursor": "loop"},
     }
-    prompt_pages: dict[str | None, dict[str, Any]] = {
-        None: {"prompts": [{"name": "p1"}], "nextCursor": ""},
-    }
+    prompt_pages: dict[str | None, dict[str, Any]] = {None: {"prompts": [{"name": "p1"}], "nextCursor": ""}}
 
     def _responder(method: str, params: dict[str, Any]) -> dict[str, Any]:
         cursor = params.get("cursor")
@@ -672,24 +591,15 @@ async def test_base_transport_pagination_caps_at_1000_pages() -> None:
 @pytest.mark.parametrize(
     ("response", "expected"),
     [
-        (
-            {"structuredContent": None, "content": [{"type": "text", "text": "fallback"}]},
-            "fallback",
-        ),
+        ({"structuredContent": None, "content": [{"type": "text", "text": "fallback"}]}, "fallback"),
         (
             {"structuredContent": None, "content": [{"type": "image", "data": "AAAA"}]},
             [{"type": "image", "data": "AAAA"}],
         ),
-        (
-            {"structuredContent": None},
-            {"structuredContent": None},
-        ),
+        ({"structuredContent": None}, {"structuredContent": None}),
     ],
 )
-def test_extract_tool_call_result_ignores_null_structured_content(
-    response: dict[str, Any],
-    expected: Any,
-) -> None:
+def test_extract_tool_call_result_ignores_null_structured_content(response: dict[str, Any], expected: Any) -> None:
     """Explicit `structuredContent: None` falls back to `content` blocks or raw response."""
     assert extract_tool_call_result(response) == expected
 
@@ -718,11 +628,8 @@ async def test_streamable_http_transport_concurrent_close_during_open_closes_cli
     from litestar_mcp.mcp.client import MCPStreamableHTTPClient
 
     server = _build_test_mcp_server()
-    open_transport = StreamableHTTPTransport(
-        "https://mcp.test/mcp",
-        transport=ASGIStreamingTransport(server.app),
-    )
-    created_http_clients: list[httpx2.AsyncClient] = []
+    open_transport = StreamableHTTPTransport("https://mcp.test/mcp", transport=ASGIStreamingTransport(server.app))
+    created_http_clients: list[httpx.AsyncClient] = []
     real_aenter = MCPStreamableHTTPClient.__aenter__
 
     async def _racing_aenter(self: Any) -> Any:

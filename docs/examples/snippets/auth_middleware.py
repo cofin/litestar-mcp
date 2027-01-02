@@ -37,9 +37,5 @@ def whoami(request: Request[Any, Any, Any]) -> dict[str, Any]:
     return {"user": request.user, "roles": request.auth["roles"]}
 
 
-app = Litestar(
-    route_handlers=[whoami],
-    middleware=[ApiKeyAuthenticationMiddleware()],
-    plugins=[LitestarMCP()],
-)
+app = Litestar(route_handlers=[whoami], middleware=[ApiKeyAuthenticationMiddleware()], plugins=[LitestarMCP()])
 # --8<-- [end:example]

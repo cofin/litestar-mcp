@@ -35,11 +35,7 @@ card = AgentCard(
     skills=[AgentSkill(id="echo", name="Echo", description="Repeat a message", tags=["example"])],
     capabilities=AgentCapabilities(streaming=True),
     supported_interfaces=[
-        AgentInterface(
-            url="https://example.com/a2a",
-            protocol_binding="JSONRPC",
-            protocol_version="1.0",
-        )
+        AgentInterface(url="https://example.com/a2a", protocol_binding="JSONRPC", protocol_version="1.0")
     ],
 )
 

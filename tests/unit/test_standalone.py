@@ -99,9 +99,7 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
         omitted_alias = {key: value for key, value in arguments.items() if key != "lineItems"}
         omitted_alias["_mcp_param_data"] = omitted_alias.pop("data")
         result = _rpc(
-            client,
-            "tools/call",
-            {"name": "arrange", "arguments": {**omitted_alias, "label": None, "enabled": False}},
+            client, "tools/call", {"name": "arrange", "arguments": {**omitted_alias, "label": None, "enabled": False}}
         )["result"]
         assert json.loads(result["content"][0]["text"]) == {
             "counts": [9],
@@ -150,11 +148,7 @@ def test_typed_tool_json_preserves_aliases_structures_nulls_and_defaults() -> No
 
 
 def _rpc(
-    client: "TestClient[Any]",
-    method: "str",
-    params: "dict[str, Any] | None" = None,
-    *,
-    base_path: "str" = "/mcp",
+    client: "TestClient[Any]", method: "str", params: "dict[str, Any] | None" = None, *, base_path: "str" = "/mcp"
 ) -> "dict[str, Any]":
     data: dict[str, Any] = mcp_post(client, method, params, base=base_path).json()
     return data
@@ -293,17 +287,11 @@ def test_standalone_internal_routes_follow_custom_base_path() -> "None":
         old_prompt_direct = client.get("/mcp/internal/prompts/greet")
 
         tool_call = _rpc(
-            client,
-            "tools/call",
-            {"name": "echo", "arguments": {"message": "hello"}},
-            base_path="/api/mcp",
+            client, "tools/call", {"name": "echo", "arguments": {"message": "hello"}}, base_path="/api/mcp"
         )
         resource_read = _rpc(client, "resources/read", {"uri": "file://foo/bar"}, base_path="/api/mcp")
         prompt_get = _rpc(
-            client,
-            "prompts/get",
-            {"name": "greet", "arguments": {"name": "Alice"}},
-            base_path="/api/mcp",
+            client, "prompts/get", {"name": "greet", "arguments": {"name": "Alice"}}, base_path="/api/mcp"
         )
 
     assert tool_direct.status_code == 403
@@ -420,7 +408,7 @@ def test_standalone_tool_decorator_preserves_litestar_route_opt_kwargs() -> "Non
         opt={"exclude_from_auth": True},
         custom_flag="custom",
         response_headers=[ResponseHeader(name="X-Trace", description="Trace id", documentation_only=True)],
-        responses={202: ResponseSpec(None, description="Accepted")},
+        responses={202: ResponseSpec(None, description="Accepted", generate_examples=False)},
         summary="Optioned tool",
         tags=["Utility"],
         sync_to_thread=False,
@@ -499,7 +487,8 @@ def test_standalone_tool_honours_type_encoders_on_the_wire() -> "None":
     assert json.loads(response["result"]["content"][0]["text"]) == {"amount": "$5.00"}
 
 
-def test_standalone_sync_tool_registers_without_sync_to_thread_warning() -> "None":
+@pytest.mark.parametrize(("tool_name", "is_async"), [("plain", False), ("plain_async", True)])
+def test_standalone_tool_registers_without_sync_to_thread_warning(tool_name: "str", is_async: "bool") -> "None":
     import warnings
 
     mcp = MCP(name="test-mcp")
@@ -507,54 +496,40 @@ def test_standalone_sync_tool_registers_without_sync_to_thread_warning() -> "Non
     with warnings.catch_warnings():
         warnings.simplefilter("error")
 
-        @mcp.tool(name="plain")
-        def plain() -> "str":
-            return "ok"
+        if is_async:
+
+            @mcp.tool(name=tool_name)
+            async def async_tool() -> "str":
+                return "ok"
+
+        else:
+
+            @mcp.tool(name=tool_name)
+            def sync_tool() -> "str":
+                return "ok"
 
         _ = mcp.app
 
     with TestClient(app=mcp.app) as client:
-        response = _rpc(client, "tools/call", {"name": "plain", "arguments": {}})
+        response = _rpc(client, "tools/call", {"name": tool_name, "arguments": {}})
 
     assert response["result"]["content"][0]["text"] == "ok"
 
 
 def test_standalone_run_stdio_forwards_options(monkeypatch: "pytest.MonkeyPatch") -> "None":
-    import litestar_mcp.mcp.app as app_module
-
     captured: dict[str, Any] = {}
 
     def fake_run_stdio(app: "Litestar", **kwargs: "Any") -> "int":
         captured.update(kwargs)
         return 0
 
-    monkeypatch.setattr(app_module, "run_stdio", fake_run_stdio)
+    monkeypatch.setattr("litestar_mcp.mcp.stdio.run_stdio", fake_run_stdio)
     mcp = MCP(name="test-mcp")
     mcp.run(transport="stdio", shutdown_timeout=30.0, max_message_size=1024)
 
     assert captured["shutdown_timeout"] == 30.0
     assert captured["max_message_size"] == 1024
     assert isinstance(captured["stdio_context"], MCPStdioContext)
-
-
-def test_standalone_async_tool_registers_without_sync_to_thread_warning() -> "None":
-    import warnings
-
-    mcp = MCP(name="test-mcp")
-
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
-
-        @mcp.tool(name="plain_async")
-        async def plain_async() -> "str":
-            return "ok"
-
-        _ = mcp.app
-
-    with TestClient(app=mcp.app) as client:
-        response = _rpc(client, "tools/call", {"name": "plain_async", "arguments": {}})
-
-    assert response["result"]["content"][0]["text"] == "ok"
 
 
 @pytest.mark.parametrize(
@@ -567,21 +542,11 @@ def test_standalone_async_tool_registers_without_sync_to_thread_warning() -> "No
             "text/html;profile=mcp-app",
             "<h1>Hi</h1>",
         ),
-        (
-            "docs://guide",
-            {"media_type": "text/markdown; variant=GFM"},
-            True,
-            "text/markdown; variant=GFM",
-            "# Guide",
-        ),
+        ("docs://guide", {"media_type": "text/markdown; variant=GFM"}, True, "text/markdown; variant=GFM", "# Guide"),
     ],
 )
 def test_standalone_resource_raw_str_preserves_parameterized_mime_types(
-    uri: "str",
-    decorator_kwargs: "dict[str, Any]",
-    is_async: "bool",
-    expected_mime: "str",
-    expected_text: "str",
+    uri: "str", decorator_kwargs: "dict[str, Any]", is_async: "bool", expected_mime: "str", expected_text: "str"
 ) -> "None":
     mcp = MCP(name="test-mcp")
 
@@ -605,13 +570,7 @@ def test_standalone_resource_raw_str_preserves_parameterized_mime_types(
     entry = next(item for item in listed["result"]["resources"] if item["uri"] == uri)
     assert entry["mimeType"] == expected_mime
     assert all(item["uriTemplate"] != uri for item in templates["result"]["resourceTemplates"])
-    assert read_resp["result"]["contents"] == [
-        {
-            "uri": uri,
-            "mimeType": expected_mime,
-            "text": expected_text,
-        }
-    ]
+    assert read_resp["result"]["contents"] == [{"uri": uri, "mimeType": expected_mime, "text": expected_text}]
 
 
 def test_standalone_resource_explicit_response_passthrough() -> "None":
@@ -624,13 +583,7 @@ def test_standalone_resource_explicit_response_passthrough() -> "None":
     with TestClient(app=mcp.app) as client:
         read_resp = _rpc(client, "resources/read", {"uri": "app://custom"})
 
-    assert read_resp["result"]["contents"] == [
-        {
-            "uri": "app://custom",
-            "mimeType": "text/csv",
-            "text": "RAW",
-        }
-    ]
+    assert read_resp["result"]["contents"] == [{"uri": "app://custom", "mimeType": "text/csv", "text": "RAW"}]
 
 
 def test_standalone_triple_slash_binary_resource_path_and_blob() -> "None":
@@ -652,11 +605,7 @@ def test_standalone_triple_slash_binary_resource_path_and_blob() -> "None":
     assert entry["mimeType"] == "application/octet-stream"
     assert templates["result"]["resourceTemplates"] == []
     assert read_resp["result"]["contents"] == [
-        {
-            "uri": "file:///a/b",
-            "mimeType": "application/octet-stream",
-            "blob": "AAE=",
-        }
+        {"uri": "file:///a/b", "mimeType": "application/octet-stream", "blob": "AAE="}
     ]
 
 
@@ -672,8 +621,7 @@ def test_standalone_triple_slash_binary_resource_path_and_blob() -> "None":
     ids=["bytes", "bytearray", "str_bytes", "str_bytearray", "annotated_bytes"],
 )
 def test_standalone_binary_return_annotation_defaults_to_octet_stream(
-    return_annotation: "Any",
-    payload: "bytes | bytearray",
+    return_annotation: "Any", payload: "bytes | bytearray"
 ) -> "None":
     mcp = MCP(name="test-mcp")
 
@@ -690,11 +638,7 @@ def test_standalone_binary_return_annotation_defaults_to_octet_stream(
     entry = next(item for item in listed["result"]["resources"] if item["uri"] == "file:///raw.bin")
     assert entry["mimeType"] == "application/octet-stream"
     assert read_resp["result"]["contents"] == [
-        {
-            "uri": "file:///raw.bin",
-            "mimeType": "application/octet-stream",
-            "blob": "//4=",
-        }
+        {"uri": "file:///raw.bin", "mimeType": "application/octet-stream", "blob": "//4="}
     ]
 
 
@@ -753,11 +697,7 @@ def test_standalone_cross_scheme_shared_paths_do_not_collide() -> "None":
     ids=["full_segment_from_path", "partial_segment_from_query"],
 )
 def test_standalone_templated_resources_dispatch_full_and_partial_segments(
-    template_uri: "str",
-    mime_type: "str | None",
-    read_uri: "str",
-    expected_text: "str",
-    expected_mime: "str",
+    template_uri: "str", mime_type: "str | None", read_uri: "str", expected_text: "str", expected_mime: "str"
 ) -> "None":
     mcp = MCP(name="test-mcp")
 
@@ -785,13 +725,7 @@ def test_standalone_templated_resources_dispatch_full_and_partial_segments(
     assert len(template_entries) == 1
     assert template_entries[0]["uriTemplate"] == template_uri
     assert template_entries[0]["mimeType"] == expected_mime
-    assert read_resp["result"]["contents"] == [
-        {
-            "uri": read_uri,
-            "mimeType": expected_mime,
-            "text": expected_text,
-        }
-    ]
+    assert read_resp["result"]["contents"] == [{"uri": read_uri, "mimeType": expected_mime, "text": expected_text}]
 
 
 def test_standalone_partial_segment_templates_do_not_collide_with_siblings() -> "None":
@@ -843,10 +777,7 @@ def test_standalone_resource_rejects_invalid_uris(bad_uri: "str", expected_match
             {
                 "$ref": "#/$defs/Row",
                 "$defs": {
-                    "Row": {
-                        "type": "object",
-                        "properties": {"child": {"$ref": "#/$defs/Leaf"}},
-                    },
+                    "Row": {"type": "object", "properties": {"child": {"$ref": "#/$defs/Leaf"}}},
                     "Leaf": {"type": "object", "properties": {"n": {"type": "integer"}}},
                 },
             },
@@ -893,9 +824,7 @@ def test_standalone_tool_stores_output_schema_opt(output_schema: Any, expected_o
     ids=["str", "int", "list", "string_schema", "array_schema", "empty_dict", "dangling_ref"],
 )
 def test_standalone_tool_rejects_invalid_output_schema(
-    bad_schema: Any,
-    exc_type: type[Exception],
-    expected_match: str,
+    bad_schema: Any, exc_type: type[Exception], expected_match: str
 ) -> None:
     mcp = MCP(name="test-mcp")
     with pytest.raises(exc_type, match=expected_match):
@@ -907,11 +836,7 @@ def test_standalone_tool_rejects_invalid_output_schema(
     [
         (
             MCPToolResult(content="done", structured_content={"count": 3}),
-            {
-                "content": [{"type": "text", "text": "done"}],
-                "structuredContent": {"count": 3},
-                "isError": False,
-            },
+            {"content": [{"type": "text", "text": "done"}], "structuredContent": {"count": 3}, "isError": False},
         ),
         (
             MCPBlobResource(uri="app://bin/item", data=b"\x01\x02", mime_type="application/octet-stream"),
@@ -919,12 +844,8 @@ def test_standalone_tool_rejects_invalid_output_schema(
                 "content": [
                     {
                         "type": "resource",
-                        "resource": {
-                            "uri": "app://bin/item",
-                            "mimeType": "application/octet-stream",
-                            "blob": "AQI=",
-                        },
-                    },
+                        "resource": {"uri": "app://bin/item", "mimeType": "application/octet-stream", "blob": "AQI="},
+                    }
                 ],
                 "isError": False,
             },
@@ -933,21 +854,13 @@ def test_standalone_tool_rejects_invalid_output_schema(
             MCPResourceLink(name="guide", uri="app://docs/guide", mime_type="text/markdown"),
             {
                 "content": [
-                    {
-                        "type": "resource_link",
-                        "name": "guide",
-                        "uri": "app://docs/guide",
-                        "mimeType": "text/markdown",
-                    },
+                    {"type": "resource_link", "name": "guide", "uri": "app://docs/guide", "mimeType": "text/markdown"}
                 ],
                 "isError": False,
             },
         ),
         (
-            MCPInputRequiredResult(
-                input_requests={"confirm": {"prompt": "Proceed?"}},
-                request_state="sig-state",
-            ),
+            MCPInputRequiredResult(input_requests={"confirm": {"prompt": "Proceed?"}}, request_state="sig-state"),
             {
                 "resultType": "input_required",
                 "inputRequests": {"confirm": {"prompt": "Proceed?"}},
@@ -957,10 +870,7 @@ def test_standalone_tool_rejects_invalid_output_schema(
     ],
     ids=["mcp_tool_result", "mcp_blob_resource", "mcp_resource_link", "mcp_input_required"],
 )
-def test_standalone_tool_passes_through_mcp_content_helpers(
-    helper_value: Any,
-    expected_result: dict[str, Any],
-) -> None:
+def test_standalone_tool_passes_through_mcp_content_helpers(helper_value: Any, expected_result: dict[str, Any]) -> None:
     mcp = MCP(name="test-mcp")
 
     @mcp.tool(name="emit_helper", sync_to_thread=False)
@@ -1002,10 +912,7 @@ def test_standalone_tool_passes_through_mcp_content_helpers(
     ],
 )
 def test_standalone_tool_applies_merged_primitive_and_custom_type_encoders(
-    app_encoders: dict[Any, Any] | None,
-    route_encoders: dict[Any, Any] | None,
-    return_value: Any,
-    expected_decoded: Any,
+    app_encoders: dict[Any, Any] | None, route_encoders: dict[Any, Any] | None, return_value: Any, expected_decoded: Any
 ) -> None:
     mcp_kwargs: dict[str, Any] = {}
     if app_encoders is not None:
@@ -1145,20 +1052,10 @@ def test_standalone_decorators_preserve_user_opt_when_descriptor_kwargs_blank(ki
         assert entry["icons"] == user_icons
         assert entry["_meta"] == {"a": 1}
     elif kind == "resource":
-        user_opt = {
-            "mcp_resource_title": "Keep Res",
-            "mcp_resource_icons": user_icons,
-            "mcp_resource_meta": {"b": 2},
-        }
+        user_opt = {"mcp_resource_title": "Keep Res", "mcp_resource_icons": user_icons, "mcp_resource_meta": {"b": 2}}
 
         @mcp.resource(
-            "ui://u/view.html",
-            name="u_res",
-            title="   ",
-            icons=[],
-            meta={},
-            opt=user_opt,
-            sync_to_thread=False,
+            "ui://u/view.html", name="u_res", title="   ", icons=[], meta={}, opt=user_opt, sync_to_thread=False
         )
         def u_res() -> str:
             return "ok"
@@ -1171,20 +1068,9 @@ def test_standalone_decorators_preserve_user_opt_when_descriptor_kwargs_blank(ki
         assert entry["icons"] == user_icons
         assert entry["_meta"] == {"b": 2}
     else:
-        user_opt = {
-            "mcp_prompt_title": "Keep Prompt",
-            "mcp_prompt_icons": user_icons,
-            "mcp_prompt_meta": {"c": 3},
-        }
+        user_opt = {"mcp_prompt_title": "Keep Prompt", "mcp_prompt_icons": user_icons, "mcp_prompt_meta": {"c": 3}}
 
-        @mcp.prompt(
-            name="u_prompt",
-            title="   ",
-            icons=[],
-            meta={},
-            opt=user_opt,
-            sync_to_thread=False,
-        )
+        @mcp.prompt(name="u_prompt", title="   ", icons=[], meta={}, opt=user_opt, sync_to_thread=False)
         def u_prompt() -> str:
             return "ok"
 
@@ -1198,10 +1084,7 @@ def test_standalone_decorators_preserve_user_opt_when_descriptor_kwargs_blank(ki
 
 def test_standalone_resource_and_prompt_support_data_params_distinct_uris_and_type_encoders() -> None:
     """Verify standalone resources/prompts handle `data` params, query/fragment URIs, rich lists, and encoders."""
-    mcp = MCP(
-        name="standalone-edge-cases",
-        type_encoders={_Money: lambda money: f"${money.cents / 100:.2f}"},
-    )
+    mcp = MCP(name="standalone-edge-cases", type_encoders={_Money: lambda money: f"${money.cents / 100:.2f}"})
 
     @mcp.resource("app://cfg?env=dev", name="cfg_dev", sync_to_thread=False)
     def cfg_dev(data: str = "d1") -> str:
@@ -1229,11 +1112,7 @@ def test_standalone_resource_and_prompt_support_data_params_distinct_uris_and_ty
 
     @mcp.prompt(name="budget_prompt", sync_to_thread=False)
     def budget_prompt() -> dict[str, Any]:
-        return {
-            "role": "user",
-            "content": {"type": "text", "text": "check"},
-            "_meta": {"limit": _Money(1250)},
-        }
+        return {"role": "user", "content": {"type": "text", "text": "check"}, "_meta": {"limit": _Money(1250)}}
 
     @mcp.tool(name="link_list", sync_to_thread=False)
     def link_list() -> list[MCPResourceLink]:

@@ -8,7 +8,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, post
 from litestar.testing import TestClient
@@ -55,10 +55,7 @@ def anyio_backend() -> "str":
     return "asyncio"
 
 
-async def _collect_sse_events(
-    client: MCPStreamableHTTPClient,
-    events: list[dict[str, Any]],
-) -> None:
+async def _collect_sse_events(client: MCPStreamableHTTPClient, events: list[dict[str, Any]]) -> None:
     """Drain Streamable HTTP ``GET`` SSE notifications into ``events``."""
     async for event in client.open_event_stream():
         events.extend((event,))
@@ -71,13 +68,10 @@ async def _wait_until(predicate: Callable[[], bool], *, max_wait: float = 5.0) -
         if predicate():
             return
         await asyncio.sleep(0.01)
-    raise asyncio.TimeoutError
+    raise TimeoutError
 
 
-async def _verify_interop_session_features(
-    client: MCPStreamableHTTPClient,
-    events: list[dict[str, Any]],
-) -> None:
+async def _verify_interop_session_features(client: MCPStreamableHTTPClient, events: list[dict[str, Any]]) -> None:
     """Exercise resource subscriptions, log filtering, background tasks, UI widgets, and structured output."""
     await _wait_until(lambda: conformance_server.plugin.registry.subscription_manager.active_stream_count > 0)
 
@@ -112,18 +106,11 @@ async def _verify_interop_session_features(
     await client.set_logging_level("info")
     task_call = await client.request(
         "tools/call",
-        {
-            "name": "interop_task_job",
-            "arguments": {"label": "alpha"},
-            "_meta": {"progressToken": "interop-tok-1"},
-        },
+        {"name": "interop_task_job", "arguments": {"label": "alpha"}, "_meta": {"progressToken": "interop-tok-1"}},
     )
     assert task_call.get("resultType") == "task"
     task_result = await client.request("tasks/result", {"taskId": task_call["task"]["taskId"]})
-    assert json.loads(task_result["content"][0]["text"]) == {
-        "status": "ok",
-        "label": "alpha",
-    }
+    assert json.loads(task_result["content"][0]["text"]) == {"status": "ok", "label": "alpha"}
     await _wait_until(
         lambda: (
             {
@@ -186,7 +173,7 @@ async def test_interop_2025_11_25_sse_logging_task_and_session_delete() -> None:
             await client.terminate_session()
             assert cast("Any", client).session_id is None
 
-            async with httpx2.AsyncClient(transport=ASGIStreamingTransport(conformance_server.app)) as raw_client:
+            async with httpx.AsyncClient(transport=ASGIStreamingTransport(conformance_server.app)) as raw_client:
                 stale_headers = {
                     MCP_SESSION_ID_HEADER: terminated_session_id,
                     "MCP-Protocol-Version": "2025-11-25",
@@ -210,9 +197,7 @@ async def test_interop_2026_07_28_stateless_parity() -> None:
 
     async with conformance_server.app.lifespan():
         client = MCPStreamableHTTPClient(
-            endpoint,
-            transport=ASGIStreamingTransport(conformance_server.app),
-            protocol_version="2026-07-28",
+            endpoint, transport=ASGIStreamingTransport(conformance_server.app), protocol_version="2026-07-28"
         )
         async with client:
             discover = await client.initialize()
@@ -251,22 +236,12 @@ async def test_interop_skills_prompts_client(tmp_path: Path, protocol_version: s
         encoding="utf-8",
     )
 
-    plugin = LitestarMCP(
-        MCPConfig(
-            skills=MCPSkillsConfig(
-                paths=[tmp_path],
-                expose_as_prompts=True,
-                list_changed=True,
-            )
-        )
-    )
+    plugin = LitestarMCP(MCPConfig(skills=MCPSkillsConfig(paths=[tmp_path], expose_as_prompts=True, list_changed=True)))
     app = Litestar(plugins=[plugin])
 
     async with app.lifespan():
         client = MCPStreamableHTTPClient(
-            "http://testserver.local/mcp",
-            transport=ASGIStreamingTransport(app),
-            protocol_version=protocol_version,
+            "http://testserver.local/mcp", transport=ASGIStreamingTransport(app), protocol_version=protocol_version
         )
         async with client:
             await client.initialize()

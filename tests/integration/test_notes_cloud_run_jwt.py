@@ -53,11 +53,7 @@ def test_mcp_rejects_unauthenticated(tmp_path: "Path") -> "None":
     settings = CloudRunSettings.from_env(_env(tmp_path))
     app = create_app(settings)
     with TestClient(app=app) as client:
-        response = rpc_response(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-        )
+        response = rpc_response(client, "tools/call", {"name": "list_notes", "arguments": {}})
         assert response.status_code == 401
 
 
@@ -67,10 +63,7 @@ def test_login_issues_token_and_mcp_accepts_it(tmp_path: "Path") -> "None":
     app = create_app(settings)
 
     with TestClient(app=app) as client:
-        login = client.post(
-            "/auth/login/",
-            json={"username": "alice", "password": "alice-password"},
-        )
+        login = client.post("/auth/login/", json={"username": "alice", "password": "alice-password"})
         assert login.status_code == 201
         token = login.json()["access_token"]
 
@@ -84,10 +77,7 @@ def test_login_issues_token_and_mcp_accepts_it(tmp_path: "Path") -> "None":
         note_id = payload["id"]
 
         listed = rpc(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-            headers={"Authorization": f"Bearer {token}"},
+            client, "tools/call", {"name": "list_notes", "arguments": {}}, headers={"Authorization": f"Bearer {token}"}
         )
         listed_payload = parse_tool_payload(listed)
         items = listed_payload.get("items") if isinstance(listed_payload, dict) else listed_payload

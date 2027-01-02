@@ -39,12 +39,7 @@ def cli_runner() -> CliRunner:
 
 @pytest.fixture(scope="session")
 def make_env() -> Callable[..., LitestarEnv]:
-    def factory(
-        *,
-        base_path: str = "/mcp",
-        host: str | None = None,
-        port: int | None = None,
-    ) -> LitestarEnv:
+    def factory(*, base_path: str = "/mcp", host: str | None = None, port: int | None = None) -> LitestarEnv:
         app = Litestar(plugins=[LitestarMCP(MCPConfig(base_path=base_path))])
         return LitestarEnv(app_path="tests.unit.test_cli:app", app=app, cwd=Path.cwd(), host=host, port=port)
 
@@ -112,10 +107,7 @@ def test_typed_tool_json_cli_preserves_omitted_values_and_explicit_null(cli_runn
         assert capacity == limit
         return {"values": [item["key"] for item in data[:limit]], "label": label, "enabled": enabled, "flag": flag}
 
-    plugin.register_tool(
-        labels,
-        dependencies={"capacity": make_provider(capacity, key="capacity", scope="handler")},
-    )
+    plugin.register_tool(labels, dependencies={"capacity": make_provider(capacity, key="capacity", scope="handler")})
     app = Litestar(plugins=[plugin])
     env = LitestarEnv(app_path="tests.unit.test_cli:app", app=app, cwd=Path.cwd(), host=None, port=None)
 
@@ -125,9 +117,7 @@ def test_typed_tool_json_cli_preserves_omitted_values_and_explicit_null(cli_runn
     assert from_json(result.output) == {"values": ["value"], "label": "default", "enabled": True, "flag": None}
 
     result = cli_runner.invoke(
-        mcp_group,
-        [*args, "--limit", "1", "--label", "null", "--enabled", "false", "--flag", "true"],
-        obj=env,
+        mcp_group, [*args, "--limit", "1", "--label", "null", "--enabled", "false", "--flag", "true"], obj=env
     )
     assert result.exit_code == 0, result.output
     assert from_json(result.output) == {"values": ["value"], "label": None, "enabled": False, "flag": True}
@@ -180,9 +170,7 @@ def test_mcp_stdio_passes_app_and_options(
 
 @pytest.mark.parametrize("option", ["--endpoint", "--base-url", "--timeout"])
 def test_mcp_stdio_has_no_remote_options(
-    cli_runner: CliRunner,
-    make_env: Callable[..., LitestarEnv],
-    option: str,
+    cli_runner: CliRunner, make_env: Callable[..., LitestarEnv], option: str
 ) -> None:
     result = cli_runner.invoke(mcp_group, ["stdio", option, "x"], obj=make_env())
 
@@ -217,12 +205,7 @@ def test_litestar_mcp_registers_mcp_group() -> None:
             id="base-url-preserves-path",
         ),
         pytest.param(
-            (
-                "--base-url",
-                "https://example.test/root/",
-                "--endpoint",
-                "https://remote.test/custom/mcp",
-            ),
+            ("--base-url", "https://example.test/root/", "--endpoint", "https://remote.test/custom/mcp"),
             {"base_path": "/api/mcp"},
             "https://remote.test/custom/mcp",
             id="endpoint-override",
@@ -287,38 +270,19 @@ def test_mcp_bridge_parses_headers_bearer_and_limits(
 
 
 def test_mcp_bridge_rejects_multiple_bearer_sources(
-    cli_runner: CliRunner,
-    make_env: Callable[..., LitestarEnv],
+    cli_runner: CliRunner, make_env: Callable[..., LitestarEnv]
 ) -> None:
     result = cli_runner.invoke(
-        mcp_group,
-        [
-            "bridge",
-            "--bearer-env",
-            "MCP_TOKEN",
-            "--bearer-cmd",
-            "dma auth token",
-        ],
-        obj=make_env(),
+        mcp_group, ["bridge", "--bearer-env", "MCP_TOKEN", "--bearer-cmd", "dma auth token"], obj=make_env()
     )
 
     assert result.exit_code == 2
     assert "mutually exclusive" in result.output
 
 
-def test_mcp_bridge_discover_option_is_removed(
-    cli_runner: CliRunner,
-    make_env: Callable[..., LitestarEnv],
-) -> None:
+def test_mcp_bridge_discover_option_is_removed(cli_runner: CliRunner, make_env: Callable[..., LitestarEnv]) -> None:
     invalid_result = cli_runner.invoke(
-        mcp_group,
-        [
-            "bridge",
-            "--base-url",
-            "https://example.test/something",
-            "--discover",
-        ],
-        obj=make_env(),
+        mcp_group, ["bridge", "--base-url", "https://example.test/something", "--discover"], obj=make_env()
     )
     help_result = cli_runner.invoke(mcp_group, ["bridge", "--help"], obj=make_env())
 
@@ -328,9 +292,7 @@ def test_mcp_bridge_discover_option_is_removed(
 
 
 def test_mcp_bridge_redirects_runtime_stdout_pollution(
-    cli_runner: CliRunner,
-    make_env: Callable[..., LitestarEnv],
-    monkeypatch: pytest.MonkeyPatch,
+    cli_runner: CliRunner, make_env: Callable[..., LitestarEnv], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def fake_run_bridge(**kwargs: Any) -> int:
         sys.stdout.write("accidental app output\n")
@@ -346,10 +308,7 @@ def test_mcp_bridge_redirects_runtime_stdout_pollution(
     assert "accidental app output" in result.stderr
 
 
-def test_mcp_export_tool_spec_stdout_file_and_strict_bounds(
-    cli_runner: CliRunner,
-    tmp_path: Path,
-) -> None:
+def test_mcp_export_tool_spec_stdout_file_and_strict_bounds(cli_runner: CliRunner, tmp_path: Path) -> None:
     @get("/items", description="List catalog items.", opt={"mcp_tool": "list_items"}, sync_to_thread=False)
     def list_items(limit: FromQuery[int] = 10) -> list[str]:
         """List catalog items.
@@ -370,17 +329,11 @@ def test_mcp_export_tool_spec_stdout_file_and_strict_bounds(
     assert tool_entry["name"] == "list_items"
     assert tool_entry["description"] == "List catalog items."
     assert tool_entry["inputSchema"]["properties"]["limit"]["description"] == "Maximum number of items to return."
-    assert tool_entry["annotations"] == {
-        "readOnlyHint": True,
-        "destructiveHint": False,
-        "idempotentHint": True,
-    }
+    assert tool_entry["annotations"] == {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
 
     output_file = tmp_path / "tools.json"
     file_result = cli_runner.invoke(
-        mcp_group,
-        ["export-tool-spec", "--output", str(output_file), "--strict-bounds"],
-        obj=env,
+        mcp_group, ["export-tool-spec", "--output", str(output_file), "--strict-bounds"], obj=env
     )
     assert file_result.exit_code == 0, file_result.output
     file_payload = from_json(output_file.read_text(encoding="utf-8"))
@@ -414,9 +367,7 @@ def test_validate_tool_descriptions_traverses_defs_nested_items_combinators_and_
                         "type": "array",
                         "items": {
                             "type": "object",
-                            "properties": {
-                                "label": {"type": "string", "description": long_param},
-                            },
+                            "properties": {"label": {"type": "string", "description": long_param}},
                         },
                     },
                     "tuple_items": {
@@ -424,9 +375,7 @@ def test_validate_tool_descriptions_traverses_defs_nested_items_combinators_and_
                         "prefixItems": [
                             {
                                 "type": "object",
-                                "properties": {
-                                    "prefix_field": {"type": "string", "description": long_param},
-                                },
+                                "properties": {"prefix_field": {"type": "string", "description": long_param}},
                             }
                         ],
                     },
@@ -434,18 +383,14 @@ def test_validate_tool_descriptions_traverses_defs_nested_items_combinators_and_
                         "type": "object",
                         "additionalProperties": {
                             "type": "object",
-                            "properties": {
-                                "extra_field": {"type": "string", "description": long_param},
-                            },
+                            "properties": {"extra_field": {"type": "string", "description": long_param}},
                         },
                     },
                     "choice": {
                         "anyOf": [
                             {
                                 "type": "object",
-                                "properties": {
-                                    "branch_field": {"type": "string", "description": long_param},
-                                },
+                                "properties": {"branch_field": {"type": "string", "description": long_param}},
                             },
                             {"type": "null"},
                         ]
@@ -461,23 +406,17 @@ def test_validate_tool_descriptions_traverses_defs_nested_items_combinators_and_
                     },
                     "UnreferencedNode": {
                         "type": "object",
-                        "properties": {
-                            "orphan_field": {"type": "string", "description": long_param},
-                        },
+                        "properties": {"orphan_field": {"type": "string", "description": long_param}},
                     },
                 },
             },
             "outputSchema": {
                 "type": "object",
-                "properties": {
-                    "result": {"$ref": "#/$defs/OutputNode"},
-                },
+                "properties": {"result": {"$ref": "#/$defs/OutputNode"}},
                 "$defs": {
                     "OutputNode": {
                         "type": "object",
-                        "properties": {
-                            "detail": {"type": "string", "description": long_output},
-                        },
+                        "properties": {"detail": {"type": "string", "description": long_output}},
                     }
                 },
             },
@@ -505,9 +444,7 @@ def test_validate_tool_descriptions_traverses_defs_nested_items_combinators_and_
     assert "Tool 'complex_tool' output field 'result.detail' description length 301 exceeds maximum 300" in violations
 
 
-def test_mcp_export_tool_spec_strict_bounds_catches_nested_msgspec_and_optional_fields(
-    cli_runner: CliRunner,
-) -> None:
+def test_mcp_export_tool_spec_strict_bounds_catches_nested_msgspec_and_optional_fields(cli_runner: CliRunner) -> None:
     """export-tool-spec --strict-bounds fails with nested paths across hoisted $defs and optional branches."""
     long_param = "p" * 755
     long_output = "o" * 305
@@ -562,13 +499,9 @@ def test_cli_list_and_run_respect_should_include_handler_filters(cli_runner: Cli
     def excluded_res() -> dict[str, str]:
         return {"res": "excluded"}
 
-    config = MCPConfig(
-        exclude_tags=["internal"],
-        exclude_operations=["excluded_res"],
-    )
+    config = MCPConfig(exclude_tags=["internal"], exclude_operations=["excluded_res"])
     app = Litestar(
-        route_handlers=[public_tool, hidden_tool, public_res, excluded_res],
-        plugins=[LitestarMCP(config=config)],
+        route_handlers=[public_tool, hidden_tool, public_res, excluded_res], plugins=[LitestarMCP(config=config)]
     )
     env = LitestarEnv(app_path="tests.unit.test_cli:app", app=app, cwd=Path.cwd(), host=None, port=None)
     ctx = Context(mcp_group, obj={"app": app})
@@ -623,12 +556,10 @@ class _StaticCLISkillSource:
             ["list-skills"],
             MCPSkillsConfig(
                 sources=[
-                    _StaticCLISkillSource(
-                        [
-                            Skill.build("alpha", "Alpha operations skill", tags=["ops"]),
-                            Skill.build("beta", "Beta docs summary", tags=["docs"]),
-                        ]
-                    )
+                    _StaticCLISkillSource([
+                        Skill.build("alpha", "Alpha operations skill", tags=["ops"]),
+                        Skill.build("beta", "Beta docs summary", tags=["docs"]),
+                    ])
                 ]
             ),
             False,
@@ -640,12 +571,10 @@ class _StaticCLISkillSource:
             ["list-skills", "--tag", "ops"],
             MCPSkillsConfig(
                 sources=[
-                    _StaticCLISkillSource(
-                        [
-                            Skill.build("alpha", "Alpha operations skill", tags=["ops"]),
-                            Skill.build("beta", "Beta docs summary", tags=["docs"]),
-                        ]
-                    )
+                    _StaticCLISkillSource([
+                        Skill.build("alpha", "Alpha operations skill", tags=["ops"]),
+                        Skill.build("beta", "Beta docs summary", tags=["docs"]),
+                    ])
                 ]
             ),
             True,
@@ -657,12 +586,10 @@ class _StaticCLISkillSource:
             ["list-skills", "--query", "beta"],
             MCPSkillsConfig(
                 sources=[
-                    _StaticCLISkillSource(
-                        [
-                            Skill.build("alpha", "Alpha operations skill", tags=["ops"]),
-                            Skill.build("beta", "Beta docs summary", tags=["docs"]),
-                        ]
-                    )
+                    _StaticCLISkillSource([
+                        Skill.build("alpha", "Alpha operations skill", tags=["ops"]),
+                        Skill.build("beta", "Beta docs summary", tags=["docs"]),
+                    ])
                 ]
             ),
             False,
@@ -673,13 +600,7 @@ class _StaticCLISkillSource:
         pytest.param(
             ["list-skills"],
             MCPSkillsConfig(
-                sources=[
-                    _StaticCLISkillSource(
-                        [
-                            Skill.build("multiline", "\n  First line.\nSecond line."),
-                        ]
-                    )
-                ]
+                sources=[_StaticCLISkillSource([Skill.build("multiline", "\n  First line.\nSecond line.")])]
             ),
             False,
             ["Discovered 1 skills:", "multiline: First line."],
@@ -687,12 +608,7 @@ class _StaticCLISkillSource:
             id="multiline-description",
         ),
         pytest.param(
-            ["list-skills"],
-            None,
-            False,
-            ["No MCP skills configured."],
-            ["Discovered"],
-            id="skills-unconfigured",
+            ["list-skills"], None, False, ["No MCP skills configured."], ["Discovered"], id="skills-unconfigured"
         ),
     ],
 )
@@ -732,9 +648,7 @@ def test_cli_list_skills_outputs_and_filters(
             id="hides-excluded-tag",
         ),
         pytest.param(
-            [
-                Skill.build("secret", "Hidden internal skill", tags=["internal"]),
-            ],
+            [Skill.build("secret", "Hidden internal skill", tags=["internal"])],
             ["No MCP skills discovered."],
             ["secret", "Discovered"],
             id="all-hidden-prints-empty-message",
@@ -742,16 +656,10 @@ def test_cli_list_skills_outputs_and_filters(
     ],
 )
 def test_cli_list_skills_exclude_tags(
-    cli_runner: CliRunner,
-    skills: list[Skill],
-    expected_substrings: list[str],
-    absent_substrings: list[str],
+    cli_runner: CliRunner, skills: list[Skill], expected_substrings: list[str], absent_substrings: list[str]
 ) -> None:
     """Litestar mcp list-skills respects MCPConfig.exclude_tags and reports empty discovery cleanly."""
-    config = MCPConfig(
-        exclude_tags=["internal"],
-        skills=MCPSkillsConfig(sources=[_StaticCLISkillSource(skills)]),
-    )
+    config = MCPConfig(exclude_tags=["internal"], skills=MCPSkillsConfig(sources=[_StaticCLISkillSource(skills)]))
     app = Litestar(plugins=[LitestarMCP(config=config)])
     env = LitestarEnv(app_path="tests.unit.test_cli:app", app=app, cwd=Path.cwd(), host=None, port=None)
 
@@ -774,9 +682,7 @@ def test_cli_list_skills_missing_plugin_raises(cli_runner: CliRunner) -> None:
     assert "LitestarMCP" in str(result.exception)
 
 
-def test_cli_inherits_controller_and_router_tags_and_lists_template_resources(
-    cli_runner: CliRunner,
-) -> None:
+def test_cli_inherits_controller_and_router_tags_and_lists_template_resources(cli_runner: CliRunner) -> None:
     """Verify CLI discovery honors inherited Router/Controller tags and includes resource URI templates."""
 
     class InternalController(Controller):
@@ -836,8 +742,7 @@ def test_validate_command_json_and_text_output(cli_runner: CliRunner) -> None:
             client_secret="test-secret-placeholder",
         ),
         metadata=OAuthMetadataConfig(
-            resource="https://mcp.example.com/mcp",
-            authorization_servers=("https://auth.example.com",),
+            resource="https://mcp.example.com/mcp", authorization_servers=("https://auth.example.com",)
         ),
     )
     ready_app = Litestar(
@@ -864,11 +769,7 @@ def test_validate_command_json_and_text_output(cli_runner: CliRunner) -> None:
 
     unprotected_app = Litestar(route_handlers=[list_items], plugins=[LitestarMCP(MCPConfig())])
     unprotected_env = LitestarEnv(
-        app_path="tests.unit.test_cli:unprotected_app",
-        app=unprotected_app,
-        cwd=Path.cwd(),
-        host=None,
-        port=None,
+        app_path="tests.unit.test_cli:unprotected_app", app=unprotected_app, cwd=Path.cwd(), host=None, port=None
     )
     fail_text = cli_runner.invoke(mcp_group, ["validate", "--require-oauth"], obj=unprotected_env)
     assert fail_text.exit_code == 1
@@ -884,9 +785,7 @@ def test_validate_command_json_and_text_output(cli_runner: CliRunner) -> None:
         pytest.param(["validate", "--strict", "--json"], "oauth.not_configured", id="strict-warning"),
         pytest.param(["validate", "--require-oauth", "--json"], "oauth.not_configured", id="require-oauth"),
         pytest.param(
-            ["validate", "--require-annotations", "--json"],
-            "tool.annotations_incomplete",
-            id="require-annotations",
+            ["validate", "--require-annotations", "--json"], "tool.annotations_incomplete", id="require-annotations"
         ),
         pytest.param(["validate", "--max-tool-name-length", "5", "--json"], "tool.name_length", id="tool-name-length"),
         pytest.param(
@@ -907,9 +806,7 @@ def test_validate_command_json_and_text_output(cli_runner: CliRunner) -> None:
     ],
 )
 def test_validate_command_strict_and_require_oauth_failures(
-    cli_runner: CliRunner,
-    cli_args: list[str],
-    expected_code: str,
+    cli_runner: CliRunner, cli_args: list[str], expected_code: str
 ) -> None:
     """Litestar mcp validate exits 1 and emits JSON findings for strict, OAuth, annotations, and bound failures."""
 
@@ -923,12 +820,7 @@ def test_validate_command_strict_and_require_oauth_failures(
         """Tool description that definitely exceeds ten characters."""
         return {"query": query}
 
-    @get(
-        "/item-summary",
-        mcp_tool="short_name",
-        opt={"mcp_output_schema": True},
-        sync_to_thread=False,
-    )
+    @get("/item-summary", mcp_tool="short_name", opt={"mcp_output_schema": True}, sync_to_thread=False)
     def item_summary() -> ItemResponse:
         """Short."""
         return ItemResponse(summary="ok")
@@ -987,16 +879,9 @@ def test_mcp_group_new_subcommand_smoke(
 
 @pytest.mark.parametrize(
     ("attr_name", "expected_command_name"),
-    [
-        ("dev_command", "dev"),
-        ("inspect_command", "inspect"),
-        ("install_command", "install"),
-    ],
+    [("dev_command", "dev"), ("inspect_command", "inspect"), ("install_command", "install")],
 )
-def test_mcp_cli_exports_attached_commands_and_rejects_unknown(
-    attr_name: str,
-    expected_command_name: str,
-) -> None:
+def test_mcp_cli_exports_attached_commands_and_rejects_unknown(attr_name: str, expected_command_name: str) -> None:
     """litestar_mcp.mcp.cli exports dev/inspect/install commands and rejects unknown attributes."""
     import litestar_mcp.mcp.cli as mcp_cli
 

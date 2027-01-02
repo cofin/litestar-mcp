@@ -14,13 +14,7 @@ from litestar.cli._utils import LitestarEnv
 
 import litestar_mcp.cli as cli_pkg
 from litestar_mcp import LitestarMCP, MCPConfig
-from litestar_mcp.cli.dev import (
-    DevServerPlan,
-    build_dev_plan,
-    dev_command,
-    resolve_asgi_server,
-    run_dev_server,
-)
+from litestar_mcp.cli.dev import DevServerPlan, build_dev_plan, dev_command, resolve_asgi_server, run_dev_server
 
 _ANSI_CSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
@@ -32,11 +26,7 @@ def _normalize_cli_output(output: str) -> str:
 
 class _FakeProcess:
     def __init__(
-        self,
-        *,
-        returncode: int = 0,
-        wait_error: BaseException | None = None,
-        timeout_on_first_wait: bool = False,
+        self, *, returncode: int = 0, wait_error: BaseException | None = None, timeout_on_first_wait: bool = False
     ) -> None:
         self.returncode: int | None = None
         self._final_returncode = returncode
@@ -79,14 +69,7 @@ def test_cli_package_imports_lazily_without_asgi_servers() -> None:
 
 
 @pytest.mark.parametrize(
-    "symbol",
-    [
-        "DevServerPlan",
-        "build_dev_plan",
-        "dev_command",
-        "resolve_asgi_server",
-        "run_dev_server",
-    ],
+    "symbol", ["DevServerPlan", "build_dev_plan", "dev_command", "resolve_asgi_server", "run_dev_server"]
 )
 def test_cli_package_resolves_dev_exports_lazily(symbol: str) -> None:
     assert symbol in cli_pkg.__all__
@@ -155,10 +138,7 @@ def test_resolve_asgi_server_selection(
     ],
 )
 def test_resolve_asgi_server_missing_raises_runtime_error(
-    monkeypatch: pytest.MonkeyPatch,
-    available: set[str],
-    preferred: Literal["auto", "uvicorn", "granian"],
-    match: str,
+    monkeypatch: pytest.MonkeyPatch, available: set[str], preferred: Literal["auto", "uvicorn", "granian"], match: str
 ) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name in available else None)
 
@@ -183,17 +163,7 @@ def test_resolve_asgi_server_invalid_name_raises_value_error() -> None:
             True,
             (),
             "http://127.0.0.1:8000/mcp",
-            (
-                sys.executable,
-                "-m",
-                "uvicorn",
-                "my_app:app",
-                "--host",
-                "127.0.0.1",
-                "--port",
-                "8000",
-                "--reload",
-            ),
+            (sys.executable, "-m", "uvicorn", "my_app:app", "--host", "127.0.0.1", "--port", "8000", "--reload"),
         ),
         (
             "uvicorn",
@@ -252,18 +222,7 @@ def test_resolve_asgi_server_invalid_name_raises_value_error() -> None:
             False,
             (),
             "http://[::1]:8443",
-            (
-                sys.executable,
-                "-m",
-                "granian",
-                "--interface",
-                "asgi",
-                "--host",
-                "::1",
-                "--port",
-                "8443",
-                "my_app:app",
-            ),
+            (sys.executable, "-m", "granian", "--interface", "asgi", "--host", "::1", "--port", "8443", "my_app:app"),
         ),
     ],
 )
@@ -310,21 +269,12 @@ def test_build_dev_plan_server_argv_and_endpoint_url(
         ({"app_path": "my_app:app", "base_path": "/mcp", "port": 65536}, "Invalid port"),
         ({"app_path": "my_app:app", "base_path": "/mcp", "port": True}, "Invalid port"),
         (
-            {
-                "app_path": "my_app:app",
-                "base_path": "/mcp",
-                "launch_inspector": True,
-                "inspector_command": "   ",
-            },
+            {"app_path": "my_app:app", "base_path": "/mcp", "launch_inspector": True, "inspector_command": "   "},
             "--inspector-command cannot be empty",
         ),
     ],
 )
-def test_build_dev_plan_validation_errors(
-    monkeypatch: pytest.MonkeyPatch,
-    kwargs: dict[str, Any],
-    match: str,
-) -> None:
+def test_build_dev_plan_validation_errors(monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], match: str) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
 
     with pytest.raises(ValueError, match=match):
@@ -333,15 +283,9 @@ def test_build_dev_plan_validation_errors(
 
 def test_build_dev_plan_inspector_uses_npx_and_custom_command(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
-    monkeypatch.setattr(
-        "litestar_mcp.cli.dev.shutil.which", lambda name: "/usr/local/bin/npx" if name == "npx" else None
-    )
+    monkeypatch.setattr("shutil.which", lambda name: "/usr/local/bin/npx" if name == "npx" else None)
 
-    npx_plan = build_dev_plan(
-        app_path="my_app:app",
-        base_path="/mcp",
-        launch_inspector=True,
-    )
+    npx_plan = build_dev_plan(app_path="my_app:app", base_path="/mcp", launch_inspector=True)
     assert npx_plan.inspector_argv == (
         "/usr/local/bin/npx",
         "--yes",
@@ -350,17 +294,14 @@ def test_build_dev_plan_inspector_uses_npx_and_custom_command(monkeypatch: pytes
     )
 
     custom_plan = build_dev_plan(
-        app_path="my_app:app",
-        base_path="/mcp",
-        launch_inspector=True,
-        inspector_command="custom-inspector --mode dev",
+        app_path="my_app:app", base_path="/mcp", launch_inspector=True, inspector_command="custom-inspector --mode dev"
     )
     assert custom_plan.inspector_argv == ("custom-inspector", "--mode", "dev")
 
 
 def test_build_dev_plan_inspector_missing_npx_raises_runtime_error(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
-    monkeypatch.setattr("litestar_mcp.cli.dev.shutil.which", lambda _name: None)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
 
     with pytest.raises(RuntimeError, match="npx"):
         build_dev_plan(app_path="my_app:app", base_path="/mcp", launch_inspector=True)
@@ -368,7 +309,7 @@ def test_build_dev_plan_inspector_missing_npx_raises_runtime_error(monkeypatch: 
 
 def test_build_dev_plan_without_inspector_does_not_require_npx(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
-    monkeypatch.setattr("litestar_mcp.cli.dev.shutil.which", lambda _name: None)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
 
     plan = build_dev_plan(app_path="my_app:app", base_path="/mcp", launch_inspector=False)
 
@@ -377,11 +318,7 @@ def test_build_dev_plan_without_inspector_does_not_require_npx(monkeypatch: pyte
 
 @pytest.mark.parametrize(
     ("wait_error", "returncode", "expected_exit", "expect_server_terminated", "expect_inspector_terminated"),
-    [
-        (None, 0, 0, False, True),
-        (None, 2, 2, False, True),
-        (KeyboardInterrupt(), 0, 0, True, True),
-    ],
+    [(None, 0, 0, False, True), (None, 2, 2, False, True), (KeyboardInterrupt(), 0, 0, True, True)],
 )
 def test_run_dev_server_terminates_and_reaps_children(
     monkeypatch: pytest.MonkeyPatch,
@@ -393,10 +330,7 @@ def test_run_dev_server_terminates_and_reaps_children(
 ) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
     plan = build_dev_plan(
-        app_path="my_app:app",
-        base_path="/mcp",
-        launch_inspector=True,
-        inspector_command="fake-inspector",
+        app_path="my_app:app", base_path="/mcp", launch_inspector=True, inspector_command="fake-inspector"
     )
 
     server_proc = _FakeProcess(returncode=returncode, wait_error=wait_error)
@@ -419,10 +353,7 @@ def test_run_dev_server_terminates_and_reaps_children(
 def test_run_dev_server_kills_unresponsive_child_on_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
     plan = build_dev_plan(
-        app_path="my_app:app",
-        base_path="/mcp",
-        launch_inspector=True,
-        inspector_command="fake-inspector",
+        app_path="my_app:app", base_path="/mcp", launch_inspector=True, inspector_command="fake-inspector"
     )
 
     server_proc = _FakeProcess(returncode=0)
@@ -442,10 +373,7 @@ def test_run_dev_server_kills_unresponsive_child_on_timeout(monkeypatch: pytest.
 def test_run_dev_server_cleans_up_server_when_inspector_spawn_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda _name: object())
     plan = build_dev_plan(
-        app_path="my_app:app",
-        base_path="/mcp",
-        launch_inspector=True,
-        inspector_command="missing-inspector",
+        app_path="my_app:app", base_path="/mcp", launch_inspector=True, inspector_command="missing-inspector"
     )
 
     server_proc = _FakeProcess(returncode=0)
@@ -463,11 +391,9 @@ def test_run_dev_server_cleans_up_server_when_inspector_spawn_fails(monkeypatch:
     assert server_proc.wait_calls == 1
 
 
-def test_dev_command_dry_run_outputs_endpoint_and_argv_without_spawning(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_dev_command_dry_run_outputs_endpoint_and_argv_without_spawning(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "uvicorn" else None)
-    monkeypatch.setattr("litestar_mcp.cli.dev.shutil.which", lambda _name: None)
+    monkeypatch.setattr("shutil.which", lambda _name: None)
 
     def fail_run(_plan: DevServerPlan) -> int:
         msg = "run_dev_server must not be called during --dry-run"
@@ -480,9 +406,7 @@ def test_dev_command_dry_run_outputs_endpoint_and_argv_without_spawning(
 
     runner = CliRunner()
     result = runner.invoke(
-        dev_command,
-        ["--host", "::1", "--port", "9001", "--no-reload", "--reload-dir", "src", "--dry-run"],
-        obj=env,
+        dev_command, ["--host", "::1", "--port", "9001", "--no-reload", "--reload-dir", "src", "--dry-run"], obj=env
     )
 
     normalized = _normalize_cli_output(result.output)
@@ -502,14 +426,7 @@ def test_dev_command_dry_run_with_custom_inspector_command(monkeypatch: pytest.M
     runner = CliRunner()
     result = runner.invoke(
         dev_command,
-        [
-            "--server",
-            "granian",
-            "--inspector",
-            "--inspector-command",
-            "custom-inspector --port 6274",
-            "--dry-run",
-        ],
+        ["--server", "granian", "--inspector", "--inspector-command", "custom-inspector --port 6274", "--dry-run"],
         obj=env,
     )
 

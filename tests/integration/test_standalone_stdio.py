@@ -30,11 +30,7 @@ def _stdio_context(**kwargs: "Any") -> "MCPStdioContext":
 
 
 def _request(
-    method: "str",
-    *,
-    request_id: "int" = 1,
-    params: "dict[str, Any] | None" = None,
-    tasks_capable: "bool" = False,
+    method: "str", *, request_id: "int" = 1, params: "dict[str, Any] | None" = None, tasks_capable: "bool" = False
 ) -> "dict[str, Any]":
     request_params = dict(params or {})
     capabilities: dict[str, Any] = {}
@@ -45,12 +41,7 @@ def _request(
         "io.modelcontextprotocol/clientCapabilities": capabilities,
         "io.modelcontextprotocol/clientInfo": {"name": "test-client", "version": "1.0"},
     }
-    return {
-        "jsonrpc": "2.0",
-        "id": request_id,
-        "method": method,
-        "params": request_params,
-    }
+    return {"jsonrpc": "2.0", "id": request_id, "method": method, "params": request_params}
 
 
 def _discover_request(request_id: int = 1) -> "dict[str, Any]":
@@ -73,19 +64,13 @@ def _skills_mcp(tmp_path: "Path") -> "MCP":
 
 
 async def _run_stdio_exchange(
-    mcp: "MCP",
-    requests: "list[dict[str, Any]]",
-    *,
-    stdio_context: "MCPStdioContext | None" = None,
+    mcp: "MCP", requests: "list[dict[str, Any]]", *, stdio_context: "MCPStdioContext | None" = None
 ) -> "list[dict[str, Any]]":
     stdin = BridgeQueuedBytesSource(*(json.dumps(request).encode("utf-8") + b"\n" for request in requests))
     stdout = BridgeBytesSink()
     with anyio.fail_after(10):
         exit_code = await run_stdio_async(
-            mcp.app,
-            stdio_context=stdio_context or MCPStdioContext(),
-            stdin=stdin,
-            stdout=stdout,
+            mcp.app, stdio_context=stdio_context or MCPStdioContext(), stdin=stdin, stdout=stdout
         )
     assert exit_code == 0
     by_id = {
@@ -158,29 +143,16 @@ async def test_standalone_stdio_context_propagates_identity_to_tool() -> "None":
         }
 
     mcp = MCP(name="stdio-context-test", route_handlers=[whoami])
-    context = _stdio_context(
-        user=user,
-        auth={"sub": "auth-subject", "role": "admin"},
-        session=session,
-        state=state,
-    )
+    context = _stdio_context(user=user, auth={"sub": "auth-subject", "role": "admin"}, session=session, state=state)
 
     responses = await _run_stdio_exchange(
         mcp,
-        [
-            _discover_request(),
-            _request("tools/call", request_id=2, params={"name": "whoami", "arguments": {}}),
-        ],
+        [_discover_request(), _request("tools/call", request_id=2, params={"name": "whoami", "arguments": {}})],
         stdio_context=context,
     )
 
     payload = json.loads(responses[1]["result"]["content"][0]["text"])
-    assert payload == {
-        "user_id": "user-123",
-        "auth_sub": "auth-subject",
-        "tenant": "acme",
-        "feature": "enabled",
-    }
+    assert payload == {"user_id": "user-123", "auth_sub": "auth-subject", "tenant": "acme", "feature": "enabled"}
     assert session == {"tenant": "acme"}
     assert state == {"feature": "enabled"}
 
@@ -231,20 +203,14 @@ async def test_standalone_stdio_context_authorizes_guards_from_scope() -> "None"
 
     allowed = await _run_stdio_exchange(
         mcp,
-        [
-            _discover_request(),
-            _request("tools/call", request_id=2, params={"name": "guarded", "arguments": {}}),
-        ],
+        [_discover_request(), _request("tools/call", request_id=2, params={"name": "guarded", "arguments": {}})],
         stdio_context=_stdio_context(auth={"role": "admin"}),
     )
     assert allowed[1]["result"]["isError"] is False
 
     denied = await _run_stdio_exchange(
         mcp,
-        [
-            _discover_request(),
-            _request("tools/call", request_id=2, params={"name": "guarded", "arguments": {}}),
-        ],
+        [_discover_request(), _request("tools/call", request_id=2, params={"name": "guarded", "arguments": {}})],
         stdio_context=_stdio_context(auth={"role": "viewer"}),
     )
     assert denied[1]["result"]["isError"] is True
@@ -254,19 +220,13 @@ async def test_standalone_stdio_context_authorizes_guards_from_scope() -> "None"
 async def test_standalone_stdio_context_propagates_identity_to_resources() -> "None":
     @get("/profile", mcp_resource="profile", sync_to_thread=False)
     def profile(request: "Request[Any, Any, Any]") -> "dict[str, Any]":
-        return {
-            "user_id": request.user.id,
-            "auth_sub": request.scope["auth"]["sub"],
-        }
+        return {"user_id": request.user.id, "auth_sub": request.scope["auth"]["sub"]}
 
     mcp = MCP(name="stdio-resource-test", route_handlers=[profile])
 
     responses = await _run_stdio_exchange(
         mcp,
-        [
-            _discover_request(),
-            _request("resources/read", request_id=2, params={"uri": "litestar://profile"}),
-        ],
+        [_discover_request(), _request("resources/read", request_id=2, params={"uri": "litestar://profile"})],
         stdio_context=_stdio_context(user=SimpleNamespace(id="resource-user"), auth={"sub": "resource-sub"}),
     )
 
@@ -287,12 +247,7 @@ async def test_standalone_stdio_task_owner_defaults_to_auth_subject() -> "None":
         mcp,
         [
             _discover_request(),
-            _request(
-                "tools/call",
-                request_id=2,
-                params={"name": "owner_task", "arguments": {}},
-                tasks_capable=True,
-            ),
+            _request("tools/call", request_id=2, params={"name": "owner_task", "arguments": {}}, tasks_capable=True),
         ],
         stdio_context=_stdio_context(auth={"sub": "owner-from-auth"}),
     )
@@ -321,10 +276,7 @@ async def test_standalone_stdio_task_owner_prefers_explicit_owner_id() -> "None"
         [
             _discover_request(),
             _request(
-                "tools/call",
-                request_id=2,
-                params={"name": "explicit_owner_task", "arguments": {}},
-                tasks_capable=True,
+                "tools/call", request_id=2, params={"name": "explicit_owner_task", "arguments": {}}, tasks_capable=True
             ),
         ],
         stdio_context=_stdio_context(owner_id="explicit-owner", auth={"sub": "auth-owner"}),
@@ -381,10 +333,7 @@ async def test_standalone_stdio_lifespan_hooks() -> "None":
         return {"startup": startup_called, "shutdown": shutdown_called}
 
     mcp = MCP(name="lifespan-test", route_handlers=[probe], on_startup=[on_startup], on_shutdown=[on_shutdown])
-    responses = await _run_stdio_exchange(
-        mcp,
-        [_request("tools/call", params={"name": "probe", "arguments": {}})],
-    )
+    responses = await _run_stdio_exchange(mcp, [_request("tools/call", params={"name": "probe", "arguments": {}})])
 
     assert json.loads(responses[0]["result"]["content"][0]["text"]) == {"startup": True, "shutdown": False}
     assert shutdown_called is True
@@ -401,10 +350,7 @@ async def test_standalone_stdio_startup_failure_raises() -> "None":
 
     with pytest.raises(Exception) as caught:
         await run_stdio_async(
-            mcp.app,
-            stdio_context=MCPStdioContext(),
-            stdin=BridgeQueuedBytesSource(),
-            stdout=BridgeBytesSink(),
+            mcp.app, stdio_context=MCPStdioContext(), stdin=BridgeQueuedBytesSource(), stdout=BridgeBytesSink()
         )
 
     assert original in getattr(caught.value, "exceptions", (caught.value,))
@@ -451,7 +397,7 @@ async def test_standalone_stdio_serves_skills_end_to_end(tmp_path: "Path") -> "N
 
     discover_result = by_id[1]["result"]
     assert discover_result["capabilities"]["extensions"] == {
-        "io.modelcontextprotocol/skills": {"directoryRead": True, "listChanged": True},
+        "io.modelcontextprotocol/skills": {"directoryRead": True, "listChanged": True}
     }
     assert "resources" in discover_result["capabilities"]
 

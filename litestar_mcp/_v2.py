@@ -13,6 +13,8 @@ from litestar.handlers import BaseRouteHandler
 from litestar.types import Empty
 from litestar.utils.sync import ensure_async_callable
 
+from litestar_mcp._compat import promote_principal_proxy
+
 if TYPE_CHECKING:
     from contextlib import AsyncExitStack
 
@@ -89,14 +91,9 @@ async def invoke_route_handler(
         del kwargs["data"]
     cleanup_group = await kwargs_model.resolve_dependencies(dispatch_request, kwargs)
     await stack.enter_async_context(cleanup_group)
-    for user_dep_key in ("current_user", "user", "principal"):
-        if user_dep_key in kwargs and kwargs[user_dep_key] is not None:
-            if type(dispatch_request.scope.get("user")).__name__ == "PrincipalProxy":
-                dispatch_request.scope["user"] = kwargs[user_dep_key]
-            break
+    promote_principal_proxy(dispatch_request.scope, kwargs)
     parsed_kwargs = handler.signature_model.parse_values_from_connection_kwargs(
-        connection=dispatch_request,
-        kwargs=kwargs,
+        connection=dispatch_request, kwargs=kwargs
     )
     handler_fn = ensure_async_callable(handler.fn)
     return await handler_fn(**parsed_kwargs)

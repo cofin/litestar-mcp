@@ -25,11 +25,7 @@ from litestar.status_codes import (
 )
 
 from litestar_mcp.acp.connection import ACPConnection, _is_valid_request_id
-from litestar_mcp.acp.http_transport import (
-    ACP_CONNECTION_ID_HEADER,
-    ACP_SESSION_ID_HEADER,
-    DEFAULT_HTTP_QUEUE_CAPACITY,
-)
+from litestar_mcp.acp.http_transport import ACP_CONNECTION_ID_HEADER, ACP_SESSION_ID_HEADER, DEFAULT_HTTP_QUEUE_CAPACITY
 from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND, ACPError
 from litestar_mcp.acp.service import ACPConnectionState
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
@@ -50,11 +46,7 @@ if TYPE_CHECKING:
     from litestar_mcp.acp.http_transport import ACPHTTPConnection, ACPHTTPConnectionManager
     from litestar_mcp.acp.service import ACPService
 
-__all__ = (
-    "WebSocketACPTransport",
-    "create_acp_http_controller",
-    "create_acp_websocket_handler",
-)
+__all__ = ("WebSocketACPTransport", "create_acp_http_controller", "create_acp_websocket_handler")
 
 _MIN_VISIBLE_ASCII = 0x21
 _MAX_VISIBLE_ASCII = 0x7E
@@ -86,9 +78,7 @@ def _parse_host_header(raw_host: "str") -> "tuple[str, int | None] | None":
 
 
 def _validate_host_header(
-    raw_host: "str",
-    parsed_host: "tuple[str, int | None] | None",
-    allowed_hosts: "tuple[str, ...]",
+    raw_host: "str", parsed_host: "tuple[str, int | None] | None", allowed_hosts: "tuple[str, ...]"
 ) -> "bool":
     """Check an HTTP `Host` header against a non-empty `allowed_hosts` allowlist."""
     if not allowed_hosts:
@@ -173,10 +163,7 @@ def _validate_origin_header(
 
 
 def _validate_websocket_headers(
-    socket: "WebSocket[Any, Any, Any]",
-    *,
-    allowed_hosts: "tuple[str, ...]",
-    allowed_origins: "tuple[str, ...]",
+    socket: "WebSocket[Any, Any, Any]", *, allowed_hosts: "tuple[str, ...]", allowed_origins: "tuple[str, ...]"
 ) -> "bool":
     """Validate `Host` and `Origin` headers on an inbound ACP WebSocket handshake.
 
@@ -190,10 +177,7 @@ def _validate_websocket_headers(
     if not _validate_host_header(raw_host, parsed_host, allowed_hosts):
         return False
     return _validate_origin_header(
-        socket.headers.get("origin"),
-        parsed_host,
-        allowed_origins,
-        connection_scheme=socket.url.scheme,
+        socket.headers.get("origin"), parsed_host, allowed_origins, connection_scheme=socket.url.scheme
     )
 
 
@@ -259,10 +243,7 @@ class WebSocketACPTransport:
                 continue
 
             if len(payload) > self._max_message_bytes:
-                await self._close_with_code(
-                    WS_1009_MESSAGE_TOO_BIG,
-                    "Message exceeds maximum allowed size",
-                )
+                await self._close_with_code(WS_1009_MESSAGE_TOO_BIG, "Message exceeds maximum allowed size")
                 self._notify_disconnect()
                 return None
 
@@ -299,10 +280,7 @@ class WebSocketACPTransport:
             await self._socket.close(code=code, reason=reason)
 
 
-def create_acp_websocket_handler(
-    service: "ACPService",
-    config: "ACPConfig",
-) -> "WebsocketRouteHandler":
+def create_acp_websocket_handler(service: "ACPService", config: "ACPConfig") -> "WebsocketRouteHandler":
     """Build the native Litestar `@websocket` route handler for ACP.
 
     Merges `config.route_opt` and `config.auth` into the route `opt` mapping,
@@ -327,24 +305,15 @@ def create_acp_websocket_handler(
     async def acp_websocket_handler(socket: "WebSocket[Any, Any, Any]") -> "None":
         """Handle one full-duplex ACP WebSocket session."""
         if not _validate_websocket_headers(
-            socket,
-            allowed_hosts=config.allowed_hosts,
-            allowed_origins=config.allowed_origins,
+            socket, allowed_hosts=config.allowed_hosts, allowed_origins=config.allowed_origins
         ):
             await socket.close(code=WS_1008_POLICY_VIOLATION, reason="Disallowed Origin or Host")
             return
 
         await socket.accept()
         tool_ctx = ToolContext.from_connection(socket)
-        state = ACPConnectionState(
-            owner=tool_ctx.owner_key() or ANONYMOUS_OWNER,
-            context=tool_ctx,
-        )
-        transport = WebSocketACPTransport(
-            socket,
-            max_message_bytes=config.max_message_bytes,
-            on_disconnect=state.close,
-        )
+        state = ACPConnectionState(owner=tool_ctx.owner_key() or ANONYMOUS_OWNER, context=tool_ctx)
+        transport = WebSocketACPTransport(socket, max_message_bytes=config.max_message_bytes, on_disconnect=state.close)
 
         async def _on_request(method: "str", params: "dict[str, Any]", conn: "ACPConnection") -> "Any":
             return await service.handle_request(method, params, conn, state)
@@ -381,17 +350,11 @@ def _accepts_event_stream(accept_header: "str | None") -> "bool":
 
 
 def _jsonrpc_response(
-    payload: "dict[str, Any]",
-    *,
-    status_code: "int" = HTTP_200_OK,
-    headers: "dict[str, str] | None" = None,
+    payload: "dict[str, Any]", *, status_code: "int" = HTTP_200_OK, headers: "dict[str, str] | None" = None
 ) -> "Response[bytes]":
     """Encode a JSON-RPC payload with centralized msgspec JSON serialization."""
     return Response(
-        content=encode_json(payload),
-        media_type="application/json",
-        status_code=status_code,
-        headers=headers,
+        content=encode_json(payload), media_type="application/json", status_code=status_code, headers=headers
     )
 
 
@@ -409,9 +372,7 @@ def _jsonrpc_error(
     if data is not None:
         error_obj["data"] = data
     return _jsonrpc_response(
-        {"jsonrpc": "2.0", "id": request_id, "error": error_obj},
-        status_code=status_code,
-        headers=headers,
+        {"jsonrpc": "2.0", "id": request_id, "error": error_obj}, status_code=status_code, headers=headers
     )
 
 
@@ -422,10 +383,7 @@ def _validate_http_headers(request: "Request[Any, Any, Any]", config: "ACPConfig
     if not _validate_host_header(raw_host, parsed_host, config.allowed_hosts):
         return _jsonrpc_error(None, INVALID_PARAMS, "Host not allowed", status_code=HTTP_403_FORBIDDEN)
     if not _validate_origin_header(
-        request.headers.get("origin"),
-        parsed_host,
-        config.allowed_origins,
-        connection_scheme=request.url.scheme,
+        request.headers.get("origin"), parsed_host, config.allowed_origins, connection_scheme=request.url.scheme
     ):
         return _jsonrpc_error(None, INVALID_PARAMS, "Origin not allowed", status_code=HTTP_403_FORBIDDEN)
     return None
@@ -438,17 +396,13 @@ def _resolve_owner_context(request: "Request[Any, Any, Any]") -> "tuple[ToolCont
 
 
 async def _parse_http_jsonrpc_body(
-    request: "Request[Any, Any, Any]",
-    config: "ACPConfig",
-) -> "tuple[dict[str, Any] | None, Response[bytes] | None]":
+    request: "Request[Any, Any, Any]", config: "ACPConfig"
+) -> "dict[str, Any] | Response[bytes]":
     """Validate Content-Type, body size, and JSON-RPC 2.0 object framing for `POST /acp`."""
     content_type = (request.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
     if content_type != "application/json":
-        return None, _jsonrpc_error(
-            None,
-            INVALID_REQUEST,
-            "Content-Type must be application/json",
-            status_code=HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+        return _jsonrpc_error(
+            None, INVALID_REQUEST, "Content-Type must be application/json", status_code=HTTP_415_UNSUPPORTED_MEDIA_TYPE
         )
 
     raw_length = request.headers.get("content-length")
@@ -459,17 +413,14 @@ async def _parse_http_jsonrpc_body(
 
     body = b"" if too_large else await request.body()
     if too_large or len(body) > config.max_message_bytes:
-        return None, _jsonrpc_error(
-            None,
-            INVALID_REQUEST,
-            "Message exceeds maximum allowed size",
-            status_code=HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+        return _jsonrpc_error(
+            None, INVALID_REQUEST, "Message exceeds maximum allowed size", status_code=HTTP_413_REQUEST_ENTITY_TOO_LARGE
         )
 
     try:
         payload = decode_json(body)
     except (SerializationException, msgspec.DecodeError, ValueError):
-        return None, _jsonrpc_error(None, PARSE_ERROR, "Invalid JSON payload", status_code=HTTP_400_BAD_REQUEST)
+        return _jsonrpc_error(None, PARSE_ERROR, "Invalid JSON payload", status_code=HTTP_400_BAD_REQUEST)
 
     if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
         msg = (
@@ -477,9 +428,9 @@ async def _parse_http_jsonrpc_body(
             if not isinstance(payload, dict)
             else "Invalid JSON-RPC version"
         )
-        return None, _jsonrpc_error(None, INVALID_REQUEST, msg, status_code=HTTP_400_BAD_REQUEST)
+        return _jsonrpc_error(None, INVALID_REQUEST, msg, status_code=HTTP_400_BAD_REQUEST)
 
-    return payload, None
+    return payload
 
 
 def _validate_method_message(
@@ -499,11 +450,7 @@ def _validate_method_message(
                 "",
                 None,
                 {},
-                _jsonrpc_error(
-                    None,
-                    INVALID_REQUEST,
-                    "JSON-RPC request id must be a non-null string or integer",
-                ),
+                _jsonrpc_error(None, INVALID_REQUEST, "JSON-RPC request id must be a non-null string or integer"),
             )
         req_id = raw_id
 
@@ -532,11 +479,7 @@ def _validate_rpc_message(
                 "",
                 None,
                 {},
-                _jsonrpc_error(
-                    None,
-                    INVALID_REQUEST,
-                    "JSON-RPC response id must be a non-null string or integer",
-                ),
+                _jsonrpc_error(None, INVALID_REQUEST, "JSON-RPC response id must be a non-null string or integer"),
             )
         return "response", raw_id, {}, None
 
@@ -548,11 +491,7 @@ class _PromptStreamPeer:
 
     __slots__ = ("_send_stream", "send_request")
 
-    def __init__(
-        self,
-        conn: "ACPHTTPConnection",
-        send_stream: "MemoryObjectSendStream[dict[str, Any]]",
-    ) -> "None":
+    def __init__(self, conn: "ACPHTTPConnection", send_stream: "MemoryObjectSendStream[dict[str, Any]]") -> "None":
         self._send_stream = send_stream
         self.send_request = conn.send_request
 
@@ -592,10 +531,7 @@ def _stream_prompt_response(
         return {"jsonrpc": "2.0", "id": req_id, "result": result}
 
     owner = start_stream(
-        request.scope,
-        _produce,
-        capacity=DEFAULT_HTTP_QUEUE_CAPACITY,
-        cleanup_timeout=config.stream_cleanup_timeout,
+        request.scope, _produce, capacity=DEFAULT_HTTP_QUEUE_CAPACITY, cleanup_timeout=config.stream_cleanup_timeout
     )
 
     async def _event_stream() -> "AsyncGenerator[ServerSentEventMessage, None]":
@@ -623,10 +559,7 @@ async def _handle_http_initialize(
 ) -> "Response[bytes]":
     """Create an `ACPHTTPConnection` and complete the ACP `initialize` handshake."""
     try:
-        conn = await connection_manager.create_connection(
-            owner_id=owner_id,
-            state=ACPConnectionState(owner=owner_id),
-        )
+        conn = await connection_manager.create_connection(owner_id=owner_id, state=ACPConnectionState(owner=owner_id))
     except StreamLimitExceeded as exc:
         return _jsonrpc_error(req_id, INTERNAL_ERROR, str(exc), status_code=HTTP_503_SERVICE_UNAVAILABLE)
 
@@ -669,13 +602,7 @@ async def _dispatch_http_rpc_request(
         return _jsonrpc_error(req_id, exc.code, exc.message, data=exc.data, status_code=HTTP_200_OK, headers=headers)
     except Exception:
         _logger.exception("Unhandled error handling ACP HTTP request %r", method)
-        return _jsonrpc_error(
-            req_id,
-            INTERNAL_ERROR,
-            "Internal agent error",
-            status_code=HTTP_200_OK,
-            headers=headers,
-        )
+        return _jsonrpc_error(req_id, INTERNAL_ERROR, "Internal agent error", status_code=HTTP_200_OK, headers=headers)
 
     if method == "session/new":
         headers[ACP_SESSION_ID_HEADER] = result.session_id
@@ -691,25 +618,19 @@ async def _resolve_http_connection(
     *,
     owner_id: "str",
     req_id: "int | str | None" = None,
-) -> "tuple[ACPHTTPConnection | None, Response[bytes] | None]":
+) -> "ACPHTTPConnection | Response[bytes]":
     """Extract `Acp-Connection-Id` and look up the active owner-bound HTTP connection."""
     raw_conn_id = (request.headers.get(ACP_CONNECTION_ID_HEADER) or "").strip()
     if not raw_conn_id:
-        return None, _jsonrpc_error(
-            req_id,
-            INVALID_REQUEST,
-            f"Missing {ACP_CONNECTION_ID_HEADER} header",
-            status_code=HTTP_400_BAD_REQUEST,
+        return _jsonrpc_error(
+            req_id, INVALID_REQUEST, f"Missing {ACP_CONNECTION_ID_HEADER} header", status_code=HTTP_400_BAD_REQUEST
         )
     conn = await connection_manager.get_connection(raw_conn_id, owner_id=owner_id)
     if conn is None:
-        return None, _jsonrpc_error(
-            req_id,
-            ACP_RESOURCE_NOT_FOUND,
-            "ACP HTTP connection not found",
-            status_code=HTTP_404_NOT_FOUND,
+        return _jsonrpc_error(
+            req_id, ACP_RESOURCE_NOT_FOUND, "ACP HTTP connection not found", status_code=HTTP_404_NOT_FOUND
         )
-    return conn, None
+    return conn
 
 
 async def _dispatch_connected_post(
@@ -726,11 +647,9 @@ async def _dispatch_connected_post(
     tool_ctx: "ToolContext",
 ) -> "Response[Any]":
     """Dispatch a non-initialize `POST` payload bound to an active `Acp-Connection-Id`."""
-    conn, conn_error = await _resolve_http_connection(request, connection_manager, owner_id=owner_id, req_id=req_id)
-    if conn_error is not None or conn is None:
-        return conn_error or _jsonrpc_error(
-            req_id, ACP_RESOURCE_NOT_FOUND, "ACP HTTP connection not found", status_code=HTTP_404_NOT_FOUND
-        )
+    conn = await _resolve_http_connection(request, connection_manager, owner_id=owner_id, req_id=req_id)
+    if isinstance(conn, Response):
+        return conn
 
     if kind == "response":
         conn.resolve_response(payload)
@@ -764,9 +683,9 @@ async def _handle_http_post(
     if header_error is not None:
         return header_error
 
-    payload, body_error = await _parse_http_jsonrpc_body(request, config)
-    if body_error is not None or payload is None:
-        return body_error or _jsonrpc_error(None, INVALID_REQUEST, "Invalid JSON-RPC payload")
+    payload = await _parse_http_jsonrpc_body(request, config)
+    if isinstance(payload, Response):
+        return payload
 
     kind, req_id, params_dict, msg_error = _validate_rpc_message(payload)
     if msg_error is not None:
@@ -775,11 +694,7 @@ async def _handle_http_post(
     tool_ctx, owner_id = _resolve_owner_context(request)
     if kind == "request" and payload["method"] == "initialize" and req_id is not None:
         return await _handle_http_initialize(
-            service,
-            connection_manager,
-            owner_id=owner_id,
-            req_id=req_id,
-            params=params_dict,
+            service, connection_manager, owner_id=owner_id, req_id=req_id, params=params_dict
         )
 
     return await _dispatch_connected_post(
@@ -797,9 +712,7 @@ async def _handle_http_post(
 
 
 async def _handle_http_get(
-    request: "Request[Any, Any, Any]",
-    config: "ACPConfig",
-    connection_manager: "ACPHTTPConnectionManager",
+    request: "Request[Any, Any, Any]", config: "ACPConfig", connection_manager: "ACPHTTPConnectionManager"
 ) -> "Response[Any]":
     """Handle `GET` ACP Streamable HTTP SSE stream subscription requests."""
     header_error = _validate_http_headers(request, config)
@@ -808,19 +721,13 @@ async def _handle_http_get(
 
     if not _accepts_event_stream(request.headers.get("accept")):
         return _jsonrpc_error(
-            None,
-            INVALID_REQUEST,
-            "Accept header must include text/event-stream",
-            status_code=HTTP_406_NOT_ACCEPTABLE,
+            None, INVALID_REQUEST, "Accept header must include text/event-stream", status_code=HTTP_406_NOT_ACCEPTABLE
         )
 
     raw_conn_id = (request.headers.get(ACP_CONNECTION_ID_HEADER) or "").strip()
     if not raw_conn_id:
         return _jsonrpc_error(
-            None,
-            INVALID_REQUEST,
-            f"Missing {ACP_CONNECTION_ID_HEADER} header",
-            status_code=HTTP_400_BAD_REQUEST,
+            None, INVALID_REQUEST, f"Missing {ACP_CONNECTION_ID_HEADER} header", status_code=HTTP_400_BAD_REQUEST
         )
 
     _, owner_id = _resolve_owner_context(request)
@@ -839,10 +746,7 @@ async def _handle_http_get(
             await stream.aclose()
 
     owner = start_stream(
-        request.scope,
-        _produce,
-        capacity=DEFAULT_HTTP_QUEUE_CAPACITY,
-        cleanup_timeout=config.stream_cleanup_timeout,
+        request.scope, _produce, capacity=DEFAULT_HTTP_QUEUE_CAPACITY, cleanup_timeout=config.stream_cleanup_timeout
     )
 
     async def _event_stream() -> "AsyncGenerator[ServerSentEventMessage, None]":
@@ -859,9 +763,7 @@ async def _handle_http_get(
 
 
 async def _handle_http_delete(
-    request: "Request[Any, Any, Any]",
-    config: "ACPConfig",
-    connection_manager: "ACPHTTPConnectionManager",
+    request: "Request[Any, Any, Any]", config: "ACPConfig", connection_manager: "ACPHTTPConnectionManager"
 ) -> "Response[Any]":
     """Handle `DELETE` ACP Streamable HTTP connection close requests."""
     header_error = _validate_http_headers(request, config)
@@ -871,28 +773,20 @@ async def _handle_http_delete(
     raw_conn_id = (request.headers.get(ACP_CONNECTION_ID_HEADER) or "").strip()
     if not raw_conn_id:
         return _jsonrpc_error(
-            None,
-            INVALID_REQUEST,
-            f"Missing {ACP_CONNECTION_ID_HEADER} header",
-            status_code=HTTP_400_BAD_REQUEST,
+            None, INVALID_REQUEST, f"Missing {ACP_CONNECTION_ID_HEADER} header", status_code=HTTP_400_BAD_REQUEST
         )
 
     _, owner_id = _resolve_owner_context(request)
     closed = await connection_manager.close_connection(raw_conn_id, owner_id=owner_id)
     if not closed:
         return _jsonrpc_error(
-            None,
-            ACP_RESOURCE_NOT_FOUND,
-            "ACP HTTP connection not found",
-            status_code=HTTP_404_NOT_FOUND,
+            None, ACP_RESOURCE_NOT_FOUND, "ACP HTTP connection not found", status_code=HTTP_404_NOT_FOUND
         )
     return Response(content=b"", status_code=HTTP_204_NO_CONTENT)
 
 
 def create_acp_http_controller(
-    service: "ACPService",
-    config: "ACPConfig",
-    connection_manager: "ACPHTTPConnectionManager",
+    service: "ACPService", config: "ACPConfig", connection_manager: "ACPHTTPConnectionManager"
 ) -> "type[Controller]":
     """Build the opt-in Litestar Streamable HTTP `Controller` for ACP.
 
@@ -935,8 +829,8 @@ def create_acp_http_controller(
             """Open a server-initiated SSE stream for an owner-bound ACP HTTP connection."""
             return await _handle_http_get(request, config, connection_manager)
 
-        @delete("/", status_code=HTTP_200_OK)
-        async def handle_delete(self, request: "Request[Any, Any, Any]") -> "Response[Any]":
+        @delete("/", status_code=HTTP_204_NO_CONTENT)
+        async def handle_delete(self, request: "Request[Any, Any, Any]") -> "Response[None]":
             """Close an owner-bound ACP HTTP connection and wake any active SSE streams."""
             return await _handle_http_delete(request, config, connection_manager)
 

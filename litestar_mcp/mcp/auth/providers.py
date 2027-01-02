@@ -2,15 +2,21 @@
 
 import math
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
-from typing import Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 from urllib.parse import urlsplit
 
-import httpx2
 from litestar.exceptions import SerializationException
 
+from litestar_mcp._http import default_http_module
 from litestar_mcp.core.serialization import decode_json
 from litestar_mcp.mcp.auth.security import _is_loopback_url, resolve_and_validate_url, validate_outbound_url
+
+if TYPE_CHECKING:
+    from contextlib import AbstractAsyncContextManager
+
+    import httpx
 
 __all__ = (
     "TokenEndpointAuthMethod",
@@ -37,11 +43,7 @@ _GITHUB_ISSUER = "https://github.com"
 _GITHUB_AUTHORIZATION_URL = "https://github.com/login/oauth/authorize"
 _GITHUB_EXCHANGE_ENDPOINT = "https://github.com/login/oauth/access_token"
 _VALID_TOKEN_ENDPOINT_AUTH_METHODS: frozenset[str] = frozenset({"client_secret_post", "client_secret_basic", "none"})
-_AUTH_METHOD_PREFERENCE: tuple[TokenEndpointAuthMethod, ...] = (
-    "client_secret_basic",
-    "client_secret_post",
-    "none",
-)
+_AUTH_METHOD_PREFERENCE: tuple[TokenEndpointAuthMethod, ...] = ("client_secret_basic", "client_secret_post", "none")
 _DEFAULT_GOOGLE_SCOPES: tuple[str, ...] = ("openid", "email", "profile")
 _DEFAULT_GITHUB_SCOPES: tuple[str, ...] = ("read:user", "user:email")
 _DEFAULT_OIDC_SCOPES: tuple[str, ...] = ("openid", "profile", "email")
@@ -84,32 +86,18 @@ def _copy_authorize_params(params: "object") -> "dict[str, str]":
     return copied
 
 
-def _validate_provider_url(
-    url: "str",
-    *,
-    allow_insecure_http: "bool",
-    allow_private_networks: "bool",
-) -> "str":
+def _validate_provider_url(url: "str", *, allow_insecure_http: "bool", allow_private_networks: "bool") -> "str":
     effective_private = allow_private_networks or (allow_insecure_http and _is_loopback_url(url))
-    return validate_outbound_url(
-        url,
-        allow_insecure_http=allow_insecure_http,
-        allow_private_networks=effective_private,
-    )
+    return validate_outbound_url(url, allow_insecure_http=allow_insecure_http, allow_private_networks=effective_private)
 
 
 def _validate_optional_url(
-    url: "str | None",
-    *,
-    allow_insecure_http: "bool",
-    allow_private_networks: "bool",
+    url: "str | None", *, allow_insecure_http: "bool", allow_private_networks: "bool"
 ) -> "str | None":
     if url is None:
         return None
     return _validate_provider_url(
-        url,
-        allow_insecure_http=allow_insecure_http,
-        allow_private_networks=allow_private_networks,
+        url, allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks
     )
 
 
@@ -239,10 +227,7 @@ def google_oauth_provider(
     )
 
 
-def github_oauth_provider(
-    *,
-    scopes: "Sequence[str]" = _DEFAULT_GITHUB_SCOPES,
-) -> "UpstreamOAuthProviderConfig":
+def github_oauth_provider(*, scopes: "Sequence[str]" = _DEFAULT_GITHUB_SCOPES) -> "UpstreamOAuthProviderConfig":
     """Return a prebuilt GitHub OAuth upstream provider configuration.
 
     Args:
@@ -318,29 +303,20 @@ def oidc_provider(
     )
 
 
+def _async_http_client(
+    http_client: "httpx.AsyncClient | None", *, timeout: "float"
+) -> "AbstractAsyncContextManager[httpx.AsyncClient]":
+    if http_client is not None:
+        return nullcontext(http_client)
+    return cast("httpx.AsyncClient", default_http_module().AsyncClient(follow_redirects=False, timeout=timeout))
+
+
 async def _fetch_oidc_metadata(
-    discovery_url: "str",
-    *,
-    timeout: "float",
-    http_client: "httpx2.AsyncClient | None",
+    discovery_url: "str", *, timeout: "float", http_client: "httpx.AsyncClient | None"
 ) -> "dict[str, Any]":
     headers = {"Accept": "application/json"}
-    if http_client is not None:
-        response = await http_client.get(
-            discovery_url,
-            headers=headers,
-            follow_redirects=False,
-            timeout=timeout,
-        )
-    else:
-        async with httpx2.AsyncClient(follow_redirects=False, timeout=timeout) as raw_client:
-            client: httpx2.AsyncClient = raw_client
-            response = await client.get(
-                discovery_url,
-                headers=headers,
-                follow_redirects=False,
-                timeout=timeout,
-            )
+    async with _async_http_client(http_client, timeout=timeout) as client:
+        response = await client.get(discovery_url, headers=headers, follow_redirects=False, timeout=timeout)
 
     if response.status_code != _HTTP_STATUS_OK:
         msg = f"OIDC discovery failed with HTTP status {response.status_code} from {discovery_url}"
@@ -366,10 +342,7 @@ def _select_token_endpoint_auth_method(metadata: "dict[str, Any]") -> "TokenEndp
     return "client_secret_basic"
 
 
-def _resolve_discovered_scopes(
-    metadata: "dict[str, Any]",
-    scopes: "Sequence[str] | None",
-) -> "tuple[str, ...]":
+def _resolve_discovered_scopes(metadata: "dict[str, Any]", scopes: "Sequence[str] | None") -> "tuple[str, ...]":
     if scopes is not None:
         return _normalize_string_sequence(scopes, field_name="scopes")
     raw_scopes = metadata.get("scopes_supported")
@@ -379,29 +352,19 @@ def _resolve_discovered_scopes(
 
 
 def _require_metadata_endpoint(
-    metadata: "dict[str, Any]",
-    *,
-    field_name: "str",
-    allow_insecure_http: "bool",
-    allow_private_networks: "bool",
+    metadata: "dict[str, Any]", *, field_name: "str", allow_insecure_http: "bool", allow_private_networks: "bool"
 ) -> "str":
     value = metadata.get(field_name)
     if not isinstance(value, str) or not value.strip():
         msg = f"OIDC discovery metadata must include a non-empty string {field_name}"
         raise ValueError(msg)
     return validate_outbound_url(
-        value,
-        allow_insecure_http=allow_insecure_http,
-        allow_private_networks=allow_private_networks,
+        value, allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks
     )
 
 
 def _optional_metadata_endpoint(
-    metadata: "dict[str, Any]",
-    *,
-    field_name: "str",
-    allow_insecure_http: "bool",
-    allow_private_networks: "bool",
+    metadata: "dict[str, Any]", *, field_name: "str", allow_insecure_http: "bool", allow_private_networks: "bool"
 ) -> "str | None":
     value = metadata.get(field_name)
     if value is None:
@@ -410,9 +373,7 @@ def _optional_metadata_endpoint(
         msg = f"OIDC discovery metadata field {field_name!r} must be a non-empty string when present"
         raise ValueError(msg)
     return validate_outbound_url(
-        value,
-        allow_insecure_http=allow_insecure_http,
-        allow_private_networks=allow_private_networks,
+        value, allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks
     )
 
 
@@ -424,7 +385,7 @@ async def discover_oidc_provider(
     timeout: "float" = 10.0,
     allow_insecure_http: "bool" = False,
     allow_private_networks: "bool" = False,
-    http_client: "httpx2.AsyncClient | None" = None,
+    http_client: "httpx.AsyncClient | None" = None,
 ) -> "UpstreamOAuthProviderConfig":
     """Discover an OpenID Connect provider via `{issuer}/.well-known/openid-configuration`.
 
@@ -435,7 +396,7 @@ async def discover_oidc_provider(
         timeout: HTTP request timeout in seconds (must be positive and finite).
         allow_insecure_http: Permit `http://` discovery and endpoint URLs when `True`.
         allow_private_networks: Permit private, loopback, or link-local IP targets when `True`.
-        http_client: Optional caller-managed `httpx2.AsyncClient` instance for HTTP transport.
+        http_client: Optional caller-managed `httpx.AsyncClient` instance for HTTP transport.
 
     Returns:
         Validated `UpstreamOAuthProviderConfig` populated from the OIDC discovery document.
@@ -450,9 +411,7 @@ async def discover_oidc_provider(
         raise ValueError(msg)
 
     validated_issuer = validate_outbound_url(
-        issuer,
-        allow_insecure_http=allow_insecure_http,
-        allow_private_networks=allow_private_networks,
+        issuer, allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks
     )
     parsed_issuer = urlsplit(validated_issuer)
     if parsed_issuer.query or "?" in validated_issuer:
@@ -461,16 +420,10 @@ async def discover_oidc_provider(
 
     discovery_url = f"{validated_issuer.rstrip('/')}/.well-known/openid-configuration"
     await resolve_and_validate_url(
-        discovery_url,
-        allow_insecure_http=allow_insecure_http,
-        allow_private_networks=allow_private_networks,
+        discovery_url, allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks
     )
 
-    metadata = await _fetch_oidc_metadata(
-        discovery_url,
-        timeout=float(timeout),
-        http_client=http_client,
-    )
+    metadata = await _fetch_oidc_metadata(discovery_url, timeout=float(timeout), http_client=http_client)
 
     doc_issuer = metadata.get("issuer")
     if not isinstance(doc_issuer, str) or not doc_issuer.strip():

@@ -14,7 +14,7 @@ from litestar_mcp import mcp_tool
         "properties": {"region": {"type": "string"}},
         "required": ["region"],
         "additionalProperties": False,
-    },
+    }
 )
 @get("/regions")
 async def search_regions(region: FromQuery[str]) -> list[str]:

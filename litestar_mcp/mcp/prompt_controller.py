@@ -93,7 +93,7 @@ class PromptController(Controller):
         """Give each subclass a unique internal mount path unless it declares path."""
         super().__init_subclass__(**kwargs)
         if "path" not in cls.__dict__:
-            cls.path = f"/_litestar_mcp/{cls.__module__}.{cls.__qualname__}".lower()
+            setattr(cls, "path", f"/_litestar_mcp/{cls.__module__}.{cls.__qualname__}".lower())
 
     def qualify_prompt_name(self, name: str) -> str:
         """Return the registered prompt name for name under this controller's prefix."""

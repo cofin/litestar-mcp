@@ -7,13 +7,7 @@ import msgspec
 from litestar import Litestar, get, post
 from litestar.params import FromQuery
 
-from litestar_mcp import (
-    Elicit,
-    LitestarMCP,
-    MCPConfig,
-    MCPRequestStateConfig,
-    mcp_completion,
-)
+from litestar_mcp import Elicit, LitestarMCP, MCPConfig, MCPRequestStateConfig, mcp_completion
 
 
 class ApprovalForm(msgspec.Struct):
@@ -40,15 +34,10 @@ async def complete_environment(value: str) -> list[str]:
 
 @post("/releases/deploy", mcp_tool="deploy_release")
 async def deploy_release(
-    version: FromQuery[str],
-    approval: Annotated[ApprovalForm, Elicit("Approve release?")],
+    version: FromQuery[str], approval: Annotated[ApprovalForm, Elicit("Approve release?")]
 ) -> dict[str, object]:
     """Deploy a release after declarative operator approval."""
-    return {
-        "version": version,
-        "approved": approval.approved,
-        "note": approval.note,
-    }
+    return {"version": version, "approved": approval.approved, "note": approval.note}
 
 
 config = MCPConfig(

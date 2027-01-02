@@ -102,10 +102,7 @@ class ExplodingController(Controller):
 
 def test_config_registration_dispatches_end_to_end() -> None:
     """Verify tools/list, tools/call, prompts/list, and prompts/get work end-to-end with controllers."""
-    config = MCPConfig(
-        prompt_controllers=[OpsPromptController],
-        skill_controllers=[MathSkillController],
-    )
+    config = MCPConfig(prompt_controllers=[OpsPromptController], skill_controllers=[MathSkillController])
     plugin = LitestarMCP(config=config)
     app = Litestar(plugins=[plugin])
 
@@ -121,11 +118,7 @@ def test_config_registration_dispatches_end_to_end() -> None:
         assert "ctx" not in add_entry["inputSchema"]["properties"]
         assert "request" not in add_entry["inputSchema"]["properties"]
 
-        call_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "add", "arguments": {"a": 10, "b": 25}},
-        ).json()
+        call_res = mcp_post(client, "tools/call", {"name": "add", "arguments": {"a": 10, "b": 25}}).json()
         assert call_res["result"]["isError"] is False
         payload = json.loads(call_res["result"]["content"][0]["text"])
         assert payload["sum"] == 35
@@ -136,9 +129,7 @@ def test_config_registration_dispatches_end_to_end() -> None:
         assert "math/explain_add" in prompt_names
 
         get_prompt_res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "ops/triage", "arguments": {"service": "billing"}},
+            client, "prompts/get", {"name": "ops/triage", "arguments": {"service": "billing"}}
         ).json()
         messages = get_prompt_res["result"]["messages"]
         assert len(messages) == 1
@@ -166,7 +157,8 @@ def test_plugin_never_instantiates_user_controllers() -> None:
     config = MCPConfig()
     plugin = LitestarMCP(config=config)
     app = Litestar(route_handlers=[ExplodingController], plugins=[plugin])
-    assert ExplodingController.init_count == 1
+    count: int = ExplodingController.init_count
+    assert count == 1
     with TestClient(app=app) as client:
         res = mcp_post(client, "tools/list", {}).json()
         assert "result" in res
@@ -215,26 +207,16 @@ def test_controllers_mounted_in_router_discovered_and_deduplicated() -> None:
         assert {"routed_ops/triage", "routed_math/explain_add"} <= {p["name"] for p in prompts_res["result"]["prompts"]}
 
     nested_router = Router(
-        path="/api",
-        route_handlers=[Router(path="/v1", route_handlers=[RoutedPromptController, RoutedSkillController])],
+        path="/api", route_handlers=[Router(path="/v1", route_handlers=[RoutedPromptController, RoutedSkillController])]
     )
-    config_both = MCPConfig(
-        prompt_controllers=[RoutedPromptController],
-        skill_controllers=[RoutedSkillController],
-    )
+    config_both = MCPConfig(prompt_controllers=[RoutedPromptController], skill_controllers=[RoutedSkillController])
     app_both = Litestar(route_handlers=[nested_router], plugins=[LitestarMCP(config=config_both)])
     with TestClient(app=app_both) as client:
-        call_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "add", "arguments": {"a": 7, "b": 8}},
-        ).json()
+        call_res = mcp_post(client, "tools/call", {"name": "add", "arguments": {"a": 7, "b": 8}}).json()
         assert call_res["result"]["isError"] is False
         assert json.loads(call_res["result"]["content"][0]["text"])["sum"] == 15
 
         prompt_res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "routed_ops/triage", "arguments": {"service": "search"}},
+            client, "prompts/get", {"name": "routed_ops/triage", "arguments": {"service": "search"}}
         ).json()
         assert "Triage alert for service: search" in prompt_res["result"]["messages"][0]["content"]["text"]

@@ -1,4 +1,4 @@
-"""Client-side OAuth 2.1 `httpx2.Auth` provider for outbound MCP transports."""
+"""Client-side OAuth 2.1 `httpx.Auth` provider for outbound MCP transports."""
 
 import asyncio
 import base64
@@ -15,7 +15,6 @@ from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequen
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import anyio
-import httpx2
 import msgspec
 from litestar.exceptions import SerializationException
 from litestar.status_codes import (
@@ -27,17 +26,16 @@ from litestar.status_codes import (
 )
 from litestar.stores.base import Store
 
+from litestar_mcp._http import HTTP_ERRORS, AuthBase, http_module_for
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.serialization import decode_json, encode_json
-from litestar_mcp.mcp._network import (
-    OutboundURLPolicy,
-    URLPolicyError,
-    resolve_and_validate_url,
-    validate_outbound_url,
-)
+from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp.auth.security import generate_pkce_pair
 
 if TYPE_CHECKING:
-    from typing_extensions import Self
+    from typing import Self
+
+    import httpx
 
 __all__ = (
     "AuthorizationHandler",
@@ -58,10 +56,6 @@ _AUTH_SCHEME_BEARER = "Bearer"
 _AUTH_METHOD_NONE = "none"
 _AUTH_METHOD_BASIC = "client_secret_basic"
 _AUTH_METHOD_POST = "client_secret_post"
-_PKCE_MIN_LENGTH = 43
-_PKCE_MAX_LENGTH = 128
-_PKCE_DEFAULT_LENGTH = 64
-_PKCE_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
 _STATE_ENTROPY_BYTES = 32
 _DEFAULT_TOKEN_SKEW_SECONDS = 30.0
 _DEFAULT_TOKEN_TTL_SECONDS = 86_400
@@ -78,27 +72,21 @@ _TOKEN68_EXTRA_CHARS = frozenset("/+")
 _DISALLOWED_REDIRECT_SCHEMES = frozenset({"javascript", "data", "file", "vbscript"})
 _LOOPBACK_REDIRECT_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 _URI_SCHEME_RE = re.compile(r"\A[a-z][a-z0-9+.-]*\Z")
-_RESERVED_AUTHORIZE_PARAMS = frozenset(
-    {
-        "response_type",
-        "client_id",
-        "redirect_uri",
-        "scope",
-        "state",
-        "code_challenge",
-        "code_challenge_method",
-        "resource",
-    }
-)
+_RESERVED_AUTHORIZE_PARAMS = frozenset({
+    "response_type",
+    "client_id",
+    "redirect_uri",
+    "scope",
+    "state",
+    "code_challenge",
+    "code_challenge_method",
+    "resource",
+})
 
 
 def _default_url_policy() -> "OutboundURLPolicy":
     """Return the default HTTPS-only, public-network-only URL policy for OAuth endpoints."""
-    return OutboundURLPolicy(
-        require_host_allowlist=False,
-        allow_insecure_http=False,
-        allow_private_networks=False,
-    )
+    return OutboundURLPolicy(require_host_allowlist=False, allow_insecure_http=False, allow_private_networks=False)
 
 
 def _has_control_or_whitespace(value: "str") -> "bool":
@@ -343,11 +331,7 @@ class LitestarStoreOAuthTokenStorage:
             if expires_in is not None
             else _DEFAULT_REGISTRATION_TTL_SECONDS
         )
-        await self._store.set(
-            self._registration_key(server_key),
-            encode_json(dict(registration)),
-            expires_in=ttl,
-        )
+        await self._store.set(self._registration_key(server_key), encode_json(dict(registration)), expires_in=ttl)
 
 
 def _validate_redirect_uri(redirect_uri: "str") -> "None":
@@ -363,9 +347,6 @@ def _validate_redirect_uri(redirect_uri: "str") -> "None":
     except ValueError as exc:
         msg = f"Invalid redirect_uri syntax: {exc}"
         raise ValueError(msg) from exc
-    if parsed.fragment:
-        msg = "redirect_uri must not contain a URI fragment"
-        raise ValueError(msg)
     scheme = parsed.scheme.lower()
     if not scheme or _URI_SCHEME_RE.match(scheme) is None:
         msg = "redirect_uri must be an absolute URI with a valid scheme"
@@ -616,7 +597,7 @@ def parse_www_authenticate_bearer(header_value: "str") -> "dict[str, str]":
     return merged
 
 
-def generate_pkce_s256(length: "int" = _PKCE_DEFAULT_LENGTH) -> "tuple[str, str]":
+def generate_pkce_s256(length: "int" = 64) -> "tuple[str, str]":
     """Generate a cryptographic RFC 7636 PKCE `S256` `(code_verifier, code_challenge)` pair.
 
     Args:
@@ -628,13 +609,7 @@ def generate_pkce_s256(length: "int" = _PKCE_DEFAULT_LENGTH) -> "tuple[str, str]
     Raises:
         ValueError: If `length` is boolean, not an integer, or outside `[43, 128]`.
     """
-    if isinstance(length, bool) or not isinstance(length, int) or not (_PKCE_MIN_LENGTH <= length <= _PKCE_MAX_LENGTH):
-        msg = f"PKCE verifier length must be an integer between {_PKCE_MIN_LENGTH} and {_PKCE_MAX_LENGTH}"
-        raise ValueError(msg)
-    verifier = "".join(secrets.choice(_PKCE_ALPHABET) for _ in range(length))
-    digest = hashlib.sha256(verifier.encode("ascii")).digest()
-    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-    return verifier, challenge
+    return generate_pkce_pair(length)
 
 
 def _canonical_resource_uri(url: "str") -> "str":
@@ -716,7 +691,7 @@ def _scopes_satisfied(granted_scope: "str | None", required_scopes: "Sequence[st
     return required_set <= granted_set
 
 
-def _extract_www_authenticate(response: "httpx2.Response") -> "str | None":
+def _extract_www_authenticate(response: "httpx.Response") -> "str | None":
     """Extract and join all `WWW-Authenticate` header values from `response`."""
     values = response.headers.get_list("www-authenticate")
     if not values:
@@ -735,7 +710,7 @@ def _single_query_param(params: "dict[str, list[str]]", key: "str") -> "str | No
     return values[0]
 
 
-def _extract_oauth_error_detail(response: "httpx2.Response") -> "str":
+def _extract_oauth_error_detail(response: "httpx.Response") -> "str":
     """Extract OAuth JSON `error` and `error_description` fields for diagnostic error messages."""
     try:
         decoded = decode_json(response.content)
@@ -797,8 +772,8 @@ def _build_protected_resource_metadata_urls(canonical_resource: "str") -> "list[
     return [f"{origin}/.well-known/oauth-protected-resource"]
 
 
-class OAuthClientProvider(httpx2.Auth):
-    """`httpx2.Auth` implementation handling RFC 9728 discovery, PKCE S256, DCR/CIMD, and refresh."""
+class OAuthClientProvider(AuthBase):
+    """`httpx.Auth` implementation handling RFC 9728 discovery, PKCE S256, DCR/CIMD, and refresh."""
 
     def __init__(
         self,
@@ -806,8 +781,8 @@ class OAuthClientProvider(httpx2.Auth):
         *,
         storage: "OAuthTokenStorage | Store | None" = None,
         authorization_handler: "AuthorizationHandler | None" = None,
-        http_client: "httpx2.AsyncClient | None" = None,
-        transport: "httpx2.AsyncBaseTransport | None" = None,
+        http_client: "httpx.AsyncClient | None" = None,
+        transport: "httpx.AsyncBaseTransport | None" = None,
     ) -> "None":
         """Initialize `OAuthClientProvider` with config, token storage, auth callback, and HTTP client options.
 
@@ -817,9 +792,9 @@ class OAuthClientProvider(httpx2.Auth):
                 `LitestarStoreOAuthTokenStorage`), or `None` (defaulting to `MemoryOAuthTokenStorage`).
             authorization_handler: Async callback `(authorization_url) -> callback_url` invoked when
                 interactive authorization is required.
-            http_client: Optional caller-managed `httpx2.AsyncClient` for OAuth metadata and token calls
+            http_client: Optional caller-managed `httpx.AsyncClient` for OAuth metadata and token calls
                 (never closed by `close()`, mutually exclusive with `transport`).
-            transport: Optional `httpx2.AsyncBaseTransport` used for internally owned OAuth HTTP calls
+            transport: Optional `httpx.AsyncBaseTransport` used for internally owned OAuth HTTP calls
                 (mutually exclusive with `http_client`).
 
         Raises:
@@ -861,7 +836,7 @@ class OAuthClientProvider(httpx2.Auth):
         self._authorization_handler = authorization_handler
         self._custom_http_client = http_client
         self._custom_transport = transport
-        self._owned_http_client: httpx2.AsyncClient | None = None
+        self._owned_http_client: httpx.AsyncClient | None = None
         self._metadata_cache: dict[str, _OAuthServerMetadata] = {}
         self._locks: dict[str, asyncio.Lock] = {}
 
@@ -884,7 +859,7 @@ class OAuthClientProvider(httpx2.Auth):
         await self.close()
 
     async def close(self) -> "None":
-        """Close any internally owned `httpx2.AsyncClient` without closing caller-provided clients."""
+        """Close any internally owned `httpx.AsyncClient` without closing caller-provided clients."""
         owned = self._owned_http_client
         self._owned_http_client = None
         if owned is not None:
@@ -899,7 +874,7 @@ class OAuthClientProvider(httpx2.Auth):
             self._locks[server_key] = lock
         return lock
 
-    async def _reject_redirect_response(self, response: "httpx2.Response") -> "None":
+    async def _reject_redirect_response(self, response: "httpx.Response") -> "None":
         """Refuse HTTP 3xx responses on OAuth discovery, DCR, and token calls."""
         if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
             location = response.headers.get("location", "")
@@ -908,12 +883,12 @@ class OAuthClientProvider(httpx2.Auth):
                 msg = f"{msg} to {location!r}"
             raise URLPolicyError(msg)
 
-    def _get_http_client(self) -> "httpx2.AsyncClient":
-        """Return the active `httpx2.AsyncClient` for outbound OAuth calls."""
+    def _get_http_client(self) -> "httpx.AsyncClient":
+        """Return the active `httpx.AsyncClient` for outbound OAuth calls."""
         if self._custom_http_client is not None:
             return self._custom_http_client
         if self._owned_http_client is None:
-            created: httpx2.AsyncClient = httpx2.AsyncClient(
+            created: httpx.AsyncClient = http_module_for(self._custom_transport).AsyncClient(
                 follow_redirects=False,
                 timeout=self._config.timeout,
                 transport=self._custom_transport,
@@ -937,28 +912,23 @@ class OAuthClientProvider(httpx2.Auth):
         headers: "dict[str, str] | None" = None,
         content: "bytes | None" = None,
         data: "dict[str, str] | None" = None,
-    ) -> "httpx2.Response":
+    ) -> "httpx.Response":
         """Validate `url` and dispatch a non-redirecting HTTP request for OAuth metadata or tokens."""
         await self._validate_url(url)
         client = self._get_http_client()
         try:
             response = await client.request(
-                method,
-                url,
-                headers=headers,
-                content=content,
-                data=data,
-                follow_redirects=False,
+                method, url, headers=headers, content=content, data=data, follow_redirects=False
             )
         except URLPolicyError:
             raise
-        except httpx2.HTTPError as exc:
+        except HTTP_ERRORS as exc:
             msg = f"OAuth {method} request to {url!r} failed: {exc}"
             raise OAuthClientError(msg) from exc
         await self._reject_redirect_response(response)
         return response
 
-    def _decode_json_object(self, response: "httpx2.Response", *, context: "str") -> "dict[str, Any]":
+    def _decode_json_object(self, response: "httpx.Response", *, context: "str") -> "dict[str, Any]":
         """Decode a JSON object payload from an OAuth HTTP response."""
         try:
             decoded = decode_json(response.content)
@@ -971,17 +941,12 @@ class OAuthClientProvider(httpx2.Auth):
         return decoded
 
     async def _discover_protected_resource_metadata(
-        self,
-        canonical_resource: "str",
-        *,
-        resource_metadata_url: "str | None",
+        self, canonical_resource: "str", *, resource_metadata_url: "str | None"
     ) -> "dict[str, Any]":
         """Fetch RFC 9728 Protected Resource Metadata via header URL or well-known fallbacks."""
         if resource_metadata_url is not None:
             response = await self._send_oauth_request(
-                "GET",
-                resource_metadata_url,
-                headers={"Accept": "application/json"},
+                "GET", resource_metadata_url, headers={"Accept": "application/json"}
             )
             if response.status_code != HTTP_200_OK:
                 msg = f"Protected Resource Metadata request to {resource_metadata_url!r} returned HTTP {response.status_code}"
@@ -990,11 +955,7 @@ class OAuthClientProvider(httpx2.Auth):
 
         last_status: int | None = None
         for candidate_url in _build_protected_resource_metadata_urls(canonical_resource):
-            response = await self._send_oauth_request(
-                "GET",
-                candidate_url,
-                headers={"Accept": "application/json"},
-            )
+            response = await self._send_oauth_request("GET", candidate_url, headers={"Accept": "application/json"})
             if response.status_code == HTTP_200_OK:
                 return self._decode_json_object(response, context="Protected Resource Metadata")
             last_status = response.status_code
@@ -1012,11 +973,7 @@ class OAuthClientProvider(httpx2.Auth):
         await self._validate_url(expected_issuer)
         last_status: int | None = None
         for candidate_url in _build_authorization_server_metadata_urls(expected_issuer):
-            response = await self._send_oauth_request(
-                "GET",
-                candidate_url,
-                headers={"Accept": "application/json"},
-            )
+            response = await self._send_oauth_request("GET", candidate_url, headers={"Accept": "application/json"})
             if response.status_code == HTTP_404_NOT_FOUND:
                 last_status = response.status_code
                 continue
@@ -1078,19 +1035,13 @@ class OAuthClientProvider(httpx2.Auth):
         raise OAuthClientError(msg)
 
     async def _discover_metadata(
-        self,
-        server_key: "str",
-        *,
-        resource_metadata_url: "str | None",
+        self, server_key: "str", *, resource_metadata_url: "str | None"
     ) -> "_OAuthServerMetadata":
         """Resolve Authorization Server metadata for `server_key`, refreshing cache when challenge URL is supplied."""
         if resource_metadata_url is None and server_key in self._metadata_cache:
             return self._metadata_cache[server_key]
 
-        prm = await self._discover_protected_resource_metadata(
-            server_key,
-            resource_metadata_url=resource_metadata_url,
-        )
+        prm = await self._discover_protected_resource_metadata(server_key, resource_metadata_url=resource_metadata_url)
         raw_resource = prm.get("resource")
         if not isinstance(raw_resource, str) or not raw_resource.strip():
             msg = "Protected Resource Metadata is missing a valid 'resource' identifier"
@@ -1114,19 +1065,17 @@ class OAuthClientProvider(httpx2.Auth):
         self._metadata_cache[server_key] = metadata
         return metadata
 
-    def _select_confidential_auth_method(self, metadata: "_OAuthServerMetadata") -> "str":
-        """Choose `client_secret_basic` or `client_secret_post` according to server metadata."""
+    def _select_auth_method(self, metadata: "_OAuthServerMetadata", client_secret: "str | None") -> "str":
+        """Choose token-endpoint auth method for `client_secret` according to server metadata."""
+        if client_secret is None:
+            return _AUTH_METHOD_NONE
         supported = metadata.token_endpoint_auth_methods_supported
-        if not supported or _AUTH_METHOD_BASIC in supported:
-            return _AUTH_METHOD_BASIC
-        if _AUTH_METHOD_POST in supported:
+        if _AUTH_METHOD_POST in supported and _AUTH_METHOD_BASIC not in supported:
             return _AUTH_METHOD_POST
         return _AUTH_METHOD_BASIC
 
     def _credentials_from_registration(
-        self,
-        registration: "Mapping[str, Any]",
-        metadata: "_OAuthServerMetadata",
+        self, registration: "Mapping[str, Any]", metadata: "_OAuthServerMetadata"
     ) -> "_ClientCredentials | None":
         """Extract non-expired `_ClientCredentials` from cached or newly issued DCR metadata."""
         client_id = registration.get("client_id")
@@ -1143,47 +1092,29 @@ class OAuthClientProvider(httpx2.Auth):
         raw_secret = registration.get("client_secret")
         client_secret = raw_secret if isinstance(raw_secret, str) and raw_secret else self._config.client_secret
         raw_method = registration.get("token_endpoint_auth_method")
-        if isinstance(raw_method, str) and raw_method in {_AUTH_METHOD_NONE, _AUTH_METHOD_BASIC, _AUTH_METHOD_POST}:
-            auth_method = raw_method
-        elif client_secret is not None:
-            auth_method = self._select_confidential_auth_method(metadata)
-        else:
-            auth_method = _AUTH_METHOD_NONE
+        auth_method = (
+            raw_method
+            if isinstance(raw_method, str) and raw_method in {_AUTH_METHOD_NONE, _AUTH_METHOD_BASIC, _AUTH_METHOD_POST}
+            else self._select_auth_method(metadata, client_secret)
+        )
         return _ClientCredentials(
-            client_id=client_id,
-            client_secret=client_secret,
-            token_endpoint_auth_method=auth_method,
+            client_id=client_id, client_secret=client_secret, token_endpoint_auth_method=auth_method
         )
 
     async def _resolve_client_credentials(
-        self,
-        server_key: "str",
-        metadata: "_OAuthServerMetadata",
+        self, server_key: "str", metadata: "_OAuthServerMetadata"
     ) -> "_ClientCredentials":
         """Resolve OAuth client credentials using CIMD, static config, cached DCR, or fresh RFC 7591 DCR."""
-        if self._config.use_cimd:
-            cimd_id = _validate_cimd_client_id(self._config.client_id, url_policy=self._config.url_policy)
-            auth_method = (
-                self._select_confidential_auth_method(metadata)
-                if self._config.client_secret is not None
-                else _AUTH_METHOD_NONE
+        if self._config.use_cimd or self._config.client_id:
+            client_id = (
+                _validate_cimd_client_id(self._config.client_id, url_policy=self._config.url_policy)
+                if self._config.use_cimd
+                else str(self._config.client_id)
             )
             return _ClientCredentials(
-                client_id=cimd_id,
+                client_id=client_id,
                 client_secret=self._config.client_secret,
-                token_endpoint_auth_method=auth_method,
-            )
-
-        if self._config.client_id is not None and self._config.client_id:
-            auth_method = (
-                self._select_confidential_auth_method(metadata)
-                if self._config.client_secret is not None
-                else _AUTH_METHOD_NONE
-            )
-            return _ClientCredentials(
-                client_id=self._config.client_id,
-                client_secret=self._config.client_secret,
-                token_endpoint_auth_method=auth_method,
+                token_endpoint_auth_method=self._select_auth_method(metadata, self._config.client_secret),
             )
 
         cached_registration = await self._storage.get_client_registration(server_key)
@@ -1221,16 +1152,12 @@ class OAuthClientProvider(httpx2.Auth):
             raise OAuthClientError(msg)
 
         await self._storage.set_client_registration(
-            server_key,
-            registration,
-            expires_in=self._config.registration_ttl_seconds,
+            server_key, registration, expires_in=self._config.registration_ttl_seconds
         )
         return credentials
 
     def _build_token_request_parts(
-        self,
-        credentials: "_ClientCredentials",
-        form_data: "dict[str, str]",
+        self, credentials: "_ClientCredentials", form_data: "dict[str, str]"
     ) -> "tuple[dict[str, str], dict[str, str]]":
         """Build headers and form body applying confidential or public PKCE client authentication."""
         headers: dict[str, str] = {"Accept": "application/json"}
@@ -1248,11 +1175,7 @@ class OAuthClientProvider(httpx2.Auth):
         return headers, body
 
     def _parse_token_response(
-        self,
-        response: "httpx2.Response",
-        *,
-        fallback_refresh_token: "str | None",
-        fallback_scope: "str | None",
+        self, response: "httpx.Response", *, fallback_refresh_token: "str | None", fallback_scope: "str | None"
     ) -> "tuple[OAuthTokenSet, int]":
         """Parse an OAuth token endpoint JSON response into `(OAuthTokenSet, store_ttl)`."""
         if response.status_code != HTTP_200_OK:
@@ -1330,16 +1253,9 @@ class OAuthClientProvider(httpx2.Auth):
             form_data["scope"] = scope_str
 
         headers, body = self._build_token_request_parts(credentials, form_data)
-        response = await self._send_oauth_request(
-            "POST",
-            metadata.token_endpoint,
-            headers=headers,
-            data=body,
-        )
+        response = await self._send_oauth_request("POST", metadata.token_endpoint, headers=headers, data=body)
         new_tokens, store_ttl = self._parse_token_response(
-            response,
-            fallback_refresh_token=refresh_token,
-            fallback_scope=existing_tokens.scope or scope_str,
+            response, fallback_refresh_token=refresh_token, fallback_scope=existing_tokens.scope or scope_str
         )
         await self._storage.set_tokens(server_key, new_tokens, expires_in=store_ttl)
         return new_tokens
@@ -1377,17 +1293,17 @@ class OAuthClientProvider(httpx2.Auth):
                 )
                 raise OAuthClientError(msg)
         merged_query = urllib.parse.urlencode([*existing_query, *auth_params])
-        authorization_url = urllib.parse.urlunsplit(
-            (parsed_auth.scheme, parsed_auth.netloc, parsed_auth.path, merged_query, "")
-        )
+        authorization_url = urllib.parse.urlunsplit((
+            parsed_auth.scheme,
+            parsed_auth.netloc,
+            parsed_auth.path,
+            merged_query,
+            "",
+        ))
         return authorization_url, code_verifier, state
 
     def _validate_callback_code(
-        self,
-        callback_url: "str",
-        *,
-        expected_state: "str",
-        metadata: "_OAuthServerMetadata",
+        self, callback_url: "str", *, expected_state: "str", metadata: "_OAuthServerMetadata"
     ) -> "str":
         """Validate callback redirect origin/path, fragment absence, state, RFC 9207 `iss`, and `code`."""
         if not isinstance(callback_url, str) or not callback_url.strip():
@@ -1397,15 +1313,8 @@ class OAuthClientProvider(httpx2.Auth):
             msg = "OAuth callback URL must not contain a URI fragment"
             raise OAuthClientError(msg)
         parsed_callback = urllib.parse.urlsplit(callback_url)
-        if parsed_callback.fragment:
-            msg = "OAuth callback URL must not contain a URI fragment"
-            raise OAuthClientError(msg)
         parsed_redirect = urllib.parse.urlsplit(self._config.redirect_uri)
-        if (
-            parsed_callback.scheme.lower(),
-            parsed_callback.netloc.lower(),
-            parsed_callback.path,
-        ) != (
+        if (parsed_callback.scheme.lower(), parsed_callback.netloc.lower(), parsed_callback.path) != (
             parsed_redirect.scheme.lower(),
             parsed_redirect.netloc.lower(),
             parsed_redirect.path,
@@ -1456,10 +1365,7 @@ class OAuthClientProvider(httpx2.Auth):
 
         await self._validate_url(metadata.authorization_endpoint)
         authorization_url, code_verifier, state = self._build_authorization_url(
-            server_key,
-            metadata,
-            credentials,
-            scope_str=scope_str,
+            server_key, metadata, credentials, scope_str=scope_str
         )
         callback_url = await self._authorization_handler(authorization_url)
         code = self._validate_callback_code(callback_url, expected_state=state, metadata=metadata)
@@ -1472,16 +1378,9 @@ class OAuthClientProvider(httpx2.Auth):
             "resource": server_key,
         }
         headers, body = self._build_token_request_parts(credentials, form_data)
-        response = await self._send_oauth_request(
-            "POST",
-            metadata.token_endpoint,
-            headers=headers,
-            data=body,
-        )
+        response = await self._send_oauth_request("POST", metadata.token_endpoint, headers=headers, data=body)
         token_set, store_ttl = self._parse_token_response(
-            response,
-            fallback_refresh_token=None,
-            fallback_scope=scope_str,
+            response, fallback_refresh_token=None, fallback_scope=scope_str
         )
         await self._storage.set_tokens(server_key, token_set, expires_in=store_ttl)
         return token_set
@@ -1544,11 +1443,7 @@ class OAuthClientProvider(httpx2.Auth):
                 refresh_scope = _merge_scopes(tokens.scope, self._config.scopes, challenge_scope, required_scopes)
                 try:
                     refreshed = await self._refresh_tokens(
-                        server_key,
-                        metadata,
-                        credentials,
-                        tokens,
-                        scope_str=refresh_scope,
+                        server_key, metadata, credentials, tokens, scope_str=refresh_scope
                     )
                 except OAuthClientError:
                     await self._storage.delete_tokens(server_key)
@@ -1558,16 +1453,10 @@ class OAuthClientProvider(httpx2.Auth):
                     return refreshed.access_token
 
             requested_scope = _merge_scopes(
-                tokens.scope if tokens is not None else None,
-                self._config.scopes,
-                challenge_scope,
-                required_scopes,
+                tokens.scope if tokens is not None else None, self._config.scopes, challenge_scope, required_scopes
             )
             authorized = await self._authorize_interactively(
-                server_key,
-                metadata,
-                credentials,
-                scope_str=requested_scope,
+                server_key, metadata, credentials, scope_str=requested_scope
             )
             return authorized.access_token
 
@@ -1603,10 +1492,7 @@ class OAuthClientProvider(httpx2.Auth):
             failed_token=None,
         )
 
-    async def async_auth_flow(
-        self,
-        request: "httpx2.Request",
-    ) -> "AsyncGenerator[httpx2.Request, httpx2.Response]":
+    async def async_auth_flow(self, request: "httpx.Request") -> "AsyncGenerator[httpx.Request, httpx.Response]":
         """Attach Bearer tokens and retry at most once on HTTP `401` or `403 insufficient_scope`."""
         await request.aread()
         resource_url = self._config.resource_url if self._config.resource_url is not None else str(request.url)

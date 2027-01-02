@@ -13,11 +13,7 @@ from litestar.testing import TestClient
 from docs.examples.task_manager.main import Task, build_app
 
 
-def _rpc(
-    client: TestClient[Any],
-    method: str,
-    params: dict[str, Any] | None = None,
-) -> dict[str, Any]:
+def _rpc(client: TestClient[Any], method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Execute one stateless MCP request."""
     request_params = dict(params or {})
     request_params["_meta"] = {
@@ -69,11 +65,7 @@ def test_prompts_list_exposes_summarize_tasks(fresh_client: "TestClient[Any]") -
 
 
 def test_prompts_get_summarize_tasks_includes_seed(fresh_client: "TestClient[Any]") -> "None":
-    result = _rpc(
-        fresh_client,
-        "prompts/get",
-        {"name": "summarize_tasks", "arguments": {"style": "detailed"}},
-    )
+    result = _rpc(fresh_client, "prompts/get", {"name": "summarize_tasks", "arguments": {"style": "detailed"}})
     messages = result["result"]["messages"]
     assert len(messages) == 1
     assert messages[0]["role"] == "user"
@@ -135,10 +127,6 @@ def test_create_task_tool_returns_envelope(fresh_client: "TestClient[Any]") -> "
 
 def test_delete_task_missing_id_returns_mcp_error(fresh_client: "TestClient[Any]") -> "None":
     """Deleting a missing task returns a well-formed MCP error envelope."""
-    result = _rpc(
-        fresh_client,
-        "tools/call",
-        {"name": "delete_task", "arguments": {"task_id": 999}},
-    )
+    result = _rpc(fresh_client, "tools/call", {"name": "delete_task", "arguments": {"task_id": 999}})
     assert "jsonrpc" in result
     assert ("error" in result) or result.get("result", {}).get("isError") is True

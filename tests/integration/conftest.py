@@ -97,10 +97,7 @@ def modern_direct_mcp_requests(monkeypatch: "pytest.MonkeyPatch") -> "None":
         if isinstance(meta, dict):
             meta["io.modelcontextprotocol/protocolVersion"] = "2026-07-28"
             meta.setdefault("io.modelcontextprotocol/clientCapabilities", {})
-            meta.setdefault(
-                "io.modelcontextprotocol/clientInfo",
-                {"name": "integration-tests", "version": "1"},
-            )
+            meta.setdefault("io.modelcontextprotocol/clientInfo", {"name": "integration-tests", "version": "1"})
         headers = dict(kwargs.get("headers") or {})
         headers.setdefault("MCP-Protocol-Version", "2026-07-28")
         headers.setdefault("Mcp-Method", method)
@@ -135,11 +132,7 @@ def auth_headers(auth_mode: "AuthMode") -> "dict[str, str]":
     return {}
 
 
-def _modern_headers(
-    method: "str",
-    params: "dict[str, Any]",
-    headers: "dict[str, str] | None",
-) -> "dict[str, str]":
+def _modern_headers(method: "str", params: "dict[str, Any]", headers: "dict[str, str] | None") -> "dict[str, str]":
     final_headers = dict(headers or {})
     final_headers.setdefault("Accept", "application/json, text/event-stream")
     final_headers.setdefault("MCP-Protocol-Version", "2026-07-28")

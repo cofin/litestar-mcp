@@ -2,20 +2,21 @@
 
 import ast
 import datetime as dt
+import importlib.util
 import io
 import re
 import sys
 import textwrap
 import tokenize
+import tomllib
 from pathlib import Path
 
 import pytest
+from litestar.testing import TestClient
 from tools.prepare_release import PRInfo, ReleaseInfo, RepoUser, _write_changelog_entry, build_changelog_entry
 
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
+from litestar_mcp.__metadata__ import __version__
+from tests.unit.conftest import mcp_post
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DOCS_DIR = REPO_ROOT / "docs"
@@ -32,10 +33,7 @@ _NUMBERED_HEADING_RE = re.compile(r"^#{2,3}\s+\d+\.", re.MULTILINE)
 _BACKTICK_HEADING_RE = re.compile(r"^#{2,3}\s+[^\n]*`", re.MULTILINE)
 _UNSLICED_SNIPPET_RE = re.compile(r'^\s*--8<--\s+"docs/examples/snippets/[^":]+\.py"', re.MULTILINE)
 _INLINE_CODE_SPAN_RE = re.compile(r"`([^`]+)`")
-_FENCED_PYTHON_BLOCK_RE = re.compile(
-    r"^([ \t]*)```python[^\n]*\n(.*?)^\1```[ \t]*$",
-    re.MULTILINE | re.DOTALL,
-)
+_FENCED_PYTHON_BLOCK_RE = re.compile(r"^([ \t]*)```python[^\n]*\n(.*?)^\1```[ \t]*$", re.MULTILINE | re.DOTALL)
 
 
 def _collect_nav_pages(node: "object") -> "list[str]":
@@ -52,12 +50,7 @@ def _collect_nav_pages(node: "object") -> "list[str]":
     return pages
 
 
-RETIRED_MIGRATION_NAV_PAGES: "frozenset[str]" = frozenset(
-    {
-        "security/migration-0-14.md",
-        "security/migration-0-12.md",
-    }
-)
+RETIRED_MIGRATION_NAV_PAGES: "frozenset[str]" = frozenset({"security/migration-0-14.md", "security/migration-0-12.md"})
 
 
 def _load_nav_pages() -> "tuple[str, ...]":
@@ -188,21 +181,13 @@ def test_zero_raw_sphinx_directives_or_roles_in_markdown_pages(nav_page: "str") 
     assert match is None, f"Raw Sphinx directive/role {match.group(0)!r} found in docs/{nav_page}"
 
 
-@pytest.mark.parametrize(
-    "path",
-    REFERENCE_CHOOSER_FILES,
-    ids=lambda p: p.relative_to(DOCS_DIR).as_posix(),
-)
+@pytest.mark.parametrize("path", REFERENCE_CHOOSER_FILES, ids=lambda p: p.relative_to(DOCS_DIR).as_posix())
 def test_reference_chooser_doc_files_present(path: "Path") -> "None":
     """Verify the five reference-example and ``uvx`` documentation entrypoints exist on disk."""
     assert path.is_file(), f"Expected reference docs file {path} to exist"
 
 
-@pytest.mark.parametrize(
-    "path",
-    NOTES_README_FILES,
-    ids=lambda p: p.relative_to(DOCS_DIR).as_posix(),
-)
+@pytest.mark.parametrize("path", NOTES_README_FILES, ids=lambda p: p.relative_to(DOCS_DIR).as_posix())
 def test_notes_readmes_contain_variants_and_uvx(path: "Path") -> "None":
     """Verify each Notes README documents ``uvx`` and the variant matrix."""
     text = path.read_text(encoding="utf-8")
@@ -244,16 +229,12 @@ def test_prepare_release_builds_and_inserts_markdown_changelog_entry(tmp_path: "
         cc_type="feat",
         number=105,
         closes=[99],
-        created_at=dt.datetime(2026, 11, 3, tzinfo=dt.timezone.utc),
+        created_at=dt.datetime(2026, 11, 3, tzinfo=dt.UTC),
         description="Added Keep-a-Changelog Markdown output.",
         user=RepoUser(login="cofin", id=1, type="User"),
     )
     release_info = ReleaseInfo(
-        base="v0.18.0",
-        release_tag="v0.19.0",
-        version="0.19.0",
-        pull_requests={"feat": [pr]},
-        first_time_prs=[],
+        base="v0.18.0", release_tag="v0.19.0", version="0.19.0", pull_requests={"feat": [pr]}, first_time_prs=[]
     )
     entry = build_changelog_entry(release_info)
     assert "## [0.19.0]" in entry
@@ -376,13 +357,7 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         ),
         (
             DOCS_DIR / "learn/tools.md",
-            (
-                "structuredContent",
-                "auto_output_schema",
-                "output_schema",
-                "type_encoders",
-                "isError",
-            ),
+            ("structuredContent", "auto_output_schema", "output_schema", "type_encoders", "isError"),
             ("generate_json_schema_for_handler",),
         ),
         (
@@ -400,47 +375,20 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         ),
         (
             DOCS_DIR / "learn/skills.md",
-            (
-                "MCPSkillsConfig",
-                "SkillCatalog",
-                "SkillSource",
-                "MCPRequestContext",
-                "list-skills",
-            ),
+            ("MCPSkillsConfig", "SkillCatalog", "SkillSource", "MCPRequestContext", "list-skills"),
             ("_MISSING",),
         ),
         (
             DOCS_DIR / "learn/configuration.md",
-            (
-                "MCPConfig",
-                "base_path",
-                "auto_output_schema",
-                "session_ttl_seconds",
-                "allowed_origins",
-            ),
+            ("MCPConfig", "base_path", "auto_output_schema", "session_ttl_seconds", "allowed_origins"),
             (),
         ),
         (
             DOCS_DIR / "learn/marking-routes.md",
-            (
-                "mcp_tool",
-                "mcp_resource",
-                "mcp_prompt",
-                "mcp_description",
-                "mcp_read_only",
-                "MCPOptKeys",
-            ),
+            ("mcp_tool", "mcp_resource", "mcp_prompt", "mcp_description", "mcp_read_only", "MCPOptKeys"),
             ("generate_json_schema_for_handler",),
         ),
-        (
-            DOCS_DIR / "learn/prompts.md",
-            (
-                "PromptController",
-                "PromptMessage",
-                "expose_as_prompts",
-            ),
-            (),
-        ),
+        (DOCS_DIR / "learn/prompts.md", ("PromptController", "PromptMessage", "expose_as_prompts"), ()),
         (
             DOCS_DIR / "learn/stdio-and-bridge.md",
             (
@@ -466,15 +414,7 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
             ),
             (),
         ),
-        (
-            DOCS_DIR / "learn/proxies-and-openapi.md",
-            (
-                "create_proxy",
-                "from_openapi",
-                "OutboundURLPolicy",
-            ),
-            (),
-        ),
+        (DOCS_DIR / "learn/proxies-and-openapi.md", ("create_proxy", "from_openapi", "OutboundURLPolicy"), ()),
         (
             DOCS_DIR / "learn/completions-and-elicitation.md",
             (
@@ -490,33 +430,17 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         ),
         (
             DOCS_DIR / "agents/protocol-bridges.md",
-            (
-                "mcp_to_tools",
-                "agent_to_mcp",
-                "agent_to_a2a",
-                "include_app_only",
-                "visibility",
-            ),
+            ("mcp_to_tools", "agent_to_mcp", "agent_to_a2a", "include_app_only", "visibility"),
             ("wraps each handler's underlying callable in a `Tool(handler_fn, name=tool_name)`",),
         ),
         (
             DOCS_DIR / "agents/a2a-protocol.md",
-            (
-                "LitestarA2A",
-                "A2AConfig",
-                "diagram-a2a-interoperability.html",
-            ),
+            ("LitestarA2A", "A2AConfig", "diagram-a2a-interoperability.html"),
             ("Starlette", "FastAPI", "Uvicorn"),
         ),
         (
             DOCS_DIR / "queues/mcp-tasks.md",
-            (
-                "mcp_task",
-                "report_progress",
-                "ctx.log",
-                "status_message",
-                "diagram-mcp-tasks-and-queues.html",
-            ),
+            ("mcp_task", "report_progress", "ctx.log", "status_message", "diagram-mcp-tasks-and-queues.html"),
             ("InProcessTaskExecutor",),
         ),
         (
@@ -538,48 +462,33 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         ),
         (
             DOCS_DIR / "security/oauth.md",
-            (
-                "OAuthAuthConfig",
-                "OAuthProxyConfig",
-                "diagram-auth-and-trust-boundaries.html",
-            ),
+            ("OAuthAuthConfig", "OAuthProxyConfig", "diagram-auth-and-trust-boundaries.html"),
             (),
         ),
         (
             DOCS_DIR / "security/observability.md",
-            (
-                "TelemetryConfig",
-                "default_log_level",
-                "logging/setLevel",
-                "ctx.log",
-                "validate_mcp_readiness",
-            ),
+            ("TelemetryConfig", "default_log_level", "logging/setLevel", "ctx.log", "validate_mcp_readiness"),
             (r"\|",),
         ),
         (
             REPO_ROOT / "README.md",
             (
-                "uv add litestar-mcp",
-                "pip install litestar-mcp",
+                'pip install litestar-mcp "litestar[standard]"',
                 "LitestarMCP",
+                "FromQuery",
                 "a2a",
                 "acp",
+                "cli",
                 "oauth",
                 "queues",
                 "google-genai",
                 "opentelemetry",
             ),
-            ('=== "uv"',),
+            ('=== "uv"', "uv add litestar-mcp"),
         ),
         (
             DOCS_DIR / "index.md",
-            (
-                "LitestarMCP",
-                "diagram-request-pipeline.html",
-                "dev-and-testing.md",
-                "acp",
-                "oauth",
-            ),
+            ("LitestarMCP", "diagram-request-pipeline.html", "dev-and-testing.md", "acp", "oauth"),
             (),
         ),
         (
@@ -611,24 +520,10 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
         ),
         (
             DOCS_DIR / "getting-started/dev-and-testing.md",
-            (
-                "mcp dev",
-                "mcp inspect",
-                "mcp install",
-                "mcp validate",
-                "MockModelClient",
-            ),
+            ("mcp dev", "mcp inspect", "mcp install", "mcp validate", "MockModelClient"),
             (),
         ),
-        (
-            DOCS_DIR / "reference/index.md",
-            (
-                "v0.26.0",
-                "plugin-and-config.md",
-                "cli.md",
-            ),
-            ("v0.25.1",),
-        ),
+        (DOCS_DIR / "reference/index.md", (f"v{__version__}", "plugin-and-config.md", "cli.md"), ("v0.25.1",)),
         (
             DOCS_DIR / "reference/completions-elicitation-and-cli.md",
             (
@@ -688,9 +583,7 @@ def test_guide_fenced_python_blocks_parse_with_ast(nav_page: "str", block_index:
     ),
 )
 def test_documentation_pages_cover_contract_tokens(
-    doc_path: "Path",
-    required_tokens: "tuple[str, ...]",
-    forbidden_tokens: "tuple[str, ...]",
+    doc_path: "Path", required_tokens: "tuple[str, ...]", forbidden_tokens: "tuple[str, ...]"
 ) -> "None":
     """Verify documentation pages include required contract tokens and omit retired ones."""
     text = doc_path.read_text(encoding="utf-8")
@@ -715,20 +608,11 @@ def test_guide_pages_keep_inline_backtick_density_readable(nav_page: "str") -> "
 @pytest.mark.parametrize(
     ("rel_path", "required_directives"),
     (
-        (
-            "learn/tools.md",
-            ('--8<-- "docs/examples/snippets/mcp_apps_and_structured.py:example"',),
-        ),
-        (
-            "learn/skills.md",
-            ('--8<-- "docs/examples/snippets/skills_prompts_and_catalog.py:example"',),
-        ),
+        ("learn/tools.md", ('--8<-- "docs/examples/snippets/mcp_apps_and_structured.py:example"',)),
+        ("learn/skills.md", ('--8<-- "docs/examples/snippets/skills_prompts_and_catalog.py:example"',)),
         (
             "reference/primitives-and-skills.md",
-            (
-                "::: litestar_mcp.utils.classify_resource_uri",
-                "::: litestar_mcp.mcp.skills.filter_skills",
-            ),
+            ("::: litestar_mcp.utils.classify_resource_uri", "::: litestar_mcp.mcp.skills.filter_skills"),
         ),
         (
             "reference/request-state-and-sessions.md",
@@ -764,10 +648,34 @@ def test_guide_pages_keep_inline_backtick_density_readable(nav_page: "str") -> "
     ),
 )
 def test_learn_guides_embed_snippet_slices_and_reference_directives(
-    rel_path: "str",
-    required_directives: "tuple[str, ...]",
+    rel_path: "str", required_directives: "tuple[str, ...]"
 ) -> "None":
     """Verify learn guides embed runnable snippet slices and primitives reference includes required directives."""
     text = (DOCS_DIR / rel_path).read_text(encoding="utf-8")
     missing = [directive for directive in required_directives if directive not in text]
     assert missing == [], f"docs/{rel_path} missing required directives: {missing}"
+
+
+def test_readme_quickstart_exposes_create_note_tool(tmp_path: "Path") -> "None":
+    """Verify the first Python block in README.md loads and lists ``create_note``."""
+    readme_text = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    match = _FENCED_PYTHON_BLOCK_RE.search(readme_text)
+    assert match is not None, "README.md must contain a fenced Python quickstart block"
+
+    app_file = tmp_path / "readme_quickstart_app.py"
+    app_file.write_text(textwrap.dedent(match.group(2)), encoding="utf-8")
+
+    module_name = "_readme_quickstart_test_app"
+    spec = importlib.util.spec_from_file_location(module_name, app_file)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
+    try:
+        spec.loader.exec_module(module)
+        with TestClient(app=module.app) as client:
+            response = mcp_post(client, "tools/list")
+        assert response.status_code == 200
+        tool_names = [tool["name"] for tool in response.json()["result"]["tools"]]
+        assert "create_note" in tool_names
+    finally:
+        sys.modules.pop(module_name, None)

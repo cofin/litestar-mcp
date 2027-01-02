@@ -299,16 +299,7 @@ async def test_session_store_delete_is_owner_scoped_and_idempotent(backend: str)
             {"theme": "dark"},
             {"lang": "en"},
         ),
-        (
-            {
-                f"{TEMP_STATE_PREFIX}a": 1,
-                f"{TEMP_STATE_PREFIX}b": None,
-                "local": [1, 2],
-            },
-            {"local": [1, 2]},
-            {},
-            {},
-        ),
+        ({f"{TEMP_STATE_PREFIX}a": 1, f"{TEMP_STATE_PREFIX}b": None, "local": [1, 2]}, {"local": [1, 2]}, {}, {}),
     ],
 )
 def test_partition_scoped_state(
@@ -337,12 +328,7 @@ async def test_snapshot_scoped_state_sharing_and_temp_exclusion(
         "s1",
         SessionSnapshot(
             messages=alice_msgs,
-            state={
-                "step": 1,
-                "app:model": "gemini",
-                "user:locale": "en-US",
-                "temp:token": "secret-ephemeral",
-            },
+            state={"step": 1, "app:model": "gemini", "user:locale": "en-US", "temp:token": "secret-ephemeral"},
             app_state={"temp:leaked": "drop-me"},
             user_state={"temp:user_ephemeral": "drop-me"},
         ),
@@ -353,23 +339,13 @@ async def test_snapshot_scoped_state_sharing_and_temp_exclusion(
     assert saved_alice.revision == 1
 
     saved_alice_s2 = await snapshot_store.save_snapshot(
-        "alice",
-        "s2",
-        SessionSnapshot(
-            messages=alice_msgs,
-            state={"user:tz": "UTC"},
-        ),
+        "alice", "s2", SessionSnapshot(messages=alice_msgs, state={"user:tz": "UTC"})
     )
     assert saved_alice_s2.app_state == {"model": "gemini"}
     assert saved_alice_s2.user_state == {"locale": "en-US", "tz": "UTC"}
 
     saved_bob = await snapshot_store.save_snapshot(
-        "bob",
-        "s1",
-        SessionSnapshot(
-            messages=bob_msgs,
-            state={"step": 9, "user:locale": "fr-FR"},
-        ),
+        "bob", "s1", SessionSnapshot(messages=bob_msgs, state={"step": 9, "user:locale": "fr-FR"})
     )
     assert saved_bob.app_state == {"model": "gemini"}
     assert saved_bob.user_state == {"locale": "fr-FR"}
@@ -405,9 +381,7 @@ async def test_snapshot_optimistic_revision_and_conflict(
     assert isinstance(missing_exc.value, SessionStateError)
 
     first = await snapshot_store.save_snapshot(
-        "alice",
-        "rev-sess",
-        SessionSnapshot(messages=[AgentMessage(role="user", content="m1")], state={"v": 1}),
+        "alice", "rev-sess", SessionSnapshot(messages=[AgentMessage(role="user", content="m1")], state={"v": 1})
     )
     assert first.revision == 1
 
@@ -440,9 +414,7 @@ async def test_snapshot_reentrant_lock_inside_save_snapshot(
     """Calling save_snapshot while already holding the per-session lock does not deadlock."""
     async with snapshot_store.lock("alice", "locked-sess"):
         saved = await snapshot_store.save_snapshot(
-            "alice",
-            "locked-sess",
-            SessionSnapshot(messages=[AgentMessage(role="user", content="inside lock")]),
+            "alice", "locked-sess", SessionSnapshot(messages=[AgentMessage(role="user", content="inside lock")])
         )
         assert saved.revision == 1
         rewound = await snapshot_store.rewind("alice", "locked-sess", to_index=0)
@@ -482,9 +454,7 @@ async def test_snapshot_rewind_behavior(
         AgentMessage(role="assistant", content="a3"),
     ]
     await snapshot_store.save_snapshot(
-        "alice",
-        "rw-sess",
-        SessionSnapshot(messages=messages, turn_checkpoints=explicit_checkpoints),
+        "alice", "rw-sess", SessionSnapshot(messages=messages, turn_checkpoints=explicit_checkpoints)
     )
 
     updated = await snapshot_store.rewind("alice", "rw-sess", to_index=to_index, turns=turns)
@@ -498,14 +468,7 @@ async def test_snapshot_rewind_behavior(
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("turns", "to_index"),
-    [
-        (-1, None),
-        (1, -1),
-        (1, 3),
-    ],
-)
+@pytest.mark.parametrize(("turns", "to_index"), [(-1, None), (1, -1), (1, 3)])
 async def test_snapshot_rewind_validation_errors(
     snapshot_store: MemorySessionStore | LitestarStoreSessionStore | BufferedSessionStore,
     turns: int,
@@ -516,10 +479,7 @@ async def test_snapshot_rewind_validation_errors(
         "alice",
         "val-sess",
         SessionSnapshot(
-            messages=[
-                AgentMessage(role="user", content="u1"),
-                AgentMessage(role="assistant", content="a1"),
-            ]
+            messages=[AgentMessage(role="user", content="u1"), AgentMessage(role="assistant", content="a1")]
         ),
     )
     with pytest.raises(ValueError):
@@ -612,10 +572,7 @@ async def test_buffered_session_store_defers_flush_and_isolates_owners(backing_k
     await buffered.save_snapshot(
         "bob",
         "s1",
-        SessionSnapshot(
-            messages=[AgentMessage(role="user", content="bob-draft")],
-            state={"user:pref": "bob-only"},
-        ),
+        SessionSnapshot(messages=[AgentMessage(role="user", content="bob-draft")], state={"user:pref": "bob-only"}),
     )
 
     backing_alice_before = await backing.load_snapshot("alice", "s1")
@@ -657,9 +614,7 @@ async def test_buffered_session_store_discard_reverts_unflushed_mutations() -> N
     """Discard reverts un-flushed messages, scoped state deltas, and temp state for one session."""
     backing = MemorySessionStore(ttl_seconds=3600.0)
     await backing.save_snapshot(
-        "alice",
-        "s1",
-        SessionSnapshot(messages=[AgentMessage(role="user", content="committed")], state={"k": "v"}),
+        "alice", "s1", SessionSnapshot(messages=[AgentMessage(role="user", content="committed")], state={"k": "v"})
     )
     buffered = BufferedSessionStore(backing)
 
@@ -691,16 +646,10 @@ async def test_buffered_session_store_flush_detects_external_revision_conflict()
     buffered = BufferedSessionStore(backing)
 
     await buffered.save_snapshot(
-        "alice",
-        "s1",
-        SessionSnapshot(messages=[AgentMessage(role="user", content="buffered-v2")]),
-        expected_revision=1,
+        "alice", "s1", SessionSnapshot(messages=[AgentMessage(role="user", content="buffered-v2")]), expected_revision=1
     )
     await backing.save_snapshot(
-        "alice",
-        "s1",
-        SessionSnapshot(messages=[AgentMessage(role="user", content="external-v2")]),
-        expected_revision=1,
+        "alice", "s1", SessionSnapshot(messages=[AgentMessage(role="user", content="external-v2")]), expected_revision=1
     )
 
     with pytest.raises(SessionRevisionConflictError):
@@ -736,9 +685,7 @@ async def test_buffered_session_store_flush_preserves_revision_continuity(backin
     buffered = BufferedSessionStore(backing)
 
     s1 = await buffered.save_snapshot(
-        "alice",
-        "s1",
-        SessionSnapshot(messages=[AgentMessage(role="user", content="v1")], state={"step": 1}),
+        "alice", "s1", SessionSnapshot(messages=[AgentMessage(role="user", content="v1")], state={"step": 1})
     )
     assert s1.revision == 1
 

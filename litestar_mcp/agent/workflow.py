@@ -22,13 +22,7 @@ if TYPE_CHECKING:
     from anyio.abc import TaskGroup
     from anyio.streams.memory import MemoryObjectSendStream
 
-    from litestar_mcp.agent.classifiers._types import (
-        Binary,
-        Choice,
-        Classifier,
-        ClassifierResponse,
-        Score,
-    )
+    from litestar_mcp.agent.classifiers._types import Binary, Choice, Classifier, ClassifierResponse, Score
     from litestar_mcp.core.context import ToolContext
     from litestar_mcp.core.observability import SpanManager
 
@@ -244,11 +238,7 @@ class WorkflowContext:
         if self._node_runner is None:
             msg = "WorkflowContext.run_node requires an active WorkflowEngine run"
             raise RuntimeError(msg)
-        return await self._node_runner(
-            node_or_name,
-            state_overrides=state_overrides,
-            use_as_output=use_as_output,
-        )
+        return await self._node_runner(node_or_name, state_overrides=state_overrides, use_as_output=use_as_output)
 
     def bind_node_runner(self, runner: "Callable[..., Awaitable[Any]] | None") -> None:
         """Bind or clear the active WorkflowEngine runner used by `run_node`."""
@@ -382,11 +372,6 @@ class WorkflowNode:
             object.__setattr__(self, "depends_on", tuple(self.depends_on))
         _validate_max_parallel_workers(self.max_parallel_workers, self.name)
 
-    @property
-    def dependencies(self) -> list[str]:
-        """Backward-compatible list representation of node dependencies."""
-        return list(self.depends_on)
-
 
 @dataclass
 class JoinNode(WorkflowNode):
@@ -490,7 +475,6 @@ class DynamicWorkflow:
         agent: Agent | None = None,
         handler: Callable[..., Any] | None = None,
         depends_on: tuple[str, ...] | list[str] | None = None,
-        dependencies: tuple[str, ...] | list[str] | None = None,
         prompt: Callable[[WorkflowContext], str] | None = None,
         timeout_seconds: float = 300.0,
         condition: Callable[[WorkflowContext], bool] | None = None,
@@ -554,12 +538,11 @@ class DynamicWorkflow:
         _validate_max_parallel_workers(max_parallel_workers, name)
         _validate_schema(output_schema, f"Node '{name}' output_schema")
 
-        resolved_deps = tuple(depends_on if depends_on is not None else (dependencies or ()))
         node = WorkflowNode(
             name=name,
             agent=agent,
             handler=handler,
-            depends_on=resolved_deps,
+            depends_on=tuple(depends_on or ()),
             prompt=prompt,
             timeout_seconds=timeout_seconds,
             condition=condition,
@@ -583,11 +566,7 @@ class DynamicWorkflow:
         return self
 
     def add_routes(
-        self,
-        source: str,
-        routes: Mapping[str, str | Sequence[str]],
-        *,
-        default: str | Sequence[str] | None = None,
+        self, source: str, routes: Mapping[str, str | Sequence[str]], *, default: str | Sequence[str] | None = None
     ) -> "DynamicWorkflow":
         """Register multiple routed edges from a source node and optional default route targets."""
         for route_key, targets in routes.items():
@@ -603,16 +582,6 @@ class DynamicWorkflow:
                 for target in default:
                     self.add_edge(source, target, route=DEFAULT_ROUTE)
         return self
-
-    def get_ready_nodes(self, completed: set[str]) -> list[str]:
-        """Return names of all nodes whose dependencies are satisfied and not yet completed."""
-        ready: list[str] = []
-        for name, node in self.nodes.items():
-            if name in completed:
-                continue
-            if all(dep in completed for dep in node.depends_on):
-                ready.append(name)
-        return ready
 
 
 def should_skip(node: WorkflowNode, ctx: WorkflowContext, *, predecessors: Sequence[str] | None = None) -> bool:
@@ -666,19 +635,9 @@ async def _execute_node_impl(
 ) -> Any:
     """Execute a workflow node, handling parallel_worker fan-out when enabled."""
     if node.parallel_worker:
-        return await _run_parallel_worker(
-            node,
-            ctx,
-            runtime_factory=runtime_factory,
-            engine=engine,
-            workflow=workflow,
-        )
+        return await _run_parallel_worker(node, ctx, runtime_factory=runtime_factory, engine=engine, workflow=workflow)
     return await _execute_single_node_target(
-        node,
-        ctx,
-        runtime_factory=runtime_factory,
-        engine=engine,
-        workflow=workflow,
+        node, ctx, runtime_factory=runtime_factory, engine=engine, workflow=workflow
     )
 
 
@@ -713,9 +672,7 @@ async def _execute_single_node_target(
 
 
 async def _run_agent_node(
-    node: WorkflowNode,
-    ctx: WorkflowContext,
-    runtime_factory: Callable[[Agent], AgentRuntime] | None = None,
+    node: WorkflowNode, ctx: WorkflowContext, runtime_factory: Callable[[Agent], AgentRuntime] | None = None
 ) -> Any:
     """Execute an agent-backed WorkflowNode using an existing or newly created AgentRuntime."""
     if node.agent is None:
@@ -779,10 +736,7 @@ async def _run_tool_node(node: ToolNode, ctx: WorkflowContext) -> Any:
 
 
 async def _run_classifier_node(
-    node: ClassifierNode,
-    ctx: WorkflowContext,
-    *,
-    workflow: DynamicWorkflow | None = None,
+    node: ClassifierNode, ctx: WorkflowContext, *, workflow: DynamicWorkflow | None = None
 ) -> RouteDecision:
     """Evaluate a ClassifierNode against resolved text/questions and return a RouteDecision."""
     if node.classifier is None:
@@ -850,10 +804,7 @@ def _resolve_classifier_routes(
     return _route_from_classifier_answer(node, q_key, answer, workflow=workflow)
 
 
-def _select_route_question(
-    node: ClassifierNode,
-    resolved_questions: "Mapping[str, Choice | Binary | Score]",
-) -> str:
+def _select_route_question(node: ClassifierNode, resolved_questions: "Mapping[str, Choice | Binary | Score]") -> str:
     """Resolve which question key governs routing on a ClassifierNode."""
     if node.route_question is not None:
         q_key = node.route_question
@@ -870,11 +821,7 @@ def _select_route_question(
 
 
 def _route_from_classifier_answer(
-    node: ClassifierNode,
-    q_key: str,
-    answer: Any,
-    *,
-    workflow: DynamicWorkflow | None = None,
+    node: ClassifierNode, q_key: str, answer: Any, *, workflow: DynamicWorkflow | None = None
 ) -> tuple[str, ...]:
     """Convert a single classifier answer struct into route labels or fall back to DEFAULT_ROUTE."""
     from litestar_mcp.agent.classifiers._types import BinaryAnswer, ChoiceAnswer, ScoreAnswer
@@ -908,9 +855,7 @@ def _route_from_classifier_answer(
 
 
 async def _run_nested_workflow(
-    node: WorkflowNode,
-    ctx: WorkflowContext,
-    engine: "WorkflowEngine | None" = None,
+    node: WorkflowNode, ctx: WorkflowContext, engine: "WorkflowEngine | None" = None
 ) -> dict[str, Any]:
     """Execute a nested DynamicWorkflow node and return its final state dictionary."""
     if node.workflow is None:
@@ -927,10 +872,7 @@ async def _run_nested_workflow(
                 raw_state = await raw_state
             child_state = dict(raw_state)
         child_ctx = await target_engine.execute_run(
-            node.workflow,
-            initial_state=child_state,
-            tool_context=ctx.tool_context,
-            cancel_event=ctx.cancel_event,
+            node.workflow, initial_state=child_state, tool_context=ctx.tool_context, cancel_event=ctx.cancel_event
         )
     else:
         interrupt_id = child_ctx.pending_interrupts[0].interrupt_id
@@ -997,11 +939,7 @@ async def _run_parallel_worker(
         item_ctx = ctx.fork_context(state={**ctx.state, "item": item, "item_index": idx})
         async with limiter if limiter is not None else nullcontext():
             results[idx] = await _execute_single_node_target(
-                node,
-                item_ctx,
-                runtime_factory=runtime_factory,
-                engine=engine,
-                workflow=workflow,
+                node, item_ctx, runtime_factory=runtime_factory, engine=engine, workflow=workflow
             )
 
     try:
@@ -1026,10 +964,7 @@ class WorkflowEngine:
     """Optional `SpanManager` recording `workflow.run` and `workflow.node` OpenTelemetry spans."""
 
     def __init__(
-        self,
-        default_runtime: AgentRuntime | None = None,
-        *,
-        span_manager: "SpanManager | None" = None,
+        self, default_runtime: AgentRuntime | None = None, *, span_manager: "SpanManager | None" = None
     ) -> None:
         """Initialize WorkflowEngine with optional default AgentRuntime and SpanManager."""
         self.default_runtime = default_runtime
@@ -1061,10 +996,7 @@ class WorkflowEngine:
         return _resolve_runtime
 
     async def execute_node(
-        self,
-        workflow: DynamicWorkflow,
-        node_name: str,
-        context_or_state: WorkflowContext | dict[str, Any],
+        self, workflow: DynamicWorkflow, node_name: str, context_or_state: WorkflowContext | dict[str, Any]
     ) -> Any:
         """Execute a single workflow node against current workflow context or state."""
         node = workflow.nodes[node_name]
@@ -1082,24 +1014,14 @@ class WorkflowEngine:
 
         runtime_factory = self._build_runtime_factory()
         with anyio.fail_after(node.timeout_seconds):
-            return await _execute_node_impl(
-                node,
-                ctx,
-                runtime_factory=runtime_factory,
-                engine=self,
-                workflow=workflow,
-            )
+            return await _execute_node_impl(node, ctx, runtime_factory=runtime_factory, engine=self, workflow=workflow)
 
     @staticmethod
     def validate_dependencies(workflow: DynamicWorkflow) -> None:
         """Validate node references, schemas, visit bounds, entry nodes, nested workflows, and cycle rules."""
         _validate_dependencies_recursive(workflow, frozenset())
 
-    def _create_node_runner(
-        self,
-        workflow: DynamicWorkflow,
-        ctx: WorkflowContext,
-    ) -> "Callable[..., Awaitable[Any]]":
+    def _create_node_runner(self, workflow: DynamicWorkflow, ctx: WorkflowContext) -> "Callable[..., Awaitable[Any]]":
         """Build the in-flight dynamic `ctx.run_node` callback bound to an active run."""
 
         async def _node_runner(
@@ -1130,22 +1052,14 @@ class WorkflowEngine:
             runtime_factory = self._build_runtime_factory()
             with anyio.fail_after(target_node.timeout_seconds):
                 raw_out = await _execute_node_impl(
-                    target_node,
-                    exec_ctx,
-                    runtime_factory=runtime_factory,
-                    engine=self,
-                    workflow=workflow,
+                    target_node, exec_ctx, runtime_factory=runtime_factory, engine=self, workflow=workflow
                 )
 
             unwrapped = raw_out.output if isinstance(raw_out, RouteDecision) else raw_out
             _validate_node_output(target_node, unwrapped)
 
             if not is_adhoc_conflict:
-                ctx.step_results[target_name] = StepResult(
-                    node_name=target_name,
-                    output=unwrapped,
-                    status="completed",
-                )
+                ctx.step_results[target_name] = StepResult(node_name=target_name, output=unwrapped, status="completed")
                 ctx.node_outputs[target_name] = unwrapped
                 if not use_as_output:
                     ctx.state[target_name] = unwrapped
@@ -1164,10 +1078,7 @@ class WorkflowEngine:
     ) -> WorkflowContext:
         """Execute workflow via an event-driven edge scheduler supporting routing and cycles."""
         return await self._execute_run_internal(
-            workflow,
-            initial_state=initial_state,
-            tool_context=tool_context,
-            cancel_event=cancel_event,
+            workflow, initial_state=initial_state, tool_context=tool_context, cancel_event=cancel_event
         )
 
     async def resume_run(
@@ -1268,15 +1179,11 @@ class WorkflowEngine:
         event_send: "MemoryObjectSendStream[WorkflowEvent] | None",
     ) -> WorkflowContext:
         span_mgr = self.span_manager
-        _set_workflow_status(ctx, "running")
+        ctx.status = "running"
         run_span = (
             span_mgr.start_span(
                 "workflow.run",
-                {
-                    "workflow.name": workflow.name,
-                    "workflow.run_id": ctx.run_id,
-                    "workflow.status": "running",
-                },
+                {"workflow.name": workflow.name, "workflow.run_id": ctx.run_id, "workflow.status": "running"},
             )
             if span_mgr is not None
             else None
@@ -1287,10 +1194,7 @@ class WorkflowEngine:
                 _emit_workflow_event(
                     event_send,
                     WorkflowEvent(
-                        event_type="workflow_started",
-                        run_id=ctx.run_id,
-                        workflow_name=workflow.name,
-                        status="running",
+                        event_type="workflow_started", run_id=ctx.run_id, workflow_name=workflow.name, status="running"
                     ),
                 )
                 if ctx.cancel_event is not None and ctx.cancel_event.is_set():
@@ -1346,13 +1250,7 @@ class WorkflowEngine:
         def _emit(event: WorkflowEvent) -> None:
             _emit_workflow_event(event_send, event)
 
-        scheduler = _GraphScheduler(
-            workflow=workflow,
-            ctx=ctx,
-            index=index,
-            send_channel=send_channel,
-            emit=_emit,
-        )
+        scheduler = _GraphScheduler(workflow=workflow, ctx=ctx, index=index, send_channel=send_channel, emit=_emit)
 
         try:
             with send_channel, receive_channel:
@@ -1367,12 +1265,7 @@ class WorkflowEngine:
 
                         async def _worker(node_name: str) -> None:
                             await self._run_scheduled_worker(
-                                workflow,
-                                ctx,
-                                scheduler,
-                                tg,
-                                node_name,
-                                event_send=event_send,
+                                workflow, ctx, scheduler, tg, node_name, event_send=event_send
                             )
 
                         try:
@@ -1426,14 +1319,7 @@ class WorkflowEngine:
             tg.cancel_scope.cancel()
             raise
 
-        await self._execute_node_with_retries(
-            workflow,
-            ctx,
-            scheduler,
-            tg,
-            node,
-            event_send=event_send,
-        )
+        await self._execute_node_with_retries(workflow, ctx, scheduler, tg, node, event_send=event_send)
 
     async def _execute_attempt_with_span(
         self,
@@ -1455,11 +1341,7 @@ class WorkflowEngine:
             with self.span_manager.use(node_span) if self.span_manager is not None else nullcontext():
                 with anyio.fail_after(node.timeout_seconds):
                     out = await _execute_node_impl(
-                        node,
-                        ctx,
-                        runtime_factory=runtime_factory,
-                        engine=self,
-                        workflow=workflow,
+                        node, ctx, runtime_factory=runtime_factory, engine=self, workflow=workflow
                     )
                 unwrapped_out = out.output if isinstance(out, RouteDecision) else out
                 _validate_node_output(node, unwrapped_out)
@@ -1516,11 +1398,7 @@ class WorkflowEngine:
 
             try:
                 out, unwrapped_out = await self._execute_attempt_with_span(
-                    workflow,
-                    ctx,
-                    node,
-                    attempt,
-                    runtime_factory,
+                    workflow, ctx, node, attempt, runtime_factory
                 )
             except RequestInput as exc:
                 _record_node_pause(ctx, workflow, node_name, exc, attempt, event_send)
@@ -1574,10 +1452,7 @@ class WorkflowEngine:
     ) -> dict[str, Any]:
         """Execute the workflow to completion and return the final state dictionary."""
         ctx = await self.execute_run(
-            workflow,
-            initial_state=initial_state,
-            tool_context=tool_context,
-            cancel_event=cancel_event,
+            workflow, initial_state=initial_state, tool_context=tool_context, cancel_event=cancel_event
         )
         return ctx.state
 
@@ -1639,11 +1514,7 @@ def _validate_dependencies_recursive(workflow: DynamicWorkflow, visited_workflow
     _validate_workflow_cycles(workflow, all_nodes, effective_edges)
 
 
-def _validate_workflow_nodes(
-    workflow: DynamicWorkflow,
-    all_nodes: set[str],
-    next_visited: frozenset[int],
-) -> None:
+def _validate_workflow_nodes(workflow: DynamicWorkflow, all_nodes: set[str], next_visited: frozenset[int]) -> None:
     """Validate per-node settings, ToolNode/ClassifierNode config, nested workflows, and dependencies."""
     for name, node in workflow.nodes.items():
         _validate_node_timeout(node.timeout_seconds, name)
@@ -1663,12 +1534,7 @@ def _validate_workflow_nodes(
                 raise ValueError(msg)
 
 
-def _validate_classifier_node_config(
-    name: str,
-    node: ClassifierNode,
-    workflow_name: str,
-    all_nodes: set[str],
-) -> None:
+def _validate_classifier_node_config(name: str, node: ClassifierNode, workflow_name: str, all_nodes: set[str]) -> None:
     """Validate ClassifierNode classifier presence and declared route targets."""
     if node.classifier is None:
         msg = f"ClassifierNode '{name}' requires a classifier"
@@ -1683,11 +1549,7 @@ def _validate_classifier_node_config(
                     raise ValueError(msg)
 
 
-def _validate_workflow_cycles(
-    workflow: DynamicWorkflow,
-    all_nodes: set[str],
-    effective_edges: Sequence[Edge],
-) -> None:
+def _validate_workflow_cycles(workflow: DynamicWorkflow, all_nodes: set[str], effective_edges: Sequence[Edge]) -> None:
     """Reject unconditional dependency cycles and graphs lacking any entry node."""
     all_edges: list[Edge] = [
         Edge(source=dep, target=name, route=None) for name, node in workflow.nodes.items() for dep in node.depends_on
@@ -2130,17 +1992,8 @@ def _validate_schema(schema: type[Any] | None, label: str) -> None:
         raise ValueError(msg) from exc
 
 
-def _set_workflow_status(ctx: WorkflowContext, status: WorkflowStatus) -> None:
-    """Assign lifecycle status on WorkflowContext without narrowing caller type inference."""
-    ctx.status = status
-
-
 def _advance_node_visit(
-    workflow: DynamicWorkflow,
-    ctx: WorkflowContext,
-    node_name: str,
-    *,
-    node: WorkflowNode | None = None,
+    workflow: DynamicWorkflow, ctx: WorkflowContext, node_name: str, *, node: WorkflowNode | None = None
 ) -> None:
     """Increment node visit count and raise RuntimeError when exceeding max_visits."""
     resolved_node = node if node is not None else workflow.nodes[node_name]
@@ -2152,10 +2005,7 @@ def _advance_node_visit(
     ctx.visit_counts[node_name] = next_visit
 
 
-def _emit_workflow_event(
-    event_send: "MemoryObjectSendStream[WorkflowEvent] | None",
-    event: WorkflowEvent,
-) -> None:
+def _emit_workflow_event(event_send: "MemoryObjectSendStream[WorkflowEvent] | None", event: WorkflowEvent) -> None:
     """Emit a WorkflowEvent without blocking when streaming is active."""
     if event_send is None:
         return
@@ -2173,11 +2023,7 @@ def _emit_terminal_workflow_event(
     _emit_workflow_event(
         event_send,
         WorkflowEvent(
-            event_type=event_type,
-            run_id=ctx.run_id,
-            workflow_name=workflow.name,
-            status=ctx.status,
-            context=ctx,
+            event_type=event_type, run_id=ctx.run_id, workflow_name=workflow.name, status=ctx.status, context=ctx
         ),
     )
 
@@ -2192,11 +2038,7 @@ def _record_node_completion(
     event_send: "MemoryObjectSendStream[WorkflowEvent] | None",
 ) -> None:
     """Record node completion outputs on WorkflowContext and emit node_completed."""
-    ctx.step_results[node_name] = StepResult(
-        node_name=node_name,
-        output=unwrapped_out,
-        status="completed",
-    )
+    ctx.step_results[node_name] = StepResult(node_name=node_name, output=unwrapped_out, status="completed")
     ctx.node_outputs[node_name] = unwrapped_out
     ctx.state[node_name] = unwrapped_out
     ctx.record_raw_output(node_name, raw_out)
@@ -2254,12 +2096,7 @@ def _record_node_failure(
 ) -> None:
     """Record terminal node failure state on WorkflowContext and emit node_failed."""
     error_text = f"{type(exc).__name__}: {exc}"
-    ctx.step_results[node_name] = StepResult(
-        node_name=node_name,
-        output=None,
-        status="failed",
-        error=error_text,
-    )
+    ctx.step_results[node_name] = StepResult(node_name=node_name, output=None, status="failed", error=error_text)
     if tolerated:
         ctx.node_outputs.pop(node_name, None)
         ctx.state.pop(node_name, None)
@@ -2310,11 +2147,7 @@ async def _sleep_or_cancel(delay: float, cancel_event: anyio.Event | None) -> bo
     return cancel_event.is_set()
 
 
-def _apply_resume_inputs(
-    workflow: DynamicWorkflow,
-    ctx: WorkflowContext,
-    inputs: dict[str, Any] | None,
-) -> None:
+def _apply_resume_inputs(workflow: DynamicWorkflow, ctx: WorkflowContext, inputs: dict[str, Any] | None) -> None:
     """Resolve supplied resume inputs against pending interrupts and update WorkflowContext."""
     supplied = dict(inputs or {})
     node_name_counts = Counter(intr.node_name for intr in ctx.pending_interrupts if intr.node_name is not None)
@@ -2357,9 +2190,7 @@ def _apply_resume_inputs(
                 if intr.node_name in workflow.nodes:
                     _validate_node_output(workflow.nodes[intr.node_name], unwrapped)
                 ctx.step_results[intr.node_name] = StepResult(
-                    node_name=intr.node_name,
-                    output=unwrapped,
-                    status="completed",
+                    node_name=intr.node_name, output=unwrapped, status="completed"
                 )
                 ctx.node_outputs[intr.node_name] = unwrapped
                 ctx.state[intr.node_name] = unwrapped
@@ -2370,10 +2201,7 @@ def _apply_resume_inputs(
 
 
 def _seed_resumed_scheduler(
-    workflow: DynamicWorkflow,
-    ctx: WorkflowContext,
-    index: _GraphIndex,
-    scheduler: _GraphScheduler,
+    workflow: DynamicWorkflow, ctx: WorkflowContext, index: _GraphIndex, scheduler: _GraphScheduler
 ) -> None:
     """Restore scheduler generations and enqueue ready nodes when resuming a paused run."""
     scheduler.routed_activated.update(ctx.routed_targets())

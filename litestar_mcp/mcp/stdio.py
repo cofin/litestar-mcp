@@ -9,10 +9,10 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 import anyio
-import httpx2
 from litestar import Litestar
 
 from litestar_mcp.__metadata__ import __version__
+from litestar_mcp._http import AsyncByteStreamBase, AsyncTransportBase, http_module_for
 from litestar_mcp.mcp.bridge import (
     BEARER_TOKEN_PREFIX,
     DEFAULT_AUTH_HEADER_NAME,
@@ -25,6 +25,7 @@ from litestar_mcp.mcp.routes import MCP_OWNER_ID_SCOPE_KEY
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable
 
+    import httpx
     from anyio.abc import ByteReceiveStream, ByteSendStream
     from litestar.types import ASGIApp
 
@@ -65,17 +66,17 @@ class _ASGIResponseState:
         self.disconnected = asyncio.Event()
 
 
-async def _wait(awaitable: "Awaitable[_T]", read_timeout: "float | None", request: "httpx2.Request") -> "_T":
+async def _wait(awaitable: "Awaitable[_T]", read_timeout: "float | None", request: "httpx.Request") -> "_T":
     if read_timeout is None:
         return await awaitable
     try:
         return await asyncio.wait_for(awaitable, read_timeout)
-    except asyncio.TimeoutError as exc:
+    except TimeoutError as exc:
         msg = "In-process ASGI response timed out"
-        raise httpx2.ReadTimeout(msg, request=request) from exc
+        raise http_module_for(request).ReadTimeout(msg, request=request) from exc
 
 
-class _ASGIResponseStream(httpx2.AsyncByteStream):
+class _ASGIResponseStream(AsyncByteStreamBase):
     def __init__(
         self,
         state: "_ASGIResponseState",
@@ -83,7 +84,7 @@ class _ASGIResponseStream(httpx2.AsyncByteStream):
         *,
         read_timeout: "float | None",
         shutdown_timeout: "float",
-        request: "httpx2.Request",
+        request: "httpx.Request",
     ) -> None:
         self._state = state
         self._task = task
@@ -143,7 +144,7 @@ async def _shutdown_app_task(
         raise asyncio.CancelledError
 
 
-def _build_scope(request: "httpx2.Request", client: "tuple[str, int]", root_path: "str") -> "dict[str, Any]":
+def _build_scope(request: "httpx.Request", client: "tuple[str, int]", root_path: "str") -> "dict[str, Any]":
     server_port = request.url.port or {"http": 80, "https": 443}.get(request.url.scheme)
     return {
         "type": "http",
@@ -162,18 +163,18 @@ def _build_scope(request: "httpx2.Request", client: "tuple[str, int]", root_path
     }
 
 
-class ASGIStreamingTransport(httpx2.AsyncBaseTransport):
-    """Run an ASGI application in-process and stream its response body to httpx2.
+class ASGIStreamingTransport(AsyncTransportBase):
+    """Run an ASGI application in-process and stream its response body to httpx.
 
-    ``httpx2.ASGITransport`` buffers every ``http.response.body`` chunk until
+    ``httpx.ASGITransport`` buffers every ``http.response.body`` chunk until
     the application returns, so Server-Sent Events never reach the client
     while the stream is open. This transport returns the response as soon as
     ``http.response.start`` arrives, hands each body chunk to the response
     stream as it is sent, and cancels the application task when the response
     is closed, or when the caller is cancelled before ``http.response.start``
     arrives, so an aborted request observes ``http.disconnect`` and task
-    cancellation. The httpx2 ``read`` timeout bounds the wait for
-    ``http.response.start`` and for each body chunk (``httpx2.ReadTimeout``).
+    cancellation. The httpx ``read`` timeout bounds the wait for
+    ``http.response.start`` and for each body chunk (``httpx.ReadTimeout``).
 
     Args:
         app: The ASGI application to call for every request.
@@ -254,10 +255,10 @@ class ASGIStreamingTransport(httpx2.AsyncBaseTransport):
         if task is not None:
             await task
 
-    async def handle_async_request(self, request: "httpx2.Request") -> "httpx2.Response":
+    async def handle_async_request(self, request: "httpx.Request") -> "httpx.Response":
         """Dispatch ``request`` to the application and return a streaming response."""
         await self._ensure_lifespan()
-        request_stream = cast("httpx2.AsyncByteStream", request.stream)
+        request_stream = cast("httpx.AsyncByteStream", request.stream)
         scope = _build_scope(request, self._client, self._root_path)
         state = _ASGIResponseState()
         request_chunks = request_stream.__aiter__()
@@ -299,13 +300,16 @@ class ASGIStreamingTransport(httpx2.AsyncBaseTransport):
                 state.receiver.close()
             msg = "ASGI application completed without sending http.response.start"
             raise RuntimeError(msg)
-        return httpx2.Response(
-            state.status_code,
-            headers=state.headers,
-            stream=_ASGIResponseStream(
-                state, task, read_timeout=read_timeout, shutdown_timeout=self._shutdown_timeout, request=request
+        return cast(
+            "httpx.Response",
+            http_module_for(request).Response(
+                state.status_code,
+                headers=state.headers,
+                stream=_ASGIResponseStream(
+                    state, task, read_timeout=read_timeout, shutdown_timeout=self._shutdown_timeout, request=request
+                ),
+                request=request,
             ),
-            request=request,
         )
 
     @staticmethod

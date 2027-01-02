@@ -1,11 +1,8 @@
-"""Gemini Decisions API classifier adapter over ``httpx2``."""
+"""Gemini Decisions API classifier adapter over ``httpx``."""
 
 import os
-import re
 from inspect import isawaitable
-from typing import TYPE_CHECKING, Any
-
-import anyio
+from typing import TYPE_CHECKING
 
 from litestar_mcp.agent.classifiers._types import (
     ClassifierResponse,
@@ -14,24 +11,16 @@ from litestar_mcp.agent.classifiers._types import (
     _encode_question,
     validate_questions,
 )
-from litestar_mcp.agent.providers._http import (
-    ProviderStreamError,
-    ProviderTransport,
-)
-from litestar_mcp.core.exceptions import MissingDependencyError
+from litestar_mcp.agent.providers._http import ProviderStreamError, ProviderTransport
+from litestar_mcp.agent.providers.google import _DEVELOPER_BASE_URL, _resolve_adc_token, _resolve_vertex_base_url
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
+    from typing import Self
 
-    import httpx2
-    from typing_extensions import Self
+    import httpx
 
 __all__ = ("GeminiDecisionsClassifier",)
-
-_DEVELOPER_BASE_URL = "https://generativelanguage.googleapis.com"
-_VERTEX_GLOBAL_BASE_URL = "https://aiplatform.googleapis.com"
-_VERTEX_REP_LOCATIONS: "frozenset[str]" = frozenset({"us", "eu"})
-_CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform"
 
 
 class GeminiDecisionsClassifier:
@@ -47,7 +36,7 @@ class GeminiDecisionsClassifier:
         location: "str" = "global",
         base_url: "str | None" = None,
         token_provider: "Callable[[], Awaitable[str] | str] | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         timeout: "float" = 30.0,
     ) -> "None":
         """Initialize the Gemini Decisions API classifier."""
@@ -95,7 +84,7 @@ class GeminiDecisionsClassifier:
         await self.aclose()
 
     async def aclose(self) -> "None":
-        """Close an internally created ``httpx2.AsyncClient``."""
+        """Close an internally created ``httpx.AsyncClient``."""
         await self._transport.aclose()
 
     async def classify(self, content: "str", questions: "Mapping[str, Question]") -> "ClassifierResponse":
@@ -114,10 +103,7 @@ class GeminiDecisionsClassifier:
             },
         }
         raw = await self._transport.post_json(
-            self.url,
-            headers=headers,
-            payload=payload,
-            error_message="Gemini Decisions API returned invalid JSON",
+            self.url, headers=headers, payload=payload, error_message="Gemini Decisions API returned invalid JSON"
         )
         return _decode_decisions_response(
             raw,
@@ -144,7 +130,7 @@ class GeminiDecisionsClassifier:
             if self.base_url != _resolve_vertex_base_url(self.location):
                 msg = "Custom Vertex AI endpoints require a token_provider or authenticated client"
                 raise ValueError(msg)
-            access_token = await self._resolve_adc_token()
+            access_token = await _resolve_adc_token()
             return {"Authorization": f"Bearer {access_token}"}
 
         if self.api_key:
@@ -153,34 +139,3 @@ class GeminiDecisionsClassifier:
             return {}
         msg = "Gemini Decisions API requires an API key"
         raise ValueError(msg)
-
-    async def _resolve_adc_token(self) -> "str":
-        try:
-            import google.auth
-            from google.auth.transport.requests import Request as GoogleAuthRequest
-        except ImportError as exc:
-            raise MissingDependencyError(package="google-auth", extra="google-genai") from exc
-
-        return await anyio.to_thread.run_sync(_fetch_adc_token, google.auth, GoogleAuthRequest)
-
-
-def _resolve_vertex_base_url(location: "str") -> "str":
-    if not re.fullmatch(r"[a-z][a-z0-9-]*", location):
-        msg = "Invalid Vertex AI location"
-        raise ValueError(msg)
-    if location == "global":
-        return _VERTEX_GLOBAL_BASE_URL
-    if location in _VERTEX_REP_LOCATIONS:
-        return f"https://aiplatform.{location}.rep.googleapis.com"
-    return f"https://{location}-aiplatform.googleapis.com"
-
-
-def _fetch_adc_token(google_auth: "Any", request_cls: "Any") -> "str":
-    credentials, _ = google_auth.default(scopes=[_CLOUD_PLATFORM_SCOPE])
-    if not credentials.valid or not credentials.token:
-        credentials.refresh(request_cls())
-    token = credentials.token
-    if not isinstance(token, str) or not token:
-        msg = "Google Application Default Credentials returned an empty access token"
-        raise ValueError(msg)
-    return token

@@ -34,9 +34,9 @@ from litestar_mcp.core.serialization import decode_json, encode_json
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+    from typing import Self
 
-    import httpx2
-    from typing_extensions import Self
+    import httpx
 
     from litestar_mcp.agent.models import GenerationOptions, ServiceTier
     from litestar_mcp.agent.spec import AgentMessage, ContentPart
@@ -48,19 +48,9 @@ _STREAM_ERROR = "Bedrock returned a stream error"
 _HTTP_OVERLOADED = 529
 _COMPLETE_STOP_REASONS: "frozenset[str]" = frozenset({"end_turn", "stop_sequence", "tool_use"})
 _SUPPORTED_SERVICE_TIERS: "tuple[str, ...]" = ("flex", "standard", "priority")
-_SERVICE_TIER_MAP: "dict[str, str]" = {
-    "flex": "flex",
-    "standard": "default",
-    "priority": "priority",
-}
+_SERVICE_TIER_MAP: "dict[str, str]" = {"flex": "flex", "standard": "default", "priority": "priority"}
 _IMAGE_FORMAT_ALIASES: "dict[str, str]" = {"jpg": "jpeg"}
-_IMAGE_EXTENSIONS: "dict[str, str]" = {
-    ".png": "png",
-    ".jpg": "jpeg",
-    ".jpeg": "jpeg",
-    ".gif": "gif",
-    ".webp": "webp",
-}
+_IMAGE_EXTENSIONS: "dict[str, str]" = {".png": "png", ".jpg": "jpeg", ".jpeg": "jpeg", ".gif": "gif", ".webp": "webp"}
 _DOCUMENT_MIME_MAP: "dict[str, str]" = {
     "application/pdf": "pdf",
     "text/plain": "txt",
@@ -136,7 +126,7 @@ class BedrockProvider:
         session_token: "str | None" = None,
         api_key: "str | None" = None,
         credentials_provider: "CredentialsProvider | None" = None,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
     ) -> "None":
@@ -170,9 +160,7 @@ class BedrockProvider:
         self._credentials_provider = credentials_provider
         self._static = (
             AwsCredentials(
-                access_key_id=access_key_id,
-                secret_access_key=secret_access_key,
-                session_token=session_token,
+                access_key_id=access_key_id, secret_access_key=secret_access_key, session_token=session_token
             )
             if access_key_id and secret_access_key
             else None
@@ -264,10 +252,7 @@ class BedrockProvider:
                 "textFormat": {
                     "type": "json_schema",
                     "structure": {
-                        "jsonSchema": {
-                            "schema": encode_json(unwrapped_schema).decode("utf-8"),
-                            "name": schema_name,
-                        }
+                        "jsonSchema": {"schema": encode_json(unwrapped_schema).decode("utf-8"), "name": schema_name}
                     },
                 }
             }
@@ -333,9 +318,7 @@ class BedrockProvider:
         secret_key = os.getenv("AWS_SECRET_ACCESS_KEY")
         if access_key and secret_key:
             return AwsCredentials(
-                access_key_id=access_key,
-                secret_access_key=secret_key,
-                session_token=os.getenv("AWS_SESSION_TOKEN"),
+                access_key_id=access_key, secret_access_key=secret_key, session_token=os.getenv("AWS_SESSION_TOKEN")
             )
         if self._botocore_session is None:
             try:
@@ -502,11 +485,7 @@ class _BedrockDialectState:
         ordered = [self._blocks[key] for key in sorted(self._blocks)]
         complete = self._stop_reason in _COMPLETE_STOP_REASONS and all(block.finished for block in ordered)
         if not complete:
-            return ProviderStreamSummary(
-                finish_reason=self._stop_reason,
-                usage=self._usage,
-                complete=False,
-            )
+            return ProviderStreamSummary(finish_reason=self._stop_reason, usage=self._usage, complete=False)
         content: list[dict[str, Any]] = []
         tool_calls: list[ProviderToolCall] = []
         seen_ids: set[str] = set()
@@ -530,7 +509,7 @@ class _BedrockDialectState:
             replay={"content": content},
         )
 
-    def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+    def map_error_status(self, status_code: "int", headers: "httpx.Headers", body: "bytes") -> "int | None":
         if status_code == _HTTP_OVERLOADED:
             return _HTTP_OVERLOADED
         err_header = headers.get("x-amzn-errortype")
@@ -732,11 +711,7 @@ def _bedrock_tool_result_block(res: "Any") -> "dict[str, Any]":
         raise ValueError(msg)
     if res.is_error:
         return {
-            "toolResult": {
-                "toolUseId": res.call_id,
-                "status": "error",
-                "content": [{"json": {"error": res.error}}],
-            }
+            "toolResult": {"toolUseId": res.call_id, "status": "error", "content": [{"json": {"error": res.error}}]}
         }
     if isinstance(res.content, dict):
         body: dict[str, Any] = {"json": res.content}
@@ -755,10 +730,7 @@ def _is_trusted_aws_endpoint(endpoint_url: "str | None", region: "str | None") -
     parsed = urlsplit(endpoint_url)
     hostname = (parsed.hostname or "").lower()
     region_lower = region.lower()
-    allowed = {
-        f"bedrock-runtime.{region_lower}.amazonaws.com",
-        f"bedrock-runtime-fips.{region_lower}.amazonaws.com",
-    }
+    allowed = {f"bedrock-runtime.{region_lower}.amazonaws.com", f"bedrock-runtime-fips.{region_lower}.amazonaws.com"}
     return parsed.scheme == "https" and hostname in allowed
 
 
@@ -769,9 +741,7 @@ async def _default_chain_credentials(session: "Any") -> "AwsCredentials | None":
             return None
         frozen = credentials.get_frozen_credentials()
         return AwsCredentials(
-            access_key_id=frozen.access_key,
-            secret_access_key=frozen.secret_key,
-            session_token=frozen.token,
+            access_key_id=frozen.access_key, secret_access_key=frozen.secret_key, session_token=frozen.token
         )
 
     return await anyio.to_thread.run_sync(resolve)

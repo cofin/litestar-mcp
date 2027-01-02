@@ -6,11 +6,12 @@ import hmac
 import ipaddress
 import re
 import secrets
-import socket
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
-import anyio
+from litestar_mcp.mcp._network import OutboundURLPolicy, _has_control_or_whitespace, _parse_ip_literal
+from litestar_mcp.mcp._network import resolve_and_validate_url as _network_resolve_and_validate_url
+from litestar_mcp.mcp._network import validate_outbound_url as _network_validate_outbound_url
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -23,58 +24,18 @@ __all__ = (
     "verify_pkce_s256",
 )
 
-_CONTROL_CHAR_LIMIT = 32
-_ASCII_DEL = 127
-_HTTP_DEFAULT_PORT = 80
-_HTTPS_DEFAULT_PORT = 443
 _PKCE_MIN_LENGTH = 43
 _PKCE_MAX_LENGTH = 128
 _PKCE_VERIFIER_RE = re.compile(r"[A-Za-z0-9\-._~]{43,128}")
 _DISALLOWED_REDIRECT_SCHEMES = frozenset({"javascript", "data", "vbscript", "file", "blob", "about"})
 _LOOPBACK_REDIRECT_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
-_NAT64_NETWORKS = (
-    ipaddress.IPv6Network("64:ff9b::/96"),
-    ipaddress.IPv6Network("64:ff9b:1::/48"),
-)
 
 
-def _contains_control_or_whitespace(value: "str") -> "bool":
-    return any(ch.isspace() or ord(ch) < _CONTROL_CHAR_LIMIT or ord(ch) == _ASCII_DEL for ch in value)
-
-
-def _parse_ip_literal(hostname: "str") -> "ipaddress.IPv4Address | ipaddress.IPv6Address | None":
-    candidate = hostname.split("%", 1)[0]
-    try:
-        return ipaddress.ip_address(candidate)
-    except ValueError:
-        pass
-    try:
-        packed = socket.inet_aton(candidate)
-    except OSError:
-        return None
-    return ipaddress.IPv4Address(packed)
-
-
-def _is_disallowed_ip(ip: "ipaddress.IPv4Address | ipaddress.IPv6Address") -> "bool":
-    candidate: ipaddress.IPv4Address | ipaddress.IPv6Address = ip
-    if isinstance(ip, ipaddress.IPv6Address):
-        if any(ip in network for network in _NAT64_NETWORKS):
-            return True
-        if ip.ipv4_mapped is not None:
-            candidate = ip.ipv4_mapped
-        else:
-            if ip.sixtofour is not None and _is_disallowed_ip(ip.sixtofour):
-                return True
-            if ip.teredo is not None and any(_is_disallowed_ip(addr) for addr in ip.teredo):
-                return True
-    return (
-        not candidate.is_global
-        or candidate.is_private
-        or candidate.is_loopback
-        or candidate.is_link_local
-        or candidate.is_multicast
-        or candidate.is_reserved
-        or candidate.is_unspecified
+def _url_policy(*, allow_insecure_http: "bool", allow_private_networks: "bool") -> "OutboundURLPolicy":
+    return OutboundURLPolicy(
+        require_host_allowlist=False,
+        allow_insecure_http=allow_insecure_http,
+        allow_private_networks=allow_private_networks,
     )
 
 
@@ -88,7 +49,7 @@ def _is_loopback_url(url: "str") -> "bool":
     normalized = hostname.rstrip(".").lower()
     if normalized == "localhost":
         return True
-    ip = _parse_ip_literal(hostname)
+    ip = _parse_ip_literal(hostname.split("%", 1)[0])
     if ip is None:
         return False
     if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
@@ -102,10 +63,7 @@ def _pkce_s256_challenge(code_verifier: "str") -> "str":
 
 
 def validate_outbound_url(
-    url: "str",
-    *,
-    allow_insecure_http: "bool" = False,
-    allow_private_networks: "bool" = False,
+    url: "str", *, allow_insecure_http: "bool" = False, allow_private_networks: "bool" = False
 ) -> "str":
     """Validate an outbound OAuth URL against scheme, credential, fragment, and SSRF rules.
 
@@ -120,52 +78,13 @@ def validate_outbound_url(
     Raises:
         ValueError: If the URL violates scheme, syntax, userinfo, fragment, or SSRF restrictions.
     """
-    if not isinstance(url, str) or not url or _contains_control_or_whitespace(url):
-        msg = "Outbound URL must be a non-empty string without whitespace or control characters"
-        raise ValueError(msg)
-    parsed = urlsplit(url)
-    scheme = parsed.scheme.lower()
-    if scheme == "http":
-        if not allow_insecure_http:
-            msg = "Outbound URL must use the https scheme unless allow_insecure_http=True"
-            raise ValueError(msg)
-    elif scheme != "https":
-        msg = f"Unsupported outbound URL scheme: {parsed.scheme!r}"
-        raise ValueError(msg)
-    if parsed.fragment or "#" in url:
-        msg = "Outbound URL must not contain a URI fragment"
-        raise ValueError(msg)
-    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
-        msg = "Outbound URL must not contain userinfo credentials"
-        raise ValueError(msg)
-    if "%" in parsed.netloc or "\\" in parsed.netloc:
-        msg = "Outbound URL netloc must not contain '%' or '\\'"
-        raise ValueError(msg)
-    hostname = parsed.hostname
-    if not hostname:
-        msg = "Outbound URL must include a valid host"
-        raise ValueError(msg)
-    port = parsed.port
-    if port is not None and port <= 0:
-        msg = f"Outbound URL contains an invalid port: {port}"
-        raise ValueError(msg)
-    if not allow_private_networks:
-        normalized_host = hostname.rstrip(".").lower()
-        if normalized_host == "localhost" or normalized_host.endswith(".localhost"):
-            msg = f"Outbound URL host {hostname!r} targets a disallowed loopback host"
-            raise ValueError(msg)
-        ip = _parse_ip_literal(hostname)
-        if ip is not None and _is_disallowed_ip(ip):
-            msg = f"Outbound URL targets a disallowed IP address: {ip}"
-            raise ValueError(msg)
-    return url
+    return _network_validate_outbound_url(
+        url, policy=_url_policy(allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks)
+    )
 
 
 async def resolve_and_validate_url(
-    url: "str",
-    *,
-    allow_insecure_http: "bool" = False,
-    allow_private_networks: "bool" = False,
+    url: "str", *, allow_insecure_http: "bool" = False, allow_private_networks: "bool" = False
 ) -> "str":
     """Validate an outbound URL and verify all DNS-resolved IP addresses are globally routable.
 
@@ -180,41 +99,9 @@ async def resolve_and_validate_url(
     Raises:
         ValueError: If URL validation fails, DNS resolution fails, or any resolved IP is disallowed.
     """
-    validated = validate_outbound_url(
-        url,
-        allow_insecure_http=allow_insecure_http,
-        allow_private_networks=allow_private_networks,
+    return await _network_resolve_and_validate_url(
+        url, policy=_url_policy(allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks)
     )
-    if allow_private_networks:
-        return validated
-    parsed = urlsplit(validated)
-    hostname = parsed.hostname
-    if not hostname:
-        msg = "Outbound URL must include a valid host"
-        raise ValueError(msg)
-    if _parse_ip_literal(hostname) is not None:
-        return validated
-    port = parsed.port or (_HTTPS_DEFAULT_PORT if parsed.scheme.lower() == "https" else _HTTP_DEFAULT_PORT)
-    try:
-        infos = await anyio.to_thread.run_sync(socket.getaddrinfo, hostname, port)
-    except OSError as exc:
-        msg = f"Failed to resolve outbound host {hostname!r}"
-        raise ValueError(msg) from exc
-    if not infos:
-        msg = f"Outbound host {hostname!r} did not resolve to any IP address"
-        raise ValueError(msg)
-    for info in infos:
-        raw_ip = info[4][0]
-        ip_text = raw_ip.split("%", 1)[0] if isinstance(raw_ip, str) else ""
-        try:
-            resolved_ip = ipaddress.ip_address(ip_text)
-        except ValueError as exc:
-            msg = f"Resolved address {raw_ip!r} for {hostname!r} is not a valid IP address"
-            raise ValueError(msg) from exc
-        if _is_disallowed_ip(resolved_ip):
-            msg = f"Outbound host {hostname!r} resolved to disallowed IP address {resolved_ip}"
-            raise ValueError(msg)
-    return validated
 
 
 def validate_redirect_uri(
@@ -239,7 +126,7 @@ def validate_redirect_uri(
     Raises:
         ValueError: If the URI contains forbidden components or is not permitted by the allowlist.
     """
-    if not isinstance(uri, str) or not uri or _contains_control_or_whitespace(uri):
+    if not isinstance(uri, str) or not uri or _has_control_or_whitespace(uri):
         msg = "Redirect URI must be a non-empty string without whitespace or control characters"
         raise ValueError(msg)
     if "*" in uri:

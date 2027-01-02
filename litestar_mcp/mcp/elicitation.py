@@ -58,10 +58,7 @@ class ElicitationDeclinedError(LitestarMCPError):
     """Human-readable failure summary."""
 
     def __init__(
-        self,
-        action: "Literal['decline', 'cancel']",
-        parameter: "str",
-        message: "str | None" = None,
+        self, action: "Literal['decline', 'cancel']", parameter: "str", message: "str | None" = None
     ) -> "None":
         self.action = action
         self.parameter = parameter
@@ -105,22 +102,41 @@ if TYPE_CHECKING:
 
     class _ElicitationMarkerBase:
         __slots__ = ()
+
 else:
     _ElicitationMarkerBase = DI_DEPENDENCY_BASE
 
 
-class Elicit(_ElicitationMarkerBase):
+class _FrozenMarkerMixin(_ElicitationMarkerBase):
+    __slots__ = ()
+
+    def _fields_tuple(self) -> "tuple[Any, ...]":
+        raise NotImplementedError
+
+    def __setattr__(self, name: "str", value: "Any") -> "None":
+        msg = f"cannot assign to field {name!r}"
+        raise FrozenInstanceError(msg)
+
+    def __delattr__(self, name: "str") -> "None":
+        msg = f"cannot delete field {name!r}"
+        raise FrozenInstanceError(msg)
+
+    def __eq__(self, other: "object") -> "bool":
+        if type(other) is not type(self):
+            return NotImplemented
+        return self._fields_tuple() == other._fields_tuple()
+
+    def __hash__(self) -> "int":
+        return hash(self._fields_tuple())
+
+    def __reduce__(self) -> "tuple[Any, ...]":
+        return (type(self), self._fields_tuple())
+
+
+class Elicit(_FrozenMarkerMixin):
     """Declarative `Annotated` marker requesting MCP form or URL elicitation before tool execution."""
 
-    __slots__ = (
-        "elicitation_id",
-        "message",
-        "mode",
-        "request_key",
-        "requested_schema",
-        "required_on_decline",
-        "url",
-    )
+    __slots__ = ("elicitation_id", "message", "mode", "request_key", "requested_schema", "required_on_decline", "url")
 
     __mcp_elicitation_marker__: ClassVar[bool] = True
 
@@ -206,22 +222,6 @@ class Elicit(_ElicitationMarkerBase):
             self.required_on_decline,
         )
 
-    def __setattr__(self, name: "str", value: "Any") -> "None":
-        msg = f"cannot assign to field {name!r}"
-        raise FrozenInstanceError(msg)
-
-    def __delattr__(self, name: "str") -> "None":
-        msg = f"cannot delete field {name!r}"
-        raise FrozenInstanceError(msg)
-
-    def __eq__(self, other: "object") -> "bool":
-        if type(other) is not type(self):
-            return NotImplemented
-        return self._fields_tuple() == other._fields_tuple()
-
-    def __hash__(self) -> "int":
-        return hash(self._fields_tuple())
-
     def __repr__(self) -> "str":
         return (
             f"{type(self).__name__}(message={self.message!r}, mode={self.mode!r}, url={self.url!r}, "
@@ -229,11 +229,8 @@ class Elicit(_ElicitationMarkerBase):
             f"requested_schema={self.requested_schema!r}, required_on_decline={self.required_on_decline!r})"
         )
 
-    def __reduce__(self) -> "tuple[Any, ...]":
-        return (type(self), self._fields_tuple())
 
-
-class Resolve(_ElicitationMarkerBase):
+class Resolve(_FrozenMarkerMixin):
     """Declarative `Annotated` marker delegating parameter resolution to a custom sync/async callable."""
 
     __slots__ = ("mode", "request_key", "resolver")
@@ -275,29 +272,10 @@ class Resolve(_ElicitationMarkerBase):
     def _fields_tuple(self) -> "tuple[Any, ...]":
         return (self.resolver, self.request_key, self.mode)
 
-    def __setattr__(self, name: "str", value: "Any") -> "None":
-        msg = f"cannot assign to field {name!r}"
-        raise FrozenInstanceError(msg)
-
-    def __delattr__(self, name: "str") -> "None":
-        msg = f"cannot delete field {name!r}"
-        raise FrozenInstanceError(msg)
-
-    def __eq__(self, other: "object") -> "bool":
-        if type(other) is not type(self):
-            return NotImplemented
-        return self._fields_tuple() == other._fields_tuple()
-
-    def __hash__(self) -> "int":
-        return hash(self._fields_tuple())
-
     def __repr__(self) -> "str":
         return (
             f"{type(self).__name__}(resolver={self.resolver!r}, request_key={self.request_key!r}, mode={self.mode!r})"
         )
-
-    def __reduce__(self) -> "tuple[Any, ...]":
-        return (type(self), self._fields_tuple())
 
 
 @dataclass(frozen=True, slots=True)
@@ -327,9 +305,7 @@ def _is_elicitation_marker(value: "Any") -> "bool":
     return isinstance(value, (Elicit, Resolve)) or getattr(value, "__mcp_elicitation_marker__", False) is True
 
 
-def _unwrap_elicitation_annotation(
-    annotation: "Any",
-) -> "tuple[Any, bool, Elicit | Resolve | None, list[Any]]":
+def _unwrap_elicitation_annotation(annotation: "Any") -> "tuple[Any, bool, Elicit | Resolve | None, list[Any]]":
     """Unwrap nested `Annotated` and `T | None` layers to expose inner type, nullability, and marker."""
     origin = get_origin(annotation)
     if origin is Annotated:
@@ -380,11 +356,7 @@ def _infer_enum_type(values: "list[Any]") -> "str | None":
     return None
 
 
-def _inline_local_refs(
-    node: "Any",
-    defs: "Mapping[str, Any]",
-    active_refs: "frozenset[str]" = frozenset(),
-) -> "Any":
+def _inline_local_refs(node: "Any", defs: "Mapping[str, Any]", active_refs: "frozenset[str]" = frozenset()) -> "Any":
     """Recursively expand `#/$defs/<Name>` pointers into flat inline JSON Schema nodes."""
     if isinstance(node, list):
         return [_inline_local_refs(item, defs, active_refs) for item in node]
@@ -513,10 +485,7 @@ def _normalize_and_validate_flat_schema(schema: "dict[str, Any]") -> "dict[str, 
 
 
 def build_elicitation_schema(
-    annotation: "Any",
-    *,
-    param_name: "str",
-    explicit_schema: "Mapping[str, Any] | None" = None,
+    annotation: "Any", *, param_name: "str", explicit_schema: "Mapping[str, Any] | None" = None
 ) -> "tuple[dict[str, Any], bool]":
     """Build a flat MCP form `requestedSchema` for `annotation`.
 
@@ -536,7 +505,7 @@ def build_elicitation_schema(
         ValueError: If `annotation` or `explicit_schema` cannot produce a flat MCP object schema.
     """
     from litestar_mcp.core.schema_builder import type_to_json_schema, unwrap_root_object_schema
-    from litestar_mcp.core.typing import is_dataclass, is_msgspec_struct, is_schema_model
+    from litestar_mcp.core.typing import is_msgspec_struct, is_schema_model
 
     inner_type, nullable, _, extra_metas = _unwrap_elicitation_annotation(annotation)
 
@@ -584,7 +553,7 @@ def build_elicitation_schema(
 
 
 def _read_raw_annotations(obj: "Any") -> "dict[str, Any]":
-    """Read raw annotations safely across Python 3.10 through 3.14."""
+    """Read raw annotations safely across Python 3.11 through 3.14."""
     try:
         raw = inspect.get_annotations(obj)
     except (AttributeError, NameError, TypeError, ValueError):
@@ -670,9 +639,7 @@ def extract_elicitation_specs(fn: "Callable[..., Any]") -> "tuple[ElicitationPar
 
 
 def make_elicitation_dependency(
-    param_name: "str",
-    *,
-    default: "Any" = inspect.Parameter.empty,
+    param_name: "str", *, default: "Any" = inspect.Parameter.empty
 ) -> "Callable[[Request[Any, Any, Any]], Any]":
     """Return a Litestar dependency reading resolved elicitation values from request scope state.
 
@@ -711,10 +678,7 @@ def _supports_elicitation_mode(client_capabilities: "Any", mode: "Literal['form'
     return isinstance(elicitation.get("url"), Mapping)
 
 
-def _require_elicitation_capabilities(
-    context: "Any",
-    specs: "tuple[ElicitationParameterSpec, ...]",
-) -> "None":
+def _require_elicitation_capabilities(context: "Any", specs: "tuple[ElicitationParameterSpec, ...]") -> "None":
     """Verify client capabilities for all declarative elicitation modes on `specs`."""
     client_capabilities = getattr(context, "client_capabilities", None) if context is not None else None
     missing_modes: dict[str, dict[str, Any]] = {}
@@ -797,10 +761,7 @@ async def _resolve_elicitation_url(
         msg = "Elicit(mode='url') requires a URL string or callable"
         raise TypeError(msg)
     pos_args, kwargs = _bind_callable_kwargs(
-        url_or_builder,
-        tool_args=tool_args,
-        context=context,
-        elicitation_id=elicitation_id,
+        url_or_builder, tool_args=tool_args, context=context, elicitation_id=elicitation_id
     )
     raw = url_or_builder(*pos_args, **kwargs)
     if inspect.isawaitable(raw):
@@ -818,8 +779,7 @@ def _convert_elicited_value(raw_value: "Any", target_type: "Any", *, request_key
     except (msgspec.ValidationError, TypeError, ValueError) as exc:
         raise JSONRPCErrorException(
             JSONRPCError(
-                code=INVALID_PARAMS,
-                message=f"Invalid elicitation response payload for {request_key!r}: {exc}",
+                code=INVALID_PARAMS, message=f"Invalid elicitation response payload for {request_key!r}: {exc}"
             )
         ) from exc
 
@@ -840,10 +800,7 @@ def _resolve_declined_elicit(
     raise ElicitationDeclinedError(action=action, parameter=spec.python_name)
 
 
-def _resolve_accepted_url_elicit(
-    spec: "ElicitationParameterSpec",
-    content_dict: "dict[str, Any] | None",
-) -> "Any":
+def _resolve_accepted_url_elicit(spec: "ElicitationParameterSpec", content_dict: "dict[str, Any] | None") -> "Any":
     """Decode an accepted URL-mode elicitation response for `spec`."""
     if spec.expects_response_wrapper:
         return ElicitationResponse(action="accept", content=content_dict, data=content_dict)
@@ -866,15 +823,11 @@ def _resolve_accepted_url_elicit(
 
 
 def _resolve_accepted_form_elicit(
-    spec: "ElicitationParameterSpec",
-    marker: "Elicit",
-    content_dict: "dict[str, Any] | None",
+    spec: "ElicitationParameterSpec", marker: "Elicit", content_dict: "dict[str, Any] | None"
 ) -> "Any":
     """Decode an accepted form-mode elicitation response for `spec`."""
     _, unwrap_single_field = build_elicitation_schema(
-        spec.annotation,
-        param_name=spec.python_name,
-        explicit_schema=marker.requested_schema,
+        spec.annotation, param_name=spec.python_name, explicit_schema=marker.requested_schema
     )
     if spec.expects_response_wrapper:
         data: Any = (
@@ -887,19 +840,14 @@ def _resolve_accepted_form_elicit(
     if unwrap_single_field:
         payload = content_dict if content_dict is not None else {}
         if spec.python_name in payload and (payload[spec.python_name] is not None or not spec.nullable):
-            return _convert_elicited_value(
-                payload[spec.python_name],
-                spec.inner_type,
-                request_key=spec.request_key,
-            )
+            return _convert_elicited_value(payload[spec.python_name], spec.inner_type, request_key=spec.request_key)
         if spec.nullable:
             return None
         if spec.default is not inspect.Parameter.empty:
             return spec.default
         raise JSONRPCErrorException(
             JSONRPCError(
-                code=INVALID_PARAMS,
-                message=f"Missing required field {spec.python_name!r} in elicitation response",
+                code=INVALID_PARAMS, message=f"Missing required field {spec.python_name!r} in elicitation response"
             )
         )
 
@@ -907,19 +855,12 @@ def _resolve_accepted_form_elicit(
         if spec.nullable:
             return None
         raise JSONRPCErrorException(
-            JSONRPCError(
-                code=INVALID_PARAMS,
-                message=f"Missing form content for elicitation {spec.request_key!r}",
-            )
+            JSONRPCError(code=INVALID_PARAMS, message=f"Missing form content for elicitation {spec.request_key!r}")
         )
     return _convert_elicited_value(content_dict, spec.inner_type, request_key=spec.request_key)
 
 
-def _resolve_answered_elicit(
-    spec: "ElicitationParameterSpec",
-    marker: "Elicit",
-    response: "Any",
-) -> "Any":
+def _resolve_answered_elicit(spec: "ElicitationParameterSpec", marker: "Elicit", response: "Any") -> "Any":
     """Validate and decode a client response for one `Elicit` parameter."""
     if not isinstance(response, Mapping):
         raise JSONRPCErrorException(
@@ -928,10 +869,7 @@ def _resolve_answered_elicit(
     action = response.get("action")
     if action not in ("accept", "decline", "cancel"):
         raise JSONRPCErrorException(
-            JSONRPCError(
-                code=INVALID_PARAMS,
-                message=f"Invalid elicitation action {action!r} for {spec.request_key!r}",
-            )
+            JSONRPCError(code=INVALID_PARAMS, message=f"Invalid elicitation action {action!r} for {spec.request_key!r}")
         )
     raw_content = response.get("content")
     if raw_content is not None and not isinstance(raw_content, Mapping):
@@ -962,11 +900,7 @@ def _unpack_resolver_states(raw_state: "Any") -> "dict[str, str] | None":
     return None
 
 
-def _merge_resolver_states(
-    resolver_states: "dict[str, str]",
-    *,
-    wrap_envelope: "bool" = False,
-) -> "str | None":
+def _merge_resolver_states(resolver_states: "dict[str, str]", *, wrap_envelope: "bool" = False) -> "str | None":
     """Serialize zero, one, or multiple `Resolve` `request_state` values into a single continuation token."""
     if not resolver_states:
         return None
@@ -975,11 +909,7 @@ def _merge_resolver_states(
     return encode_json({_RESOLVE_STATES_ENVELOPE_KEY: resolver_states}).decode("utf-8")
 
 
-def _context_for_resolver(
-    context: "Any",
-    request_key: "str",
-    per_resolver_states: "dict[str, str] | None",
-) -> "Any":
+def _context_for_resolver(context: "Any", request_key: "str", per_resolver_states: "dict[str, str] | None") -> "Any":
     """Return a context carrying the per-resolver `request_state` when multiple resolvers issued state."""
     if per_resolver_states is None or context is None:
         return context
@@ -992,19 +922,11 @@ def _context_for_resolver(
 
 
 async def _invoke_resolver(
-    resolver: "Callable[..., Any]",
-    *,
-    tool_args: "Mapping[str, Any]",
-    context: "Any",
-    input_responses: "Any",
+    resolver: "Callable[..., Any]", *, tool_args: "Mapping[str, Any]", context: "Any", input_responses: "Any"
 ) -> "Any":
     """Invoke a sync or async `Resolve` callable with injected context, args, and continuation data."""
     pos_args, kwargs = _bind_callable_kwargs(
-        resolver,
-        tool_args=tool_args,
-        context=context,
-        input_responses=input_responses,
-        include_input_responses=True,
+        resolver, tool_args=tool_args, context=context, input_responses=input_responses, include_input_responses=True
     )
     result = resolver(*pos_args, **kwargs)
     if inspect.isawaitable(result):
@@ -1013,9 +935,7 @@ async def _invoke_resolver(
 
 
 async def resolve_declarative_elicitations(
-    fn: "Callable[..., Any]",
-    tool_args: "Mapping[str, Any]",
-    context: "Any",
+    fn: "Callable[..., Any]", tool_args: "Mapping[str, Any]", context: "Any"
 ) -> "tuple[MCPInputRequiredResult | None, dict[str, Any]]":
     """Resolve all `Elicit` and `Resolve` parameters on `fn` for the current tool invocation.
 
@@ -1058,33 +978,22 @@ async def resolve_declarative_elicitations(
         if isinstance(marker, Elicit):
             if isinstance(input_responses, Mapping) and spec.request_key in input_responses:
                 resolved_values[spec.python_name] = _resolve_answered_elicit(
-                    spec,
-                    marker,
-                    input_responses[spec.request_key],
+                    spec, marker, input_responses[spec.request_key]
                 )
                 continue
             has_challenge = True
             if marker.mode == "form":
                 schema, _ = build_elicitation_schema(
-                    spec.annotation,
-                    param_name=spec.python_name,
-                    explicit_schema=marker.requested_schema,
+                    spec.annotation, param_name=spec.python_name, explicit_schema=marker.requested_schema
                 )
                 pending_requests[spec.request_key] = {
                     "method": "elicitation/create",
-                    "params": {
-                        "mode": "form",
-                        "message": marker.message,
-                        "requestedSchema": schema,
-                    },
+                    "params": {"mode": "form", "message": marker.message, "requestedSchema": schema},
                 }
             else:
                 elicitation_id = marker.elicitation_id if marker.elicitation_id is not None else secrets.token_hex(16)
                 resolved_url = await _resolve_elicitation_url(
-                    marker.url,
-                    tool_args=tool_args,
-                    context=context,
-                    elicitation_id=elicitation_id,
+                    marker.url, tool_args=tool_args, context=context, elicitation_id=elicitation_id
                 )
                 pending_requests[spec.request_key] = {
                     "method": "elicitation/create",
@@ -1098,10 +1007,7 @@ async def resolve_declarative_elicitations(
         else:
             spec_context = _context_for_resolver(context, spec.request_key, per_resolver_states)
             outcome = await _invoke_resolver(
-                marker.resolver,
-                tool_args=tool_args,
-                context=spec_context,
-                input_responses=input_responses,
+                marker.resolver, tool_args=tool_args, context=spec_context, input_responses=input_responses
             )
             if isinstance(outcome, MCPInputRequiredResult):
                 has_challenge = True
@@ -1122,11 +1028,5 @@ async def resolve_declarative_elicitations(
 
     if has_challenge:
         merged_state = _merge_resolver_states(resolver_states, wrap_envelope=resolve_count > 1)
-        return (
-            MCPInputRequiredResult(
-                input_requests=pending_requests or None,
-                request_state=merged_state,
-            ),
-            {},
-        )
+        return (MCPInputRequiredResult(input_requests=pending_requests or None, request_state=merged_state), {})
     return None, resolved_values

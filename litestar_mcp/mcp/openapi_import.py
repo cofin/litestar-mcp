@@ -9,34 +9,34 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 import anyio
-import httpx2
 import msgspec
 import yaml
 from litestar.exceptions import SerializationException
 
+from litestar_mcp._http import HTTP_ERRORS, NON_NETWORK_TRANSPORT_TYPES, default_http_module
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, JSONRPCError, JSONRPCErrorException
 from litestar_mcp.core.serialization import decode_json, encode_json
-from litestar_mcp.mcp._network import (
-    OutboundURLPolicy,
-    resolve_and_validate_url,
-    validate_outbound_url,
+from litestar_mcp.mcp._http_headers import (
+    HOP_BY_HOP_HEADERS,
+    HTTP_ERROR_MIN,
+    HTTP_REDIRECT_MIN,
+    make_clear_cookies_hook,
+    set_header_ci,
+    strip_cookie_header,
 )
+from litestar_mcp.mcp._http_headers import validate_header_pair as _validate_header_pair
+from litestar_mcp.mcp._network import OutboundURLPolicy, resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp.executor import _is_json_media_type
 from litestar_mcp.mcp.providers import ToolDescriptor
+from litestar_mcp.mcp.registry import _annotations_for_methods
 
 if TYPE_CHECKING:
-    from litestar_mcp.mcp.providers import (
-        PromptDescriptor,
-        ResourceDescriptor,
-        ResourceTemplateDescriptor,
-    )
+    import httpx
+
+    from litestar_mcp.mcp.providers import PromptDescriptor, ResourceDescriptor, ResourceTemplateDescriptor
     from litestar_mcp.mcp.service import MCPRequestContext
 
-__all__ = (
-    "OpenAPIImportConfig",
-    "OpenAPIProvider",
-    "import_openapi",
-    "resolve_openapi_refs",
-)
+__all__ = ("OpenAPIImportConfig", "OpenAPIProvider", "import_openapi", "resolve_openapi_refs")
 
 _DEFAULT_TIMEOUT = 30.0
 _DEFAULT_MAX_REF_DEPTH = 16
@@ -45,23 +45,6 @@ _DEFAULT_MAX_SPEC_BYTES = 5 * 1024 * 1024
 _DEFAULT_MAX_RESPONSE_BYTES = 5 * 1024 * 1024
 _DEFAULT_INCLUDE_METHODS: tuple[str, ...] = ("GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE")
 _KNOWN_HTTP_METHODS = frozenset({"GET", "HEAD", "QUERY", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE"})
-_READ_ONLY_METHODS = frozenset({"GET", "HEAD", "QUERY"})
-_MUTATING_METHODS = frozenset({"POST", "PATCH"})
-_FORBIDDEN_HEADERS = frozenset(
-    {
-        "host",
-        "content-length",
-        "transfer-encoding",
-        "connection",
-        "keep-alive",
-        "proxy-authenticate",
-        "proxy-authorization",
-        "te",
-        "trailers",
-        "upgrade",
-        "cookie",
-    }
-)
 _PROPERTY_MAP_KEYS = frozenset({"properties", "patternProperties", "dependentSchemas"})
 _REMOTE_URL_PREFIXES = ("http://", "https://", "file://")
 _OPENAPI_3X_RE = re.compile(r"^3\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9.-]+)?$")
@@ -69,8 +52,6 @@ _TEMPLATE_VAR_RE = re.compile(r"\{([^{}]+)\}")
 _NON_IDENT_RE = re.compile(r"[^A-Za-z0-9]+")
 _ARRAY_INDEX_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
 _HTTP_SUCCESS_MIN = 200
-_HTTP_REDIRECT_MIN = 300
-_HTTP_ERROR_MIN = 400
 
 
 class OpenAPIImportConfig(msgspec.Struct, frozen=True, kw_only=True):
@@ -196,30 +177,6 @@ def _normalize_str_sequence(values: "Sequence[str] | None", *, param_name: "str"
     return tuple(items)
 
 
-def _validate_header_pair(header_name: "str", header_value: "str") -> "None":
-    """Reject CR, LF, NUL, colons, or whitespace in outbound HTTP header names and control chars in values."""
-    raw_name: Any = header_name
-    if not isinstance(raw_name, str):
-        msg = f"HTTP header name must be a string, got {type(raw_name).__name__}"
-        raise TypeError(msg)
-    if (
-        not raw_name
-        or raw_name != raw_name.strip()
-        or ":" in raw_name
-        or any(ch.isspace() for ch in raw_name)
-        or any(ch in raw_name for ch in ("\r", "\n", "\x00"))
-    ):
-        msg = f"Invalid outbound HTTP header name: {raw_name!r}"
-        raise ValueError(msg)
-    raw_value: Any = header_value
-    if not isinstance(raw_value, str):
-        msg = f"HTTP header {raw_name!r} value must be a string, got {type(raw_value).__name__}"
-        raise TypeError(msg)
-    if any(ch in raw_value for ch in ("\r", "\n", "\x00")):
-        msg = f"Outbound HTTP header {raw_name!r} contains disallowed control characters"
-        raise ValueError(msg)
-
-
 def _resolve_json_pointer(ref: "str", document: "Mapping[str, Any]") -> "Any":
     """Resolve an RFC 6901 local JSON Pointer starting with `#/` inside `document`."""
     if not ref.startswith("#/"):
@@ -312,12 +269,7 @@ def _resolve_node(
     if isinstance(node, Mapping):
         if not is_property_map and "$ref" in node:
             return _resolve_ref_mapping(
-                node,
-                document,
-                max_depth=max_depth,
-                budget=budget,
-                depth=depth,
-                active_refs=active_refs,
+                node, document, max_depth=max_depth, budget=budget, depth=depth, active_refs=active_refs
             )
         return {
             key: _resolve_node(
@@ -378,13 +330,7 @@ def resolve_openapi_refs(
     _validate_non_negative_int(max_resolutions, field_name="max_resolutions")
     budget = _RefBudget(max_resolutions)
     return _resolve_node(
-        node,
-        document,
-        max_depth=max_depth,
-        budget=budget,
-        depth=0,
-        active_refs=frozenset(),
-        is_property_map=False,
+        node, document, max_depth=max_depth, budget=budget, depth=0, active_refs=frozenset(), is_property_map=False
     )
 
 
@@ -418,9 +364,7 @@ def _parse_raw_spec_bytes(raw_bytes: "bytes") -> "dict[str, Any]":
 
 
 def _load_openapi_document(
-    spec: "Mapping[str, Any] | str | bytes | Path",
-    *,
-    max_spec_bytes: "int",
+    spec: "Mapping[str, Any] | str | bytes | Path", *, max_spec_bytes: "int"
 ) -> "dict[str, Any]":
     """Load an OpenAPI document from a mapping, JSON/YAML text or bytes, or local `Path`."""
     raw_spec: Any = spec
@@ -523,20 +467,6 @@ def _resolve_base_url(document: "Mapping[str, Any]", config: "OpenAPIImportConfi
     return validated
 
 
-def _infer_method_annotations(method: "str") -> "dict[str, Any] | None":
-    """Infer MCP `ToolAnnotations` hints from an HTTP method matching `infer_http_method_annotations`."""
-    upper = method.upper()
-    if upper in _READ_ONLY_METHODS:
-        return {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
-    if upper == "PUT":
-        return {"readOnlyHint": False, "idempotentHint": True}
-    if upper == "DELETE":
-        return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True}
-    if upper in _MUTATING_METHODS:
-        return {"readOnlyHint": False}
-    return None
-
-
 def _derive_base_operation_name(method: "str", path_template: "str", operation: "Mapping[str, Any]") -> "str":
     """Derive a base MCP tool name from `operationId` or `(method, path_template)`."""
     raw_op_id = operation.get("operationId")
@@ -566,11 +496,7 @@ def _allocate_arg_name(base_name: "str", prefix: "str | None", used_names: "set[
 
 
 def _resolve_shallow_path_item(
-    raw_path_item: "Mapping[str, Any]",
-    document: "Mapping[str, Any]",
-    *,
-    max_depth: "int",
-    budget: "_RefBudget",
+    raw_path_item: "Mapping[str, Any]", document: "Mapping[str, Any]", *, max_depth: "int", budget: "_RefBudget"
 ) -> "Mapping[str, Any]":
     """Resolve local `$ref` chains on a path item object without expanding unused response schemas."""
     current: Mapping[str, Any] = raw_path_item
@@ -598,11 +524,7 @@ def _resolve_shallow_path_item(
 
 
 def _resolve_parameter_list(
-    raw_list: "Any",
-    document: "Mapping[str, Any]",
-    *,
-    max_depth: "int",
-    budget: "_RefBudget",
+    raw_list: "Any", document: "Mapping[str, Any]", *, max_depth: "int", budget: "_RefBudget"
 ) -> "list[dict[str, Any]]":
     """Expand local `$ref` entries in a list of OpenAPI parameter objects."""
     if not isinstance(raw_list, list):
@@ -641,12 +563,7 @@ def _merge_operation_parameters(
 ) -> "list[dict[str, Any]]":
     """Merge path-item and operation parameters with operation parameters overriding defaults."""
     merged: dict[tuple[str, str], dict[str, Any]] = {}
-    op_params = _resolve_parameter_list(
-        operation.get("parameters"),
-        document,
-        max_depth=max_depth,
-        budget=budget,
-    )
+    op_params = _resolve_parameter_list(operation.get("parameters"), document, max_depth=max_depth, budget=budget)
     for param in (*resolved_path_params, *op_params):
         location = str(param["in"]).lower()
         raw_name = str(param["name"])
@@ -656,24 +573,14 @@ def _merge_operation_parameters(
 
 
 def _extract_json_request_body(
-    operation: "Mapping[str, Any]",
-    document: "Mapping[str, Any]",
-    *,
-    max_depth: "int",
-    budget: "_RefBudget",
+    operation: "Mapping[str, Any]", document: "Mapping[str, Any]", *, max_depth: "int", budget: "_RefBudget"
 ) -> "tuple[dict[str, Any], str, bool] | None":
     """Extract JSON request body schema, media type, and required flag when present."""
     raw_body = operation.get("requestBody")
     if raw_body is None:
         return None
     resolved_body = _resolve_node(
-        raw_body,
-        document,
-        max_depth=max_depth,
-        budget=budget,
-        depth=0,
-        active_refs=frozenset(),
-        is_property_map=False,
+        raw_body, document, max_depth=max_depth, budget=budget, depth=0, active_refs=frozenset(), is_property_map=False
     )
     if not isinstance(resolved_body, Mapping):
         return None
@@ -713,11 +620,7 @@ def _parameter_schema(param: "Mapping[str, Any]") -> "dict[str, Any]":
     return schema
 
 
-def _should_include_operation(
-    tool_name: "str",
-    op_tags: "tuple[str, ...]",
-    config: "OpenAPIImportConfig",
-) -> "bool":
+def _should_include_operation(tool_name: "str", op_tags: "tuple[str, ...]", config: "OpenAPIImportConfig") -> "bool":
     """Return `True` when an operation passes configured operation and tag filters."""
     if config.include_operations is not None and tool_name not in config.include_operations:
         return False
@@ -748,19 +651,13 @@ def _bind_location_params(
         if is_required:
             required.append(arg_name)
         bindings.append(
-            _ParameterBinding(
-                arg_name=arg_name,
-                wire_name=wire_name,
-                location=location,
-                required=is_required,
-            )
+            _ParameterBinding(arg_name=arg_name, wire_name=wire_name, location=location, required=is_required)
         )
     return tuple(bindings)
 
 
 def _group_parameters_by_location(
-    merged_params: "Sequence[dict[str, Any]]",
-    path_template: "str",
+    merged_params: "Sequence[dict[str, Any]]", path_template: "str"
 ) -> "tuple[dict[str, list[dict[str, Any]]], set[str]]":
     """Partition merged parameters by HTTP location and synthesize undeclared path template vars."""
     by_location: dict[str, list[dict[str, Any]]] = {"path": [], "query": [], "header": []}
@@ -773,14 +670,12 @@ def _group_parameters_by_location(
 
     for template_var in _TEMPLATE_VAR_RE.findall(path_template):
         if template_var not in declared_path_names:
-            by_location["path"].append(
-                {
-                    "name": template_var,
-                    "in": "path",
-                    "required": True,
-                    "schema": {"type": "string"},
-                }
-            )
+            by_location["path"].append({
+                "name": template_var,
+                "in": "path",
+                "required": True,
+                "schema": {"type": "string"},
+            })
             declared_path_names.add(template_var)
     return by_location, declared_path_names
 
@@ -814,18 +709,9 @@ def _compile_operation(
     """Compile one OpenAPI operation into a `ToolDescriptor` and parameter bindings."""
     _validate_path_template(path_template)
     merged_params = _merge_operation_parameters(
-        resolved_path_params,
-        operation,
-        document,
-        max_depth=max_depth,
-        budget=budget,
+        resolved_path_params, operation, document, max_depth=max_depth, budget=budget
     )
-    body_info = _extract_json_request_body(
-        operation,
-        document,
-        max_depth=max_depth,
-        budget=budget,
-    )
+    body_info = _extract_json_request_body(operation, document, max_depth=max_depth, budget=budget)
     by_location, declared_path_names = _group_parameters_by_location(merged_params, path_template)
 
     properties: dict[str, Any] = {}
@@ -871,10 +757,7 @@ def _compile_operation(
         if body_required:
             required.append(body_arg_name)
         body_binding = _ParameterBinding(
-            arg_name=body_arg_name,
-            wire_name=body_arg_name,
-            location="body",
-            required=body_required,
+            arg_name=body_arg_name, wire_name=body_arg_name, location="body", required=body_required
         )
 
     input_schema: dict[str, Any] = {"type": "object", "properties": properties}
@@ -898,7 +781,7 @@ def _compile_operation(
         name=tool_name,
         description=description,
         input_schema=input_schema,
-        annotations=_infer_method_annotations(method),
+        annotations=_annotations_for_methods({method.upper()}) or None,
         title=title,
         meta={"openapi": openapi_meta},
         version=None,
@@ -919,9 +802,7 @@ def _compile_operation(
 
 
 def _compile_operations(
-    document: "Mapping[str, Any]",
-    config: "OpenAPIImportConfig",
-    provider_name: "str",
+    document: "Mapping[str, Any]", config: "OpenAPIImportConfig", provider_name: "str"
 ) -> "tuple[_OperationBinding, ...]":
     """Compile all permitted OpenAPI operations in `document` into tool bindings."""
     allowed_methods = {m.strip().upper() for m in config.include_methods if m.strip()} & _KNOWN_HTTP_METHODS
@@ -937,12 +818,7 @@ def _compile_operations(
     for path_template, raw_path_item in paths.items():
         if not isinstance(path_template, str) or not isinstance(raw_path_item, Mapping):
             continue
-        path_item = _resolve_shallow_path_item(
-            raw_path_item,
-            document,
-            max_depth=config.max_ref_depth,
-            budget=budget,
-        )
+        path_item = _resolve_shallow_path_item(raw_path_item, document, max_depth=config.max_ref_depth, budget=budget)
         resolved_path_params: list[dict[str, Any]] | None = None
         for raw_method, raw_operation in path_item.items():
             if not isinstance(raw_method, str) or not isinstance(raw_operation, Mapping):
@@ -960,10 +836,7 @@ def _compile_operations(
             tool_name = _deduplicate_name(base_name, seen_names)
             if resolved_path_params is None:
                 resolved_path_params = _resolve_parameter_list(
-                    path_item.get("parameters"),
-                    document,
-                    max_depth=config.max_ref_depth,
-                    budget=budget,
+                    path_item.get("parameters"), document, max_depth=config.max_ref_depth, budget=budget
                 )
             bindings.append(
                 _compile_operation(
@@ -1023,18 +896,15 @@ def _join_base_url(base_url: "str", rendered_path: "str") -> "str":
     return joined
 
 
-def _is_non_network_client(client: "httpx2.AsyncClient | None") -> "bool":
+def _is_non_network_client(client: "httpx.AsyncClient | None") -> "bool":
     """Return `True` only when `client` uses an explicit non-network ASGI or mock transport."""
     if client is None:
         return False
     transport = getattr(client, "_transport", None)
-    return isinstance(transport, (httpx2.ASGITransport, httpx2.MockTransport)) and not getattr(client, "_mounts", None)
+    return isinstance(transport, NON_NETWORK_TRANSPORT_TYPES) and not getattr(client, "_mounts", None)
 
 
-def _render_operation_path(
-    binding: "_OperationBinding",
-    arguments: "Mapping[str, Any]",
-) -> "str":
+def _render_operation_path(binding: "_OperationBinding", arguments: "Mapping[str, Any]") -> "str":
     """Substitute percent-encoded path parameter values into `binding.path_template`."""
     encoded_values: dict[str, str] = {}
     for param in binding.path_params:
@@ -1047,8 +917,7 @@ def _render_operation_path(
 
 
 def _build_query_params(
-    query_params: "tuple[_ParameterBinding, ...]",
-    arguments: "Mapping[str, Any]",
+    query_params: "tuple[_ParameterBinding, ...]", arguments: "Mapping[str, Any]"
 ) -> "tuple[tuple[str, str], ...]":
     """Build ordered outbound query `(name, value)` pairs from tool arguments."""
     pairs: list[tuple[str, str]] = []
@@ -1068,22 +937,15 @@ def _build_query_params(
 
 
 def _build_request_headers(
-    static_headers: "Mapping[str, str]",
-    header_params: "tuple[_ParameterBinding, ...]",
-    arguments: "Mapping[str, Any]",
+    static_headers: "Mapping[str, str]", header_params: "tuple[_ParameterBinding, ...]", arguments: "Mapping[str, Any]"
 ) -> "dict[str, str]":
     """Build outbound HTTP headers combining static config headers and operation header params."""
     headers: dict[str, str] = {}
     lower_to_key: dict[str, str] = {}
     for raw_name, raw_val in static_headers.items():
-        lowered = raw_name.strip().lower()
-        if lowered in _FORBIDDEN_HEADERS:
+        if raw_name.strip().lower() in HOP_BY_HOP_HEADERS:
             continue
-        existing = lower_to_key.get(lowered)
-        if existing is not None:
-            del headers[existing]
-        headers[raw_name] = raw_val
-        lower_to_key[lowered] = raw_name
+        set_header_ci(headers, lower_to_key, raw_name, raw_val)
 
     for param in header_params:
         if param.arg_name not in arguments or arguments[param.arg_name] is None:
@@ -1092,8 +954,7 @@ def _build_request_headers(
                     JSONRPCError(code=INVALID_PARAMS, message=f"Missing required header parameter: {param.arg_name}")
                 )
             continue
-        lowered = param.wire_name.strip().lower()
-        if lowered in _FORBIDDEN_HEADERS:
+        if param.wire_name.strip().lower() in HOP_BY_HOP_HEADERS:
             continue
         raw_value = arguments[param.arg_name]
         rendered = (
@@ -1105,18 +966,12 @@ def _build_request_headers(
             _validate_header_pair(param.wire_name, rendered)
         except ValueError as exc:
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=str(exc))) from exc
-        existing = lower_to_key.get(lowered)
-        if existing is not None:
-            del headers[existing]
-        headers[param.wire_name] = rendered
-        lower_to_key[lowered] = param.wire_name
+        set_header_ci(headers, lower_to_key, param.wire_name, rendered)
     return headers
 
 
 def _encode_request_body(
-    binding: "_OperationBinding",
-    arguments: "Mapping[str, Any]",
-    headers: "dict[str, str]",
+    binding: "_OperationBinding", arguments: "Mapping[str, Any]", headers: "dict[str, str]"
 ) -> "bytes | None":
     """Serialize an operation's JSON request body and ensure `Content-Type` is set."""
     body_param = binding.body_param
@@ -1136,12 +991,6 @@ def _encode_request_body(
     return encode_json(raw_body)
 
 
-def _is_json_media_type(content_type: "str") -> "bool":
-    """Return `True` if `content_type` indicates `application/json` or a `*+json` subtype."""
-    media_type = content_type.split(";", 1)[0].strip().lower()
-    return media_type == "application/json" or media_type.endswith("+json")
-
-
 def _build_success_call_result(content_type: "str", body_bytes: "bytes") -> "dict[str, Any]":
     """Map a `2xx` HTTP response body into an MCP `CallToolResult` dict."""
     if not body_bytes:
@@ -1155,39 +1004,35 @@ def _build_success_call_result(content_type: "str", body_bytes: "bytes") -> "dic
                 "isError": False,
             }
         rendered_json = encode_json(decoded).decode("utf-8")
-        result: dict[str, Any] = {
-            "content": [{"type": "text", "text": rendered_json}],
-            "isError": False,
-        }
+        result: dict[str, Any] = {"content": [{"type": "text", "text": rendered_json}], "isError": False}
         if isinstance(decoded, dict):
             result["structuredContent"] = decoded
         return result
-    return {
-        "content": [{"type": "text", "text": body_bytes.decode("utf-8", errors="replace")}],
-        "isError": False,
-    }
+    return {"content": [{"type": "text", "text": body_bytes.decode("utf-8", errors="replace")}], "isError": False}
 
 
 def _build_http_call_result(status_code: "int", content_type: "str", body_bytes: "bytes") -> "dict[str, Any]":
     """Map an HTTP response status code and body bytes into an MCP `CallToolResult` dict."""
-    if _HTTP_REDIRECT_MIN <= status_code < _HTTP_ERROR_MIN:
+    if HTTP_REDIRECT_MIN <= status_code < HTTP_ERROR_MIN:
         return {
             "content": [{"type": "text", "text": f"HTTP {status_code} redirect response is not followed"}],
             "isError": True,
         }
-    if status_code >= _HTTP_ERROR_MIN:
+    if status_code >= HTTP_ERROR_MIN:
         body_text = body_bytes.decode("utf-8", errors="replace").strip()
         message = f"HTTP {status_code}: {body_text}" if body_text else f"HTTP {status_code}"
-        return {
-            "content": [{"type": "text", "text": message}],
-            "isError": True,
-        }
+        return {"content": [{"type": "text", "text": message}], "isError": True}
     if status_code < _HTTP_SUCCESS_MIN:
-        return {
-            "content": [{"type": "text", "text": f"Unexpected HTTP status {status_code}"}],
-            "isError": True,
-        }
+        return {"content": [{"type": "text", "text": f"Unexpected HTTP status {status_code}"}], "isError": True}
     return _build_success_call_result(content_type, body_bytes)
+
+
+def _build_max_response_error(max_bytes: "int") -> "dict[str, Any]":
+    """Build an MCP error result when an HTTP response exceeds `max_bytes`."""
+    return {
+        "content": [{"type": "text", "text": f"HTTP response exceeded max_response_bytes ({max_bytes} bytes)"}],
+        "isError": True,
+    }
 
 
 def _parse_content_length(header_value: "str | None") -> "int | None":
@@ -1201,7 +1046,7 @@ def _parse_content_length(header_value: "str | None") -> "int | None":
 
 
 class OpenAPIProvider:
-    """`Provider` exposing OpenAPI 3.x operations as MCP tools backed by `httpx2.AsyncClient`."""
+    """`Provider` exposing OpenAPI 3.x operations as MCP tools backed by `httpx.AsyncClient`."""
 
     __slots__ = (
         "_base_url",
@@ -1221,14 +1066,14 @@ class OpenAPIProvider:
         base_url: "str",
         operations: "Sequence[_OperationBinding]",
         config: "OpenAPIImportConfig",
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
     ) -> "None":
         """Initialize `OpenAPIProvider` with compiled operations and HTTP execution settings."""
         self._name = name
         self._base_url = base_url
         self._config = config
-        self._custom_client: httpx2.AsyncClient | None = client
-        self._owned_client: httpx2.AsyncClient | None = None
+        self._custom_client: httpx.AsyncClient | None = client
+        self._owned_client: httpx.AsyncClient | None = None
         self._static_headers: dict[str, str] = dict(config.headers)
         for header_name, header_value in self._static_headers.items():
             _validate_header_pair(header_name, header_value)
@@ -1250,26 +1095,17 @@ class OpenAPIProvider:
         """Active `OpenAPIImportConfig` governing tool execution."""
         return self._config
 
-    def _get_client(self) -> "httpx2.AsyncClient":
-        """Return the injected `httpx2.AsyncClient` or lazily create an owned client."""
+    def _get_client(self) -> "httpx.AsyncClient":
+        """Return the injected `httpx.AsyncClient` or lazily create an owned client."""
         if self._custom_client is not None:
             return self._custom_client
         if self._owned_client is None:
-
-            async def _strip_owned_cookie(request: "httpx2.Request") -> "None":
-                if "cookie" in request.headers:
-                    del request.headers["cookie"]
-
-            async def _clear_owned_cookies(_response: "httpx2.Response") -> "None":
-                if self._owned_client is not None:
-                    self._owned_client.cookies.clear()
-
-            created: httpx2.AsyncClient = httpx2.AsyncClient(
+            created: httpx.AsyncClient = default_http_module().AsyncClient(
                 timeout=self._config.timeout,
                 follow_redirects=False,
                 event_hooks={
-                    "request": [_strip_owned_cookie],
-                    "response": [_clear_owned_cookies],
+                    "request": [strip_cookie_header],
+                    "response": [make_clear_cookies_hook(lambda: self._owned_client)],
                 },
             )
             self._owned_client = created
@@ -1287,7 +1123,7 @@ class OpenAPIProvider:
         *,
         version: "str | None" = None,
     ) -> "dict[str, Any]":
-        """Invoke an OpenAPI operation over `httpx2.AsyncClient` and map the response to MCP."""
+        """Invoke an OpenAPI operation over `httpx.AsyncClient` and map the response to MCP."""
         binding = self._operations.get(name)
         if binding is None or (version is not None and binding.descriptor.version != version):
             raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Tool not found: {name}"))
@@ -1322,7 +1158,7 @@ class OpenAPIProvider:
         body_content: "bytes | None",
     ) -> "dict[str, Any]":
         """Stream one outbound HTTP request enforcing `follow_redirects=False` and `max_response_bytes`."""
-        http_client: httpx2.AsyncClient = self._get_client()
+        http_client: httpx.AsyncClient = self._get_client()
         max_bytes = self._config.max_response_bytes
         try:
             async with http_client.stream(
@@ -1334,38 +1170,19 @@ class OpenAPIProvider:
                 follow_redirects=False,
                 timeout=self._config.timeout,
             ) as raw_response:
-                response: httpx2.Response = raw_response
+                response: httpx.Response = raw_response
                 declared_length = _parse_content_length(response.headers.get("content-length"))
                 if declared_length is not None and declared_length > max_bytes:
-                    return {
-                        "content": [
-                            {
-                                "type": "text",
-                                "text": f"HTTP response exceeded max_response_bytes ({max_bytes} bytes)",
-                            }
-                        ],
-                        "isError": True,
-                    }
+                    return _build_max_response_error(max_bytes)
                 body_buf = bytearray()
                 async for chunk in response.aiter_bytes():
                     if len(body_buf) + len(chunk) > max_bytes:
-                        return {
-                            "content": [
-                                {
-                                    "type": "text",
-                                    "text": f"HTTP response exceeded max_response_bytes ({max_bytes} bytes)",
-                                }
-                            ],
-                            "isError": True,
-                        }
+                        return _build_max_response_error(max_bytes)
                     body_buf.extend(chunk)
                 status_code = response.status_code
                 content_type = response.headers.get("content-type", "")
-        except httpx2.HTTPError as exc:
-            return {
-                "content": [{"type": "text", "text": f"HTTP request failed: {exc}"}],
-                "isError": True,
-            }
+        except HTTP_ERRORS as exc:
+            return {"content": [{"type": "text", "text": f"HTTP request failed: {exc}"}], "isError": True}
         return _build_http_call_result(status_code, content_type, bytes(body_buf))
 
     async def list_resources(self, context: "MCPRequestContext | None" = None) -> "Sequence[ResourceDescriptor]":
@@ -1379,11 +1196,7 @@ class OpenAPIProvider:
         return ()
 
     async def read_resource(
-        self,
-        uri: "str",
-        context: "MCPRequestContext | None" = None,
-        *,
-        version: "str | None" = None,
+        self, uri: "str", context: "MCPRequestContext | None" = None, *, version: "str | None" = None
     ) -> "dict[str, Any]":
         """Raise `INVALID_PARAMS` because OpenAPI providers do not serve resources."""
         raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Resource not found: {uri}"))
@@ -1404,7 +1217,7 @@ class OpenAPIProvider:
         raise JSONRPCErrorException(JSONRPCError(code=INVALID_PARAMS, message=f"Prompt not found: {name}"))
 
     async def close(self) -> "None":
-        """Close any internally created `httpx2.AsyncClient` inside a shielded cancel scope."""
+        """Close any internally created `httpx.AsyncClient` inside a shielded cancel scope."""
         if self._owned_client is not None:
             client_to_close = self._owned_client
             self._owned_client = None
@@ -1490,7 +1303,7 @@ def import_openapi(
     spec: "Mapping[str, Any] | str | bytes | Path",
     *,
     name: "str | None" = None,
-    client: "httpx2.AsyncClient | None" = None,
+    client: "httpx.AsyncClient | None" = None,
     config: "OpenAPIImportConfig | None" = None,
     base_url: "str | None" = None,
     allowed_hosts: "Sequence[str] | None" = None,
@@ -1513,7 +1326,7 @@ def import_openapi(
     Args:
         spec: OpenAPI 3.x mapping, raw JSON/YAML `str` or `bytes`, or local `Path`.
         name: Optional logical provider name overriding `spec['info']['title']`.
-        client: Optional pre-configured `httpx2.AsyncClient` for outbound calls.
+        client: Optional pre-configured `httpx.AsyncClient` for outbound calls.
         config: Optional `OpenAPIImportConfig` supplying full import settings.
         base_url: Explicit target base URL overriding `spec['servers'][0]['url']`.
         allowed_hosts: Allowed outbound target hostnames or `host:port` strings.
@@ -1564,9 +1377,5 @@ def import_openapi(
 
     operations = _compile_operations(document, effective_config, provider_name)
     return OpenAPIProvider(
-        name=provider_name,
-        base_url=resolved_base_url,
-        operations=operations,
-        config=effective_config,
-        client=client,
+        name=provider_name, base_url=resolved_base_url, operations=operations, config=effective_config, client=client
     )

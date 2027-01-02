@@ -15,11 +15,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ec
 from docs.examples.notes.shared import auth as shared_auth
-from docs.examples.notes.shared.auth import (
-    DEFAULT_IAP_ISSUER,
-    IAP_HEADER_NAME,
-    seed_jwks_cache,
-)
+from docs.examples.notes.shared.auth import DEFAULT_IAP_ISSUER, IAP_HEADER_NAME, seed_jwks_cache
 from docs.examples.notes.sqlspec.google_iap import create_app
 from jwt.algorithms import ECAlgorithm
 from litestar.testing import TestClient
@@ -51,11 +47,7 @@ def _mint_iap_token(
     audience: "str" = TEST_AUDIENCE,
     issuer: "str" = DEFAULT_IAP_ISSUER,
 ) -> "str":
-    claims: dict[str, Any] = {
-        "sub": sub,
-        "iss": issuer,
-        "aud": audience,
-    }
+    claims: dict[str, Any] = {"sub": sub, "iss": issuer, "aud": audience}
     if email is not None:
         claims["email"] = f"accounts.google.com:{email}"
     return jwt.encode(claims, private_key, algorithm="ES256", headers={"kid": kid})
@@ -73,20 +65,14 @@ def iap_key() -> "Iterator[tuple[ec.EllipticCurvePrivateKey, str]]":
 
 def _make_app(tmp_path: "Path") -> "Any":
     return create_app(
-        database_path=str(tmp_path / "notes-google-iap.sqlite"),
-        audience=TEST_AUDIENCE,
-        jwks_url=TEST_JWKS_URL,
+        database_path=str(tmp_path / "notes-google-iap.sqlite"), audience=TEST_AUDIENCE, jwks_url=TEST_JWKS_URL
     )
 
 
 def test_rejects_missing_iap_header(tmp_path: "Path", iap_key: "Any") -> "None":
     app = _make_app(tmp_path)
     with TestClient(app=app) as client:
-        response = rpc_response(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-        )
+        response = rpc_response(client, "tools/call", {"name": "list_notes", "arguments": {}})
         assert response.status_code == 401
 
 
@@ -97,10 +83,7 @@ def test_rejects_token_signed_by_different_key(tmp_path: "Path", iap_key: "Any")
     app = _make_app(tmp_path)
     with TestClient(app=app) as client:
         response = rpc_response(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-            headers={IAP_HEADER_NAME: token},
+            client, "tools/call", {"name": "list_notes", "arguments": {}}, headers={IAP_HEADER_NAME: token}
         )
         assert response.status_code == 401
 
@@ -111,10 +94,7 @@ def test_rejects_wrong_audience(tmp_path: "Path", iap_key: "Any") -> "None":
     app = _make_app(tmp_path)
     with TestClient(app=app) as client:
         response = rpc_response(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-            headers={IAP_HEADER_NAME: token},
+            client, "tools/call", {"name": "list_notes", "arguments": {}}, headers={IAP_HEADER_NAME: token}
         )
         assert response.status_code == 401
 
@@ -135,10 +115,7 @@ def test_valid_iap_header_scopes_notes_by_sub(tmp_path: "Path", iap_key: "Any") 
         note_id = parse_tool_payload(created)["id"]
 
         listed = rpc(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-            headers={IAP_HEADER_NAME: alice_token},
+            client, "tools/call", {"name": "list_notes", "arguments": {}}, headers={IAP_HEADER_NAME: alice_token}
         )
         alice_items = parse_tool_payload(listed)
         items = alice_items.get("items") if isinstance(alice_items, dict) else alice_items
@@ -146,10 +123,7 @@ def test_valid_iap_header_scopes_notes_by_sub(tmp_path: "Path", iap_key: "Any") 
         assert any(item["id"] == note_id for item in items)
 
         bob_listed = rpc(
-            client,
-            "tools/call",
-            {"name": "list_notes", "arguments": {}},
-            headers={IAP_HEADER_NAME: bob_token},
+            client, "tools/call", {"name": "list_notes", "arguments": {}}, headers={IAP_HEADER_NAME: bob_token}
         )
         bob_payload = parse_tool_payload(bob_listed)
         bob_items = bob_payload.get("items") if isinstance(bob_payload, dict) else bob_payload

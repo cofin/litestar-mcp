@@ -18,9 +18,7 @@ def _warning_records(caplog: "pytest.LogCaptureFixture", *logger_names: str) -> 
     ]
 
 
-def test_plugin_startup_and_shutdown_lifecycle_logs_are_not_warnings(
-    caplog: "pytest.LogCaptureFixture",
-) -> "None":
+def test_plugin_startup_and_shutdown_lifecycle_logs_are_not_warnings(caplog: "pytest.LogCaptureFixture") -> "None":
     @get("/ping", mcp_tool="ping", sync_to_thread=False)
     def ping() -> "dict[str, bool]":
         return {"ok": True}
@@ -34,9 +32,7 @@ def test_plugin_startup_and_shutdown_lifecycle_logs_are_not_warnings(
     assert _warning_records(caplog, "litestar_mcp.mcp.plugin") == []
 
 
-def test_registry_change_callback_invalidation_logs_are_not_warnings(
-    caplog: "pytest.LogCaptureFixture",
-) -> "None":
+def test_registry_change_callback_invalidation_logs_are_not_warnings(caplog: "pytest.LogCaptureFixture") -> "None":
     @get("/ping", mcp_tool="ping", sync_to_thread=False)
     def ping() -> "dict[str, bool]":
         return {"ok": True}

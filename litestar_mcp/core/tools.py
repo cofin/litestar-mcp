@@ -17,12 +17,8 @@ from litestar.connection import ASGIConnection
 from litestar.exceptions import ImproperlyConfiguredException
 from litestar.serialization import get_serializer
 
-from litestar_mcp._compat import (
-    get_provider_sync_to_thread,
-    is_provider,
-    unwrap_provider_callable,
-)
-from litestar_mcp.core.context import MCP_REQUEST_CONTEXT_STATE_KEY, ToolContext
+from litestar_mcp._compat import get_provider_sync_to_thread, is_provider, unwrap_provider_callable
+from litestar_mcp.core.context import _GENERIC_CONTAINER_STATE_ATTRS, MCP_REQUEST_CONTEXT_STATE_KEY, ToolContext
 from litestar_mcp.core.exceptions import LitestarMCPError
 from litestar_mcp.core.schema_builder import (
     hoist_definitions,
@@ -103,14 +99,12 @@ class ToolArgumentError(LitestarMCPError, ValueError):
     """Raised when model-supplied arguments fail validation against the tool's argument model."""
 
 
-_MCP_CONTENT_RESULT_NAMES: "frozenset[str]" = frozenset(
-    {
-        "MCPBlobResource",
-        "MCPInputRequiredResult",
-        "MCPResourceLink",
-        "MCPToolResult",
-    }
-)
+_MCP_CONTENT_RESULT_NAMES: "frozenset[str]" = frozenset({
+    "MCPBlobResource",
+    "MCPInputRequiredResult",
+    "MCPResourceLink",
+    "MCPToolResult",
+})
 
 
 class Tool:
@@ -282,10 +276,7 @@ class Tool:
             self.dependencies = merged
             return
         param_schema, args_model, injected, di_injected = self._build_tool_schema(
-            self.name,
-            self.fn,
-            explicit_dependencies=merged,
-            defer_unknown_types=False,
+            self.name, self.fn, explicit_dependencies=merged, defer_unknown_types=False
         )
         self.parameters = param_schema
         self._args_model = args_model
@@ -360,11 +351,7 @@ class Tool:
 
     def to_json_schema(self) -> "dict[str, Any]":
         """Return the JSON schema representation exposed to LLMs."""
-        schema: dict[str, Any] = {
-            "name": self.name,
-            "description": self.description,
-            "parameters": self.parameters,
-        }
+        schema: dict[str, Any] = {"name": self.name, "description": self.description, "parameters": self.parameters}
         if self.output_schema is not None:
             schema["output_schema"] = copy.deepcopy(self.output_schema)
         return schema
@@ -407,10 +394,7 @@ class Tool:
             unresolved_specs = [spec for name, spec in self._di_injected.items() if name not in kwargs]
             if unresolved_specs:
                 resolved_di = await _resolve_di_parameters(
-                    unresolved_specs,
-                    effective_ctx,
-                    exit_stack,
-                    tool_name=self.name,
+                    unresolved_specs, effective_ctx, exit_stack, tool_name=self.name
                 )
                 kwargs.update(resolved_di)
 
@@ -443,8 +427,7 @@ class Tool:
 
     @staticmethod
     def _resolve_output_schema(
-        fn: "Callable[..., Any]",
-        output_schema: "Any",
+        fn: "Callable[..., Any]", output_schema: "Any"
     ) -> "tuple[dict[str, Any] | None, dict[str, Any] | bool | None]":
         """Validate and resolve `output_schema` into `(resolved_schema, stored_policy)`."""
         if output_schema is None:
@@ -508,10 +491,7 @@ class Tool:
                 continue
 
             di_spec = extract_di_parameter(
-                param.name,
-                hint,
-                default=param.default,
-                explicit_dependencies=explicit_dependencies,
+                param.name, hint, default=param.default, explicit_dependencies=explicit_dependencies
             )
             if di_spec is not None:
                 di_injected[param.name] = di_spec
@@ -527,11 +507,7 @@ class Tool:
             else:
                 fields.append((param.name, hint, param.default))
 
-        param_schema: dict[str, Any] = {
-            "type": "object",
-            "properties": properties,
-            "additionalProperties": False,
-        }
+        param_schema: dict[str, Any] = {"type": "object", "properties": properties, "additionalProperties": False}
         if required:
             param_schema["required"] = required
 
@@ -545,18 +521,10 @@ class Tool:
 
     @staticmethod
     def _build_args_model(
-        name: str,
-        fields: "list[tuple[str, Any] | tuple[str, Any, Any]]",
-        *,
-        defer_unknown_types: bool,
+        name: str, fields: "list[tuple[str, Any] | tuple[str, Any, Any]]", *, defer_unknown_types: bool
     ) -> "type[Any] | None":
         try:
-            args_model = msgspec.defstruct(
-                f"{name}_arguments",
-                fields,
-                kw_only=True,
-                forbid_unknown_fields=True,
-            )
+            args_model = msgspec.defstruct(f"{name}_arguments", fields, kw_only=True, forbid_unknown_fields=True)
             msgspec.inspect.type_info(args_model)
         except TypeError as exc:
             if defer_unknown_types:
@@ -620,10 +588,7 @@ def tool(
 
 
 async def execute_tool_calls(
-    calls: "Sequence[ToolCall]",
-    tools: "Mapping[str, Tool]",
-    *,
-    context: "ToolContext | None" = None,
+    calls: "Sequence[ToolCall]", tools: "Mapping[str, Tool]", *, context: "ToolContext | None" = None
 ) -> "list[ToolResult]":
     """Execute a sequence of tool calls concurrently, returning results in call order."""
     results: list[ToolResult | None] = [None] * len(calls)
@@ -632,26 +597,15 @@ async def execute_tool_calls(
         tool_obj = tools.get(call.name)
         if tool_obj is None:
             results[idx] = ToolResult(
-                call_id=call.call_id,
-                name=call.name,
-                content={"error": f"Unknown tool: {call.name}"},
-                is_error=True,
+                call_id=call.call_id, name=call.name, content={"error": f"Unknown tool: {call.name}"}, is_error=True
             )
             return
         try:
             output = await tool_obj.execute(call.arguments, context=context)
-            results[idx] = ToolResult(
-                call_id=call.call_id,
-                name=call.name,
-                content=output,
-                is_error=False,
-            )
+            results[idx] = ToolResult(call_id=call.call_id, name=call.name, content=output, is_error=False)
         except ToolArgumentError as exc:
             results[idx] = ToolResult(
-                call_id=call.call_id,
-                name=call.name,
-                content={"error": f"{type(exc).__name__}: {exc}"},
-                is_error=True,
+                call_id=call.call_id, name=call.name, content={"error": f"{type(exc).__name__}: {exc}"}, is_error=True
             )
         except Exception as exc:
             _logger.exception("Tool %r execution failed", call.name)
@@ -727,8 +681,7 @@ def _resolve_injector(hint: "Any") -> "Callable[[ToolContext], Any]":
 
 
 def _make_elicitation_injector(
-    param_name: "str",
-    default: "Any" = inspect.Parameter.empty,
+    param_name: "str", default: "Any" = inspect.Parameter.empty
 ) -> "Callable[[ToolContext], Any]":
     """Build a tool-context injector reading resolved declarative elicitation values."""
 
@@ -747,11 +700,7 @@ def _make_elicitation_injector(
 
 
 async def _resolve_di_parameters(
-    specs: "Sequence[DIParameterSpec]",
-    ctx: "ToolContext",
-    exit_stack: "AsyncExitStack",
-    *,
-    tool_name: "str",
+    specs: "Sequence[DIParameterSpec]", ctx: "ToolContext", exit_stack: "AsyncExitStack", *, tool_name: "str"
 ) -> "dict[str, Any]":
     resolved: dict[str, Any] = {}
     dishka_req_container: Any | None = None
@@ -787,10 +736,7 @@ async def _resolve_di_parameters(
                 dishka_req_container = await _acquire_dishka_request_container(ctx, exit_stack)
             if dishka_req_container is not None:
                 try:
-                    resolved[spec.name] = await dishka_req_container.get(
-                        spec.type_hint,
-                        component=spec.component,
-                    )
+                    resolved[spec.name] = await dishka_req_container.get(spec.type_hint, component=spec.component)
                     continue
                 except Exception:
                     if spec.source_kind == "dishka" and spec.default is inspect.Parameter.empty:
@@ -813,10 +759,7 @@ async def _resolve_di_parameters(
     return resolved
 
 
-async def _invoke_callable_provider(
-    provider: "Any",
-    exit_stack: "AsyncExitStack",
-) -> "Any":
+async def _invoke_callable_provider(provider: "Any", exit_stack: "AsyncExitStack") -> "Any":
     dep_fn = unwrap_provider_callable(provider)
     if dep_fn is None:
         msg = f"Dependency provider {provider!r} does not expose a callable factory"
@@ -888,10 +831,7 @@ def _find_dishka_container(ctx: "ToolContext") -> "Any | None":
     return None
 
 
-async def _acquire_dishka_request_container(
-    ctx: "ToolContext",
-    exit_stack: "AsyncExitStack",
-) -> "Any | None":
+async def _acquire_dishka_request_container(ctx: "ToolContext", exit_stack: "AsyncExitStack") -> "Any | None":
     req = ctx.request
     if req is not None:
         req_state = getattr(req, "state", None)
@@ -922,17 +862,14 @@ def _find_generic_container(ctx: "ToolContext") -> "Any | None":
             state = getattr(state_owner, "state", None)
             if state is None:
                 continue
-            for attr in ("wireup_container", "svcs_registry", "di_container", "container"):
+            for attr in _GENERIC_CONTAINER_STATE_ATTRS:
                 val = getattr(state, attr, None)
                 if val is not None and not hasattr(val, "_mock_return_value"):
                     return val
     return None
 
 
-async def _try_call_container_method(
-    method: "Callable[..., Any]",
-    type_hint: "Any",
-) -> "tuple[bool, Any]":
+async def _try_call_container_method(method: "Callable[..., Any]", type_hint: "Any") -> "tuple[bool, Any]":
     try:
         val = method(type_hint)
         if inspect.isawaitable(val):
@@ -976,11 +913,7 @@ async def _resolve_from_generic_container(
                 has_context = True
             if has_context:
                 return await _resolve_from_generic_container(
-                    entered,
-                    type_hint,
-                    exit_stack,
-                    _seen=seen,
-                    _depth=_depth + 1,
+                    entered, type_hint, exit_stack, _seen=seen, _depth=_depth + 1
                 )
         except Exception:
             _logger.debug("Scoped container resolution failed for %r", type_hint, exc_info=True)

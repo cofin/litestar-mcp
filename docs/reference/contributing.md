@@ -8,7 +8,7 @@ This guide covers local workspace setup, repository layout, test and conformance
 
 ## Development Setup
 
-You need Python 3.10 through 3.14 and `uv`. Node.js 24.18.1 is optional and only needed when running the MCP conformance suite via `make conformance` or `make conformance-queue`.
+You need Python 3.11 through 3.14 and `uv`. Node.js 24.18.1 is optional and only needed when running the MCP conformance suite via `make conformance` or `make conformance-queue`.
 
 Clone the repository and install all runtime, optional extra, and development dependencies:
 
@@ -18,7 +18,7 @@ cd litestar-mcp
 make install
 ```
 
-`make install` pins Python 3.10 for `.venv` and runs `uv sync --all-extras --dev`.
+`make install` pins Python 3.11 for `.venv` and runs `uv sync --all-extras --dev`.
 
 ## Repository Structure
 

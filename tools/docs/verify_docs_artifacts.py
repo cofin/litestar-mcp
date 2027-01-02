@@ -17,13 +17,7 @@ from tools.docs.generate_cli_docs import main as cli_docs_main
 from tools.docs.postbuild import DEFAULT_DOCS_DIR, DEFAULT_SITE_DIR, LEGACY_REDIRECTS, run_postbuild
 from tools.docs.scan_public_docstrings import scan_package
 
-__all__ = [
-    "REQUIRED_INVENTORY_SYMBOLS",
-    "ArtifactFinding",
-    "main",
-    "verify_docs_build",
-    "verify_site",
-]
+__all__ = ["REQUIRED_INVENTORY_SYMBOLS", "ArtifactFinding", "main", "verify_docs_build", "verify_site"]
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 MAX_REFERENCE_HTML_BYTES = 240 * 1024
@@ -100,10 +94,7 @@ class _VisibleHTMLTextExtractor(HTMLParser):
             self._chunks.append(data)
 
 
-def verify_site(
-    site_dir: Path = DEFAULT_SITE_DIR,
-    docs_dir: Path = DEFAULT_DOCS_DIR,
-) -> list[ArtifactFinding]:
+def verify_site(site_dir: Path = DEFAULT_SITE_DIR, docs_dir: Path = DEFAULT_DOCS_DIR) -> list[ArtifactFinding]:
     """Inspect a built `site/` directory and return structured artifact findings.
 
     Args:
@@ -229,17 +220,13 @@ def _check_required_artifacts(site_dir: Path) -> list[ArtifactFinding]:
         if not path.exists():
             findings.append(
                 ArtifactFinding(
-                    path=artifact,
-                    rule="missing-artifact",
-                    detail=f"Missing required site artifact: {artifact}",
+                    path=artifact, rule="missing-artifact", detail=f"Missing required site artifact: {artifact}"
                 )
             )
         elif artifact != ".nojekyll" and path.stat().st_size == 0:
             findings.append(
                 ArtifactFinding(
-                    path=artifact,
-                    rule="empty-artifact",
-                    detail=f"Required site artifact is empty: {artifact}",
+                    path=artifact, rule="empty-artifact", detail=f"Required site artifact is empty: {artifact}"
                 )
             )
     return findings

@@ -3,7 +3,7 @@
 import copy
 import inspect
 import logging
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, TypeVar, get_type_hints
 
@@ -13,6 +13,7 @@ from litestar_mcp.core.schema_builder import cached_output_schema_for_handler, u
 from litestar_mcp.mcp.completions import CompletionRegistration, CompletionRegistry
 from litestar_mcp.mcp.content import PromptMessage
 from litestar_mcp.mcp.ui.a2ui import A2UI_EXTENSION
+from litestar_mcp.utils import _validate_version as _normalize_version
 from litestar_mcp.utils import (
     clean_icons,
     clean_meta,
@@ -39,7 +40,7 @@ if TYPE_CHECKING:
     from litestar_mcp.core.sse import SubscriptionManager
     from litestar_mcp.mcp.config import MCPConfig, MCPOptKeys
     from litestar_mcp.mcp.providers import Provider
-    from litestar_mcp.mcp.transforms import Transform, VersionKey
+    from litestar_mcp.mcp.transforms import Transform
     from litestar_mcp.utils import Kind
 
 __all__ = (
@@ -67,38 +68,27 @@ _PROMPT_CONTENT_REQUIRED_KEYS: "dict[str, frozenset[str]]" = {
 }
 
 
-def _normalize_version(version: "str | None") -> "str | None":
-    """Validate and trim an optional primitive version string."""
-    if version is None:
-        return None
-    raw_version: object = version
-    if not isinstance(raw_version, str):
-        msg = f"version must be a non-empty string, got {type(raw_version).__name__}"
-        raise TypeError(msg)
-    stripped = raw_version.strip()
-    if not stripped:
-        msg = "version must be a non-empty string"
-        raise ValueError(msg)
-    return stripped
+def _merge_meta(*sources: "Any", clean: "bool" = True) -> "dict[str, Any] | None":
+    """Merge metadata mappings left-to-right, returning `None` when empty."""
+    merged: dict[str, Any] = {}
+    for source in sources:
+        candidate = clean_meta(source) if clean else source
+        if candidate:
+            merged.update(candidate)
+    return merged or None
 
 
-def _version_rank(version: "str | None") -> "tuple[int, VersionKey, str]":
+def _version_rank(
+    version: "str | None",
+) -> "tuple[int, tuple[int, int, int, int, tuple[tuple[int, int, str], ...]], str]":
     """Compute a comparison rank placing `None` < opaque strings < valid SemVer strings."""
-    empty_semver: VersionKey = (0, 0, 0, 0, ())
-    if version is None:
-        return (0, empty_semver, "")
-    from litestar_mcp.mcp.transforms import parse_version_key
+    from litestar_mcp.mcp.transforms import _version_rank as _transforms_version_rank
 
-    try:
-        parsed = parse_version_key(version)
-    except ValueError:
-        return (1, empty_semver, version)
-    return (2, parsed, "")
+    return _transforms_version_rank(version)
 
 
 def _select_active_version(
-    versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]",
-    name: "str",
+    versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]", name: "str"
 ) -> "_TEntry | None":
     """Select the active registration for `name`, preferring the highest semantic version."""
     candidates = [(ver, entry) for (entry_name, ver), entry in versioned_bucket.items() if entry_name == name]
@@ -118,9 +108,7 @@ def _select_active_version(
 
 
 def _sync_active_entry(
-    flat_bucket: "dict[str, _TEntry]",
-    versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]",
-    name: "str",
+    flat_bucket: "dict[str, _TEntry]", versioned_bucket: "Mapping[tuple[str, str | None], _TEntry]", name: "str"
 ) -> "None":
     """Update `flat_bucket[name]` with the highest-ranked version currently in `versioned_bucket`."""
     active = _select_active_version(versioned_bucket, name)
@@ -283,6 +271,22 @@ def evaluate_subscription_authorizer(
     return _run()
 
 
+def _annotations_for_methods(methods: "Collection[str]") -> "dict[str, Any]":
+    """Infer default MCP ``ToolAnnotations`` hints from uppercase HTTP method names."""
+    if not methods:
+        return {}
+    method_set = set(methods)
+    if method_set <= {"GET", "HEAD", "QUERY"}:
+        return {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
+    if method_set == {"PUT"}:
+        return {"readOnlyHint": False, "idempotentHint": True}
+    if method_set == {"DELETE"}:
+        return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True}
+    if method_set <= {"POST", "PATCH"}:
+        return {"readOnlyHint": False}
+    return {}
+
+
 def infer_http_method_annotations(handler: "BaseRouteHandler") -> "dict[str, Any]":
     """Infer default MCP ``ToolAnnotations`` hints from a route handler's HTTP methods."""
     raw_methods = getattr(handler, "http_methods", None)
@@ -291,23 +295,11 @@ def infer_http_method_annotations(handler: "BaseRouteHandler") -> "dict[str, Any
         raw_methods = {single} if single else set()
     iterable = raw_methods if isinstance(raw_methods, (set, frozenset, list, tuple)) else (raw_methods,)
     methods = {val.upper() for method in iterable if isinstance((val := getattr(method, "value", method)), str) and val}
-    if not methods:
-        return {}
-    if methods <= {"GET", "HEAD", "QUERY"}:
-        return {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True}
-    if methods == {"PUT"}:
-        return {"readOnlyHint": False, "idempotentHint": True}
-    if methods == {"DELETE"}:
-        return {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True}
-    if methods <= {"POST", "PATCH"}:
-        return {"readOnlyHint": False}
-    return {}
+    return _annotations_for_methods(methods)
 
 
 def resolve_tool_annotations(
-    handler: "BaseRouteHandler",
-    metadata: "Mapping[str, Any]",
-    config: "MCPConfig",
+    handler: "BaseRouteHandler", metadata: "Mapping[str, Any]", config: "MCPConfig"
 ) -> "dict[str, Any]":
     """Resolve effective MCP ``ToolAnnotations`` for a route handler."""
     raw_opt = getattr(handler, "opt", None)
@@ -401,16 +393,13 @@ def resolve_descriptor_fields(
         or clean_icons(effective_meta.get("icons"))
         or clean_icons(getattr(fallback_source, "icons", None))
     )
-    merged_meta: dict[str, Any] = {}
-    for candidate in (
-        clean_meta(getattr(fallback_source, "meta", None)),
-        clean_meta(effective_meta.get("meta")),
-        clean_meta(getattr(override_source, "meta", None)),
-        clean_meta(handler_opt.get(opt_keys.for_field("meta", kind))),
-    ):
-        if candidate is not None:
-            merged_meta.update(candidate)
-    return title, icons, (merged_meta or None)
+    merged_meta = _merge_meta(
+        getattr(fallback_source, "meta", None),
+        effective_meta.get("meta"),
+        getattr(override_source, "meta", None),
+        handler_opt.get(opt_keys.for_field("meta", kind)),
+    )
+    return title, icons, merged_meta
 
 
 def _visibility_allows_model(namespace_meta: "Any") -> "bool":
@@ -543,11 +532,7 @@ def resolve_prompt_description(registration: "PromptRegistration", config: "MCPC
     if registration.handler is not None:
         fn = get_handler_function(registration.handler)
         return render_description(
-            registration.handler,
-            fn,
-            kind="prompt",
-            fallback_name=registration.name,
-            opt_keys=config.opt_keys,
+            registration.handler, fn, kind="prompt", fallback_name=registration.name, opt_keys=config.opt_keys
         )
     return registration.description
 
@@ -576,14 +561,8 @@ def render_prompt_entry(registration: "PromptRegistration", config: "MCPConfig")
     icons = clean_icons(handler_opt.get(opt_keys.prompt_icons)) or clean_icons(registration.icons)
     if icons is not None:
         entry["icons"] = icons
-    merged_meta: dict[str, Any] = {}
-    reg_meta = clean_meta(registration.meta)
-    if reg_meta is not None:
-        merged_meta.update(reg_meta)
-    opt_meta = clean_meta(handler_opt.get(opt_keys.prompt_meta))
-    if opt_meta is not None:
-        merged_meta.update(opt_meta)
-    if merged_meta:
+    merged_meta = _merge_meta(registration.meta, handler_opt.get(opt_keys.prompt_meta))
+    if merged_meta is not None:
         entry["_meta"] = merged_meta
     return entry
 
@@ -815,11 +794,7 @@ class Registry:
         return False
 
     def resolve_versioned_tool(
-        self,
-        name: "str",
-        version: "str | None" = None,
-        *,
-        exact_version: "bool" = False,
+        self, name: "str", version: "str | None" = None, *, exact_version: "bool" = False
     ) -> "BaseRouteHandler | None":
         """Resolve a registered tool handler by logical name and optional version.
 
@@ -838,11 +813,7 @@ class Registry:
         return self._tools.get(name)
 
     def resolve_versioned_resource(
-        self,
-        name: "str",
-        version: "str | None" = None,
-        *,
-        exact_version: "bool" = False,
+        self, name: "str", version: "str | None" = None, *, exact_version: "bool" = False
     ) -> "BaseRouteHandler | None":
         """Resolve a registered resource handler by logical name and optional version.
 
@@ -861,11 +832,7 @@ class Registry:
         return self._resources.get(name)
 
     def resolve_versioned_template(
-        self,
-        name: "str",
-        version: "str | None" = None,
-        *,
-        exact_version: "bool" = False,
+        self, name: "str", version: "str | None" = None, *, exact_version: "bool" = False
     ) -> "ResourceTemplate | None":
         """Resolve a registered resource template by logical name and optional version.
 
@@ -884,11 +851,7 @@ class Registry:
         return self._templates.get(name)
 
     def resolve_versioned_prompt(
-        self,
-        name: "str",
-        version: "str | None" = None,
-        *,
-        exact_version: "bool" = False,
+        self, name: "str", version: "str | None" = None, *, exact_version: "bool" = False
     ) -> "PromptRegistration | None":
         """Resolve a registered prompt by logical name and optional version.
 
@@ -929,13 +892,7 @@ class Registry:
         _sync_active_entry(flat_bucket, versioned_bucket, name)
         self._trigger_change()
 
-    def register_tool(
-        self,
-        name: "str",
-        handler: "BaseRouteHandler",
-        *,
-        version: "str | None" = None,
-    ) -> "None":
+    def register_tool(self, name: "str", handler: "BaseRouteHandler", *, version: "str | None" = None) -> "None":
         """Register a tool.
 
         Args:
@@ -945,13 +902,7 @@ class Registry:
         """
         self._register_handler(self._tools, self._versioned_tools, "tool", name, handler, version=version)
 
-    def register_resource(
-        self,
-        name: "str",
-        handler: "BaseRouteHandler",
-        *,
-        version: "str | None" = None,
-    ) -> "None":
+    def register_resource(self, name: "str", handler: "BaseRouteHandler", *, version: "str | None" = None) -> "None":
         """Register a resource.
 
         Args:
@@ -997,18 +948,13 @@ class Registry:
         key = (name, normalized_version)
         existing = self._versioned_templates.get(key)
         if existing is not None and _same_handler(existing.handler, handler) and existing.template == template:
-            merged_meta: dict[str, Any] = {}
-            if existing.meta:
-                merged_meta.update(copy.deepcopy(existing.meta))
-            if cleaned_meta:
-                merged_meta.update(cleaned_meta)
             self._versioned_templates[key] = ResourceTemplate(
                 name=name,
                 template=template,
                 handler=handler,
                 title=cleaned_title or existing.title,
                 icons=cleaned_icons or existing.icons,
-                meta=merged_meta or None,
+                meta=_merge_meta(copy.deepcopy(existing.meta), cleaned_meta, clean=False),
                 version=normalized_version,
             )
             _sync_active_entry(self._templates, self._versioned_templates, name)
@@ -1059,11 +1005,7 @@ class Registry:
             Tuple of created `CompletionRegistration` entries.
         """
         registrations = self._completions.register(
-            handler,
-            prompt=prompt,
-            resource_template=resource_template,
-            argument=argument,
-            dependencies=dependencies,
+            handler, prompt=prompt, resource_template=resource_template, argument=argument, dependencies=dependencies
         )
         self._trigger_change()
         return registrations
@@ -1105,11 +1047,6 @@ class Registry:
         cleaned_meta = clean_meta(meta)
         existing = self._versioned_prompts.get(key)
         if existing is not None and existing.fn is fn:
-            keep_meta: dict[str, Any] = {}
-            if existing.meta:
-                keep_meta.update(copy.deepcopy(existing.meta))
-            if cleaned_meta:
-                keep_meta.update(cleaned_meta)
             self._versioned_prompts[key] = PromptRegistration(
                 name=name,
                 fn=fn,
@@ -1117,7 +1054,7 @@ class Registry:
                 description=desc if desc is not None else existing.description,
                 arguments=arguments if arguments is not None else existing.arguments,
                 icons=cleaned_icons or existing.icons,
-                meta=keep_meta or None,
+                meta=_merge_meta(copy.deepcopy(existing.meta), cleaned_meta, clean=False),
                 version=normalized_version,
             )
             _sync_active_entry(self._prompts, self._versioned_prompts, name)
@@ -1179,23 +1116,11 @@ class Registry:
         resolved_title = clean_title(title) or clean_title(metadata.get("title"))
         resolved_icons = clean_icons(icons) or clean_icons(metadata.get("icons"))
         resolved_version = _normalize_version(version if version is not None else metadata.get("version"))
-        merged_meta: dict[str, Any] = {}
-        dec_meta = clean_meta(metadata.get("meta"))
-        if dec_meta is not None:
-            merged_meta.update(dec_meta)
-        explicit_meta = clean_meta(meta)
-        if explicit_meta is not None:
-            merged_meta.update(explicit_meta)
-        final_meta = merged_meta or None
+        final_meta = _merge_meta(metadata.get("meta"), meta)
 
         key = (name, resolved_version)
         existing = self._versioned_prompts.get(key)
         if existing is not None and existing.handler is not None and _same_handler(existing.handler, handler):
-            keep_meta: dict[str, Any] = {}
-            if existing.meta:
-                keep_meta.update(copy.deepcopy(existing.meta))
-            if final_meta:
-                keep_meta.update(final_meta)
             self._versioned_prompts[key] = PromptRegistration(
                 name=name,
                 handler=handler,
@@ -1203,7 +1128,7 @@ class Registry:
                 description=desc if desc is not None else existing.description,
                 arguments=arguments if arguments is not None else existing.arguments,
                 icons=resolved_icons or existing.icons,
-                meta=keep_meta or None,
+                meta=_merge_meta(copy.deepcopy(existing.meta), final_meta, clean=False),
                 instructions=instructions if instructions is not None else existing.instructions,
                 version=resolved_version,
             )

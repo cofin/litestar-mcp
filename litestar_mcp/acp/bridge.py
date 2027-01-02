@@ -94,12 +94,7 @@ async def _resolve_headers(
     return resolved
 
 
-async def _pump_stdin_to_ws(
-    stdin_stream: "ByteReceiveStream",
-    ws: "Any",
-    *,
-    max_message_bytes: "int",
-) -> "None":
+async def _pump_stdin_to_ws(stdin_stream: "ByteReceiveStream", ws: "Any", *, max_message_bytes: "int") -> "None":
     """Read newline-delimited UTF-8 JSON-RPC lines from stdin and send as WebSocket text frames."""
     buffer = bytearray()
     while True:
@@ -130,12 +125,7 @@ async def _pump_stdin_to_ws(
         await ws.send(trailing.decode("utf-8"))
 
 
-async def _pump_ws_to_stdout(
-    ws: "Any",
-    stdout_stream: "ByteSendStream",
-    *,
-    max_message_bytes: "int",
-) -> "None":
+async def _pump_ws_to_stdout(ws: "Any", stdout_stream: "ByteSendStream", *, max_message_bytes: "int") -> "None":
     """Read WebSocket frames, enforce size bounds, and write newline-delimited frames to stdout."""
     async for frame in ws:
         raw_bytes = frame.encode("utf-8") if isinstance(frame, str) else bytes(frame)
@@ -216,10 +206,7 @@ async def run_acp_ws_bridge(
         error_types = _BASE_BRIDGE_ERRORS
         closed_ok_types = ()
     resolved_headers = await _resolve_headers(
-        headers=headers,
-        token_provider=token_provider,
-        header_name=header_name,
-        token_prefix=token_prefix,
+        headers=headers, token_provider=token_provider, header_name=header_name, token_prefix=token_prefix
     )
 
     stdin_stream = stdin if stdin is not None else create_stdin_stream()

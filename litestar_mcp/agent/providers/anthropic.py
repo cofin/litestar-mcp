@@ -3,9 +3,7 @@
 import base64
 import os
 import secrets
-from typing import TYPE_CHECKING, Any, Literal, TypedDict
-
-from typing_extensions import Required
+from typing import TYPE_CHECKING, Any, Literal, Required, TypedDict
 
 from litestar_mcp.agent.models import ModelCapabilities, ModelDelta
 from litestar_mcp.agent.providers._history import WireHistoryMemo
@@ -27,9 +25,9 @@ from litestar_mcp.core.serialization import to_json
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
+    from typing import Self
 
-    import httpx2
-    from typing_extensions import Self
+    import httpx
 
     from litestar_mcp.agent.models import GenerationOptions, ServiceTier
     from litestar_mcp.agent.spec import AgentMessage, ContentPart
@@ -96,7 +94,7 @@ class AnthropicProvider:
         output_config: "AnthropicOutputConfig | None" = None,
         service_tier: "ServiceTier | None" = None,
         prompt_caching: "bool" = False,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         replay_scope: "str | None" = None,
         max_frame_bytes: "int" = DEFAULT_MAX_FRAME_BYTES,
     ) -> "None":
@@ -294,11 +292,7 @@ class AnthropicProvider:
                 "content": result.error or "Tool failed",
                 "is_error": True,
             }
-        return {
-            "type": "tool_result",
-            "tool_use_id": result.call_id,
-            "content": to_json(result.content),
-        }
+        return {"type": "tool_result", "tool_use_id": result.call_id, "content": to_json(result.content)}
 
 
 class _AnthropicBlock:
@@ -336,10 +330,7 @@ class _AnthropicBlock:
             raw = "".join(self.arguments)
             self.arguments.clear()
             if raw:
-                self.fields["input"] = decode_json_object(
-                    raw,
-                    "Anthropic returned an invalid or incomplete tool call",
-                )
+                self.fields["input"] = decode_json_object(raw, "Anthropic returned an invalid or incomplete tool call")
 
 
 class _AnthropicDialectState:
@@ -427,7 +418,7 @@ class _AnthropicDialectState:
             replay=replay,
         )
 
-    def map_error_status(self, status_code: "int", headers: "httpx2.Headers", body: "bytes") -> "int | None":
+    def map_error_status(self, status_code: "int", headers: "httpx.Headers", body: "bytes") -> "int | None":
         if status_code == _HTTP_OVERLOADED:
             return _HTTP_OVERLOADED
         if not body:
@@ -560,13 +551,7 @@ def _encode_content_part(part: "ContentPart") -> "dict[str, Any] | None":
     if not isinstance(part.uri, str) or not part.uri.strip():
         msg = "Anthropic uri content part requires a non-empty uri"
         raise ValueError(msg)
-    return {
-        "type": _uri_block_type(part.uri, part.mime_type),
-        "source": {
-            "type": "url",
-            "url": part.uri,
-        },
-    }
+    return {"type": _uri_block_type(part.uri, part.mime_type), "source": {"type": "url", "url": part.uri}}
 
 
 def _require_index(value: "Any") -> "int":

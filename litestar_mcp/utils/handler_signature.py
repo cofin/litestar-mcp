@@ -15,14 +15,7 @@ from litestar.di import Dependency as DiDependency
 from litestar.di import NamedDependency
 from litestar.enums import ParamType
 from litestar.exceptions import ImproperlyConfiguredException
-from litestar.params import (
-    FromPath,
-    FromQuery,
-    JSONBody,
-    KwargDefinition,
-    ParameterKwarg,
-    QueryParameter,
-)
+from litestar.params import FromPath, FromQuery, JSONBody, KwargDefinition, ParameterKwarg, QueryParameter
 from litestar.types import Empty
 
 from litestar_mcp._compat import (
@@ -35,7 +28,7 @@ from litestar_mcp._compat import (
     unwrap_provider_callable,
 )
 from litestar_mcp.core.typing import DISHKA_INSTALLED, DishkaDependencyKey
-from litestar_mcp.utils import get_handler_function, strip_docstring_sections
+from litestar_mcp.utils import _GOOGLE_HEADER_LOWER, _NUMPY_SECTION_TITLES, get_handler_function
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -55,24 +48,14 @@ __all__ = (
     "has_elicitation_marker",
     "iter_dependency_input_parameters",
     "normalize_synthesized_handler_signature",
-    "parameter_aliases",
     "resolve_tool_argument_aliases",
-    "strip_docstring_sections",
 )
 
 _logger = logging.getLogger(__name__)
 
 _EXECUTION_CONTEXT_PARAMS = {"resolved_user", "user_claims"}
 _ADVERTISED_RESERVED_KWARGS = set(RESERVED_KWARGS) - {"data"}
-_GENERIC_INJECT_MARKER_NAMES = frozenset(
-    {
-        "Inject",
-        "_Inject",
-        "Injected",
-        "Marker",
-        "Closing",
-    }
-)
+_GENERIC_INJECT_MARKER_NAMES = frozenset({"Inject", "_Inject", "Injected", "Marker", "Closing"})
 _GENERIC_DI_MODULE_PREFIXES = (
     "wireup",
     "aioinject",
@@ -134,12 +117,7 @@ def extract_di_parameter(
             effective_default = marker_default if marker_default is not Empty else default
             if effective_default is marker:
                 effective_default = inspect.Parameter.empty
-            return DIParameterSpec(
-                name=name,
-                type_hint=inner_type,
-                source_kind="litestar",
-                default=effective_default,
-            )
+            return DIParameterSpec(name=name, type_hint=inner_type, source_kind="litestar", default=effective_default)
         if (
             (PROVIDER_CLASSES and isinstance(marker, PROVIDER_CLASSES))
             or callable(getattr(marker, "fn", None))
@@ -147,11 +125,7 @@ def extract_di_parameter(
         ):
             effective_default = inspect.Parameter.empty if default is marker else default
             return DIParameterSpec(
-                name=name,
-                type_hint=inner_type,
-                source_kind="callable",
-                provider=marker,
-                default=effective_default,
+                name=name, type_hint=inner_type, source_kind="callable", provider=marker, default=effective_default
             )
         if _is_dishka_marker(marker):
             component = getattr(marker, "component", "")
@@ -165,11 +139,7 @@ def extract_di_parameter(
         if _is_generic_di_marker(marker):
             effective_default = inspect.Parameter.empty if default is marker else default
             return DIParameterSpec(
-                name=name,
-                type_hint=inner_type,
-                source_kind="container",
-                provider=marker,
-                default=effective_default,
+                name=name, type_hint=inner_type, source_kind="container", provider=marker, default=effective_default
             )
 
     return None
@@ -253,10 +223,7 @@ class AdvertisedHandlerParameter:
 
 
 def resolve_tool_argument_aliases(
-    tool_args: "Mapping[str, Any]",
-    parameters: "Iterable[AdvertisedHandlerParameter]",
-    *,
-    typed_tool: "bool" = False,
+    tool_args: "Mapping[str, Any]", parameters: "Iterable[AdvertisedHandlerParameter]", *, typed_tool: "bool" = False
 ) -> "tuple[dict[str, Any], set[str], dict[str, str]]":
     """Resolve advertised scalar arguments to wire names.
 
@@ -295,51 +262,6 @@ def resolve_tool_argument_aliases(
     return resolved, consumed, legacy_aliases
 
 
-_GOOGLE_SECTION_HEADERS = frozenset(
-    {
-        "Args:",
-        "Arguments:",
-        "Params:",
-        "Parameters:",
-        "Keyword Args:",
-        "Keyword Arguments:",
-        "Other Parameters:",
-        "Returns:",
-        "Return:",
-        "Raises:",
-        "Yields:",
-        "Yield:",
-        "Notes:",
-        "Note:",
-        "Examples:",
-        "Example:",
-        "Attributes:",
-        "References:",
-        "See Also:",
-        "Warnings:",
-        "Warning:",
-        "Todo:",
-        "Todos:",
-    }
-)
-
-_NUMPY_SECTION_TITLES = frozenset(
-    {
-        "parameters",
-        "args",
-        "arguments",
-        "other parameters",
-        "returns",
-        "yields",
-        "raises",
-        "attributes",
-        "see also",
-        "notes",
-        "references",
-        "examples",
-        "warnings",
-    }
-)
 _SPHINX_PARAM_PREFIXES = (":param ", ":parameter ", ":arg ", ":argument ")
 _MIN_SPHINX_HEADER_TOKENS = 2
 _MAX_ENCLOSING_CLASS_FRAMES = 4
@@ -369,7 +291,7 @@ def _parse_docstring_args(docstring: "str | None") -> "dict[str, str]":
             continue
         if stripped and not line[0].isspace():
             break
-        if stripped in _GOOGLE_SECTION_HEADERS:
+        if stripped.lower() in _GOOGLE_HEADER_LOWER:
             break
 
         line_indent = len(line) - len(line.lstrip())
@@ -462,17 +384,14 @@ def _path_parameter_names(path_parameters: "Mapping[str, Any] | Iterable[str] | 
 
 
 def advertise_parameter(
-    param: "inspect.Parameter",
-    *,
-    description: "str | None" = None,
+    param: "inspect.Parameter", *, description: "str | None" = None
 ) -> "AdvertisedHandlerParameter":
     """Describe a typed tool or dependency provider parameter."""
     default = param.default
     if default is inspect.Parameter.empty:
         _, metas = _unwrap_annotated(param.annotation)
         default = next(
-            (meta_default for meta in metas if (meta_default := getattr(meta, "default", Empty)) is not Empty),
-            default,
+            (meta_default for meta in metas if (meta_default := getattr(meta, "default", Empty)) is not Empty), default
         )
     return AdvertisedHandlerParameter(
         python_name=param.name,
@@ -503,9 +422,7 @@ def get_advertised_handler_parameters(
         provider_parameters = [
             advertise_parameter(param)
             for _, param in iter_dependency_input_parameters(
-                handler,
-                path_param_names=path_param_names,
-                dishka_container=dishka_container,
+                handler, path_param_names=path_param_names, dishka_container=dishka_container
             )
         ]
         aliases: dict[str, str] = {}
@@ -528,9 +445,7 @@ def get_advertised_handler_parameters(
     body_name = getattr(body_field, "name", None) if body_field is not None else "data"
     skipped_names = di_params | set(path_param_names)
     dep_input_params = iter_dependency_input_parameters(
-        handler,
-        path_param_names=path_param_names,
-        dishka_container=dishka_container,
+        handler, path_param_names=path_param_names, dishka_container=dishka_container
     )
     handler_aliases = {
         python_name: wire_name
@@ -588,9 +503,7 @@ def get_advertised_handler_parameters(
 
 
 def extract_advertised_handler_arguments(
-    handler: "BaseRouteHandler",
-    *,
-    path_parameters: "Mapping[str, Any] | Iterable[str] | None" = None,
+    handler: "BaseRouteHandler", *, path_parameters: "Mapping[str, Any] | Iterable[str] | None" = None
 ) -> "list[dict[str, Any]]":
     """Return MCP prompt-style argument dicts for a Litestar handler."""
     args: list[dict[str, Any]] = []
@@ -662,12 +575,7 @@ def iter_dependency_input_parameters(
         for pname, param in provider_sig.parameters.items():
             param = _resolve_provider_parameter_annotation(pname, param, resolved_hints)
             if not _should_collect_dependency_parameter(
-                pname,
-                param,
-                framework_skip=framework_skip,
-                dep_names=dep_names,
-                top_deps=top_deps,
-                queue=queue,
+                pname, param, framework_skip=framework_skip, dep_names=dep_names, top_deps=top_deps, queue=queue
             ):
                 continue
             if _dishka_can_resolve(resolved_dishka, param.annotation):
@@ -680,14 +588,8 @@ def iter_dependency_input_parameters(
     return collected
 
 
-def parameter_aliases(handler: "BaseRouteHandler") -> "dict[str, str]":
-    """Return ``{wire_name: python_name}`` for handler params whose wire name differs."""
-    return _parameter_aliases_with_deps(handler, iter_dependency_input_parameters(handler))
-
-
 def _parameter_aliases_with_deps(
-    handler: "BaseRouteHandler",
-    dep_input_params: "Iterable[tuple[str, inspect.Parameter]]",
+    handler: "BaseRouteHandler", dep_input_params: "Iterable[tuple[str, inspect.Parameter]]"
 ) -> "dict[str, str]":
     try:
         fn: Any = get_handler_function(handler)
@@ -882,9 +784,7 @@ def _should_collect_dependency_parameter(
 
 
 def _resolve_provider_parameter_annotation(
-    pname: "str",
-    param: "inspect.Parameter",
-    resolved_hints: "dict[str, Any]",
+    pname: "str", param: "inspect.Parameter", resolved_hints: "dict[str, Any]"
 ) -> "inspect.Parameter":
     if isinstance(param.annotation, str):
         resolved = resolved_hints.get(pname)
@@ -893,12 +793,7 @@ def _resolve_provider_parameter_annotation(
     return param
 
 
-def _record_alias(
-    aliases: "dict[str, str]",
-    python_name: "str",
-    wire_name: "str",
-    handler_name: "str",
-) -> "None":
+def _record_alias(aliases: "dict[str, str]", python_name: "str", wire_name: "str", handler_name: "str") -> "None":
     if wire_name == python_name:
         return
     existing = aliases.get(wire_name)
@@ -981,10 +876,7 @@ def normalize_synthesized_handler_signature(
 
 
 def _resolve_bodyless_data_annotation(
-    param: "inspect.Parameter",
-    ann: "Any",
-    path_param_names: "set[str]",
-    explicit_deps: "Mapping[str, Any]",
+    param: "inspect.Parameter", ann: "Any", path_param_names: "set[str]", explicit_deps: "Mapping[str, Any]"
 ) -> "Any | None":
     if param.kind in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD) or "data" in path_param_names:
         return None
@@ -1000,8 +892,7 @@ def _resolve_bodyless_data_annotation(
         annotated_args = (inner_type, *metas)
         return cast("Any", Annotated)[annotated_args]
     query_meta = next(
-        (meta for meta in metas if isinstance(meta, ParameterKwarg) and meta.param_type is ParamType.QUERY),
-        None,
+        (meta for meta in metas if isinstance(meta, ParameterKwarg) and meta.param_type is ParamType.QUERY), None
     )
     other_metas = [
         meta for meta in metas if not (isinstance(meta, ParameterKwarg) and meta.param_type is ParamType.QUERY)
@@ -1096,12 +987,7 @@ def _resolve_synthesized_parameter_annotation(
     ):
         return None
 
-    di_spec = extract_di_parameter(
-        pname,
-        ann,
-        default=param.default,
-        explicit_dependencies=explicit_deps,
-    )
+    di_spec = extract_di_parameter(pname, ann, default=param.default, explicit_dependencies=explicit_deps)
     if di_spec is not None:
         return ensure_named_dependency(ann) if di_spec.source_kind == "litestar" else None
 

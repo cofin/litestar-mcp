@@ -20,11 +20,7 @@ from litestar_mcp.mcp.transforms import BaseTransform, PipelineCatalog, ToolCall
 if TYPE_CHECKING:
     from litestar_mcp.mcp.service import MCPRequestContext
 
-__all__ = (
-    "CodeMode",
-    "CodeModeConfig",
-    "CodeModeError",
-)
+__all__ = ("CodeMode", "CodeModeConfig", "CodeModeError")
 
 _CHECKPOINT_INTERVAL: Final[int] = 64
 _MAX_POW_EXPONENT: Final[int] = 64
@@ -68,71 +64,67 @@ _ALLOWED_CMPOPS: Final[tuple[type[ast.cmpop], ...]] = (
     ast.NotIn,
 )
 _ALLOWED_EXPR_CONTEXTS: Final[tuple[type[ast.expr_context], ...]] = (ast.Load, ast.Store)
-_ALLOWED_AST_NODES: Final[frozenset[type[ast.AST]]] = frozenset(
-    (
-        ast.Module,
-        ast.Expr,
-        ast.Assign,
-        ast.AugAssign,
-        ast.If,
-        ast.For,
-        ast.Break,
-        ast.Continue,
-        ast.Pass,
-        ast.Await,
-        ast.Call,
-        ast.Name,
-        ast.Constant,
-        ast.List,
-        ast.Tuple,
-        ast.Set,
-        ast.Dict,
-        ast.Subscript,
-        ast.Slice,
-        ast.Attribute,
-        ast.BinOp,
-        ast.UnaryOp,
-        ast.BoolOp,
-        ast.Compare,
-        ast.IfExp,
-        ast.ListComp,
-        ast.DictComp,
-        ast.comprehension,
-        ast.keyword,
-        *_ALLOWED_BINOPS,
-        *_ALLOWED_UNARYOPS,
-        *_ALLOWED_BOOLOPS,
-        *_ALLOWED_CMPOPS,
-        *_ALLOWED_EXPR_CONTEXTS,
-    )
-)
+_ALLOWED_AST_NODES: Final[frozenset[type[ast.AST]]] = frozenset((
+    ast.Module,
+    ast.Expr,
+    ast.Assign,
+    ast.AugAssign,
+    ast.If,
+    ast.For,
+    ast.Break,
+    ast.Continue,
+    ast.Pass,
+    ast.Await,
+    ast.Call,
+    ast.Name,
+    ast.Constant,
+    ast.List,
+    ast.Tuple,
+    ast.Set,
+    ast.Dict,
+    ast.Subscript,
+    ast.Slice,
+    ast.Attribute,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.BoolOp,
+    ast.Compare,
+    ast.IfExp,
+    ast.ListComp,
+    ast.DictComp,
+    ast.comprehension,
+    ast.keyword,
+    *_ALLOWED_BINOPS,
+    *_ALLOWED_UNARYOPS,
+    *_ALLOWED_BOOLOPS,
+    *_ALLOWED_CMPOPS,
+    *_ALLOWED_EXPR_CONTEXTS,
+))
 
 _DICT_METHODS: Final[frozenset[str]] = frozenset({"get", "keys", "values", "items", "copy"})
 _LIST_METHODS: Final[frozenset[str]] = frozenset({"count", "index", "copy"})
-_STR_METHODS: Final[frozenset[str]] = frozenset(
-    {
-        "lower",
-        "upper",
-        "strip",
-        "lstrip",
-        "rstrip",
-        "startswith",
-        "endswith",
-        "split",
-        "rsplit",
-        "splitlines",
-        "join",
-        "replace",
-        "find",
-        "rfind",
-        "count",
-        "title",
-        "capitalize",
-        "isdigit",
-        "isalpha",
-        "isalnum",
-    }
-)
+_STR_METHODS: Final[frozenset[str]] = frozenset({
+    "lower",
+    "upper",
+    "strip",
+    "lstrip",
+    "rstrip",
+    "startswith",
+    "endswith",
+    "split",
+    "rsplit",
+    "splitlines",
+    "join",
+    "replace",
+    "find",
+    "rfind",
+    "count",
+    "title",
+    "capitalize",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+})
 _ALLOWED_METHODS_BY_TYPE: Final[dict[type[Any], frozenset[str]]] = {
     dict: _DICT_METHODS,
     list: _LIST_METHODS,
@@ -141,34 +133,38 @@ _ALLOWED_METHODS_BY_TYPE: Final[dict[type[Any], frozenset[str]]] = {
 _ALL_ALLOWED_METHODS: Final[frozenset[str]] = _DICT_METHODS | _LIST_METHODS | _STR_METHODS
 _SAFE_ITERABLE_TYPES: Final[frozenset[type[Any]]] = frozenset((list, tuple, set, frozenset, dict, str, range))
 _SAFE_SUBSCRIPT_TYPES: Final[frozenset[type[Any]]] = frozenset((dict, list, tuple, str, range))
-_BUILTIN_NAMES: Final[frozenset[str]] = frozenset(
-    {
-        "abs",
-        "all",
-        "any",
-        "bool",
-        "call_tool",
-        "dict",
-        "enumerate",
-        "float",
-        "int",
-        "len",
-        "list",
-        "max",
-        "min",
-        "range",
-        "round",
-        "set",
-        "sorted",
-        "str",
-        "sum",
-        "tuple",
-        "zip",
-    }
-)
-_ZERO_ARG_STR_METHODS: Final[frozenset[str]] = frozenset(
-    {"lower", "upper", "title", "capitalize", "isdigit", "isalpha", "isalnum"}
-)
+_BUILTIN_NAMES: Final[frozenset[str]] = frozenset({
+    "abs",
+    "all",
+    "any",
+    "bool",
+    "call_tool",
+    "dict",
+    "enumerate",
+    "float",
+    "int",
+    "len",
+    "list",
+    "max",
+    "min",
+    "range",
+    "round",
+    "set",
+    "sorted",
+    "str",
+    "sum",
+    "tuple",
+    "zip",
+})
+_ZERO_ARG_STR_METHODS: Final[frozenset[str]] = frozenset({
+    "lower",
+    "upper",
+    "title",
+    "capitalize",
+    "isdigit",
+    "isalpha",
+    "isalnum",
+})
 _STRIP_STR_METHODS: Final[frozenset[str]] = frozenset({"strip", "lstrip", "rstrip"})
 _PREFIX_STR_METHODS: Final[frozenset[str]] = frozenset({"startswith", "endswith"})
 _SPLIT_STR_METHODS: Final[frozenset[str]] = frozenset({"split", "rsplit"})
@@ -660,7 +656,8 @@ def _check_hashable_key(key: "Any") -> "None":
 def _container_children(node: "Any") -> "Iterator[Any]":
     """Yield direct child values of a container without triggering custom mapping/sequence dunders."""
     if isinstance(node, dict):
-        for key, val in dict.items(node):
+        items_view: Any = dict.items(node)
+        for key, val in items_view:
             yield key
             yield val
         return
@@ -768,10 +765,7 @@ def _build_structured_result(payload: "dict[str, Any]") -> "dict[str, Any]":
 
 def _build_error_result(message: "str") -> "dict[str, Any]":
     """Build an `isError: True` MCP `CallToolResult` carrying a JSON error object."""
-    return {
-        "content": [{"type": "text", "text": encode_json({"error": message}).decode("utf-8")}],
-        "isError": True,
-    }
+    return {"content": [{"type": "text", "text": encode_json({"error": message}).decode("utf-8")}], "isError": True}
 
 
 def _check_no_kwargs(name: "str", kwargs: "dict[str, Any]") -> "None":
@@ -1553,20 +1547,15 @@ class _ASTSandboxEvaluator:
         if not _is_numeric(raw):
             msg = f"round() requires a numeric operand, got {type(raw).__name__!r}"
             raise CodeModeError(msg)
-        if len(args) == _ONE_ARG:
+        if len(args) == _ONE_ARG or args[1] is None:
             res = round(raw)
-            return self._state.check_int(res) if isinstance(res, int) else float(res)
-        ndigits = args[1]
-        if ndigits is None:
-            res = round(raw)
-            return self._state.check_int(res) if isinstance(res, int) else float(res)
-        if not _is_strict_int(ndigits) or abs(ndigits) > _MAX_ROUND_NDIGITS:
-            msg = f"round() ndigits must be an integer within ±{_MAX_ROUND_NDIGITS}"
-            raise CodeModeError(msg)
-        res = round(raw, ndigits)
-        if isinstance(res, int):
-            return self._state.check_int(res)
-        return float(res)
+        else:
+            ndigits = args[1]
+            if not _is_strict_int(ndigits) or abs(ndigits) > _MAX_ROUND_NDIGITS:
+                msg = f"round() ndigits must be an integer within ±{_MAX_ROUND_NDIGITS}"
+                raise CodeModeError(msg)
+            res = round(raw, ndigits)
+        return self._state.check_int(res) if isinstance(res, int) else float(res)
 
     def _builtin_range(self, args: "list[Any]", kwargs: "dict[str, Any]") -> "range":
         _check_no_kwargs("range", kwargs)
@@ -2034,9 +2023,11 @@ class CodeMode(BaseTransform):
             raise TypeError(msg)
         self._config = resolved
         self._passthrough_set = frozenset(resolved.passthrough_tools)
-        self._meta_tool_names = frozenset(
-            (resolved.search_tool_name, resolved.schema_tool_name, resolved.execute_tool_name)
-        )
+        self._meta_tool_names = frozenset((
+            resolved.search_tool_name,
+            resolved.schema_tool_name,
+            resolved.execute_tool_name,
+        ))
 
     @property
     def config(self) -> "CodeModeConfig":
@@ -2091,7 +2082,7 @@ class CodeMode(BaseTransform):
                             "type": "array",
                             "items": {"type": "string"},
                             "description": "List of tool names to inspect.",
-                        },
+                        }
                     },
                     "required": ["names"],
                     "additionalProperties": False,
@@ -2113,7 +2104,7 @@ class CodeMode(BaseTransform):
                             "code": {
                                 "type": "string",
                                 "description": "Sandboxed Python source code assigning `result` or a final expression.",
-                            },
+                            }
                         },
                         "required": ["code"],
                         "additionalProperties": False,
@@ -2164,10 +2155,7 @@ class CodeMode(BaseTransform):
         """Resolve inner visible tool descriptors fresh for the active request."""
         if catalog is None:
             raise JSONRPCErrorException(
-                JSONRPCError(
-                    code=INTERNAL_ERROR,
-                    message="CodeMode requires a PipelineCatalog to resolve inner tools",
-                )
+                JSONRPCError(code=INTERNAL_ERROR, message="CodeMode requires a PipelineCatalog to resolve inner tools")
             )
         tools = await catalog.list_tools()
         return [tool for tool in tools if tool.name not in self._meta_tool_names]
@@ -2216,12 +2204,7 @@ class CodeMode(BaseTransform):
             matched.append(tool)
 
         entries = [
-            {
-                "name": tool.name,
-                "description": tool.description,
-                "tags": list(tool.tags),
-                "version": tool.version,
-            }
+            {"name": tool.name, "description": tool.description, "tags": list(tool.tags), "version": tool.version}
             for tool in matched[:clamped_limit]
         ]
         return _build_structured_result({"tools": entries, "total": len(matched)})

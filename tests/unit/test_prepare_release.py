@@ -5,13 +5,7 @@ from tools.prepare_release import ReleaseInfo, _Thing
 
 
 def test_release_info_compare_url_uses_live_repository() -> "None":
-    release = ReleaseInfo(
-        base="v0.1.0",
-        release_tag="v0.2.0",
-        version="0.2.0",
-        pull_requests={},
-        first_time_prs=[],
-    )
+    release = ReleaseInfo(base="v0.1.0", release_tag="v0.2.0", version="0.2.0", pull_requests={}, first_time_prs=[])
 
     assert release.compare_url == "https://github.com/cofin/litestar-mcp/compare/v0.1.0...v0.2.0"
 
@@ -30,18 +24,10 @@ async def test_release_closing_issues_query_uses_live_repository_owner() -> "Non
         is_client_error = False
 
         def json(self) -> "dict[str, Any]":
-            return {
-                "data": {
-                    "repository": {
-                        "pullRequest": {
-                            "closingIssuesReferences": {"edges": []},
-                        },
-                    },
-                },
-            }
+            return {"data": {"repository": {"pullRequest": {"closingIssuesReferences": {"edges": []}}}}}
 
     class FakeClient:
-        async def post(self, url: "str", *, json: "dict[str, Any]") -> "FakeResponse":
+        async def post(self, url: "str", *, json: "dict[str, Any]") -> "Any":
             captured["url"] = url
             captured["query"] = json["query"]
             return FakeResponse()

@@ -1,4 +1,4 @@
-"""OpenAI Decisions API classifier adapter over ``httpx2``."""
+"""OpenAI Decisions API classifier adapter over ``httpx``."""
 
 import os
 from typing import TYPE_CHECKING, Any
@@ -11,16 +11,13 @@ from litestar_mcp.agent.classifiers._types import (
     _decode_decisions_response,
     validate_questions,
 )
-from litestar_mcp.agent.providers._http import (
-    ProviderStreamError,
-    ProviderTransport,
-)
+from litestar_mcp.agent.providers._http import ProviderStreamError, ProviderTransport
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from typing import Self
 
-    import httpx2
-    from typing_extensions import Self
+    import httpx
 
 __all__ = ("OpenAIDecisionsClassifier",)
 
@@ -37,7 +34,7 @@ class OpenAIDecisionsClassifier:
         *,
         api_key: "str | None" = None,
         base_url: "str" = _OPENAI_BASE_URL,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         timeout: "float" = 30.0,
     ) -> "None":
         """Initialize the OpenAI Decisions API classifier."""
@@ -61,7 +58,7 @@ class OpenAIDecisionsClassifier:
         await self.aclose()
 
     async def aclose(self) -> "None":
-        """Close an internally created ``httpx2.AsyncClient``."""
+        """Close an internally created ``httpx.AsyncClient``."""
         await self._transport.aclose()
 
     async def classify(self, content: "str", questions: "Mapping[str, Question]") -> "ClassifierResponse":
@@ -74,10 +71,7 @@ class OpenAIDecisionsClassifier:
             "questions": [self._encode_question(qid, question) for qid, question in validated.items()],
         }
         raw = await self._transport.post_json(
-            self.url,
-            headers=headers,
-            payload=payload,
-            error_message="OpenAI Decisions API returned invalid JSON",
+            self.url, headers=headers, payload=payload, error_message="OpenAI Decisions API returned invalid JSON"
         )
         return _decode_decisions_response(
             raw,

@@ -18,11 +18,7 @@ from litestar.testing import AsyncTestClient
 from litestar_mcp._compat import make_provider
 from litestar_mcp.agent.streaming import AgentStreamFrame
 from litestar_mcp.core.serialization import decode_json, to_json
-from litestar_mcp.queues.bridge import (
-    QueuedAgentChatController,
-    agent_turn_channel,
-    emit_agent_frame,
-)
+from litestar_mcp.queues.bridge import QueuedAgentChatController, agent_turn_channel, emit_agent_frame
 from litestar_mcp.queues.tasks import QueuedTurnManager
 
 
@@ -44,12 +40,7 @@ def test_agent_turn_channel_scopes_owner(turn_id: str, owner: str | None, expect
 async def test_emit_agent_frame_with_wait_published_and_sync_publish_fallback() -> None:
     """emit_agent_frame prefers wait_published, falls back to sync/async publish, and works with real ChannelsPlugin."""
     mock_channels = AsyncMock()
-    frame = AgentStreamFrame(
-        event_type="delta",
-        text="Hello world",
-        turn_id="turn-99",
-        seq=1,
-    )
+    frame = AgentStreamFrame(event_type="delta", text="Hello world", turn_id="turn-99", seq=1)
     await emit_agent_frame(mock_channels, "turn-99", frame, owner="acme:alice", seq=42)
     mock_channels.wait_published.assert_awaited_once()
     args, kwargs = mock_channels.wait_published.await_args
@@ -67,10 +58,7 @@ async def test_emit_agent_frame_with_wait_published_and_sync_publish_fallback() 
     assert len(sync_calls) == 1
     assert sync_calls[0][1] == ["litestar_mcp:agent:turn-99"]
 
-    real_channels = ChannelsPlugin(
-        backend=MemoryChannelsBackend(history=10),
-        arbitrary_channels_allowed=True,
-    )
+    real_channels = ChannelsPlugin(backend=MemoryChannelsBackend(history=10), arbitrary_channels_allowed=True)
     async with real_channels:
         await emit_agent_frame(real_channels, "turn-real", frame, owner="default:u1", seq=3)
         topic = agent_turn_channel("turn-real", owner="default:u1")
@@ -96,15 +84,11 @@ async def test_queued_agent_chat_controller_enqueue_generates_turn_id_and_reject
 
     async with AsyncTestClient(app=app) as client:
         rejected = await client.post(
-            "/agent/turns",
-            json={"session_id": "sess-xyz", "turn_id": "turn-xyz", "user_message": "Do work"},
+            "/agent/turns", json={"session_id": "sess-xyz", "turn_id": "turn-xyz", "user_message": "Do work"}
         )
         assert rejected.status_code == 400
 
-        res = await client.post(
-            "/agent/turns",
-            json={"session_id": "sess-xyz", "user_message": "Do work"},
-        )
+        res = await client.post("/agent/turns", json={"session_id": "sess-xyz", "user_message": "Do work"})
         assert res.status_code == 202
         body = res.json()
         assert body["session_id"] == "sess-xyz"
@@ -130,11 +114,7 @@ async def test_queued_agent_chat_controller_stream_scopes_owner_and_skips_malfor
         """Mock channels service providing subscription context manager."""
 
         @asynccontextmanager
-        async def start_subscription(
-            self,
-            channels: list[str],
-            history: int = 1000,
-        ) -> AsyncIterator[FakeSubscriber]:
+        async def start_subscription(self, channels: list[str], history: int = 1000) -> AsyncIterator[FakeSubscriber]:
             """Yield fake subscriber instance."""
             subscribed_channels.append(list(channels))
             yield FakeSubscriber()
@@ -162,23 +142,13 @@ async def test_queued_agent_chat_controller_stream_scopes_owner_and_skips_malfor
         res_alice = await client.get("/agent/turns/t1/stream", headers={"X-User": "alice"})
         assert res_alice.status_code == 200
 
-    assert subscribed_channels == [
-        ["litestar_mcp:agent:anonymous:t1"],
-        ["litestar_mcp:agent:default%3Aalice:t1"],
-    ]
+    assert subscribed_channels == [["litestar_mcp:agent:anonymous:t1"], ["litestar_mcp:agent:default%3Aalice:t1"]]
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("allow_dynamic", "expected_dynamic"),
-    [
-        (False, None),
-        (True, {"region": "us-central1"}),
-    ],
-)
+@pytest.mark.parametrize(("allow_dynamic", "expected_dynamic"), [(False, None), (True, {"region": "us-central1"})])
 async def test_enqueue_turn_extracts_dict_principal_and_dynamic_context_opt_in(
-    allow_dynamic: bool,
-    expected_dynamic: dict[str, str] | None,
+    allow_dynamic: bool, expected_dynamic: dict[str, str] | None
 ) -> None:
     """QueuedAgentChatController.enqueue_turn preserves principal fields and gates dynamic_context."""
     mock_queue_service = AsyncMock()
@@ -212,12 +182,7 @@ async def test_enqueue_turn_extracts_dict_principal_and_dynamic_context_opt_in(
         mock_queue_service.enqueue.assert_awaited_once()
         envelope = mock_queue_service.enqueue.await_args.kwargs["envelope"]
         assert envelope["dynamic_context"] == expected_dynamic
-        assert envelope["principal"] == {
-            "user_id": "0",
-            "tenant": "acme",
-            "roles": ["admin"],
-            "scopes": ["read"],
-        }
+        assert envelope["principal"] == {"user_id": "0", "tenant": "acme", "roles": ["admin"], "scopes": ["read"]}
 
 
 @pytest.mark.anyio
@@ -233,9 +198,7 @@ async def test_enqueue_turn_extracts_dict_principal_and_dynamic_context_opt_in(
     ],
 )
 async def test_stream_turn_resumes_after_last_event_id(
-    last_event_id: str,
-    expected_present: tuple[str, ...],
-    expected_absent: tuple[str, ...],
+    last_event_id: str, expected_present: tuple[str, ...], expected_absent: tuple[str, ...]
 ) -> None:
     """QueuedAgentChatController.stream_turn skips frames up to Last-Event-ID and ends on terminal seq."""
 
@@ -251,11 +214,7 @@ async def test_stream_turn_resumes_after_last_event_id(
 
     class FakeChannels:
         @asynccontextmanager
-        async def start_subscription(
-            self,
-            channels: list[str],
-            history: int = 1000,
-        ) -> AsyncIterator[FakeSubscriber]:
+        async def start_subscription(self, channels: list[str], history: int = 1000) -> AsyncIterator[FakeSubscriber]:
             yield FakeSubscriber()
 
     app = Litestar(
@@ -288,9 +247,7 @@ async def test_stream_turn_idle_ping_preserves_live_subscriber() -> None:
     class FakeChannels:
         @asynccontextmanager
         async def start_subscription(
-            self,
-            channels: list[str],
-            history: int = 1000,
+            self, channels: list[str], history: int = 1000
         ) -> AsyncIterator[DelayedSubscriber]:
             yield DelayedSubscriber()
 
@@ -326,10 +283,7 @@ async def test_stream_turn_idle_ping_preserves_live_subscriber() -> None:
     ],
 )
 async def test_enqueue_and_stream_turn_align_owner_channels(
-    scope_user: Any,
-    scope_auth: Any,
-    expected_user_id: str | None,
-    expected_owner_segment: str,
+    scope_user: Any, scope_auth: Any, expected_user_id: str | None, expected_owner_segment: str
 ) -> None:
     mock_queue_service = AsyncMock()
     manager = QueuedTurnManager(queue_service=mock_queue_service)
@@ -341,11 +295,7 @@ async def test_enqueue_and_stream_turn_align_owner_channels(
 
     class FakeChannels:
         @asynccontextmanager
-        async def start_subscription(
-            self,
-            channels: list[str],
-            history: int = 1000,
-        ) -> AsyncIterator[FakeSubscriber]:
+        async def start_subscription(self, channels: list[str], history: int = 1000) -> AsyncIterator[FakeSubscriber]:
             subscribed.append(channels)
             yield FakeSubscriber()
 

@@ -38,11 +38,7 @@ def test_anonymous_caller_sees_only_filesystem_skill() -> "None":
 
 def test_platform_group_caller_sees_platform_runbook_and_filesystem_skill() -> "None":
     with TestClient(app=build_app()) as client:
-        result = _rpc(
-            client,
-            "skills/list",
-            headers={"X-Workspace-Group": "platform"},
-        )
+        result = _rpc(client, "skills/list", headers={"X-Workspace-Group": "platform"})
         names = [entry["frontmatter"]["name"] for entry in result["result"]["skills"]]
         assert names == ["hello-skill", "platform-runbook"]
 

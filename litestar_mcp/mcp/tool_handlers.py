@@ -24,16 +24,11 @@ if TYPE_CHECKING:
 
     from litestar_mcp.utils.handler_signature import AdvertisedHandlerParameter
 
-__all__ = (
-    "build_controller_tool_handler",
-    "build_tool_route_handler",
-)
+__all__ = ("build_controller_tool_handler", "build_tool_route_handler")
 
 
 def _build_tool_endpoint_signature(
-    tool: Tool,
-    *,
-    is_controller: bool,
+    tool: Tool, *, is_controller: bool
 ) -> tuple[inspect.Signature, dict[str, Any], tuple["AdvertisedHandlerParameter", ...], dict[str, Any]]:
     """Build the native route signature and describe function inputs for the JSON body."""
     try:
@@ -53,13 +48,7 @@ def _build_tool_endpoint_signature(
     raw_props = tool.parameters.get("properties")
 
     if is_controller:
-        params.append(
-            inspect.Parameter(
-                name="self",
-                kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
-                annotation=Any,
-            )
-        )
+        params.append(inspect.Parameter(name="self", kind=inspect.Parameter.POSITIONAL_OR_KEYWORD, annotation=Any))
         annotations["self"] = Any
 
     for pname, param in raw_sig.parameters.items():
@@ -100,13 +89,7 @@ def _build_tool_endpoint_signature(
         if param.default is inspect.Parameter.empty and not advertised.required:
             metadata_defaults[pname] = advertised.default
 
-    params.append(
-        inspect.Parameter(
-            name="request",
-            kind=inspect.Parameter.KEYWORD_ONLY,
-            annotation=Request,
-        )
-    )
+    params.append(inspect.Parameter(name="request", kind=inspect.Parameter.KEYWORD_ONLY, annotation=Request))
     annotations["request"] = Request
 
     ret_ann = hints.get("return", Any)
@@ -130,15 +113,10 @@ async def _merge_body_args(req: Any, kwargs: dict[str, Any], metadata_defaults: 
 
 
 def _build_tool_metadata_and_opt(
-    tool: Tool,
-    tool_parameters: tuple["AdvertisedHandlerParameter", ...],
+    tool: Tool, tool_parameters: tuple["AdvertisedHandlerParameter", ...]
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build `(metadata, route_opt)` dictionaries preserving explicit tool schemas and descriptors."""
-    metadata: dict[str, Any] = {
-        "type": "tool",
-        "name": tool.name,
-        "description": tool.description,
-    }
+    metadata: dict[str, Any] = {"type": "tool", "name": tool.name, "description": tool.description}
     if tool.has_raw_schema:
         metadata["input_schema"] = copy.deepcopy(tool.parameters)
     if tool.annotations:
@@ -153,10 +131,7 @@ def _build_tool_metadata_and_opt(
     if output_policy is not None:
         metadata["output_schema"] = output_policy
 
-    route_opt: dict[str, Any] = {
-        "_mcp_synthesized_tool": True,
-        "_mcp_tool_instance": tool,
-    }
+    route_opt: dict[str, Any] = {"_mcp_synthesized_tool": True, "_mcp_tool_instance": tool}
     if tool.has_raw_schema:
         route_opt["_mcp_raw_tool_args"] = True
     else:
@@ -184,12 +159,7 @@ async def _invoke_tool_endpoint(
 
 
 def _register_tool_endpoint(
-    tool: Tool,
-    *,
-    path: str,
-    is_controller: bool,
-    guards: "Sequence[Guard]",
-    dependencies: "dict[str, Any] | None",
+    tool: Tool, *, path: str, is_controller: bool, guards: "Sequence[Guard]", dependencies: "dict[str, Any] | None"
 ) -> HTTPRouteHandler:
     """Build, annotate, attach metadata to, and register an internal POST tool handler."""
     sig, annotations, tool_parameters, metadata_defaults = _build_tool_endpoint_signature(
@@ -201,11 +171,7 @@ def _register_tool_endpoint(
 
         async def _endpoint(self: Any, **kwargs: Any) -> Any:
             return await _invoke_tool_endpoint(
-                tool,
-                self,
-                kwargs,
-                litestar_di_names=litestar_di_names,
-                metadata_defaults=metadata_defaults,
+                tool, self, kwargs, litestar_di_names=litestar_di_names, metadata_defaults=metadata_defaults
             )
 
         endpoint: Any = _endpoint
@@ -213,11 +179,7 @@ def _register_tool_endpoint(
 
         async def _standalone_endpoint(**kwargs: Any) -> Any:
             return await _invoke_tool_endpoint(
-                tool,
-                None,
-                kwargs,
-                litestar_di_names=litestar_di_names,
-                metadata_defaults=metadata_defaults,
+                tool, None, kwargs, litestar_di_names=litestar_di_names, metadata_defaults=metadata_defaults
             )
 
         endpoint = _standalone_endpoint
@@ -232,11 +194,7 @@ def _register_tool_endpoint(
     set_mcp_metadata(endpoint, metadata)
 
     return post(
-        path=path,
-        guards=list(guards),
-        dependencies=dependencies or None,
-        include_in_schema=False,
-        opt=route_opt,
+        path=path, guards=list(guards), dependencies=dependencies or None, include_in_schema=False, opt=route_opt
     )(endpoint)
 
 
@@ -253,11 +211,7 @@ def build_controller_tool_handler(tool: Tool) -> HTTPRouteHandler:
 
 
 def build_tool_route_handler(
-    tool: Tool,
-    *,
-    base_path: str,
-    guards: "Sequence[Guard] | None" = None,
-    dependencies: "dict[str, Any] | None" = None,
+    tool: Tool, *, base_path: str, guards: "Sequence[Guard] | None" = None, dependencies: "dict[str, Any] | None" = None
 ) -> HTTPRouteHandler:
     """Return a standalone POST <base_path>/internal/tools/<name> handler for a tool."""
     if dependencies:

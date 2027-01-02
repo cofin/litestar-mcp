@@ -23,22 +23,17 @@ from litestar_mcp.acp.bridge import (
     _resolve_headers,
 )
 from litestar_mcp.acp.connection import ACPConnection
+from litestar_mcp.acp.handlers import _terminate_process
 from litestar_mcp.acp.models import ACP_PROTOCOL_VERSION, ACP_RESOURCE_NOT_FOUND, ACPError
 from litestar_mcp.acp.stdio import StdioACPTransport
 from litestar_mcp.core.jsonrpc import INVALID_PARAMS, METHOD_NOT_FOUND
 
 if TYPE_CHECKING:
-    from anyio.abc import Process
-    from typing_extensions import Self
+    from typing import Self
 
     from litestar_mcp.acp.handlers import FilesystemHandler, TerminalHandler
 
-__all__ = (
-    "ACPClient",
-    "PermissionHandler",
-    "SessionUpdateHandler",
-    "TokenProvider",
-)
+__all__ = ("ACPClient", "PermissionHandler", "SessionUpdateHandler", "TokenProvider")
 
 PermissionHandler = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
 """Async callback handling inbound `session/request_permission` requests."""
@@ -47,7 +42,6 @@ SessionUpdateHandler = Callable[[dict[str, Any]], Awaitable[None] | None]
 """Sync or async callback receiving streamed `session/update` payloads during `prompt`."""
 
 _DEFAULT_REQUEST_TIMEOUT_SECONDS = 60.0
-_SUBPROCESS_GRACE_SECONDS = 1.0
 _CANCEL_NOTIFY_GRACE_SECONDS = 1.0
 
 
@@ -56,12 +50,7 @@ class _ClientWebSocketACPTransport:
 
     __slots__ = ("_closed", "_closed_exc_types", "_ws")
 
-    def __init__(
-        self,
-        ws: Any,
-        *,
-        closed_exc_types: tuple[type[BaseException], ...] = (),
-    ) -> None:
+    def __init__(self, ws: Any, *, closed_exc_types: tuple[type[BaseException], ...] = ()) -> None:
         self._ws = ws
         self._closed_exc_types = closed_exc_types
         self._closed = False
@@ -147,10 +136,7 @@ class ACPClient:
         )
         self._update_listeners: dict[str, list[SessionUpdateHandler]] = {}
         self._closed = False
-        self._connection.set_handlers(
-            on_request=self._handle_request,
-            on_notification=self._handle_notification,
-        )
+        self._connection.set_handlers(on_request=self._handle_request, on_notification=self._handle_notification)
 
     @property
     def connection(self) -> ACPConnection:
@@ -162,10 +148,7 @@ class ACPClient:
         return self
 
     async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc_val: BaseException | None,
-        exc_tb: object,
+        self, exc_type: type[BaseException] | None, exc_val: BaseException | None, exc_tb: object
     ) -> None:
         """Exit the async context manager and release client resources."""
         await self.aclose()
@@ -272,16 +255,8 @@ class ACPClient:
             if process.stdout is None or process.stdin is None:
                 msg = "Subprocess stdin/stdout pipes are unavailable"
                 raise RuntimeError(msg)
-            transport = StdioACPTransport(
-                process.stdout,
-                process.stdin,
-                max_message_bytes=max_message_bytes,
-            )
-            connection = ACPConnection(
-                transport,
-                max_message_bytes=max_message_bytes,
-                request_timeout=request_timeout,
-            )
+            transport = StdioACPTransport(process.stdout, process.stdin, max_message_bytes=max_message_bytes)
+            connection = ACPConnection(transport, max_message_bytes=max_message_bytes, request_timeout=request_timeout)
             client = cls(
                 connection,
                 fs_handler=fs_handler,
@@ -293,7 +268,9 @@ class ACPClient:
                 yield active_client
         finally:
             with anyio.CancelScope(shield=True):
-                await cls._terminate_subprocess(process)
+                await _terminate_process(process)
+                with contextlib.suppress(Exception):
+                    await process.aclose()
 
     @classmethod
     @asynccontextmanager
@@ -344,10 +321,7 @@ class ACPClient:
             connector = connect_fn
 
         merged_headers = await _resolve_headers(
-            headers=headers,
-            token_provider=token_provider,
-            header_name=header_name,
-            token_prefix=token_prefix,
+            headers=headers, token_provider=token_provider, header_name=header_name, token_prefix=token_prefix
         )
 
         ws_handle = connector(url, additional_headers=merged_headers, max_size=max_message_bytes)
@@ -356,15 +330,8 @@ class ACPClient:
                 ws = await stack.enter_async_context(ws_handle)
             else:
                 ws = await ws_handle if inspect.isawaitable(ws_handle) else ws_handle
-            transport = _ClientWebSocketACPTransport(
-                ws,
-                closed_exc_types=closed_exc_types,
-            )
-            connection = ACPConnection(
-                transport,
-                max_message_bytes=max_message_bytes,
-                request_timeout=request_timeout,
-            )
+            transport = _ClientWebSocketACPTransport(ws, closed_exc_types=closed_exc_types)
+            connection = ACPConnection(transport, max_message_bytes=max_message_bytes, request_timeout=request_timeout)
             client = cls(
                 connection,
                 fs_handler=fs_handler,
@@ -400,12 +367,7 @@ class ACPClient:
         result = await self._connection.send_request("initialize", params)
         return dict(result) if isinstance(result, Mapping) else {}
 
-    async def new_session(
-        self,
-        cwd: str,
-        *,
-        mcp_servers: Sequence[Mapping[str, Any]] = (),
-    ) -> dict[str, Any]:
+    async def new_session(self, cwd: str, *, mcp_servers: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
         """Create a new ACP session via `session/new`.
 
         Args:
@@ -415,19 +377,12 @@ class ACPClient:
         Returns:
             Decoded `SessionNewResult` dictionary.
         """
-        params: dict[str, Any] = {
-            "cwd": cwd,
-            "mcpServers": [dict(server) for server in mcp_servers],
-        }
+        params: dict[str, Any] = {"cwd": cwd, "mcpServers": [dict(server) for server in mcp_servers]}
         result = await self._connection.send_request("session/new", params)
         return dict(result) if isinstance(result, Mapping) else {}
 
     async def load_session(
-        self,
-        session_id: str,
-        cwd: str,
-        *,
-        mcp_servers: Sequence[Mapping[str, Any]] = (),
+        self, session_id: str, cwd: str, *, mcp_servers: Sequence[Mapping[str, Any]] = ()
     ) -> dict[str, Any]:
         """Load an existing persisted ACP session via `session/load`.
 
@@ -448,11 +403,7 @@ class ACPClient:
         return dict(result) if isinstance(result, Mapping) else {}
 
     async def resume_session(
-        self,
-        session_id: str,
-        cwd: str,
-        *,
-        mcp_servers: Sequence[Mapping[str, Any]] = (),
+        self, session_id: str, cwd: str, *, mcp_servers: Sequence[Mapping[str, Any]] = ()
     ) -> dict[str, Any]:
         """Resume an existing ACP session without history replay via `session/resume`.
 
@@ -470,12 +421,7 @@ class ACPClient:
         result = await self._connection.send_request("session/resume", params)
         return dict(result) if isinstance(result, Mapping) else {}
 
-    async def list_sessions(
-        self,
-        *,
-        cwd: str | None = None,
-        cursor: str | None = None,
-    ) -> dict[str, Any]:
+    async def list_sessions(self, *, cwd: str | None = None, cursor: str | None = None) -> dict[str, Any]:
         """List persisted ACP sessions via `session/list`.
 
         Args:
@@ -494,11 +440,7 @@ class ACPClient:
         return dict(result) if isinstance(result, Mapping) else {}
 
     async def fork_session(
-        self,
-        session_id: str,
-        cwd: str,
-        *,
-        mcp_servers: Sequence[Mapping[str, Any]] = (),
+        self, session_id: str, cwd: str, *, mcp_servers: Sequence[Mapping[str, Any]] = ()
     ) -> dict[str, Any]:
         """Fork an existing ACP session into a new session via `session/fork`.
 
@@ -603,10 +545,7 @@ class ACPClient:
         Returns:
             Decoded `session/set_mode` result dictionary.
         """
-        result = await self._connection.send_request(
-            "session/set_mode",
-            {"sessionId": session_id, "modeId": mode_id},
-        )
+        result = await self._connection.send_request("session/set_mode", {"sessionId": session_id, "modeId": mode_id})
         return dict(result) if isinstance(result, Mapping) else {}
 
     async def set_config_option(self, session_id: str, config_id: str, value: str) -> dict[str, Any]:
@@ -621,8 +560,7 @@ class ACPClient:
             Decoded `session/set_config_option` result dictionary.
         """
         result = await self._connection.send_request(
-            "session/set_config_option",
-            {"sessionId": session_id, "configId": config_id, "value": value},
+            "session/set_config_option", {"sessionId": session_id, "configId": config_id, "value": value}
         )
         return dict(result) if isinstance(result, Mapping) else {}
 
@@ -635,12 +573,7 @@ class ACPClient:
         ):
             await self.cancel(session_id)
 
-    async def _handle_notification(
-        self,
-        method: str,
-        params: dict[str, Any],
-        connection: ACPConnection,
-    ) -> None:
+    async def _handle_notification(self, method: str, params: dict[str, Any], connection: ACPConnection) -> None:
         del connection
         if method != "session/update":
             return
@@ -657,12 +590,7 @@ class ACPClient:
             if inspect.isawaitable(res):
                 await res
 
-    async def _handle_request(
-        self,
-        method: str,
-        params: dict[str, Any],
-        connection: ACPConnection,
-    ) -> dict[str, Any]:
+    async def _handle_request(self, method: str, params: dict[str, Any], connection: ACPConnection) -> dict[str, Any]:
         del connection
         if method == "fs/read_text_file":
             return await self._dispatch_fs_read(params)
@@ -714,33 +642,20 @@ class ACPClient:
                 env = self._normalize_terminal_env(params.get("env"))
                 output_byte_limit = self._optional_int_param(params, "outputByteLimit")
                 terminal_id = await self._terminal_handler.create(
-                    command,
-                    args=args,
-                    cwd=cwd,
-                    env=env,
-                    output_byte_limit=output_byte_limit,
+                    command, args=args, cwd=cwd, env=env, output_byte_limit=output_byte_limit
                 )
                 return {"terminalId": terminal_id}
             if method == "terminal/output":
                 terminal_id = self._require_str_param(params, "terminalId")
                 res = await self._terminal_handler.output(terminal_id)
-                payload: dict[str, Any] = {
-                    "output": res.output,
-                    "truncated": res.truncated,
-                }
+                payload: dict[str, Any] = {"output": res.output, "truncated": res.truncated}
                 if res.exit_code is not None or res.signal is not None:
-                    payload["exitStatus"] = {
-                        "exitCode": res.exit_code,
-                        "signal": res.signal,
-                    }
+                    payload["exitStatus"] = {"exitCode": res.exit_code, "signal": res.signal}
                 return payload
             if method == "terminal/wait_for_exit":
                 terminal_id = self._require_str_param(params, "terminalId")
                 exit_res = await self._terminal_handler.wait_for_exit(terminal_id)
-                return {
-                    "exitCode": exit_res.exit_code,
-                    "signal": exit_res.signal,
-                }
+                return {"exitCode": exit_res.exit_code, "signal": exit_res.signal}
             if method == "terminal/kill":
                 terminal_id = self._require_str_param(params, "terminalId")
                 await self._terminal_handler.kill(terminal_id)
@@ -816,20 +731,6 @@ class ACPClient:
         if not isinstance(raw_args, list) or not all(isinstance(item, str) for item in raw_args):
             raise ACPError(INVALID_PARAMS, "Terminal 'args' must be a list of strings")
         return tuple(raw_args)
-
-    @staticmethod
-    async def _terminate_subprocess(process: "Process") -> None:
-        if process.returncode is None:
-            with contextlib.suppress(ProcessLookupError):
-                process.terminate()
-            with anyio.move_on_after(_SUBPROCESS_GRACE_SECONDS):
-                await process.wait()
-            if process.returncode is None:
-                with contextlib.suppress(ProcessLookupError):
-                    process.kill()
-                await process.wait()
-        with contextlib.suppress(Exception):
-            await process.aclose()
 
     @staticmethod
     @asynccontextmanager

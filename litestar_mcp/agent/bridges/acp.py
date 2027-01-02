@@ -4,7 +4,6 @@ import inspect
 from collections import OrderedDict
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlparse
 from uuid import uuid4
 
 import anyio
@@ -29,11 +28,7 @@ if TYPE_CHECKING:
     from litestar_mcp.agent.spec import Agent, AgentGroup
     from litestar_mcp.core.observability import TelemetryConfig
 
-__all__ = (
-    "acp_to_a2a",
-    "acp_to_tools",
-    "agent_to_acp",
-)
+__all__ = ("acp_to_a2a", "acp_to_tools", "agent_to_acp")
 
 _DEFAULT_MAX_CACHED_SESSIONS = 1024
 
@@ -148,23 +143,14 @@ def acp_to_tools(
     parameters: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "prompt": {
-                "type": "string",
-                "description": "Prompt text to send to the ACP agent.",
-            },
-            "session_id": {
-                "type": "string",
-                "description": "Optional ACP session identifier.",
-            },
+            "prompt": {"type": "string", "description": "Prompt text to send to the ACP agent."},
+            "session_id": {"type": "string", "description": "Optional ACP session identifier."},
         },
         "required": ["prompt"],
     }
 
     async def _invoke_acp_prompt(
-        prompt: str,
-        session_id: str | None = None,
-        *,
-        _tool_context: ToolContext | None = None,
+        prompt: str, session_id: str | None = None, *, _tool_context: ToolContext | None = None
     ) -> dict[str, Any]:
         active_session_id = session_id or pinned_session_id
         if not active_session_id:
@@ -184,20 +170,9 @@ def acp_to_tools(
 
         async with pool.prompt_lock(active_session_id):
             result = await client.prompt(active_session_id, prompt, on_update=_collect_update)
-        return {
-            "session_id": active_session_id,
-            "stop_reason": result.get("stopReason"),
-            "text": "".join(chunks),
-        }
+        return {"session_id": active_session_id, "stop_reason": result.get("stopReason"), "text": "".join(chunks)}
 
-    return [
-        Tool.from_schema(
-            name=name,
-            description=description,
-            parameters=parameters,
-            call=_invoke_acp_prompt,
-        )
-    ]
+    return [Tool.from_schema(name=name, description=description, parameters=parameters, call=_invoke_acp_prompt)]
 
 
 async def _create_acp_session(client: "ACPClient", cwd: str) -> str:
@@ -210,18 +185,7 @@ async def _create_acp_session(client: "ACPClient", cwd: str) -> str:
     return raw_sid
 
 
-def _resolve_a2a_endpoint(path: str, base_url: str) -> tuple[str, str]:
-    """Resolve `(route_path, interface_url)` from a relative or absolute A2A path."""
-    if path.startswith(("http://", "https://")):
-        return urlparse(path).path or "/a2a", path
-    route_path = path if path.startswith("/") else f"/{path}"
-    return route_path, f"{base_url.rstrip('/')}{route_path}"
-
-
-def _resolve_context_owner(
-    call_context: Any,
-    owner_resolver: "Callable[[Any], str]",
-) -> str:
+def _resolve_context_owner(call_context: Any, owner_resolver: "Callable[[Any], str]") -> str:
     """Resolve an owner key from an A2A `ServerCallContext`, defaulting to `ANONYMOUS_OWNER`."""
     if call_context is None:
         return ANONYMOUS_OWNER
@@ -320,49 +284,16 @@ class _ACPSessionPool:
 
 
 def _build_acp_a2a_executor(
-    client: "ACPClient",
-    cwd: str,
-    *,
-    owner_resolver: "Callable[[Any], str]",
+    client: "ACPClient", cwd: str, *, owner_resolver: "Callable[[Any], str]"
 ) -> "AgentExecutor":
     """Create an `AgentExecutor` subclass bridging owner-isolated A2A contexts onto an `ACPClient`."""
     from a2a.server.agent_execution import AgentExecutor, RequestContext
     from a2a.server.events import EventQueue
-    from a2a.types import (
-        Artifact,
-        Part,
-        Task,
-        TaskArtifactUpdateEvent,
-        TaskState,
-        TaskStatus,
-        TaskStatusUpdateEvent,
-    )
+    from a2a.types import Task, TaskState, TaskStatus
+
+    from litestar_mcp.agent.bridges.a2a import _emit_artifact, _emit_status
 
     pool = _ACPSessionPool(client, cwd)
-
-    async def _emit_artifact(
-        event_queue: EventQueue,
-        task_key: str,
-        context_id: str,
-        text: str,
-        *,
-        append: bool,
-        last_chunk: bool,
-    ) -> None:
-        await event_queue.enqueue_event(
-            TaskArtifactUpdateEvent(
-                task_id=task_key,
-                context_id=context_id,
-                artifact=Artifact(artifact_id="response", parts=[Part(text=text)]),
-                append=append,
-                last_chunk=last_chunk,
-            )
-        )
-
-    async def _emit_status(event_queue: EventQueue, task_key: str, context_id: str, state: TaskState) -> None:
-        await event_queue.enqueue_event(
-            TaskStatusUpdateEvent(task_id=task_key, context_id=context_id, status=TaskStatus(state=state))
-        )
 
     class _ACPBridgeAgentExecutor(AgentExecutor):
         async def execute(self, context: RequestContext, event_queue: EventQueue) -> None:
@@ -395,9 +326,7 @@ def _build_acp_a2a_executor(
             try:
                 async with pool.prompt_lock(acp_session_id):
                     prompt_result = await client.prompt(
-                        acp_session_id,
-                        context.get_user_input(),
-                        on_update=_on_acp_update,
+                        acp_session_id, context.get_user_input(), on_update=_on_acp_update
                     )
             finally:
                 pool.unbind_task(owner, task_key)
@@ -454,7 +383,7 @@ def acp_to_a2a(
         path: Route path or absolute URL for the A2A JSON-RPC endpoint.
         cwd: Workspace working directory passed to `client.new_session` per A2A context.
         task_store: Optional A2A `TaskStore` override. Defaults to an owner-scoped
-            `InMemoryTaskStore`.
+            `BoundedInMemoryTaskStore`.
         owner_resolver: Optional callable resolving owner string from `ServerCallContext`.
         context_builder: Optional `(request, context)` callback forwarded to `A2AConfig`.
         auth: Optional authentication policy merged into `opt["auth"]` on A2A routes.
@@ -470,33 +399,29 @@ def acp_to_a2a(
     """
     try:
         from a2a.server.request_handlers import DefaultRequestHandler
-        from a2a.server.tasks import InMemoryTaskStore
-        from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
+        from a2a.types import AgentCapabilities, AgentCard, AgentSkill
     except ImportError as exc:
         raise MissingDependencyError(package="a2a-sdk", extra="a2a") from exc
 
-    from litestar_mcp.a2a import A2AConfig, LitestarA2A, build_a2a_plugins
-    from litestar_mcp.agent.bridges.a2a import _default_owner_resolver
+    from litestar_mcp.a2a import A2AConfig, BoundedInMemoryTaskStore, LitestarA2A, build_a2a_plugins
+    from litestar_mcp.agent.bridges.a2a import (
+        _build_supported_interfaces,
+        _default_owner_resolver,
+        _resolve_a2a_endpoint,
+    )
 
-    effective_resolver = owner_resolver or _default_owner_resolver
-    effective_task_store = task_store or InMemoryTaskStore(owner_resolver=effective_resolver)
     route_path, interface_url = _resolve_a2a_endpoint(path, base_url)
-
-    supported_interfaces = [
-        AgentInterface(
-            url=interface_url,
-            protocol_binding="JSONRPC",
-            protocol_version="1.0",
-        )
-    ]
-    if enable_http_json:
-        supported_interfaces.append(
-            AgentInterface(
-                url=interface_url,
-                protocol_binding="HTTP+JSON",
-                protocol_version="1.0",
-            )
-        )
+    config = A2AConfig(
+        path=route_path,
+        auth=auth,
+        context_builder=context_builder,
+        route_opt=dict(route_opt) if route_opt is not None else {},
+        enable_http_json=enable_http_json,
+    )
+    effective_resolver = owner_resolver or _default_owner_resolver
+    effective_task_store = task_store or BoundedInMemoryTaskStore(
+        owner_resolver=effective_resolver, max_tasks=config.max_tasks, ttl_seconds=config.task_ttl_seconds
+    )
 
     card = AgentCard(
         name=name,
@@ -506,7 +431,7 @@ def acp_to_a2a(
         default_output_modes=["text/plain"],
         skills=[AgentSkill(id=name, name=name, description=description, tags=["acp"])],
         capabilities=AgentCapabilities(streaming=True),
-        supported_interfaces=supported_interfaces,
+        supported_interfaces=_build_supported_interfaces(interface_url, enable_http_json=enable_http_json),
     )
 
     request_handler = DefaultRequestHandler(
@@ -515,15 +440,4 @@ def acp_to_a2a(
         agent_card=card,
         plugins=build_a2a_plugins(telemetry),
     )
-    config = A2AConfig(
-        path=route_path,
-        auth=auth,
-        context_builder=context_builder,
-        route_opt=dict(route_opt) if route_opt is not None else {},
-        enable_http_json=enable_http_json,
-    )
-    return LitestarA2A(
-        agent_card=card,
-        request_handler=request_handler,
-        config=config,
-    )
+    return LitestarA2A(agent_card=card, request_handler=request_handler, config=config)

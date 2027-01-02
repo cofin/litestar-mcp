@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock
 import anyio
 import httpx
 import pytest
+
+pytest.importorskip("a2a")
+
 from a2a.auth.user import User
 from a2a.client import (
     A2ACardResolver,
@@ -253,9 +256,9 @@ async def test_executor_scope_outlives_http_and_closes_after_work_or_cancel(
             events: list[Any] = []
 
             async def listen() -> None:
-                events.extend(
-                    [event async for event in client.subscribe(SubscribeToTaskRequest(id=task.id, tenant="alpha"))]
-                )
+                events.extend([
+                    event async for event in client.subscribe(SubscribeToTaskRequest(id=task.id, tenant="alpha"))
+                ])
 
             async with anyio.create_task_group() as group:
                 group.start_soon(listen)

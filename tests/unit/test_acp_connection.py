@@ -8,19 +8,8 @@ import pytest
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 
 from litestar_mcp.acp.connection import ACPConnection
-from litestar_mcp.acp.models import (
-    ACP_REQUEST_CANCELLED,
-    ACP_RESOURCE_NOT_FOUND,
-    ACPError,
-    SessionUpdateNotification,
-)
-from litestar_mcp.core.jsonrpc import (
-    INTERNAL_ERROR,
-    INVALID_PARAMS,
-    INVALID_REQUEST,
-    METHOD_NOT_FOUND,
-    PARSE_ERROR,
-)
+from litestar_mcp.acp.models import ACP_REQUEST_CANCELLED, ACP_RESOURCE_NOT_FOUND, ACPError, SessionUpdateNotification
+from litestar_mcp.core.jsonrpc import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR
 from litestar_mcp.core.serialization import decode_json, encode_json
 
 
@@ -28,9 +17,7 @@ class InMemoryACPTransport:
     """In-memory full-duplex ACPTransport backed by AnyIO memory streams."""
 
     def __init__(
-        self,
-        inbound: MemoryObjectReceiveStream[bytes | str | None],
-        outbound: MemoryObjectSendStream[bytes],
+        self, inbound: MemoryObjectReceiveStream[bytes | str | None], outbound: MemoryObjectSendStream[bytes]
     ) -> None:
         self._inbound = inbound
         self._outbound = outbound
@@ -52,9 +39,7 @@ class InMemoryACPTransport:
 
 
 def make_transport_pair() -> tuple[
-    InMemoryACPTransport,
-    MemoryObjectSendStream[bytes | str | None],
-    MemoryObjectReceiveStream[bytes],
+    InMemoryACPTransport, MemoryObjectSendStream[bytes | str | None], MemoryObjectReceiveStream[bytes]
 ]:
     """Create a paired server transport and client send/receive channels."""
     c2s_send, c2s_recv = anyio.create_memory_object_stream[bytes | str | None](32)
@@ -74,11 +59,7 @@ def make_duplex_connections(
     client_transport = InMemoryACPTransport(s2c_recv, c2s_send)
     server_transport = InMemoryACPTransport(c2s_recv, s2c_send)
     client_conn = ACPConnection(client_transport, request_timeout=client_request_timeout)
-    server_conn = ACPConnection(
-        server_transport,
-        on_request=server_on_request,
-        on_notification=server_on_notification,
-    )
+    server_conn = ACPConnection(server_transport, on_request=server_on_request, on_notification=server_on_notification)
     return client_conn, server_conn
 
 
@@ -267,17 +248,11 @@ async def test_acp_connection_outbound_error_response_and_unknown_id_ignored() -
         sent = decode_json(await s2c_recv.receive())
         await c2s_send.send(encode_json({"jsonrpc": "2.0", "id": "unknown-999", "result": {}}))
         await c2s_send.send(
-            encode_json(
-                {
-                    "jsonrpc": "2.0",
-                    "id": sent["id"],
-                    "error": {
-                        "code": ACP_RESOURCE_NOT_FOUND,
-                        "message": "File not found",
-                        "data": {"path": "missing.txt"},
-                    },
-                }
-            )
+            encode_json({
+                "jsonrpc": "2.0",
+                "id": sent["id"],
+                "error": {"code": ACP_RESOURCE_NOT_FOUND, "message": "File not found", "data": {"path": "missing.txt"}},
+            })
         )
         await c2s_send.aclose()
 
@@ -372,12 +347,7 @@ async def test_acp_connection_max_concurrent_requests_rejects_excess_and_allows_
         received_notifications.append(method)
         unblock_first.set()
 
-    conn = ACPConnection(
-        transport,
-        on_request=on_request,
-        on_notification=on_notification,
-        max_concurrent_requests=1,
-    )
+    conn = ACPConnection(transport, on_request=on_request, on_notification=on_notification, max_concurrent_requests=1)
 
     async with anyio.create_task_group() as tg:
         tg.start_soon(conn.run)

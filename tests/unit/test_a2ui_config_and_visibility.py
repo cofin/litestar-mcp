@@ -8,13 +8,7 @@ from litestar import Litestar, get
 from litestar_mcp import LitestarMCP
 from litestar_mcp.agent.bridges.mcp import mcp_to_tools
 from litestar_mcp.mcp import config as mcp_config_module
-from litestar_mcp.mcp.config import (
-    A2UI_EXTENSION,
-    A2UI_MIME_TYPE,
-    A2UIConfig,
-    MCPConfig,
-    normalize_a2ui_config,
-)
+from litestar_mcp.mcp.config import A2UI_EXTENSION, A2UI_MIME_TYPE, A2UIConfig, MCPConfig, normalize_a2ui_config
 from litestar_mcp.mcp.registry import is_model_visible_tool_meta
 
 
@@ -32,16 +26,11 @@ def test_mcp_config_reexports_a2ui_symbols() -> None:
 
 @pytest.mark.parametrize(
     ("raw_a2ui", "expected_config"),
-    [
-        (None, None),
-        (True, A2UIConfig(enabled=True)),
-        (False, A2UIConfig(enabled=False)),
-    ],
+    [(None, None), (True, A2UIConfig(enabled=True)), (False, A2UIConfig(enabled=False))],
     ids=["none_auto", "bool_true", "bool_false"],
 )
 def test_mcp_config_a2ui_normalization(
-    raw_a2ui: "bool | A2UIConfig | None",
-    expected_config: "A2UIConfig | None",
+    raw_a2ui: "bool | A2UIConfig | None", expected_config: "A2UIConfig | None"
 ) -> None:
     """Validate `MCPConfig.a2ui` and `MCPConfig.a2ui_config` across `None`, `True`, and `False`."""
     cfg = MCPConfig(a2ui=raw_a2ui)
@@ -64,9 +53,7 @@ def test_mcp_config_preserves_explicit_a2ui_config_instance() -> None:
 
 
 @pytest.mark.parametrize(
-    "invalid_a2ui",
-    ["yes", "invalid", 123, {"enabled": True}],
-    ids=["str_yes", "str_invalid", "int", "dict"],
+    "invalid_a2ui", ["yes", "invalid", 123, {"enabled": True}], ids=["str_yes", "str_invalid", "int", "dict"]
 )
 def test_mcp_config_rejects_invalid_a2ui_types(invalid_a2ui: Any) -> None:
     """Fail fast with `TypeError` during `MCPConfig.__post_init__` on invalid `a2ui` values."""
@@ -91,45 +78,14 @@ def test_mcp_config_rejects_invalid_a2ui_types(invalid_a2ui: Any) -> None:
         ({A2UI_EXTENSION: {"visibility": "app"}}, False, False),
         ({A2UI_EXTENSION: {"visibility": "model"}}, False, True),
         (
-            {
-                A2UI_EXTENSION: {"resourceUri": "a2ui://surface/main"},
-                "ui": {"resourceUri": "ui://panel/main"},
-            },
+            {A2UI_EXTENSION: {"resourceUri": "a2ui://surface/main"}, "ui": {"resourceUri": "ui://panel/main"}},
             False,
             True,
         ),
-        (
-            {
-                A2UI_EXTENSION: {"visibility": ["model", "app"]},
-                "ui": {"visibility": ["app"]},
-            },
-            False,
-            False,
-        ),
-        (
-            {
-                A2UI_EXTENSION: {"visibility": ["model", "app"]},
-                "ui": {"visibility": ["app"]},
-            },
-            True,
-            True,
-        ),
-        (
-            {
-                A2UI_EXTENSION: {"visibility": ["app"]},
-                "ui": {"visibility": ["model", "app"]},
-            },
-            False,
-            False,
-        ),
-        (
-            {
-                A2UI_EXTENSION: {"visibility": ["app"]},
-                "ui": {"visibility": ["model", "app"]},
-            },
-            True,
-            True,
-        ),
+        ({A2UI_EXTENSION: {"visibility": ["model", "app"]}, "ui": {"visibility": ["app"]}}, False, False),
+        ({A2UI_EXTENSION: {"visibility": ["model", "app"]}, "ui": {"visibility": ["app"]}}, True, True),
+        ({A2UI_EXTENSION: {"visibility": ["app"]}, "ui": {"visibility": ["model", "app"]}}, False, False),
+        ({A2UI_EXTENSION: {"visibility": ["app"]}, "ui": {"visibility": ["model", "app"]}}, True, True),
         ({A2UI_EXTENSION: {"visibility": 123}}, False, False),
         ({"ui": {"visibility": 123}}, False, False),
         ({A2UI_EXTENSION: {"visibility": b"model"}}, False, False),
@@ -167,9 +123,7 @@ def test_mcp_config_rejects_invalid_a2ui_types(invalid_a2ui: Any) -> None:
     ],
 )
 def test_is_model_visible_tool_meta_dual_namespace(
-    meta: "dict[str, Any] | None",
-    include_app_only: bool,
-    expected: bool,
+    meta: "dict[str, Any] | None", include_app_only: bool, expected: bool
 ) -> None:
     """Enforce fail-closed model visibility across both `ui` and `org.a2ui/ui` namespaces."""
     assert is_model_visible_tool_meta(meta, include_app_only=include_app_only) is expected
@@ -177,16 +131,10 @@ def test_is_model_visible_tool_meta_dual_namespace(
 
 @pytest.mark.parametrize(
     ("include_app_only", "expected_names"),
-    [
-        (False, {"visible_tool"}),
-        (True, {"visible_tool", "a2ui_app_tool"}),
-    ],
+    [(False, {"visible_tool"}), (True, {"visible_tool", "a2ui_app_tool"})],
     ids=["exclude_app_only", "include_app_only"],
 )
-def test_mcp_to_tools_filters_a2ui_app_only_tools(
-    include_app_only: bool,
-    expected_names: set[str],
-) -> None:
+def test_mcp_to_tools_filters_a2ui_app_only_tools(include_app_only: bool, expected_names: set[str]) -> None:
     """Verify `mcp_to_tools` filters `_meta['org.a2ui/ui']['visibility'] == ['app']` tools via `is_model_visible_tool_meta`."""
 
     @get(

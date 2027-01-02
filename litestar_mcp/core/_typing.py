@@ -2,9 +2,9 @@
 """Wrapper around library classes for compatibility when libraries are installed."""
 
 import importlib
-from enum import Enum
 from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 
+from msgspec import Struct
 from typing_extensions import TypeVar, dataclass_transform
 
 
@@ -61,10 +61,10 @@ try:
     from pydantic import BaseModel as _RealBaseModel
 
     BaseModel = _RealBaseModel
-    PYDANTIC_INSTALLED = True  # pyright: ignore[reportConstantRedefinition]
+    PYDANTIC_INSTALLED = True
 except ImportError:
     BaseModel = BaseModelStub  # type: ignore[assignment,misc]
-    PYDANTIC_INSTALLED = False  # pyright: ignore[reportConstantRedefinition]
+    PYDANTIC_INSTALLED = False
 
 
 @dataclass_transform()
@@ -78,45 +78,7 @@ class StructStub:
         self.__dict__.update(kwargs)
 
 
-def convert_stub(  # noqa: PLR0913
-    obj: "Any",  # noqa: ARG001
-    type: "Any",  # noqa: A002,ARG001
-    *,
-    strict: "bool" = True,  # noqa: ARG001
-    from_attributes: "bool" = False,  # noqa: ARG001
-    dec_hook: "Any | None" = None,  # noqa: ARG001
-    builtin_types: "Any | None" = None,  # noqa: ARG001
-    str_keys: "bool" = False,  # noqa: ARG001
-) -> "Any":
-    """Placeholder implementation."""
-    return {}
-
-
-class UnsetTypeStub(Enum):
-    """Placeholder enum for msgspec UnsetType."""
-
-    UNSET = "UNSET"
-
-
-UNSET_STUB = UnsetTypeStub.UNSET
-
-try:
-    from msgspec import UNSET as _REAL_UNSET
-    from msgspec import Struct as _RealStruct
-    from msgspec import UnsetType as _RealUnsetType
-    from msgspec import convert as _real_convert
-
-    Struct = _RealStruct
-    UnsetType = _RealUnsetType
-    UNSET = _REAL_UNSET
-    convert = _real_convert
-    MSGSPEC_INSTALLED = True  # pyright: ignore[reportConstantRedefinition]
-except ImportError:
-    Struct = StructStub  # type: ignore[assignment,misc]
-    UnsetType = UnsetTypeStub  # type: ignore[assignment,misc]
-    UNSET = UNSET_STUB  # type: ignore[assignment] # pyright: ignore[reportConstantRedefinition]
-    convert = convert_stub
-    MSGSPEC_INSTALLED = False  # pyright: ignore[reportConstantRedefinition]
+MSGSPEC_INSTALLED = True
 
 
 @dataclass_transform()
@@ -133,21 +95,6 @@ class AttrsInstanceStub:
         return f"{self.__class__.__name__}()"
 
 
-def attrs_asdict_stub(*args: "Any", **kwargs: "Any") -> "dict[str, Any]":  # noqa: ARG001
-    """Placeholder implementation"""
-    return {}
-
-
-def attrs_define_stub(*args: "Any", **kwargs: "Any") -> "Any":  # noqa: ARG001
-    """Placeholder implementation"""
-    return lambda cls: cls  # pyright: ignore[reportUnknownVariableType,reportUnknownLambdaType]
-
-
-def attrs_field_stub(*args: "Any", **kwargs: "Any") -> "Any":  # noqa: ARG001
-    """Placeholder implementation"""
-    return None
-
-
 def attrs_fields_stub(*args: "Any", **kwargs: "Any") -> "tuple[Any, ...]":  # noqa: ARG001
     """Placeholder implementation"""
     return ()
@@ -160,30 +107,21 @@ def attrs_has_stub(*args: "Any", **kwargs: "Any") -> "bool":  # noqa: ARG001
 
 try:
     from attrs import NOTHING as _REAL_ATTRS_NOTHING
-    from attrs import AttrsInstance as _RealAttrsInstance  # pyright: ignore
-    from attrs import asdict as _real_attrs_asdict
-    from attrs import define as _real_attrs_define
-    from attrs import field as _real_attrs_field
+    from attrs import AttrsInstance as _RealAttrsInstance
     from attrs import fields as _real_attrs_fields
     from attrs import has as _real_attrs_has
 
     AttrsInstance = _RealAttrsInstance
-    attrs_asdict = _real_attrs_asdict
-    attrs_define = _real_attrs_define
-    attrs_field = _real_attrs_field
     attrs_fields = _real_attrs_fields
     attrs_has = _real_attrs_has
     attrs_nothing: Any = _REAL_ATTRS_NOTHING
-    ATTRS_INSTALLED = True  # pyright: ignore[reportConstantRedefinition]
+    ATTRS_INSTALLED = True
 except ImportError:
     AttrsInstance = AttrsInstanceStub  # type: ignore[misc]
-    attrs_asdict = attrs_asdict_stub
-    attrs_define = attrs_define_stub
-    attrs_field = attrs_field_stub
     attrs_fields = attrs_fields_stub
     attrs_has = attrs_has_stub  # type: ignore[assignment]
     attrs_nothing = object()
-    ATTRS_INSTALLED = False  # pyright: ignore[reportConstantRedefinition]
+    ATTRS_INSTALLED = False
 
 
 class DishkaDependencyKeyStub:
@@ -290,23 +228,9 @@ def _load_asyncapi_symbols() -> "tuple[bool, str, Any, Any, Any]":
     return (True, opt_key, metadata, message_def, operation_def)
 
 
-(
-    ASYNCAPI_INSTALLED,
-    ASYNCAPI_OPT_KEY,
-    AsyncAPIMetadata,
-    AsyncAPIMessageDefinition,
-    AsyncAPIOperationDefinition,
-) = _load_asyncapi_symbols()
-
-
-class EmptyEnum(Enum):
-    """A sentinel enum used as placeholder."""
-
-    EMPTY = 0
-
-
-EmptyType = Literal[EmptyEnum.EMPTY] | UnsetType
-Empty = EmptyEnum.EMPTY
+(ASYNCAPI_INSTALLED, ASYNCAPI_OPT_KEY, AsyncAPIMetadata, AsyncAPIMessageDefinition, AsyncAPIOperationDefinition) = (
+    _load_asyncapi_symbols()
+)
 
 
 __all__ = (
@@ -317,8 +241,6 @@ __all__ = (
     "DISHKA_INSTALLED",
     "MSGSPEC_INSTALLED",
     "PYDANTIC_INSTALLED",
-    "UNSET",
-    "UNSET_STUB",
     "AsyncAPIMessageDefinition",
     "AsyncAPIMessageDefinitionStub",
     "AsyncAPIMetadata",
@@ -332,28 +254,15 @@ __all__ = (
     "DataclassProtocol",
     "DishkaDependencyKey",
     "DishkaDependencyKeyStub",
-    "Empty",
-    "EmptyEnum",
-    "EmptyType",
     "Struct",
     "StructStub",
     "T",
     "T_co",
-    "UnsetType",
-    "UnsetTypeStub",
-    "attrs_asdict",
-    "attrs_asdict_stub",
-    "attrs_define",
-    "attrs_define_stub",
-    "attrs_field",
-    "attrs_field_stub",
     "attrs_fields",
     "attrs_fields_stub",
     "attrs_has",
     "attrs_has_stub",
     "attrs_nothing",
-    "convert",
-    "convert_stub",
     "dishka_inject",
     "dishka_inject_stub",
 )

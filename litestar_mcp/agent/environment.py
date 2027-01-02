@@ -14,16 +14,11 @@ from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.core.exceptions import LitestarMCPError
 
 if TYPE_CHECKING:
-    from typing_extensions import Self
+    from typing import Self
 
     from litestar_mcp.core.context import ToolContext
 
-__all__ = (
-    "AgentEnvironment",
-    "EnvironmentAccessError",
-    "EnvironmentScope",
-    "LocalEnvironment",
-)
+__all__ = ("AgentEnvironment", "EnvironmentAccessError", "EnvironmentScope", "LocalEnvironment")
 
 EnvironmentScope = Literal["shared", "user", "session"]
 
@@ -96,12 +91,7 @@ def _assert_not_symlink_dir(path: "Path", label: "str") -> "None":
         raise EnvironmentAccessError(msg)
 
 
-def _ensure_workspace_directory(
-    scoped_root: "Path",
-    parent_bound: "Path",
-    *,
-    create: "bool",
-) -> "Path":
+def _ensure_workspace_directory(scoped_root: "Path", parent_bound: "Path", *, create: "bool") -> "Path":
     """Create or verify the scoped workspace directory and confirm containment."""
     _assert_not_symlink_dir(scoped_root, "workspace root")
     if create:
@@ -263,10 +253,7 @@ class LocalEnvironment:
         return self
 
     async def __aexit__(
-        self,
-        exc_type: "type[BaseException] | None",
-        exc_val: "BaseException | None",
-        exc_tb: "object",
+        self, exc_type: "type[BaseException] | None", exc_val: "BaseException | None", exc_tb: "object"
     ) -> "None":
         """Release workspace resources on exit."""
         await self.release()

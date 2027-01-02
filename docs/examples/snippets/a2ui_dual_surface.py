@@ -47,28 +47,19 @@ surface = UISurface(
                     Text(id="health_summary", text=DataBinding("/summary"), variant="h2"),
                     Table(
                         id="health_table",
-                        columns=(
-                            TableColumn(key="name", label="Service"),
-                            TableColumn(key="status", label="Status"),
-                        ),
+                        columns=(TableColumn(key="name", label="Service"), TableColumn(key="status", label="Status")),
                         rows=DataBinding("/items"),
                     ),
                     Button(
                         id="refresh_button",
                         label="Refresh",
-                        action=CallMcpToolAction(
-                            name="service_health",
-                            target_data_path="/",
-                        ),
+                        action=CallMcpToolAction(name="service_health", target_data_path="/"),
                     ),
                 ),
             ),
         ),
     ),
-    data_model={
-        "summary": "All services operational",
-        "items": [{"name": "api", "status": "healthy"}],
-    },
+    data_model={"summary": "All services operational", "items": [{"name": "api", "status": "healthy"}]},
 )
 
 mcp_plugin = LitestarMCP()
@@ -85,10 +76,7 @@ dual_ui_meta = register_dual_ui_surface(mcp_plugin, surface, include_data_model=
 @get("/ui/service-health", sync_to_thread=False)
 def service_health() -> ServiceHealthReport:
     """Return typed service health metrics matching the surface bindings."""
-    return ServiceHealthReport(
-        summary="All services operational",
-        items=[ServiceItem(name="api", status="healthy")],
-    )
+    return ServiceHealthReport(summary="All services operational", items=[ServiceItem(name="api", status="healthy")])
 
 
 app = Litestar(route_handlers=[service_health], plugins=[mcp_plugin])

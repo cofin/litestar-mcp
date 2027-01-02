@@ -1,22 +1,100 @@
 """Shared outbound MCP client transport protocol and cursor-pagination mixin."""
 
+import asyncio
+import contextlib
+import math
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
+from litestar.exceptions import SerializationException
+
+from litestar_mcp.core.serialization import decode_json
+from litestar_mcp.mcp._network import URLPolicyError
 from litestar_mcp.mcp.client import MCPClientError
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    import logging
+    from collections.abc import Awaitable, Mapping
+    from typing import NoReturn, Self
 
-    from typing_extensions import Self
+    import httpx
 
-__all__ = (
-    "BaseMCPClientTransport",
-    "MCPClientTransport",
-    "extract_tool_call_result",
-)
+__all__ = ("BaseMCPClientTransport", "MCPClientTransport", "extract_tool_call_result")
 
 _MAX_PAGINATION_PAGES = 1000
+
+
+def _validate_positive_int(value: "Any", *, field_name: "str") -> "int":
+    """Validate that `value` is a positive non-boolean integer."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        msg = f"{field_name} must be a positive integer"
+        raise ValueError(msg)
+    return value
+
+
+def _validate_positive_finite(value: "Any", *, field_name: "str") -> "float":
+    """Validate that `value` is a positive finite non-boolean number."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0:
+        msg = f"{field_name} must be a positive finite number"
+        raise ValueError(msg)
+    return float(value)
+
+
+def _validate_no_control_breaks(value: "str", *, label: "str") -> "None":
+    """Reject NUL bytes and CR/LF line breaks in `value`."""
+    if "\x00" in value or "\r" in value or "\n" in value:
+        msg = f"{label} must not contain NUL or CR/LF characters"
+        raise ValueError(msg)
+
+
+async def _run_async_notification(outcome: "Awaitable[None]", method: "Any", logger: "logging.Logger") -> "None":
+    """Await an async notification handler while isolating user exceptions from the reader loop."""
+    try:
+        await outcome
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("Async notification handler raised while processing %r", method)
+
+
+def _build_jsonrpc_error(error_payload: "Any") -> "MCPClientError":
+    """Convert a JSON-RPC 2.0 `error` object into `MCPClientError`."""
+    if isinstance(error_payload, dict):
+        raw_code = error_payload.get("code")
+        code = raw_code if isinstance(raw_code, int) and not isinstance(raw_code, bool) else None
+        return MCPClientError(str(error_payload.get("message", "MCP error")), code=code, data=error_payload.get("data"))
+    return MCPClientError(str(error_payload))
+
+
+def _raise_for_redirect(
+    response: "httpx.Response",
+    *,
+    label: "str",
+    error_cls: "type[Exception]" = URLPolicyError,
+    context: "str | None" = None,
+) -> "NoReturn":
+    """Raise `error_cls` describing a refused HTTP 3xx redirect response."""
+    location = response.headers.get("location", "")
+    msg = f"{label} refused HTTP {response.status_code} redirect"
+    if context:
+        msg = f"{msg} while {context}"
+    if location:
+        msg = f"{msg} to {location!r}"
+    raise error_cls(msg)
+
+
+def _raise_for_sse_http_error(status_code: "int", raw_body: "bytes", *, message: "str") -> "NoReturn":
+    """Raise `MCPClientError` for HTTP `>= 400` responses when opening an SSE stream."""
+    err_body: Any = None
+    if raw_body:
+        with contextlib.suppress(SerializationException, ValueError, TypeError):
+            err_body = decode_json(raw_body)
+    if isinstance(err_body, dict) and isinstance(err_body.get("error"), dict):
+        err = _build_jsonrpc_error(err_body["error"])
+        msg = f"HTTP {status_code}: {err}"
+        raise MCPClientError(msg, code=err.code, data=err.data)
+    msg = f"HTTP {status_code} {message}"
+    raise MCPClientError(msg)
 
 
 @runtime_checkable
@@ -177,10 +255,7 @@ class BaseMCPClientTransport:
         return None
 
     async def _paginate(
-        self,
-        method: "str",
-        item_key: "str",
-        base_params: "Mapping[str, Any] | None" = None,
+        self, method: "str", item_key: "str", base_params: "Mapping[str, Any] | None" = None
     ) -> "list[dict[str, Any]]":
         """Collect all pages for a cursor-paginated MCP method with cycle and page caps."""
         collected: list[dict[str, Any]] = []

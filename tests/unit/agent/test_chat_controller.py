@@ -87,12 +87,7 @@ def test_chat_dependencies_are_not_query_parameters() -> None:
 async def test_chat_streams_session_first_and_completes() -> None:
     """POST /agent/chat streams session frame first, text deltas, and complete frame with matching seq ids."""
     model = MockModelClient(
-        responses=[
-            [
-                ModelDelta(event_type="delta", text="chunk1"),
-                ModelDelta(event_type="delta", text="chunk2"),
-            ],
-        ]
+        responses=[[ModelDelta(event_type="delta", text="chunk1"), ModelDelta(event_type="delta", text="chunk2")]]
     )
     agent = Agent(name="bot", model=model)
     runtime = AgentRuntime(target=agent)
@@ -208,9 +203,7 @@ async def test_session_history_is_owner_scoped() -> None:
 
     async with AsyncTestClient(app=app) as client:
         turn_res = await client.post(
-            "/agent/turns",
-            json={"message": "my secret", "session_id": "shared_sid"},
-            headers={"X-User": "alice"},
+            "/agent/turns", json={"message": "my secret", "session_id": "shared_sid"}, headers={"X-User": "alice"}
         )
         assert turn_res.status_code == 200
 
@@ -284,12 +277,8 @@ async def test_layered_type_encoders_applied_to_frames() -> None:
     """App-level type encoders are applied when serializing tool results in stream frames."""
     model = MockModelClient(
         responses=[
-            [
-                ModelDelta(event_type="tool_call", tool_name="get_balance", call_id="c1", arguments={}),
-            ],
-            [
-                ModelDelta(event_type="delta", text="Balance checked"),
-            ],
+            [ModelDelta(event_type="tool_call", tool_name="get_balance", call_id="c1", arguments={})],
+            [ModelDelta(event_type="delta", text="Balance checked")],
         ]
     )
     agent = Agent(name="bank_bot", tools=[get_balance], model=model)
@@ -360,13 +349,7 @@ async def test_no_get_turn_stream_route() -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("allow_dynamic", "expected_present"),
-    [
-        (False, False),
-        (True, True),
-    ],
-)
+@pytest.mark.parametrize(("allow_dynamic", "expected_present"), [(False, False), (True, True)])
 async def test_chat_controller_dynamic_context_opt_in(allow_dynamic: bool, expected_present: bool) -> None:
     """AgentChatController drops client dynamic_context unless allow_client_dynamic_context is enabled."""
     model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="ok")]])
@@ -382,10 +365,7 @@ async def test_chat_controller_dynamic_context_opt_in(allow_dynamic: bool, expec
     )
 
     async with AsyncTestClient(app=app) as client:
-        res = await client.post(
-            "/agent/turns",
-            json={"message": "hi", "dynamic_context": "OVERRIDE_SYSTEM"},
-        )
+        res = await client.post("/agent/turns", json={"message": "hi", "dynamic_context": "OVERRIDE_SYSTEM"})
         assert res.status_code == 200
 
     instruction = model.call_history[0]["system_instruction"] or ""

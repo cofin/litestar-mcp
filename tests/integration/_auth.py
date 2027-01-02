@@ -6,7 +6,7 @@ module; everything here is strictly for tests.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import jwt
@@ -55,7 +55,7 @@ def mint_access_token(
     Returns:
         The encoded JWT string.
     """
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     payload: dict[str, Any] = {
         "sub": subject,
         "iss": issuer,
@@ -99,18 +99,14 @@ def build_oauth_backend() -> "OAuth2PasswordBearerAuth[AuthenticatedUser, Token]
 
 
 VALID_TOKEN = mint_access_token(subject="integration-user", scopes=["mcp:read", "mcp:write"])
-EXPIRED_TOKEN = mint_access_token(
-    subject="integration-user",
-    scopes=["mcp:read"],
-    expires_in=-60,
-)
+EXPIRED_TOKEN = mint_access_token(subject="integration-user", scopes=["mcp:read"], expires_in=-60)
 FORGED_TOKEN = jwt.encode(
     {
         "sub": "attacker",
         "iss": ISSUER,
         "aud": AUDIENCE,
-        "iat": int(datetime.now(tz=timezone.utc).timestamp()),
-        "exp": int((datetime.now(tz=timezone.utc) + timedelta(seconds=3600)).timestamp()),
+        "iat": int(datetime.now(tz=UTC).timestamp()),
+        "exp": int((datetime.now(tz=UTC) + timedelta(seconds=3600)).timestamp()),
     },
     "wrong-secret-used-to-sign-this-forged-token",
     algorithm="HS256",

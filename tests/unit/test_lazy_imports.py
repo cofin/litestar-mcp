@@ -156,8 +156,7 @@ def test_providers_package_lazy_exports_and_unknown_attribute() -> None:
 
         missing_attr = "MissingProvider"
         with pytest.raises(
-            AttributeError,
-            match=r"module 'litestar_mcp\.agent\.providers' has no attribute 'MissingProvider'",
+            AttributeError, match=r"module 'litestar_mcp\.agent\.providers' has no attribute 'MissingProvider'"
         ):
             getattr(providers_pkg, missing_attr)
     finally:
@@ -234,9 +233,12 @@ def test_root_import_keeps_acp_and_websockets_lazy(export_name: str) -> None:
 
 
 def _is_oauth_isolation_module(name: str) -> bool:
-    return name in {"litestar_mcp", "jwt", "cryptography"} or name.startswith(
-        ("litestar_mcp.acp", "litestar_mcp.mcp", "jwt.", "cryptography.")
-    )
+    return name in {"litestar_mcp", "jwt", "cryptography"} or name.startswith((
+        "litestar_mcp.acp",
+        "litestar_mcp.mcp",
+        "jwt.",
+        "cryptography.",
+    ))
 
 
 @pytest.mark.parametrize(
@@ -389,9 +391,13 @@ def test_jwt_verifier_defers_pyjwt_import_until_instantiation() -> None:
 
 
 def _is_middleware_or_validator_isolation_module(name: str) -> bool:
-    return name in {"litestar_mcp", "opentelemetry", "jwt", "cryptography"} or name.startswith(
-        ("litestar_mcp.acp", "litestar_mcp.mcp", "opentelemetry.", "jwt.", "cryptography.")
-    )
+    return name in {"litestar_mcp", "opentelemetry", "jwt", "cryptography"} or name.startswith((
+        "litestar_mcp.acp",
+        "litestar_mcp.mcp",
+        "opentelemetry.",
+        "jwt.",
+        "cryptography.",
+    ))
 
 
 @pytest.mark.parametrize(
@@ -490,14 +496,7 @@ def test_mcp_package_lazy_middleware_exports(export_name: str) -> None:
         sys.modules.update(saved_modules)
 
 
-@pytest.mark.parametrize(
-    "export_name",
-    [
-        "ReadinessReport",
-        "ValidationIssue",
-        "validate_mcp_readiness",
-    ],
-)
+@pytest.mark.parametrize("export_name", ["ReadinessReport", "ValidationIssue", "validate_mcp_readiness"])
 def test_root_import_keeps_validator_lazy(export_name: str) -> None:
     """Importing litestar_mcp resolves validator exports lazily without importing opentelemetry, jwt, or cryptography."""
     saved_modules = {
@@ -743,19 +742,17 @@ def _is_transports_isolation_module(name: str) -> bool:
         "jwt",
         "cryptography",
         "google.genai",
-    } or name.startswith(
-        (
-            "litestar_mcp.mcp.transports.",
-            "litestar_mcp.acp",
-            "litestar_mcp.a2a",
-            "a2a.",
-            "websockets.",
-            "opentelemetry.",
-            "jwt.",
-            "cryptography.",
-            "google.genai.",
-        )
-    )
+    } or name.startswith((
+        "litestar_mcp.mcp.transports.",
+        "litestar_mcp.acp",
+        "litestar_mcp.a2a",
+        "a2a.",
+        "websockets.",
+        "opentelemetry.",
+        "jwt.",
+        "cryptography.",
+        "google.genai.",
+    ))
 
 
 def _is_composition_or_transport_isolation_module(name: str) -> bool:
@@ -775,21 +772,19 @@ def _is_composition_or_transport_isolation_module(name: str) -> bool:
         "jwt",
         "cryptography",
         "google.genai",
-    } or name.startswith(
-        (
-            "litestar_mcp.mcp.transports.",
-            "litestar_mcp.acp",
-            "litestar_mcp.a2a",
-            "litestar_mcp.agent",
-            "litestar_mcp.queues",
-            "a2a.",
-            "websockets.",
-            "opentelemetry.",
-            "jwt.",
-            "cryptography.",
-            "google.genai.",
-        )
-    )
+    } or name.startswith((
+        "litestar_mcp.mcp.transports.",
+        "litestar_mcp.acp",
+        "litestar_mcp.a2a",
+        "litestar_mcp.agent",
+        "litestar_mcp.queues",
+        "a2a.",
+        "websockets.",
+        "opentelemetry.",
+        "jwt.",
+        "cryptography.",
+        "google.genai.",
+    ))
 
 
 @pytest.mark.parametrize(
@@ -866,8 +861,7 @@ def test_transports_package_unknown_attribute_raises_attribute_error(missing_att
     import litestar_mcp.mcp.transports as transports_pkg
 
     with pytest.raises(
-        AttributeError,
-        match=rf"module 'litestar_mcp\.mcp\.transports' has no attribute '{missing_attr}'",
+        AttributeError, match=rf"module 'litestar_mcp\.mcp\.transports' has no attribute '{missing_attr}'"
     ):
         getattr(transports_pkg, missing_attr)
 
@@ -1051,22 +1045,20 @@ def _is_completion_or_elicitation_isolation_module(name: str) -> bool:
         "cryptography",
         "google.genai",
         "pydantic",
-    } or name.startswith(
-        (
-            "litestar_mcp.acp",
-            "litestar_mcp.a2a",
-            "litestar_mcp.queues",
-            "uvicorn.",
-            "granian.",
-            "a2a.",
-            "websockets.",
-            "opentelemetry.",
-            "jwt.",
-            "cryptography.",
-            "google.genai.",
-            "pydantic.",
-        )
-    )
+    } or name.startswith((
+        "litestar_mcp.acp",
+        "litestar_mcp.a2a",
+        "litestar_mcp.queues",
+        "uvicorn.",
+        "granian.",
+        "a2a.",
+        "websockets.",
+        "opentelemetry.",
+        "jwt.",
+        "cryptography.",
+        "google.genai.",
+        "pydantic.",
+    ))
 
 
 @pytest.mark.parametrize(("export_name", "module_path"), _COMPLETION_AND_ELICITATION_EXPORTS)
@@ -1156,13 +1148,7 @@ def _is_agent_classifier_isolation_module(name: str) -> bool:
         "litestar_mcp.agent.models",
         "google.genai",
         "google.auth",
-    } or name.startswith(
-        (
-            "litestar_mcp.agent.classifiers",
-            "google.genai.",
-            "google.auth.",
-        )
-    )
+    } or name.startswith(("litestar_mcp.agent.classifiers", "google.genai.", "google.auth."))
 
 
 def test_agent_package_import_keeps_classifiers_models_and_google_unloaded() -> None:
@@ -1215,11 +1201,9 @@ def test_agent_classifier_reexports_keep_google_unloaded(symbol: str) -> None:
 
 
 def _is_agent_workflow_isolation_module(name: str) -> bool:
-    return name in {
-        "litestar_mcp.agent",
-        "litestar_mcp.agent.workflow",
-        "opentelemetry",
-    } or name.startswith("opentelemetry.")
+    return name in {"litestar_mcp.agent", "litestar_mcp.agent.workflow", "opentelemetry"} or name.startswith(
+        "opentelemetry."
+    )
 
 
 def test_agent_workflow_reexports_keep_workflow_and_otel_lazy() -> None:
@@ -1269,8 +1253,7 @@ def test_classifiers_package_lazy_exports_and_unknown_attribute() -> None:
 
         missing_attr = "MissingClassifier"
         with pytest.raises(
-            AttributeError,
-            match=r"module 'litestar_mcp\.agent\.classifiers' has no attribute 'MissingClassifier'",
+            AttributeError, match=r"module 'litestar_mcp\.agent\.classifiers' has no attribute 'MissingClassifier'"
         ):
             getattr(classifiers_pkg, missing_attr)
 
@@ -1321,15 +1304,7 @@ def _is_agent_hook_or_provider_isolation_module(name: str) -> bool:
         "google.auth",
         "litestar_queues",
         "a2a",
-    } or name.startswith(
-        (
-            "litestar_mcp.agent.providers.",
-            "google.genai.",
-            "google.auth.",
-            "litestar_queues.",
-            "a2a.",
-        )
-    )
+    } or name.startswith(("litestar_mcp.agent.providers.", "google.genai.", "google.auth.", "litestar_queues.", "a2a."))
 
 
 def test_agent_package_import_keeps_runtime_hooks_providers_and_extras_unloaded() -> None:
@@ -1424,14 +1399,7 @@ def _is_agent_bridge_or_environment_isolation_module(name: str) -> bool:
         "litestar_mcp.a2a",
         "google.genai",
         "a2a",
-    } or name.startswith(
-        (
-            "litestar_mcp.agent.bridges.",
-            "litestar_mcp.a2a.",
-            "google.genai.",
-            "a2a.",
-        )
-    )
+    } or name.startswith(("litestar_mcp.agent.bridges.", "litestar_mcp.a2a.", "google.genai.", "a2a."))
 
 
 @pytest.mark.parametrize(
@@ -1512,9 +1480,29 @@ def test_base_import_and_app_creation_without_click_rich_or_uvicorn() -> None:
         """
     )
     completed = subprocess.run(  # noqa: S603
-        [sys.executable, "-c", script],
-        check=False,
-        capture_output=True,
-        text=True,
+        [sys.executable, "-c", script], check=False, capture_output=True, text=True
+    )
+    assert completed.returncode == 0, completed.stderr or completed.stdout
+
+
+def test_base_import_and_app_creation_do_not_eagerly_load_httpx_or_cli() -> None:
+    """Core imports and Litestar(plugins=[LitestarMCP()]) stay free of httpx, stdio, click, rich, and uvicorn."""
+    script = textwrap.dedent(
+        """
+        import sys
+        from litestar import Litestar
+        import litestar_mcp
+        from litestar_mcp import LitestarMCP
+
+        app = Litestar(plugins=[LitestarMCP()])
+        assert app is not None
+        for forbidden in ("httpx", "litestar_mcp.mcp.stdio", "click", "rich", "rich_click", "uvicorn"):
+            assert forbidden not in sys.modules, f"Unexpected eager import: {forbidden}"
+
+        assert litestar_mcp.MCPStdioContext.__name__ == "MCPStdioContext"
+        """
+    )
+    completed = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", script], check=False, capture_output=True, text=True
     )
     assert completed.returncode == 0, completed.stderr or completed.stdout

@@ -56,10 +56,7 @@ def jsonrpc_app() -> "Litestar":
         """Application configuration."""
         return {"debug": True}
 
-    return Litestar(
-        route_handlers=[list_users, get_config],
-        plugins=[LitestarMCP(MCPConfig())],
-    )
+    return Litestar(route_handlers=[list_users, get_config], plugins=[LitestarMCP(MCPConfig())])
 
 
 @pytest.fixture
@@ -179,9 +176,7 @@ class TestServerDiscover:
 class TestPing:
     def test_ping_returns_empty_result(self, client: "TestClient[Any]") -> "None":
         resp = client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "id": 1, "method": "ping"},
-            headers={"MCP-Protocol-Version": "2025-06-18"},
+            "/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}, headers={"MCP-Protocol-Version": "2025-06-18"}
         )
         result = resp.json()
         assert "result" in result
@@ -265,9 +260,7 @@ class TestToolsCall:
         app = Litestar(route_handlers=[strict_tool], plugins=[LitestarMCP(MCPConfig())])
         with TestClient(app=app) as client:
             result = _rpc(
-                client,
-                "tools/call",
-                {"name": "strict_tool", "arguments": {"name": "Alice", "unexpected": True}},
+                client, "tools/call", {"name": "strict_tool", "arguments": {"name": "Alice", "unexpected": True}}
             )
             assert "result" in result
             assert result["result"]["isError"] is True
@@ -456,10 +449,7 @@ def test_parse_request_distinguishes_explicit_null_id_from_notification() -> "No
     assert req_notif.is_notification is True
 
 
-@pytest.mark.parametrize(
-    "bad_cursor",
-    ["", "!!MA==", "LTE=", " " * 70, "MV8wMDA=", "ICs0MiAK", "2aHYog=="],
-)
+@pytest.mark.parametrize("bad_cursor", ["", "!!MA==", "LTE=", " " * 70, "MV8wMDA=", "ICs0MiAK", "2aHYog=="])
 def test_decode_cursor_rejects_malformed_inputs(bad_cursor: "str") -> "None":
     """decode_cursor enforces canonical ASCII-digit base64 encoding and length cap."""
     assert decode_cursor(encode_cursor(42)) == 42
@@ -500,10 +490,7 @@ async def test_router_middleware_executes_outer_to_inner_and_unwinds() -> "None"
             self._label = label
 
         async def __call__(
-            self,
-            request: "JSONRPCRequest",
-            context: "Any",
-            call_next: "DispatchNext",
+            self, request: "JSONRPCRequest", context: "Any", call_next: "DispatchNext"
         ) -> "dict[str, Any] | None":
             events.append(f"{self._label}:before")
             response = await call_next(request, context)
@@ -537,9 +524,7 @@ async def test_router_middleware_short_circuits_and_modifies_response() -> "None
     called: list[str] = []
 
     async def mutating_outer(
-        request: "JSONRPCRequest",
-        context: "Any",
-        call_next: "DispatchNext",
+        request: "JSONRPCRequest", context: "Any", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         called.append("outer")
         response = await call_next(request, context)
@@ -547,17 +532,13 @@ async def test_router_middleware_short_circuits_and_modifies_response() -> "None
         return {**response, "mutated": True}
 
     async def caching_middle(
-        request: "JSONRPCRequest",
-        context: "Any",
-        call_next: "DispatchNext",
+        request: "JSONRPCRequest", context: "Any", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         called.append("cache")
         return {"jsonrpc": "2.0", "id": request.id, "result": {"cached": True}}
 
     async def skipped_inner(
-        request: "JSONRPCRequest",
-        context: "Any",
-        call_next: "DispatchNext",
+        request: "JSONRPCRequest", context: "Any", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         called.append("inner")
         return await call_next(request, context)
@@ -582,9 +563,7 @@ async def test_router_middleware_observes_raw_exceptions_and_supports_retry() ->
     seen_contexts: list[Any] = []
 
     async def retry_middleware(
-        request: "JSONRPCRequest",
-        context: "Any",
-        call_next: "DispatchNext",
+        request: "JSONRPCRequest", context: "Any", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         try:
             return await call_next(request, context)
@@ -625,17 +604,12 @@ async def test_router_middleware_observes_raw_exceptions_and_supports_retry() ->
     ],
 )
 async def test_router_middleware_error_conversion_and_notifications(
-    is_notification: "bool",
-    raise_kind: "str",
-    expected_code: "int | None",
-    expected_data: "dict[str, Any] | None",
+    is_notification: "bool", raise_kind: "str", expected_code: "int | None", expected_data: "dict[str, Any] | None"
 ) -> "None":
     """JSONRPCErrorException and uncaught ValueError convert uniformly for requests and return None for notifications."""
 
     async def error_middleware(
-        request: "JSONRPCRequest",
-        context: "Any",
-        call_next: "DispatchNext",
+        request: "JSONRPCRequest", context: "Any", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         if raise_kind == "jsonrpc_mw":
             raise JSONRPCErrorException(
@@ -655,10 +629,7 @@ async def test_router_middleware_error_conversion_and_notifications(
     router = JSONRPCRouter(middleware=[error_middleware])
     router.register("test/errors", handler)
     req = JSONRPCRequest(
-        jsonrpc="2.0",
-        id=None if is_notification else 3,
-        method="test/errors",
-        has_id=not is_notification,
+        jsonrpc="2.0", id=None if is_notification else 3, method="test/errors", has_id=not is_notification
     )
     resp = await router.dispatch(req, cast("Any", object()))
 
@@ -677,9 +648,7 @@ async def test_router_middleware_propagates_cancelled_error(raise_in: "str") -> 
     """asyncio.CancelledError propagates untouched out of dispatch."""
 
     async def passthrough_or_cancel(
-        request: "JSONRPCRequest",
-        context: "Any",
-        call_next: "DispatchNext",
+        request: "JSONRPCRequest", context: "Any", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         if raise_in == "middleware":
             raise asyncio.CancelledError
@@ -736,10 +705,7 @@ async def test_router_middleware_propagates_cancelled_error(raise_in: "str") -> 
     ],
 )
 async def test_router_empty_middleware_preserves_dispatch_semantics(
-    method: "str",
-    is_notification: "bool",
-    handler_mode: "str",
-    expected: "dict[str, Any] | None",
+    method: "str", is_notification: "bool", handler_mode: "str", expected: "dict[str, Any] | None"
 ) -> "None":
     """Empty middleware=() preserves exact dispatch responses across all outcomes."""
 
@@ -753,11 +719,6 @@ async def test_router_empty_middleware_preserves_dispatch_semantics(
 
     router = JSONRPCRouter()
     router.register("test/ok", handler)
-    req = JSONRPCRequest(
-        jsonrpc="2.0",
-        id=None if is_notification else 11,
-        method=method,
-        has_id=not is_notification,
-    )
+    req = JSONRPCRequest(jsonrpc="2.0", id=None if is_notification else 11, method=method, has_id=not is_notification)
     resp = await router.dispatch(req, cast("Any", object()))
     assert resp == expected

@@ -10,7 +10,7 @@ Run over stdio for editor or CLI ACP clients::
 """
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard]>=2.0",
 #   "litestar-mcp",
@@ -35,16 +35,9 @@ def build_app() -> Litestar:
         description="Helpful coding assistant exposed over ACP.",
         instructions="Answer user prompts concisely.",
     )
-    model = MockModelClient(
-        responses=[[ModelDelta(event_type="delta", text="Hello from Litestar ACP!")]],
-    )
-    acp_config = ACPConfig(
-        path="/acp",
-        allowed_hosts=("testserver.local", "testserver", "localhost", "localhost:*"),
-    )
-    app = Litestar(
-        plugins=[LitestarACP(agent, config=acp_config, default_model=model)],
-    )
+    model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="Hello from Litestar ACP!")]])
+    acp_config = ACPConfig(path="/acp", allowed_hosts=("testserver.local", "testserver", "localhost", "localhost:*"))
+    app = Litestar(plugins=[LitestarACP(agent, config=acp_config, default_model=model)])
     # --8<-- [end:server]
     return app
 
@@ -57,17 +50,13 @@ def build_http_app() -> Litestar:
         description="Helpful coding assistant exposed over ACP Streamable HTTP.",
         instructions="Answer user prompts concisely.",
     )
-    model = MockModelClient(
-        responses=[[ModelDelta(event_type="delta", text="Hello from Litestar ACP HTTP!")]],
-    )
+    model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="Hello from Litestar ACP HTTP!")]])
     http_config = ACPConfig(
         path="/acp",
         enable_http_transport=True,
         allowed_hosts=("testserver.local", "testserver", "localhost", "localhost:*"),
     )
-    http_app = Litestar(
-        plugins=[LitestarACP(agent, config=http_config, default_model=model)],
-    )
+    http_app = Litestar(plugins=[LitestarACP(agent, config=http_config, default_model=model)])
     # --8<-- [end:http_transport]
     return http_app
 
@@ -82,11 +71,7 @@ async def run_stdio_client(workspace: Path, prompt_text: str) -> dict[str, Any]:
     """
     fs_handler = WorkspaceFilesystemHandler(root=workspace)
     command = ["litestar", "--app", "docs.examples.acp.main:app", "acp", "stdio"]
-    async with ACPClient.from_subprocess(
-        command,
-        fs_handler=fs_handler,
-        terminal_handler=None,
-    ) as client:
+    async with ACPClient.from_subprocess(command, fs_handler=fs_handler, terminal_handler=None) as client:
         await client.initialize()
         session = await client.new_session(cwd=str(workspace))
         return await client.prompt(session["sessionId"], prompt_text)

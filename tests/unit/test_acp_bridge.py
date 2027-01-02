@@ -17,11 +17,7 @@ from litestar import Litestar
 from litestar.cli._utils import LitestarEnv
 
 from litestar_mcp.acp import ACPConfig, LitestarACP
-from litestar_mcp.acp.bridge import (
-    DEFAULT_ACP_MAX_MESSAGE_BYTES,
-    run_acp_bridge,
-    run_acp_ws_bridge,
-)
+from litestar_mcp.acp.bridge import DEFAULT_ACP_MAX_MESSAGE_BYTES, run_acp_bridge, run_acp_ws_bridge
 from litestar_mcp.acp.cli import acp_group
 from litestar_mcp.agent.models import MockModelClient
 from litestar_mcp.agent.spec import Agent
@@ -92,18 +88,12 @@ class _FakeWebSocket:
         await self._out_send.aclose()
 
 
-def _make_fake_connector(
-    ws: _FakeWebSocket,
-    captured: dict[str, Any],
-) -> Callable[..., Any]:
+def _make_fake_connector(ws: _FakeWebSocket, captured: dict[str, Any]) -> Callable[..., Any]:
     """Create a fake `connect_fn` capturing call arguments and yielding `ws`."""
 
     @contextlib.asynccontextmanager
     async def _connect(
-        url: str,
-        *,
-        additional_headers: dict[str, str] | None = None,
-        max_size: int | None = None,
+        url: str, *, additional_headers: dict[str, str] | None = None, max_size: int | None = None
     ) -> AsyncIterator[_FakeWebSocket]:
         captured["url"] = url
         captured["headers"] = dict(additional_headers or {})
@@ -290,10 +280,7 @@ def test_auth_header_injection_from_token_provider(is_async_provider: bool) -> N
             connect_fn=_make_fake_connector(ws, captured),
         )
         assert code == 0
-        assert captured["headers"] == {
-            "X-Tenant": "acme",
-            "X-Api-Auth": "Token test-token-placeholder",
-        }
+        assert captured["headers"] == {"X-Tenant": "acme", "X-Api-Auth": "Token test-token-placeholder"}
 
     anyio.run(_scenario)
 
@@ -378,9 +365,7 @@ def _make_acp_env(*, path: str = "/acp", host: str | None = None, port: int | No
     ],
 )
 def test_cli_bridge_options_forwarding(
-    monkeypatch: pytest.MonkeyPatch,
-    extra_args: list[str],
-    expected_url: str,
+    monkeypatch: pytest.MonkeyPatch, extra_args: list[str], expected_url: str
 ) -> None:
     """Litestar acp bridge resolves URLs, headers, auth options, and max message size."""
     captured: dict[str, Any] = {}
@@ -452,30 +437,10 @@ def test_cli_bearer_cmd_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
             2,
             "mutually exclusive",
         ),
-        (
-            ["--header", "MalformedHeader"],
-            None,
-            2,
-            "Name: value",
-        ),
-        (
-            ["--header", ": empty-name"],
-            None,
-            2,
-            "Header name cannot be empty",
-        ),
-        (
-            ["--bearer-env", "ACP_MISSING_TOKEN_VAR"],
-            None,
-            1,
-            "not set",
-        ),
-        (
-            ["--bearer-env", "ACP_NEWLINE_TOKEN"],
-            "line1\nline2",
-            1,
-            "newline",
-        ),
+        (["--header", "MalformedHeader"], None, 2, "Name: value"),
+        (["--header", ": empty-name"], None, 2, "Header name cannot be empty"),
+        (["--bearer-env", "ACP_MISSING_TOKEN_VAR"], None, 1, "not set"),
+        (["--bearer-env", "ACP_NEWLINE_TOKEN"], "line1\nline2", 1, "newline"),
     ],
 )
 def test_cli_validation_errors(

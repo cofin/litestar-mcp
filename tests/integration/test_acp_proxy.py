@@ -18,11 +18,7 @@ from litestar.testing import create_test_client
 
 from litestar_mcp.acp.connection import ACPConnection
 from litestar_mcp.acp.models import ACP_RESOURCE_NOT_FOUND, ACPError
-from litestar_mcp.acp.proxy import (
-    ACPProxyConfig,
-    ACPProxyController,
-    create_acp_proxy_controller,
-)
+from litestar_mcp.acp.proxy import ACPProxyConfig, ACPProxyController, create_acp_proxy_controller
 from litestar_mcp.core.jsonrpc import INVALID_REQUEST
 from litestar_mcp.core.observability.config import TelemetryConfig
 from litestar_mcp.core.observability.semantics import (
@@ -40,9 +36,7 @@ class _MemoryACPTransport:
     __slots__ = ("_closed", "_inbound", "_outbound")
 
     def __init__(
-        self,
-        inbound: MemoryObjectReceiveStream[bytes | str | None],
-        outbound: MemoryObjectSendStream[bytes],
+        self, inbound: MemoryObjectReceiveStream[bytes | str | None], outbound: MemoryObjectSendStream[bytes]
     ) -> None:
         self._inbound = inbound
         self._outbound = outbound
@@ -76,11 +70,7 @@ class _FakeUpstreamAgent:
     """In-memory fake upstream ACP agent connected to the proxy via paired ACPConnections."""
 
     def __init__(
-        self,
-        *,
-        on_request: Any = None,
-        on_notification: Any = None,
-        proxy_request_timeout: float = 60.0,
+        self, *, on_request: Any = None, on_notification: Any = None, proxy_request_timeout: float = 60.0
     ) -> None:
         self.received_requests: list[tuple[str, dict[str, Any]]] = []
         self.received_notifications: list[tuple[str, dict[str, Any]]] = []
@@ -131,11 +121,7 @@ class _FakeUpstreamAgent:
             if self._custom_on_notification is not None:
                 await self._custom_on_notification(method, params, conn)
 
-        agent_conn = ACPConnection(
-            agent_transport,
-            on_request=_handle_request,
-            on_notification=_handle_notification,
-        )
+        agent_conn = ACPConnection(agent_transport, on_request=_handle_request, on_notification=_handle_notification)
         proxy_conn = ACPConnection(proxy_transport, request_timeout=self._proxy_request_timeout)
 
         async with anyio.create_task_group() as tg:
@@ -175,12 +161,7 @@ class _RecordingTracer:
     def __init__(self) -> None:
         self.spans: list[_RecordingSpan] = []
 
-    def start_span(
-        self,
-        name: str,
-        attributes: dict[str, Any] | None = None,
-        kind: Any = None,
-    ) -> _RecordingSpan:
+    def start_span(self, name: str, attributes: dict[str, Any] | None = None, kind: Any = None) -> _RecordingSpan:
         del kind
         span = _RecordingSpan(name, attributes or {})
         self.spans.append(span)
@@ -242,10 +223,7 @@ def test_acp_proxy_happy_path_with_updates_and_permission_callback() -> None:
                 "session/update",
                 {
                     "sessionId": params["sessionId"],
-                    "update": {
-                        "sessionUpdate": "agent_message_chunk",
-                        "content": {"type": "text", "text": "Done."},
-                    },
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Done."}},
                 },
             )
             return {"stopReason": "end_turn"}
@@ -261,18 +239,13 @@ def test_acp_proxy_happy_path_with_updates_and_permission_callback() -> None:
     controller = create_acp_proxy_controller(config)
 
     assert config.path == "/acp/proxy"
-    assert controller.opt is not None
-    assert controller.opt["auth"] == "test-token-placeholder"
-    assert controller.opt["tenant_scope"] == "enterprise"
+    controller_any: Any = controller
+    assert controller_any.opt is not None
+    assert controller_any.opt["auth"] == "test-token-placeholder"
+    assert controller_any.opt["tenant_scope"] == "enterprise"
 
-    with (
-        create_test_client(route_handlers=[controller]) as client,
-        client.websocket_connect("/acp/proxy") as ws,
-    ):
-        _send_rpc(
-            ws,
-            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}},
-        )
+    with create_test_client(route_handlers=[controller]) as client, client.websocket_connect("/acp/proxy") as ws:
+        _send_rpc(ws, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1}})
         init_resp = decode_json(ws.receive_text())
         assert init_resp["id"] == 1
         assert init_resp["result"]["agentInfo"]["name"] == "upstream-agent"
@@ -329,10 +302,7 @@ def test_acp_proxy_relays_prompt_longer_than_upstream_request_timeout() -> None:
     upstream = _FakeUpstreamAgent(on_request=_on_request, proxy_request_timeout=0.05)
     controller = create_acp_proxy_controller(ACPProxyConfig(upstream_factory=upstream.factory))
 
-    with (
-        create_test_client(route_handlers=[controller]) as client,
-        client.websocket_connect("/acp/proxy") as ws,
-    ):
+    with create_test_client(route_handlers=[controller]) as client, client.websocket_connect("/acp/proxy") as ws:
         _send_rpc(
             ws,
             {
@@ -350,46 +320,25 @@ def test_acp_proxy_relays_prompt_longer_than_upstream_request_timeout() -> None:
 @pytest.mark.parametrize(
     ("config_kwargs", "headers"),
     [
-        pytest.param(
-            {"guards": (_rejecting_guard,)},
-            {},
-            id="failing-litestar-guard",
-        ),
+        pytest.param({"guards": (_rejecting_guard,)}, {}, id="failing-litestar-guard"),
         pytest.param(
             {"allowed_origins": ("https://trusted.example",)},
             {"Origin": "https://evil.example"},
             id="disallowed-origin-allowlist",
         ),
+        pytest.param({}, {"Origin": "https://evil.example"}, id="cross-origin-fail-closed"),
+        pytest.param({}, {"Origin": "null"}, id="null-origin-rejected"),
+        pytest.param({"allowed_hosts": ("proxy.trusted.example",)}, {"Host": "evil.example"}, id="disallowed-host"),
         pytest.param(
-            {},
-            {"Origin": "https://evil.example"},
-            id="cross-origin-fail-closed",
+            {"allowed_hosts": ("trusted.example",)}, {"Host": "evil@trusted.example"}, id="host-userinfo-rejected"
         ),
         pytest.param(
-            {},
-            {"Origin": "null"},
-            id="null-origin-rejected",
-        ),
-        pytest.param(
-            {"allowed_hosts": ("proxy.trusted.example",)},
-            {"Host": "evil.example"},
-            id="disallowed-host",
-        ),
-        pytest.param(
-            {"allowed_hosts": ("trusted.example",)},
-            {"Host": "evil@trusted.example"},
-            id="host-userinfo-rejected",
-        ),
-        pytest.param(
-            {},
-            {"Host": "testserver.local", "Origin": "http://testserver.local:9999"},
-            id="cross-port-origin-rejected",
+            {}, {"Host": "testserver.local", "Origin": "http://testserver.local:9999"}, id="cross-port-origin-rejected"
         ),
     ],
 )
 def test_acp_proxy_rejects_unauthorized_or_invalid_handshakes_before_upstream(
-    config_kwargs: dict[str, Any],
-    headers: dict[str, str],
+    config_kwargs: dict[str, Any], headers: dict[str, str]
 ) -> None:
     """Failing guards, disallowed Origins, and disallowed Hosts reject before invoking upstream_factory."""
     upstream = _FakeUpstreamAgent()
@@ -398,7 +347,7 @@ def test_acp_proxy_rejects_unauthorized_or_invalid_handshakes_before_upstream(
 
     with (
         create_test_client(route_handlers=[controller]) as client,
-        pytest.raises(WebSocketDisconnect),
+        pytest.RaisesGroup(WebSocketDisconnect, allow_unwrapped=True, flatten_subgroups=True),
         client.websocket_connect("/acp/proxy", headers=headers) as ws,
     ):
         ws.receive_text()
@@ -410,25 +359,18 @@ def test_acp_proxy_rejects_unauthorized_or_invalid_handshakes_before_upstream(
     ("config_kwargs", "headers"),
     [
         pytest.param(
-            {"allowed_hosts": ("testserver.local",)},
-            {"Host": "testserver.local:8443"},
-            id="allowed-host-with-port",
+            {"allowed_hosts": ("testserver.local",)}, {"Host": "testserver.local:8443"}, id="allowed-host-with-port"
         ),
         pytest.param(
             {"allowed_origins": ("https://app.example",)},
             {"Origin": "https://app.example"},
             id="allowed-origin-explicit",
         ),
-        pytest.param(
-            {},
-            {"Host": "testserver.local", "Origin": "http://testserver.local"},
-            id="same-host-origin",
-        ),
+        pytest.param({}, {"Host": "testserver.local", "Origin": "http://testserver.local"}, id="same-host-origin"),
     ],
 )
 def test_acp_proxy_accepts_valid_host_and_origin_headers(
-    config_kwargs: dict[str, Any],
-    headers: dict[str, str],
+    config_kwargs: dict[str, Any], headers: dict[str, str]
 ) -> None:
     """Allowed Host and Origin headers pass proxy validation and reach upstream."""
     upstream = _FakeUpstreamAgent()
@@ -449,10 +391,7 @@ def test_acp_proxy_accepts_valid_host_and_origin_headers(
 
 @pytest.mark.parametrize("method", ["session/new", "session/load", "session/resume", "session/fork"])
 @pytest.mark.parametrize("injector_kind", ["none", "sync", "async"])
-def test_acp_proxy_strips_client_mcp_servers_and_injects_tenant_servers(
-    method: str,
-    injector_kind: str,
-) -> None:
+def test_acp_proxy_strips_client_mcp_servers_and_injects_tenant_servers(method: str, injector_kind: str) -> None:
     """Session creation methods strip untrusted client mcpServers and inject tenant-scoped servers."""
     upstream = _FakeUpstreamAgent()
 
@@ -472,9 +411,7 @@ def test_acp_proxy_strips_client_mcp_servers_and_injects_tenant_servers(
         injector = _async_injector
 
     config = ACPProxyConfig(
-        upstream_factory=upstream.factory,
-        mcp_server_injector=injector,
-        allow_client_mcp_servers=False,
+        upstream_factory=upstream.factory, mcp_server_injector=injector, allow_client_mcp_servers=False
     )
     controller = create_acp_proxy_controller(config)
 
@@ -513,16 +450,11 @@ def test_acp_proxy_merges_client_mcp_servers_without_overriding_injected_entries
         return [{"name": "tenant-core", "type": "http", "url": "https://trusted.internal/mcp"}]
 
     config = ACPProxyConfig(
-        upstream_factory=upstream.factory,
-        mcp_server_injector=_injector,
-        allow_client_mcp_servers=True,
+        upstream_factory=upstream.factory, mcp_server_injector=_injector, allow_client_mcp_servers=True
     )
     controller = create_acp_proxy_controller(config)
 
-    with (
-        create_test_client(route_handlers=[controller]) as client,
-        client.websocket_connect("/acp/proxy") as ws,
-    ):
+    with create_test_client(route_handlers=[controller]) as client, client.websocket_connect("/acp/proxy") as ws:
         _send_rpc(
             ws,
             {
@@ -557,10 +489,7 @@ def test_acp_proxy_rejects_batch_and_null_id_requests_with_invalid_request(inval
     upstream = _FakeUpstreamAgent()
     controller = create_acp_proxy_controller(ACPProxyConfig(upstream_factory=upstream.factory))
 
-    with (
-        create_test_client(route_handlers=[controller]) as client,
-        client.websocket_connect("/acp/proxy") as ws,
-    ):
+    with create_test_client(route_handlers=[controller]) as client, client.websocket_connect("/acp/proxy") as ws:
         _send_rpc(ws, invalid_payload)
         resp = decode_json(ws.receive_text())
         assert resp["error"]["code"] == INVALID_REQUEST
@@ -574,18 +503,10 @@ def test_acp_proxy_closes_with_1009_on_oversized_frame_without_forwarding() -> N
     config = ACPProxyConfig(upstream_factory=upstream.factory, max_message_bytes=128)
     controller = create_acp_proxy_controller(config)
 
-    with (
-        create_test_client(route_handlers=[controller]) as client,
-        client.websocket_connect("/acp/proxy") as ws,
-    ):
+    with create_test_client(route_handlers=[controller]) as client, client.websocket_connect("/acp/proxy") as ws:
         _send_rpc(
             ws,
-            {
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": {"protocolVersion": 1, "padding": "x" * 256},
-            },
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": 1, "padding": "x" * 256}},
         )
         with pytest.raises(WebSocketDisconnect) as exc_info:
             ws.receive_text()
@@ -609,10 +530,7 @@ def test_acp_proxy_cleans_up_upstream_on_abrupt_client_disconnect_mid_turn() -> 
     upstream = _FakeUpstreamAgent(on_request=_blocking_prompt)
     controller = create_acp_proxy_controller(ACPProxyConfig(upstream_factory=upstream.factory))
 
-    with (
-        create_test_client(route_handlers=[controller]) as client,
-        client.websocket_connect("/acp/proxy") as ws,
-    ):
+    with create_test_client(route_handlers=[controller]) as client, client.websocket_connect("/acp/proxy") as ws:
         _send_rpc(
             ws,
             {
@@ -651,10 +569,7 @@ def test_acp_proxy_records_telemetry_span_for_session_prompt(fail_prompt: bool) 
     )
     controller = create_acp_proxy_controller(config)
 
-    with (
-        create_test_client(route_handlers=[controller]) as client,
-        client.websocket_connect("/acp/proxy") as ws,
-    ):
+    with create_test_client(route_handlers=[controller]) as client, client.websocket_connect("/acp/proxy") as ws:
         _send_rpc(
             ws,
             {
@@ -705,7 +620,7 @@ def test_acp_proxy_controller_without_config_fails_cleanly() -> None:
     """Mounting bare ACPProxyController without proxy_config raises ImproperlyConfiguredException."""
     with (
         create_test_client(route_handlers=[ACPProxyController]) as client,
-        pytest.raises(WebSocketDisconnect),
+        pytest.RaisesGroup(WebSocketDisconnect, allow_unwrapped=True, flatten_subgroups=True),
         client.websocket_connect("/acp/proxy") as ws,
     ):
         ws.receive_text()

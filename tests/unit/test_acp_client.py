@@ -63,11 +63,7 @@ class FakeWebSocket:
     ],
 )
 async def test_acp_client_initialize_advertises_matching_capabilities(
-    tmp_path: Path,
-    enable_fs: bool,
-    allow_write: bool,
-    enable_terminal: bool,
-    expected_caps: dict[str, Any],
+    tmp_path: Path, enable_fs: bool, allow_write: bool, enable_terminal: bool, expected_caps: dict[str, Any]
 ) -> None:
     captured_params: list[dict[str, Any]] = []
 
@@ -112,9 +108,7 @@ async def test_acp_client_session_lifecycle_rpcs() -> None:
         "session/fork": lambda _p: {"sessionId": "sess-2"},
         "session/close": lambda _p: {},
         "session/set_mode": lambda _p: {},
-        "session/set_config_option": lambda p: {
-            "configOptions": [{"id": p["configId"], "currentValue": p["value"]}],
-        },
+        "session/set_config_option": lambda p: {"configOptions": [{"id": p["configId"], "currentValue": p["value"]}]},
     }
 
     async def on_request(method: str, params: dict[str, Any], conn: ACPConnection) -> dict[str, Any]:
@@ -132,8 +126,7 @@ async def test_acp_client_session_lifecycle_rpcs() -> None:
         async with ACPClient.from_connection(client_conn) as client:
             await client.initialize()
             new_res = await client.new_session(
-                "/work",
-                mcp_servers=[{"name": "docs", "type": "http", "url": "https://example.com"}],
+                "/work", mcp_servers=[{"name": "docs", "type": "http", "url": "https://example.com"}]
             )
             assert new_res == {"sessionId": "sess-1"}
             assert await client.load_session("sess-1", "/work") == {"sessionId": "sess-1"}
@@ -200,8 +193,7 @@ async def test_acp_client_prompt_streaming_and_cancel() -> None:
             cancel_arrived.set()
 
     client_conn, server_conn = make_duplex_connections(
-        server_on_request=on_request,
-        server_on_notification=on_notification,
+        server_on_request=on_request, server_on_notification=on_notification
     )
 
     async_updates: list[dict[str, Any]] = []
@@ -220,11 +212,7 @@ async def test_acp_client_prompt_streaming_and_cancel() -> None:
             assert prompt_res == {"stopReason": "end_turn"}
             assert [u["content"]["text"] for u in async_updates] == ["hello ", "world"]
 
-            block_res = await client.prompt(
-                "sess-1",
-                [{"type": "text", "text": "structured"}],
-                on_update=collect_sync,
-            )
+            block_res = await client.prompt("sess-1", [{"type": "text", "text": "structured"}], on_update=collect_sync)
             assert block_res == {"stopReason": "end_turn"}
             assert [u["content"]["text"] for u in sync_updates] == ["hello ", "world"]
 
@@ -315,8 +303,7 @@ def _make_stalled_prompt_server() -> tuple[ACPConnection, ACPConnection, anyio.E
             cancel_arrived.set()
 
     client_conn, server_conn = make_duplex_connections(
-        server_on_request=on_request,
-        server_on_notification=on_notification,
+        server_on_request=on_request, server_on_notification=on_notification
     )
     return client_conn, server_conn, prompt_started, cancel_arrived, cancelled_sessions
 
@@ -366,8 +353,7 @@ async def test_acp_client_terminal_create_missing_command_returns_invalid_params
         async with ACPClient.from_connection(client_conn, terminal_handler=SubprocessTerminalHandler(tmp_path)):
             with pytest.raises(ACPError) as exc_info:
                 await server_conn.send_request(
-                    "terminal/create",
-                    {"sessionId": "s1", "command": "acp-command-that-does-not-exist"},
+                    "terminal/create", {"sessionId": "s1", "command": "acp-command-that-does-not-exist"}
                 )
             assert exc_info.value.code == INVALID_PARAMS
         await server_conn.close()
@@ -388,9 +374,7 @@ async def test_acp_client_terminal_create_missing_command_returns_invalid_params
     ],
 )
 async def test_acp_client_fail_closed_disabled_handlers(
-    method: str,
-    params: dict[str, Any],
-    expected_code: int,
+    method: str, params: dict[str, Any], expected_code: int
 ) -> None:
     client_conn, server_conn = make_duplex_connections()
 
@@ -426,15 +410,10 @@ async def test_acp_client_fail_closed_permission_handler_returns_cancelled() -> 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "env_payload",
-    [
-        [{"name": "ACP_TEST_VAR", "value": "from-list"}],
-        {"ACP_TEST_VAR": "from-dict"},
-    ],
+    "env_payload", [[{"name": "ACP_TEST_VAR", "value": "from-list"}], {"ACP_TEST_VAR": "from-dict"}]
 )
 async def test_acp_client_dispatches_fs_terminal_and_permission_handlers(
-    tmp_path: Path,
-    env_payload: list[dict[str, str]] | dict[str, str],
+    tmp_path: Path, env_payload: list[dict[str, str]] | dict[str, str]
 ) -> None:
     fs_handler = WorkspaceFilesystemHandler(tmp_path)
     terminal_handler = SubprocessTerminalHandler(tmp_path)
@@ -448,37 +427,26 @@ async def test_acp_client_dispatches_fs_terminal_and_permission_handlers(
     async with anyio.create_task_group() as tg:
         tg.start_soon(server_conn.run)
         async with ACPClient(
-            client_conn,
-            fs_handler=fs_handler,
-            terminal_handler=terminal_handler,
-            permission_handler=on_permission,
+            client_conn, fs_handler=fs_handler, terminal_handler=terminal_handler, permission_handler=on_permission
         ):
             tg.start_soon(client_conn.run)
 
             write_res = await server_conn.send_request(
-                "fs/write_text_file",
-                {"sessionId": "s1", "path": "notes.txt", "content": "alpha\nbeta\ngamma\n"},
+                "fs/write_text_file", {"sessionId": "s1", "path": "notes.txt", "content": "alpha\nbeta\ngamma\n"}
             )
             assert write_res == {}
 
             read_res = await server_conn.send_request(
-                "fs/read_text_file",
-                {"sessionId": "s1", "path": "notes.txt", "line": 2, "limit": 1},
+                "fs/read_text_file", {"sessionId": "s1", "path": "notes.txt", "line": 2, "limit": 1}
             )
             assert read_res == {"content": "beta\n"}
 
             with pytest.raises(ACPError) as escape_exc:
-                await server_conn.send_request(
-                    "fs/read_text_file",
-                    {"sessionId": "s1", "path": "../outside.txt"},
-                )
+                await server_conn.send_request("fs/read_text_file", {"sessionId": "s1", "path": "../outside.txt"})
             assert escape_exc.value.code == INVALID_PARAMS
 
             with pytest.raises(ACPError) as missing_exc:
-                await server_conn.send_request(
-                    "fs/read_text_file",
-                    {"sessionId": "s1", "path": "does-not-exist.txt"},
-                )
+                await server_conn.send_request("fs/read_text_file", {"sessionId": "s1", "path": "does-not-exist.txt"})
             assert missing_exc.value.code == ACP_RESOURCE_NOT_FOUND
 
             create_res = await server_conn.send_request(
@@ -494,49 +462,36 @@ async def test_acp_client_dispatches_fs_terminal_and_permission_handlers(
             assert isinstance(terminal_id, str)
 
             exit_res = await server_conn.send_request(
-                "terminal/wait_for_exit",
-                {"sessionId": "s1", "terminalId": terminal_id},
+                "terminal/wait_for_exit", {"sessionId": "s1", "terminalId": terminal_id}
             )
             assert exit_res == {"exitCode": 0, "signal": None}
 
-            out_res = await server_conn.send_request(
-                "terminal/output",
-                {"sessionId": "s1", "terminalId": terminal_id},
-            )
+            out_res = await server_conn.send_request("terminal/output", {"sessionId": "s1", "terminalId": terminal_id})
             expected_val = env_payload[0]["value"] if isinstance(env_payload, list) else env_payload["ACP_TEST_VAR"]
             assert out_res["output"].strip() == expected_val
             assert out_res["truncated"] is False
             assert out_res["exitStatus"] == {"exitCode": 0, "signal": None}
 
-            kill_res = await server_conn.send_request(
-                "terminal/kill",
-                {"sessionId": "s1", "terminalId": terminal_id},
-            )
+            kill_res = await server_conn.send_request("terminal/kill", {"sessionId": "s1", "terminalId": terminal_id})
             assert kill_res == {}
 
             release_res = await server_conn.send_request(
-                "terminal/release",
-                {"sessionId": "s1", "terminalId": terminal_id},
+                "terminal/release", {"sessionId": "s1", "terminalId": terminal_id}
             )
             assert release_res == {}
 
             with pytest.raises(ACPError) as unknown_term_exc:
-                await server_conn.send_request(
-                    "terminal/output",
-                    {"sessionId": "s1", "terminalId": terminal_id},
-                )
+                await server_conn.send_request("terminal/output", {"sessionId": "s1", "terminalId": terminal_id})
             assert unknown_term_exc.value.code == ACP_RESOURCE_NOT_FOUND
 
             with pytest.raises(ACPError) as cwd_escape_exc:
                 await server_conn.send_request(
-                    "terminal/create",
-                    {"sessionId": "s1", "command": sys.executable, "cwd": ".."},
+                    "terminal/create", {"sessionId": "s1", "command": sys.executable, "cwd": ".."}
                 )
             assert cwd_escape_exc.value.code == INVALID_PARAMS
 
             perm_res = await server_conn.send_request(
-                "session/request_permission",
-                {"sessionId": "s1", "toolCall": {"toolCallId": "tc1"}, "options": []},
+                "session/request_permission", {"sessionId": "s1", "toolCall": {"toolCallId": "tc1"}, "options": []}
             )
             assert perm_res == {"outcome": {"outcome": "selected", "optionId": "allow_once"}}
         await server_conn.close()
@@ -611,9 +566,7 @@ async def test_acp_client_from_websocket_missing_websockets_raises(monkeypatch: 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("use_async_token", [False, True])
-async def test_acp_client_from_websocket_with_injected_connect_fn_and_token_provider(
-    use_async_token: bool,
-) -> None:
+async def test_acp_client_from_websocket_with_injected_connect_fn_and_token_provider(use_async_token: bool) -> None:
     captured_connect: dict[str, Any] = {}
 
     def responder(payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -629,10 +582,7 @@ async def test_acp_client_from_websocket_with_injected_connect_fn_and_token_prov
 
     @contextlib.asynccontextmanager
     async def fake_connect(
-        url: str,
-        *,
-        additional_headers: dict[str, str] | None = None,
-        max_size: int | None = None,
+        url: str, *, additional_headers: dict[str, str] | None = None, max_size: int | None = None
     ) -> AsyncIterator[FakeWebSocket]:
         captured_connect["url"] = url
         captured_connect["additional_headers"] = additional_headers
@@ -676,8 +626,6 @@ async def test_acp_client_from_websocket_rejects_newline_in_token() -> None:
 
     with pytest.raises(ValueError, match="newline"):
         async with ACPClient.from_websocket(
-            "ws://localhost:8000/acp",
-            token_provider=lambda: "bad\ntoken",
-            connect_fn=fake_connect,
+            "ws://localhost:8000/acp", token_provider=lambda: "bad\ntoken", connect_fn=fake_connect
         ):
             pass

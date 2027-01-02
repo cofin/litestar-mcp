@@ -67,11 +67,7 @@ class StateAndDISkillController(SkillController):
 
     @tool(description="Increment and return count.")
     def bump(
-        self,
-        step: int,
-        service_token: str,
-        mode: Literal["fast", "slow"] = "fast",
-        ctx: ToolContext | None = None,
+        self, step: int, service_token: str, mode: Literal["fast", "slow"] = "fast", ctx: ToolContext | None = None
     ) -> dict[str, Any]:
         """Increment count and return state."""
         self.call_count += step
@@ -105,11 +101,7 @@ def test_skill_tool_guards_apply() -> None:
     app = Litestar(plugins=[LitestarMCP(config=config)])
 
     with TestClient(app=app) as client:
-        res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "secure_action", "arguments": {"target": "prod"}},
-        ).json()
+        res = mcp_post(client, "tools/call", {"name": "secure_action", "arguments": {"target": "prod"}}).json()
         assert "result" in res
         assert res["result"]["isError"] is True
         error_text = res["result"]["content"][0]["text"]
@@ -132,11 +124,7 @@ def test_skill_tool_dependencies_and_schema_matching() -> None:
         assert "ctx" not in bump_tool["inputSchema"]["properties"]
         assert "request" not in bump_tool["inputSchema"]["properties"]
 
-        call_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "bump", "arguments": {"step": 5, "mode": "slow"}},
-        ).json()
+        call_res = mcp_post(client, "tools/call", {"name": "bump", "arguments": {"step": 5, "mode": "slow"}}).json()
         assert call_res["result"]["isError"] is False
         output = call_res["result"]["content"][0]["text"]
         assert "secret-token-123" in output
@@ -149,18 +137,10 @@ def test_skill_tool_shares_controller_instance_state() -> None:
     app = Litestar(plugins=[LitestarMCP(config=config)])
 
     with TestClient(app=app) as client:
-        call_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "bump", "arguments": {"step": 10}},
-        ).json()
+        call_res = mcp_post(client, "tools/call", {"name": "bump", "arguments": {"step": 10}}).json()
         assert call_res["result"]["isError"] is False
 
-        prompt_res = mcp_post(
-            client,
-            "prompts/get",
-            {"name": "state_skill/status", "arguments": {}},
-        ).json()
+        prompt_res = mcp_post(client, "prompts/get", {"name": "state_skill/status", "arguments": {}}).json()
         messages = prompt_res["result"]["messages"]
         assert "Current count is 10" in messages[0]["content"]["text"]
 
@@ -219,21 +199,15 @@ class UniversalDISkillController(SkillController):
     description = "Universal DI skill controller."
     dependencies = {
         "controller_svc": make_provider(
-            lambda: _CustomService("litestar-ctrl"),
-            key="controller_svc",
-            scope="handler",
-            sync_to_thread=False,
-        ),
+            lambda: _CustomService("litestar-ctrl"), key="controller_svc", scope="handler", sync_to_thread=False
+        )
     }
 
     @tool(
         description="Use Litestar Provide and Dependency markers.",
         dependencies={
             "tool_svc": make_provider(
-                lambda: _CustomService("litestar-tool"),
-                key="tool_svc",
-                scope="handler",
-                sync_to_thread=False,
+                lambda: _CustomService("litestar-tool"), key="tool_svc", scope="handler", sync_to_thread=False
             )
         },
     )
@@ -252,11 +226,7 @@ class UniversalDISkillController(SkillController):
         }
 
     @tool(description="Use Dishka FromDishka[T] without DishkaRouter.")
-    async def with_dishka(
-        self,
-        item: str,
-        svc: FromDishka[_CustomService],
-    ) -> dict[str, str]:
+    async def with_dishka(self, item: str, svc: FromDishka[_CustomService]) -> dict[str, str]:
         """Run tool with Dishka FromDishka service."""
         return {"formatted": svc.format_value(item)}
 
@@ -268,10 +238,7 @@ class UniversalDISkillController(SkillController):
         dep_svc: _CustomService = _DEFAULT_DEPENDS_SVC,
     ) -> dict[str, str]:
         """Run tool with third-party DI markers."""
-        return {
-            "injected": injected_svc.format_value(item),
-            "depends": dep_svc.format_value(item),
-        }
+        return {"injected": injected_svc.format_value(item), "depends": dep_svc.format_value(item)}
 
 
 @pytest.mark.anyio
@@ -285,37 +252,22 @@ async def test_universal_di_litestar_provide_and_direct_execute() -> None:
     assert litestar_tool.parameters.get("required") == ["item"]
 
     direct_result = await litestar_tool.execute({"item": "direct"})
-    assert direct_result == {
-        "ctrl": "litestar-ctrl:direct",
-        "tool": "litestar-tool:direct",
-        "explicit": "default-dep",
-    }
+    assert direct_result == {"ctrl": "litestar-ctrl:direct", "tool": "litestar-tool:direct", "explicit": "default-dep"}
 
     config = MCPConfig(skill_controllers=[UniversalDISkillController])
     app = Litestar(
         plugins=[LitestarMCP(config=config)],
         dependencies={
             "explicit_dep": make_provider(
-                lambda: "from-app-di",
-                key="explicit_dep",
-                scope="handler",
-                sync_to_thread=False,
+                lambda: "from-app-di", key="explicit_dep", scope="handler", sync_to_thread=False
             )
         },
     )
     with TestClient(app=app) as client:
-        call_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "with_litestar_di", "arguments": {"item": "http"}},
-        ).json()
+        call_res = mcp_post(client, "tools/call", {"name": "with_litestar_di", "arguments": {"item": "http"}}).json()
         assert call_res["result"]["isError"] is False
         payload = json.loads(call_res["result"]["content"][0]["text"])
-        assert payload == {
-            "ctrl": "litestar-ctrl:http",
-            "tool": "litestar-tool:http",
-            "explicit": "from-app-di",
-        }
+        assert payload == {"ctrl": "litestar-ctrl:http", "tool": "litestar-tool:http", "explicit": "from-app-di"}
 
 
 @pytest.mark.anyio
@@ -333,10 +285,7 @@ async def test_universal_di_dishka_http_and_agent_runtime() -> None:
     dishka_tool = next(t for t in ctrl.get_tools() if t.name == "with_dishka")
     assert set(dishka_tool.parameters["properties"].keys()) == {"item"}
 
-    runtime_out = await dishka_tool.execute(
-        {"item": "agent"},
-        context=ToolContext(container=container),
-    )
+    runtime_out = await dishka_tool.execute({"item": "agent"}, context=ToolContext(container=container))
     assert runtime_out == {"formatted": "dishka-svc:agent"}
 
     config = MCPConfig(skill_controllers=[UniversalDISkillController])
@@ -350,18 +299,12 @@ async def test_universal_di_dishka_http_and_agent_runtime() -> None:
         with_dishka_schema = next(t for t in tools_list if t["name"] == "with_dishka")["inputSchema"]
         assert set(with_dishka_schema["properties"].keys()) == {"item"}
 
-        call_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "with_dishka", "arguments": {"item": "mcp-http"}},
-        ).json()
+        call_res = mcp_post(client, "tools/call", {"name": "with_dishka", "arguments": {"item": "mcp-http"}}).json()
         assert call_res["result"]["isError"] is False
         assert json.loads(call_res["result"]["content"][0]["text"]) == {"formatted": "dishka-svc:mcp-http"}
 
         standalone_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "standalone_dishka_tool", "arguments": {"query": "standalone"}},
+            client, "tools/call", {"name": "standalone_dishka_tool", "arguments": {"query": "standalone"}}
         ).json()
         assert standalone_res["result"]["isError"] is False
         assert json.loads(standalone_res["result"]["content"][0]["text"]) == {"result": "dishka-svc:standalone"}
@@ -377,25 +320,14 @@ async def test_universal_di_third_party_markers_and_custom_resolver() -> None:
     assert set(tp_tool.parameters["properties"].keys()) == {"item"}
 
     container = _SimpleContainer({_CustomService: _CustomService("wireup-box")})
-    out_from_container = await tp_tool.execute(
-        {"item": "alpha"},
-        context=ToolContext(container=container),
-    )
-    assert out_from_container == {
-        "injected": "wireup-box:alpha",
-        "depends": "depends-fn:alpha",
-    }
+    out_from_container = await tp_tool.execute({"item": "alpha"}, context=ToolContext(container=container))
+    assert out_from_container == {"injected": "wireup-box:alpha", "depends": "depends-fn:alpha"}
 
     out_from_resolver = await tp_tool.execute(
         {"item": "beta"},
-        context=ToolContext(
-            dependency_resolver=lambda name, _hint, _ctx: _CustomService(f"custom-{name}"),
-        ),
+        context=ToolContext(dependency_resolver=lambda name, _hint, _ctx: _CustomService(f"custom-{name}")),
     )
-    assert out_from_resolver == {
-        "injected": "custom-injected_svc:beta",
-        "depends": "custom-dep_svc:beta",
-    }
+    assert out_from_resolver == {"injected": "custom-injected_svc:beta", "depends": "custom-dep_svc:beta"}
 
     config = MCPConfig(skill_controllers=[UniversalDISkillController])
     app = Litestar(plugins=[LitestarMCP(config=config)])
@@ -403,9 +335,7 @@ async def test_universal_di_third_party_markers_and_custom_resolver() -> None:
 
     with TestClient(app=app) as client:
         call_res = mcp_post(
-            client,
-            "tools/call",
-            {"name": "with_third_party_di", "arguments": {"item": "http-tp"}},
+            client, "tools/call", {"name": "with_third_party_di", "arguments": {"item": "http-tp"}}
         ).json()
         assert call_res["result"]["isError"] is False
         assert json.loads(call_res["result"]["content"][0]["text"]) == {

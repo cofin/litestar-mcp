@@ -227,9 +227,7 @@ async def test_close_all_terminates_all_connections_and_streams() -> None:
     ],
 )
 async def test_outbound_rpc_correlation_result_and_error(
-    response_body: dict[str, Any],
-    expected_result: Any,
-    expected_error_code: int | None,
+    response_body: dict[str, Any], expected_result: Any, expected_error_code: int | None
 ) -> None:
     manager = ACPHTTPConnectionManager()
     conn = await manager.create_connection(owner_id="alice")

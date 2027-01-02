@@ -8,7 +8,7 @@ import types
 from collections.abc import AsyncIterator, Callable, Iterator, Sequence
 from typing import Any
 
-import httpx2
+import httpx
 import pytest
 
 from litestar_mcp.agent.classifiers._types import (
@@ -40,16 +40,12 @@ from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import decode_json, encode_json
 
 
-def _mock_client(handler: Callable[[httpx2.Request], httpx2.Response]) -> httpx2.AsyncClient:
-    return httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+def _mock_client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.AsyncClient:
+    return httpx.AsyncClient(transport=httpx.MockTransport(handler))
 
 
-def _json_response(payload: Any, *, status_code: int = 200) -> httpx2.Response:
-    return httpx2.Response(
-        status_code,
-        headers={"content-type": "application/json"},
-        content=encode_json(payload),
-    )
+def _json_response(payload: Any, *, status_code: int = 200) -> httpx.Response:
+    return httpx.Response(status_code, headers={"content-type": "application/json"}, content=encode_json(payload))
 
 
 @pytest.mark.parametrize(
@@ -173,9 +169,7 @@ def test_gemini_developer_config_and_env_fallback(
     ],
 )
 def test_gemini_vertex_endpoints_and_env_gating(
-    monkeypatch: pytest.MonkeyPatch,
-    location: str,
-    expected_base: str,
+    monkeypatch: pytest.MonkeyPatch, location: str, expected_base: str
 ) -> None:
     monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "proj-env")
     monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "europe-west4")
@@ -191,46 +185,28 @@ def test_gemini_vertex_endpoints_and_env_gating(
 async def test_gemini_developer_classify_wire_and_decoding() -> None:
     captured: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
-        captured.append(
-            (
-                str(request.url),
-                dict(request.headers),
-                decode_json(request.content),
-            )
-        )
-        return _json_response(
-            {
-                "model": "gemini-decision-2",
-                "answers": {
-                    "route": {
-                        "type": "choice",
-                        "choice": "billing",
-                        "probabilities": {"billing": 0.92, "support": 0.08},
-                        "confidence": 0.9,
-                    },
-                    "urgent": {
-                        "type": "noul",
-                        "noul": 0.74,
-                        "confidence": 0.8,
-                    },
-                    "severity": {
-                        "type": "score",
-                        "score": 1.4,
-                        "probabilities": {"0": 0.1, "1": 0.4, "2": 0.5},
-                        "confidence": 0.7,
-                    },
-                    "pii": {
-                        "refused": True,
-                        "reason": "Insufficient context",
-                    },
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured.append((str(request.url), dict(request.headers), decode_json(request.content)))
+        return _json_response({
+            "model": "gemini-decision-2",
+            "answers": {
+                "route": {
+                    "type": "choice",
+                    "choice": "billing",
+                    "probabilities": {"billing": 0.92, "support": 0.08},
+                    "confidence": 0.9,
                 },
-                "usage_metadata": {
-                    "prompt_token_count": 128,
-                    "candidates_token_count": 0,
+                "urgent": {"type": "noul", "noul": 0.74, "confidence": 0.8},
+                "severity": {
+                    "type": "score",
+                    "score": 1.4,
+                    "probabilities": {"0": 0.1, "1": 0.4, "2": 0.5},
+                    "confidence": 0.7,
                 },
-            }
-        )
+                "pii": {"refused": True, "reason": "Insufficient context"},
+            },
+            "usage_metadata": {"prompt_token_count": 128, "candidates_token_count": 0},
+        })
 
     questions: dict[str, Question] = {
         "route": Choice(labels=("billing", "support"), instructions="Pick team", criteria={"billing": "Invoices"}),
@@ -240,10 +216,7 @@ async def test_gemini_developer_classify_wire_and_decoding() -> None:
     }
 
     async with _mock_client(handler) as http_client:
-        classifier = GeminiDecisionsClassifier(
-            api_key="test-token-placeholder",
-            client=http_client,
-        )
+        classifier = GeminiDecisionsClassifier(api_key="test-token-placeholder", client=http_client)
         response = await classifier.classify("Invoice 42 failed", questions)
 
     assert len(captured) == 1
@@ -265,9 +238,7 @@ async def test_gemini_developer_classify_wire_and_decoding() -> None:
     }
 
     assert response["route"] == ChoiceAnswer(
-        choice="billing",
-        probabilities={"billing": 0.92, "support": 0.08},
-        confidence=0.9,
+        choice="billing", probabilities={"billing": 0.92, "support": 0.08}, confidence=0.9
     )
     assert response["urgent"] == BinaryAnswer(probability=0.74, passed=False, confidence=0.8)
     assert response["severity"] == ScoreAnswer(
@@ -286,20 +257,11 @@ async def test_gemini_developer_classify_wire_and_decoding() -> None:
 
 @pytest.mark.parametrize(
     ("probability", "threshold", "expected_passed"),
-    [
-        (0.5, 0.5, True),
-        (0.499, 0.5, False),
-        (1.0, 0.99, True),
-        (0.0, 0.0, True),
-    ],
+    [(0.5, 0.5, True), (0.499, 0.5, False), (1.0, 0.99, True), (0.0, 0.0, True)],
 )
 @pytest.mark.anyio
-async def test_gemini_binary_threshold_boundaries(
-    probability: float,
-    threshold: float,
-    expected_passed: bool,
-) -> None:
-    def handler(_: httpx2.Request) -> httpx2.Response:
+async def test_gemini_binary_threshold_boundaries(probability: float, threshold: float, expected_passed: bool) -> None:
+    def handler(_: httpx.Request) -> httpx.Response:
         return _json_response({"answers": {"check": {"type": "noul", "noul": probability}}})
 
     async with _mock_client(handler) as http_client:
@@ -310,29 +272,21 @@ async def test_gemini_binary_threshold_boundaries(
 
 
 @pytest.mark.parametrize(
-    "token_factory",
-    [
-        lambda: "test-token-placeholder",
-        lambda: _async_token("test-token-placeholder"),
-    ],
+    "token_factory", [lambda: "test-token-placeholder", lambda: _async_token("test-token-placeholder")]
 )
 @pytest.mark.anyio
 async def test_gemini_vertex_token_provider_authorization(token_factory: Callable[[], Any]) -> None:
     seen_auth: list[str] = []
     seen_urls: list[str] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_urls.append(str(request.url))
         seen_auth.append(request.headers["authorization"])
         return _json_response({"answers": {"ok": {"type": "noul", "noul": 0.9}}})
 
     async with _mock_client(handler) as http_client:
         classifier = GeminiDecisionsClassifier(
-            vertexai=True,
-            project="my-project",
-            location="us",
-            token_provider=token_factory,
-            client=http_client,
+            vertexai=True, project="my-project", location="us", token_provider=token_factory, client=http_client
         )
         response = await classifier.classify("hello", {"ok": Binary()})
 
@@ -346,9 +300,7 @@ async def _async_token(value: str) -> str:
 
 
 @pytest.mark.anyio
-async def test_gemini_vertex_adc_token_resolution_and_missing_dependency(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_gemini_vertex_adc_token_resolution_and_missing_dependency(monkeypatch: pytest.MonkeyPatch) -> None:
     seen_auth: list[str] = []
 
     class _FakeCredentials:
@@ -380,7 +332,7 @@ async def test_gemini_vertex_adc_token_resolution_and_missing_dependency(
     monkeypatch.setitem(sys.modules, "google.auth.transport", fake_transport)
     monkeypatch.setitem(sys.modules, "google.auth.transport.requests", fake_requests)
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_auth.append(request.headers.get("authorization", ""))
         return _json_response({"answers": {"ok": {"probability": 0.8}}})
 
@@ -405,17 +357,11 @@ async def test_gemini_vertex_adc_token_resolution_and_missing_dependency(
 
 
 @pytest.mark.parametrize(
-    ("kwargs", "pattern"),
-    [
-        ({"api_key": None}, "API key"),
-        ({"vertexai": True, "project": None}, "project"),
-    ],
+    ("kwargs", "pattern"), [({"api_key": None}, "API key"), ({"vertexai": True, "project": None}, "project")]
 )
 @pytest.mark.anyio
 async def test_gemini_missing_credentials_or_project_raises_before_http(
-    monkeypatch: pytest.MonkeyPatch,
-    kwargs: dict[str, Any],
-    pattern: str,
+    monkeypatch: pytest.MonkeyPatch, kwargs: dict[str, Any], pattern: str
 ) -> None:
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
@@ -439,12 +385,9 @@ async def test_gemini_missing_credentials_or_project_raises_before_http(
 )
 @pytest.mark.anyio
 async def test_provider_transport_json_errors(
-    method: str,
-    status_code: int,
-    body: bytes,
-    exc_type: type[Exception],
+    method: str, status_code: int, body: bytes, exc_type: type[Exception]
 ) -> None:
-    async with _mock_client(lambda _: httpx2.Response(status_code, content=body)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(status_code, content=body)) as http_client:
         transport = ProviderTransport(client=http_client)
         with pytest.raises(exc_type):
             if method == "post":
@@ -457,7 +400,7 @@ async def test_provider_transport_json_errors(
 async def test_provider_transport_get_json_and_client_ownership() -> None:
     seen_headers: list[dict[str, str]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         seen_headers.append(dict(request.headers))
         return _json_response({"status": "ok"})
 
@@ -489,12 +432,8 @@ async def test_provider_transport_get_json_and_client_ownership() -> None:
     ],
 )
 @pytest.mark.anyio
-async def test_gemini_http_and_decode_errors(
-    status_code: int,
-    body: bytes,
-    exc_type: type[Exception],
-) -> None:
-    async with _mock_client(lambda _: httpx2.Response(status_code, content=body)) as http_client:
+async def test_gemini_http_and_decode_errors(status_code: int, body: bytes, exc_type: type[Exception]) -> None:
+    async with _mock_client(lambda _: httpx.Response(status_code, content=body)) as http_client:
         classifier = GeminiDecisionsClassifier(api_key="test-token-placeholder", client=http_client)
         with pytest.raises(exc_type):
             await classifier.classify("content", {"q": Binary()})
@@ -504,7 +443,7 @@ async def test_gemini_http_and_decode_errors(
 async def test_gemini_aclose_preserves_injected_client_and_validates_before_http() -> None:
     calls = 0
 
-    def handler(_: httpx2.Request) -> httpx2.Response:
+    def handler(_: httpx.Request) -> httpx.Response:
         nonlocal calls
         calls += 1
         return _json_response({"answers": {}})
@@ -524,20 +463,8 @@ async def test_gemini_aclose_preserves_injected_client_and_validates_before_http
 @pytest.mark.parametrize(
     ("classifier_cls", "env_var", "default_base", "endpoint_path", "default_model"),
     [
-        (
-            OpenAIDecisionsClassifier,
-            "OPENAI_API_KEY",
-            "https://api.openai.com/v1",
-            "/decisions",
-            "gpt-6-luna",
-        ),
-        (
-            TypesafeDecisionsClassifier,
-            "TYPESAFE_API_KEY",
-            "https://api.typesafe.ai/v1",
-            "/systemone",
-            "jev-latest",
-        ),
+        (OpenAIDecisionsClassifier, "OPENAI_API_KEY", "https://api.openai.com/v1", "/decisions", "gpt-6-luna"),
+        (TypesafeDecisionsClassifier, "TYPESAFE_API_KEY", "https://api.typesafe.ai/v1", "/systemone", "jev-latest"),
     ],
 )
 @pytest.mark.parametrize(
@@ -598,18 +525,9 @@ async def test_bearer_decisions_classifier_config_and_env_fallback(
 )
 @pytest.mark.parametrize(
     ("usage_payload", "expected_input", "expected_output"),
-    [
-        ({"input_tokens": 96, "output_tokens": 4}, 96, 4),
-        ({"prompt_tokens": 64, "completion_tokens": 0}, 64, 0),
-    ],
+    [({"input_tokens": 96, "output_tokens": 4}, 96, 4), ({"prompt_tokens": 64, "completion_tokens": 0}, 64, 0)],
 )
-@pytest.mark.parametrize(
-    ("explicit_key", "expect_auth_header"),
-    [
-        ("test-token-placeholder", True),
-        (None, False),
-    ],
-)
+@pytest.mark.parametrize(("explicit_key", "expect_auth_header"), [("test-token-placeholder", True), (None, False)])
 @pytest.mark.anyio
 async def test_bearer_decisions_classifier_wire_and_decoding(
     monkeypatch: pytest.MonkeyPatch,
@@ -626,7 +544,7 @@ async def test_bearer_decisions_classifier_wire_and_decoding(
     monkeypatch.delenv("TYPESAFE_API_KEY", raising=False)
     captured: list[tuple[str, dict[str, str], dict[str, Any]]] = []
 
-    def handler(request: httpx2.Request) -> httpx2.Response:
+    def handler(request: httpx.Request) -> httpx.Response:
         captured.append((str(request.url), dict(request.headers), decode_json(request.content)))
         answers: Any
         if classifier_cls is OpenAIDecisionsClassifier:
@@ -717,16 +635,11 @@ async def test_bearer_decisions_classifier_wire_and_decoding(
         }
 
     assert response["route"] == ChoiceAnswer(
-        choice="support",
-        probabilities={"billing": 0.2, "support": 0.8},
-        confidence=0.88,
+        choice="support", probabilities={"billing": 0.2, "support": 0.8}, confidence=0.88
     )
     assert response["urgent"] == BinaryAnswer(probability=0.75, passed=True, confidence=0.82)
     assert response["severity"] == ScoreAnswer(
-        score=0.5,
-        legend=("low", "high"),
-        probabilities={"low": 0.5, "high": 0.5},
-        confidence=0.7,
+        score=0.5, legend=("low", "high"), probabilities={"low": 0.5, "high": 0.5}, confidence=0.7
     )
     pii_answer = response["pii"]
     assert isinstance(pii_answer, RefusalAnswer)
@@ -741,10 +654,7 @@ async def test_bearer_decisions_classifier_wire_and_decoding(
 
 @pytest.mark.parametrize(
     ("classifier_cls", "env_var"),
-    [
-        (OpenAIDecisionsClassifier, "OPENAI_API_KEY"),
-        (TypesafeDecisionsClassifier, "TYPESAFE_API_KEY"),
-    ],
+    [(OpenAIDecisionsClassifier, "OPENAI_API_KEY"), (TypesafeDecisionsClassifier, "TYPESAFE_API_KEY")],
 )
 @pytest.mark.anyio
 async def test_bearer_decisions_classifier_missing_api_key_raises_before_http(
@@ -758,10 +668,7 @@ async def test_bearer_decisions_classifier_missing_api_key_raises_before_http(
         await classifier.classify("content", {"q": Binary()})
 
 
-@pytest.mark.parametrize(
-    "classifier_cls",
-    [OpenAIDecisionsClassifier, TypesafeDecisionsClassifier],
-)
+@pytest.mark.parametrize("classifier_cls", [OpenAIDecisionsClassifier, TypesafeDecisionsClassifier])
 @pytest.mark.parametrize(
     ("status_code", "body", "exc_type"),
     [
@@ -777,16 +684,13 @@ async def test_bearer_decisions_classifier_http_and_decode_errors(
     body: bytes,
     exc_type: type[Exception],
 ) -> None:
-    async with _mock_client(lambda _: httpx2.Response(status_code, content=body)) as http_client:
+    async with _mock_client(lambda _: httpx.Response(status_code, content=body)) as http_client:
         classifier = classifier_cls(api_key="test-token-placeholder", client=http_client)
         with pytest.raises(exc_type):
             await classifier.classify("content", {"q": Binary()})
 
 
-@pytest.mark.parametrize(
-    "classifier_cls",
-    [OpenAIDecisionsClassifier, TypesafeDecisionsClassifier],
-)
+@pytest.mark.parametrize("classifier_cls", [OpenAIDecisionsClassifier, TypesafeDecisionsClassifier])
 @pytest.mark.anyio
 async def test_bearer_decisions_classifier_context_manager_lifecycle(
     classifier_cls: type[OpenAIDecisionsClassifier] | type[TypesafeDecisionsClassifier],
@@ -868,10 +772,7 @@ def _isolated_classifiers_package() -> Iterator[Any]:
 )
 @pytest.mark.anyio
 async def test_llm_classifier_decodes_json_and_usage(
-    chunks: list[str],
-    expected_input: int | None,
-    expected_output: int,
-    expected_model: str | None,
+    chunks: list[str], expected_input: int | None, expected_output: int, expected_model: str | None
 ) -> None:
     deltas = [ModelDelta(event_type="delta", text=chunk) for chunk in chunks]
     if expected_input is not None or expected_output > 0 or expected_model is not None:
@@ -914,16 +815,11 @@ async def test_llm_classifier_decodes_json_and_usage(
     assert '"low"' in system_prompt
 
     assert response["route"] == ChoiceAnswer(
-        choice="billing",
-        probabilities={"billing": 0.95, "support": 0.05},
-        confidence=0.9,
+        choice="billing", probabilities={"billing": 0.95, "support": 0.05}, confidence=0.9
     )
     assert response["urgent"] == BinaryAnswer(probability=0.75, passed=True, confidence=0.8)
     assert response["severity"] == ScoreAnswer(
-        score=0.9,
-        legend=("low", "high"),
-        probabilities={"low": 0.1, "high": 0.9},
-        confidence=0.85,
+        score=0.9, legend=("low", "high"), probabilities={"low": 0.1, "high": 0.9}, confidence=0.85
     )
     pii_answer = response["pii"]
     assert isinstance(pii_answer, RefusalAnswer)
@@ -949,15 +845,11 @@ async def test_llm_classifier_decodes_json_and_usage(
 )
 @pytest.mark.anyio
 async def test_llm_classifier_invalid_or_missing_entry_falls_back_to_refusal(
-    payload_json: str,
-    expected_reason: str,
+    payload_json: str, expected_reason: str
 ) -> None:
     mock = MockModelClient(responses=[[ModelDelta(event_type="delta", text=payload_json)]])
     classifier = LlmClassifier(mock)
-    questions: dict[str, Question] = {
-        "route": Choice(labels=("billing", "support")),
-        "urgent": Binary(threshold=0.5),
-    }
+    questions: dict[str, Question] = {"route": Choice(labels=("billing", "support")), "urgent": Binary(threshold=0.5)}
     response = await classifier.classify("Need billing help", questions)
 
     route_answer = response["route"]
@@ -969,11 +861,7 @@ async def test_llm_classifier_invalid_or_missing_entry_falls_back_to_refusal(
 async def test_llm_classifier_preserves_three_kwarg_model_client() -> None:
     class _ThreeKwargClient:
         async def stream_turn(
-            self,
-            *,
-            system_instruction: str | None,
-            messages: Sequence[Any],
-            tools: Sequence[Any],
+            self, *, system_instruction: str | None, messages: Sequence[Any], tools: Sequence[Any]
         ) -> AsyncIterator[ModelDelta]:
             yield ModelDelta(event_type="delta", text='{"ok":{"probability":0.2}}')
 
@@ -983,14 +871,7 @@ async def test_llm_classifier_preserves_three_kwarg_model_client() -> None:
 
 
 @pytest.mark.parametrize(
-    "bad_text",
-    [
-        "",
-        "not json at all",
-        "```json\n{bad json\n```",
-        '["not", "an", "object"]',
-        "42",
-    ],
+    "bad_text", ["", "not json at all", "```json\n{bad json\n```", '["not", "an", "object"]', "42"]
 )
 @pytest.mark.anyio
 async def test_llm_classifier_malformed_output_raises_provider_stream_error(bad_text: str) -> None:
@@ -1006,11 +887,7 @@ async def test_llm_classifier_malformed_output_raises_provider_stream_error(bad_
         (
             [
                 ModelDelta(
-                    event_type="usage",
-                    prompt_tokens=40,
-                    completion_tokens=12,
-                    thought_tokens=64,
-                    finish_reason="STOP",
+                    event_type="usage", prompt_tokens=40, completion_tokens=12, thought_tokens=64, finish_reason="STOP"
                 )
             ],
             40,
@@ -1022,11 +899,7 @@ async def test_llm_classifier_malformed_output_raises_provider_stream_error(bad_
         (
             [
                 ModelDelta(
-                    event_type="usage",
-                    prompt_tokens=40,
-                    completion_tokens=12,
-                    thought_tokens=0,
-                    finish_reason="STOP",
+                    event_type="usage", prompt_tokens=40, completion_tokens=12, thought_tokens=0, finish_reason="STOP"
                 )
             ],
             40,
@@ -1061,11 +934,7 @@ async def test_llm_classifier_malformed_output_raises_provider_stream_error(bad_
                     finish_reason="end_turn",
                 ),
                 ModelDelta(
-                    event_type="usage",
-                    prompt_tokens=10,
-                    completion_tokens=7,
-                    thought_tokens=25,
-                    finish_reason="STOP",
+                    event_type="usage", prompt_tokens=10, completion_tokens=7, thought_tokens=25, finish_reason="STOP"
                 ),
                 ModelDelta(event_type="usage", finish_reason=None),
                 ModelDelta(event_type="usage", finish_reason=""),
@@ -1184,11 +1053,7 @@ async def test_llm_classifier_truncation_from_provider_error_without_usage_delta
 
     class _FailingClient:
         async def stream_turn(
-            self,
-            *,
-            system_instruction: str | None,
-            messages: Sequence[Any],
-            tools: Sequence[Any],
+            self, *, system_instruction: str | None, messages: Sequence[Any], tools: Sequence[Any]
         ) -> AsyncIterator[ModelDelta]:
             yield ModelDelta(event_type="delta", text='{"ok":')
             raise upstream_error
@@ -1219,12 +1084,10 @@ async def test_llm_classifier_malformed_output_with_stop_finish_reason() -> None
     assert exc_info.value.finish_reason is None
 
 
-def _google_payload_response(payload: dict[str, Any], *, stream: bool) -> httpx2.Response:
+def _google_payload_response(payload: dict[str, Any], *, stream: bool) -> httpx.Response:
     if stream:
-        return httpx2.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            content=b"data: " + encode_json(payload) + b"\n\n",
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, content=b"data: " + encode_json(payload) + b"\n\n"
         )
     return _json_response(payload)
 
@@ -1239,21 +1102,12 @@ def _google_payload_response(payload: dict[str, Any], *, stream: bool) -> httpx2
             12,
             244,
         ),
-        (
-            {"finishReason": "MAX_TOKENS"},
-            {"promptTokenCount": 80, "thoughtsTokenCount": 256},
-            0,
-            256,
-        ),
+        ({"finishReason": "MAX_TOKENS"}, {"promptTokenCount": 80, "thoughtsTokenCount": 256}, 0, 256),
     ],
 )
 @pytest.mark.anyio
 async def test_llm_classifier_google_provider_max_tokens_truncation(
-    stream: bool,
-    candidate: dict[str, Any],
-    usage_metadata: dict[str, int],
-    expected_output: int,
-    expected_thought: int,
+    stream: bool, candidate: dict[str, Any], usage_metadata: dict[str, int], expected_output: int, expected_thought: int
 ) -> None:
     payload = {"modelVersion": "gemini-4-hydrogen", "candidates": [candidate], "usageMetadata": usage_metadata}
     async with _mock_client(lambda _: _google_payload_response(payload, stream=stream)) as client:
@@ -1283,10 +1137,7 @@ async def test_llm_classifier_google_provider_stop_propagates_thought_tokens(str
             {
                 "content": {
                     "role": "model",
-                    "parts": [
-                        {"thought": True, "text": "Checking condition"},
-                        {"text": '{"ok":{"probability":0.85}}'},
-                    ],
+                    "parts": [{"thought": True, "text": "Checking condition"}, {"text": '{"ok":{"probability":0.85}}'}],
                 },
                 "finishReason": "STOP",
             }
@@ -1341,46 +1192,14 @@ async def test_llm_classifier_google_provider_safety_error_passes_through(stream
                 "litestar_mcp.agent.classifiers.llm",
             ),
         ),
-        (
-            "BinaryAnswer",
-            "litestar_mcp.agent.classifiers._types",
-            ("litestar_mcp.agent.classifiers.llm",),
-        ),
-        (
-            "Choice",
-            "litestar_mcp.agent.classifiers._types",
-            ("litestar_mcp.agent.classifiers.gemini",),
-        ),
-        (
-            "ChoiceAnswer",
-            "litestar_mcp.agent.classifiers._types",
-            ("litestar_mcp.agent.classifiers.openai",),
-        ),
-        (
-            "Classifier",
-            "litestar_mcp.agent.classifiers._types",
-            ("litestar_mcp.agent.classifiers.typesafe",),
-        ),
-        (
-            "ClassifierResponse",
-            "litestar_mcp.agent.classifiers._types",
-            ("litestar_mcp.agent.classifiers.llm",),
-        ),
-        (
-            "RefusalAnswer",
-            "litestar_mcp.agent.classifiers._types",
-            ("litestar_mcp.agent.classifiers.gemini",),
-        ),
-        (
-            "Score",
-            "litestar_mcp.agent.classifiers._types",
-            ("litestar_mcp.agent.classifiers.openai",),
-        ),
-        (
-            "ScoreAnswer",
-            "litestar_mcp.agent.classifiers._types",
-            ("litestar_mcp.agent.classifiers.typesafe",),
-        ),
+        ("BinaryAnswer", "litestar_mcp.agent.classifiers._types", ("litestar_mcp.agent.classifiers.llm",)),
+        ("Choice", "litestar_mcp.agent.classifiers._types", ("litestar_mcp.agent.classifiers.gemini",)),
+        ("ChoiceAnswer", "litestar_mcp.agent.classifiers._types", ("litestar_mcp.agent.classifiers.openai",)),
+        ("Classifier", "litestar_mcp.agent.classifiers._types", ("litestar_mcp.agent.classifiers.typesafe",)),
+        ("ClassifierResponse", "litestar_mcp.agent.classifiers._types", ("litestar_mcp.agent.classifiers.llm",)),
+        ("RefusalAnswer", "litestar_mcp.agent.classifiers._types", ("litestar_mcp.agent.classifiers.gemini",)),
+        ("Score", "litestar_mcp.agent.classifiers._types", ("litestar_mcp.agent.classifiers.openai",)),
+        ("ScoreAnswer", "litestar_mcp.agent.classifiers._types", ("litestar_mcp.agent.classifiers.typesafe",)),
         (
             "GeminiDecisionsClassifier",
             "litestar_mcp.agent.classifiers.gemini",
@@ -1420,9 +1239,7 @@ async def test_llm_classifier_google_provider_safety_error_passes_through(stream
     ],
 )
 def test_classifiers_package_lazy_exports(
-    symbol: str,
-    expected_submodule: str,
-    unloaded_siblings: tuple[str, ...],
+    symbol: str, expected_submodule: str, unloaded_siblings: tuple[str, ...]
 ) -> None:
     with _isolated_classifiers_package() as classifiers_pkg:
         assert "litestar_mcp.agent.classifiers.gemini" not in sys.modules
@@ -1443,8 +1260,7 @@ def test_classifiers_package_unknown_attribute_raises() -> None:
     with (
         _isolated_classifiers_package() as classifiers_pkg,
         pytest.raises(
-            AttributeError,
-            match=r"module 'litestar_mcp\.agent\.classifiers' has no attribute 'MissingClassifier'",
+            AttributeError, match=r"module 'litestar_mcp\.agent\.classifiers' has no attribute 'MissingClassifier'"
         ),
     ):
         _ = classifiers_pkg.MissingClassifier
@@ -1482,19 +1298,14 @@ def test_decode_answer_rejects_non_finite_floats(non_finite: float) -> None:
     assert score_refusal.reason == "Missing or invalid rubric score"
 
     choice_answer = _decode_answer(
-        {
-            "choice": "a",
-            "confidence": non_finite,
-            "probabilities": {"a": 0.9, "b": non_finite},
-        },
+        {"choice": "a", "confidence": non_finite, "probabilities": {"a": 0.9, "b": non_finite}},
         Choice(labels=("a", "b")),
     )
     assert choice_answer == ChoiceAnswer(choice="a", probabilities={"a": 0.9}, confidence=None)
 
 
 @pytest.mark.parametrize(
-    "classifier_cls",
-    [GeminiDecisionsClassifier, OpenAIDecisionsClassifier, TypesafeDecisionsClassifier],
+    "classifier_cls", [GeminiDecisionsClassifier, OpenAIDecisionsClassifier, TypesafeDecisionsClassifier]
 )
 @pytest.mark.parametrize("invalid", [float("nan"), float("inf"), float("-inf"), 1.01, -0.1, True, "1", None])
 @pytest.mark.anyio
@@ -1504,48 +1315,36 @@ async def test_decisions_classifiers_reject_invalid_numbers(
     | type[TypesafeDecisionsClassifier],
     invalid: Any,
 ) -> None:
-    def handler(_: httpx2.Request) -> httpx2.Response:
+    def handler(_: httpx.Request) -> httpx.Response:
         if classifier_cls is OpenAIDecisionsClassifier:
-            return _json_response(
-                {
-                    "answers": [
-                        {"name": "flag", "type": "predicate", "probability": invalid},
-                        {
-                            "name": "rubric",
-                            "type": "score",
-                            "score": invalid,
-                            "probabilities": [{"value": 0, "probability": 1}, {"value": 1, "probability": 0}],
-                        },
-                        {
-                            "name": "route",
-                            "type": "choice",
-                            "choice": "yes",
-                            "probabilities": [
-                                {"value": "yes", "probability": invalid},
-                                {"value": "no", "probability": 0},
-                            ],
-                        },
-                    ]
-                }
-            )
-        return _json_response(
-            {
-                "answers": {
-                    "flag": {"type": "noul", "noul": invalid},
-                    "rubric": {"type": "score", "score": invalid, "probabilities": {"0": 1, "1": 0}},
-                    "route": {"type": "choice", "choice": "yes", "probabilities": {"yes": invalid, "no": 0}},
-                }
+            return _json_response({
+                "answers": [
+                    {"name": "flag", "type": "predicate", "probability": invalid},
+                    {
+                        "name": "rubric",
+                        "type": "score",
+                        "score": invalid,
+                        "probabilities": [{"value": 0, "probability": 1}, {"value": 1, "probability": 0}],
+                    },
+                    {
+                        "name": "route",
+                        "type": "choice",
+                        "choice": "yes",
+                        "probabilities": [{"value": "yes", "probability": invalid}, {"value": "no", "probability": 0}],
+                    },
+                ]
+            })
+        return _json_response({
+            "answers": {
+                "flag": {"type": "noul", "noul": invalid},
+                "rubric": {"type": "score", "score": invalid, "probabilities": {"0": 1, "1": 0}},
+                "route": {"type": "choice", "choice": "yes", "probabilities": {"yes": invalid, "no": 0}},
             }
-        )
+        })
 
     async with _mock_client(handler) as client:
         response = await classifier_cls(client=client).classify(
-            "sample",
-            {
-                "flag": Binary(),
-                "rubric": Score(levels=("low", "high")),
-                "route": Choice(labels=("yes", "no")),
-            },
+            "sample", {"flag": Binary(), "rubric": Score(levels=("low", "high")), "route": Choice(labels=("yes", "no"))}
         )
     assert isinstance(response["flag"], RefusalAnswer)
     assert isinstance(response["rubric"], RefusalAnswer)

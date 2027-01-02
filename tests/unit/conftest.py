@@ -139,13 +139,13 @@ def get_handler_from_app(app: "Litestar", path: "str", method: "str" = "GET") ->
     for route in app.routes:
         if hasattr(route, "path") and route.path == path:
             if hasattr(route, "route_handlers"):
-                for handler in route.route_handlers:  # pyright: ignore
-                    if hasattr(handler, "http_methods") and method.upper() in handler.http_methods:  # pyright: ignore
-                        return handler  # pyright: ignore
+                for handler in route.route_handlers:
+                    if hasattr(handler, "http_methods") and method.upper() in handler.http_methods:
+                        return handler
             elif hasattr(route, "route_handler"):
-                handler = route.route_handler  # pyright: ignore
-                if hasattr(handler, "http_methods") and method.upper() in handler.http_methods:  # pyright: ignore
-                    return handler  # pyright: ignore
+                handler = route.route_handler
+                if hasattr(handler, "http_methods") and method.upper() in handler.http_methods:
+                    return handler
 
     msg = f"Handler not found for {method} {path}"
     raise ValueError(msg)

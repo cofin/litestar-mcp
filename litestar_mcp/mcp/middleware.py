@@ -102,10 +102,7 @@ class MCPMiddleware:
     """Base class for composable MCP JSON-RPC middleware with method-specific hooks."""
 
     async def __call__(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Route `request` through `on_request` and matching method-specific hooks."""
         hook_name = _METHOD_HOOKS.get(request.method)
@@ -123,64 +120,43 @@ class MCPMiddleware:
         return await self.on_request(request, context, _dispatch_to_hook)
 
     async def on_request(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Intercept every MCP JSON-RPC request before method-specific hooks."""
         return await call_next(request, context)
 
     async def on_call_tool(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Intercept `tools/call` requests."""
         return await call_next(request, context)
 
     async def on_read_resource(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Intercept `resources/read` requests."""
         return await call_next(request, context)
 
     async def on_get_prompt(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Intercept `prompts/get` requests."""
         return await call_next(request, context)
 
     async def on_list_tools(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Intercept `tools/list` requests."""
         return await call_next(request, context)
 
     async def on_list_resources(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Intercept `resources/list` requests."""
         return await call_next(request, context)
 
     async def on_list_prompts(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Intercept `prompts/list` requests."""
         return await call_next(request, context)
@@ -214,19 +190,12 @@ class ErrorHandlingMiddleware(MCPMiddleware):
         for exc_type, (code, message) in self._error_map.items():
             if isinstance(exc, exc_type):
                 return JSONRPCErrorException(
-                    JSONRPCError(
-                        code=code,
-                        message=message,
-                        data={"error": type(exc).__name__},
-                    )
+                    JSONRPCError(code=code, message=message, data={"error": type(exc).__name__})
                 )
         return None
 
     async def on_request(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Execute `call_next` and convert unhandled exceptions into `JSONRPCErrorException`."""
         try:
@@ -249,13 +218,7 @@ class ErrorHandlingMiddleware(MCPMiddleware):
             data: dict[str, Any] = {"error": type(exc).__name__}
             if self._include_traceback:
                 data["traceback"] = traceback.format_exc()
-            raise JSONRPCErrorException(
-                JSONRPCError(
-                    code=INTERNAL_ERROR,
-                    message="Internal error",
-                    data=data,
-                )
-            ) from exc
+            raise JSONRPCErrorException(JSONRPCError(code=INTERNAL_ERROR, message="Internal error", data=data)) from exc
 
 
 class TimingMiddleware(MCPMiddleware):
@@ -280,10 +243,7 @@ class TimingMiddleware(MCPMiddleware):
         self._log_level = log_level
 
     async def on_request(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Measure elapsed dispatch time on both success and failure."""
         start = time.perf_counter()
@@ -346,10 +306,7 @@ class LoggingMiddleware(MCPMiddleware):
         self._max_payload_length = max_payload_length
 
     async def on_request(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Log request start, completion, and failures without exposing payloads by default."""
         session_id = getattr(context, "session_id", None)
@@ -378,11 +335,7 @@ class LoggingMiddleware(MCPMiddleware):
                     request.method,
                     request.id,
                     session_id,
-                    extra={
-                        "mcp_method": request.method,
-                        "mcp_request_id": request.id,
-                        "mcp_session_id": session_id,
-                    },
+                    extra={"mcp_method": request.method, "mcp_request_id": request.id, "mcp_session_id": session_id},
                 )
         try:
             response = await call_next(request, context)
@@ -446,10 +399,7 @@ class TelemetryMiddleware(MCPMiddleware):
     """Wrap MCP JSON-RPC dispatches in OpenTelemetry spans using `SpanManager`."""
 
     def __init__(
-        self,
-        *,
-        span_manager: "SpanManager | None" = None,
-        telemetry: "TelemetryConfig | None" = None,
+        self, *, span_manager: "SpanManager | None" = None, telemetry: "TelemetryConfig | None" = None
     ) -> "None":
         """Initialize the telemetry middleware.
 
@@ -466,10 +416,7 @@ class TelemetryMiddleware(MCPMiddleware):
         return self._span_manager
 
     async def on_request(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Start an OpenTelemetry MCP span, activate context, and record errors."""
         tool_name, resource_uri, prompt_name = _extract_mcp_targets(request)
@@ -529,16 +476,14 @@ class TelemetryMiddleware(MCPMiddleware):
                 self._span_manager.end_span(span)
 
 
-_POLICY_EXPORTS = frozenset(
-    {
-        "DEFAULT_CACHEABLE_METHODS",
-        "DEFAULT_RETRYABLE_METHODS",
-        "MCP_CACHE_STORE_NAME",
-        "RateLimitingMiddleware",
-        "ResponseCachingMiddleware",
-        "RetryMiddleware",
-    }
-)
+_POLICY_EXPORTS = frozenset({
+    "DEFAULT_CACHEABLE_METHODS",
+    "DEFAULT_RETRYABLE_METHODS",
+    "MCP_CACHE_STORE_NAME",
+    "RateLimitingMiddleware",
+    "ResponseCachingMiddleware",
+    "RetryMiddleware",
+})
 
 
 def __getattr__(name: "str") -> "Any":

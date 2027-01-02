@@ -7,7 +7,7 @@ from collections.abc import AsyncGenerator
 from typing import Any, cast
 
 import anyio
-import httpx2
+import httpx
 import pytest
 from anyio.lowlevel import checkpoint
 from litestar import Litestar, get
@@ -42,10 +42,7 @@ async def test_progress_token_switches_the_response_to_a_stream() -> None:
 
     async with AsyncTestClient(app=app) as client:
         response = await mcp_post_async(
-            client,
-            "tools/call",
-            {"name": "slow", "arguments": {}, "_meta": {"progressToken": "tok-1"}},
-            msg_id=7,
+            client, "tools/call", {"name": "slow", "arguments": {}, "_meta": {"progressToken": "tok-1"}}, msg_id=7
         )
 
     assert response.status_code == 200
@@ -109,22 +106,20 @@ def _progress_scope() -> dict[str, Any]:
 
 
 def _progress_body() -> bytes:
-    return json.dumps(
-        {
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": {
-                "name": "progress",
-                "arguments": {},
-                "_meta": {
-                    "progressToken": "token",
-                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                    "io.modelcontextprotocol/clientCapabilities": {},
-                },
+    return json.dumps({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "tools/call",
+        "params": {
+            "name": "progress",
+            "arguments": {},
+            "_meta": {
+                "progressToken": "token",
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
             },
-        }
-    ).encode()
+        },
+    }).encode()
 
 
 class _ProgressExchange:
@@ -214,15 +209,8 @@ async def test_full_progress_buffer_disconnect_awaits_tool_and_dependency_cleanu
             await checkpoint()
             dependency_closed.set()
 
-    @get(
-        "/work",
-        mcp_tool="progress",
-        dependencies={"resource": make_provider(lease, key="resource", scope="handler")},
-    )
-    async def progress(
-        resource: NamedDependency[str],
-        mcp_context: NamedDependency[MCPRequestContext],
-    ) -> None:
+    @get("/work", mcp_tool="progress", dependencies={"resource": make_provider(lease, key="resource", scope="handler")})
+    async def progress(resource: NamedDependency[str], mcp_context: NamedDependency[MCPRequestContext]) -> None:
         assert resource == "active"
         current = asyncio.current_task()
         assert current is not None
@@ -292,7 +280,7 @@ async def _wait_for_streams(plugin: LitestarMCP) -> None:
         if plugin.registry.has_subscription_manager and plugin.registry.subscription_manager.active_stream_count > 0:
             return
         await asyncio.sleep(0.005)
-    raise asyncio.TimeoutError
+    raise TimeoutError
 
 
 async def _consume_listen_until_ack(lines: Any) -> None:
@@ -342,22 +330,18 @@ async def test_inprocess_promoted_progress_routes_to_session_sse_not_listen_stre
             await _wait_for_streams(plugin)
 
             task_result = await session_client.request(
-                "tools/call",
-                {"name": "promoted_progress", "arguments": {}, "_meta": {"progressToken": "pt-1"}},
+                "tools/call", {"name": "promoted_progress", "arguments": {}, "_meta": {"progressToken": "pt-1"}}
             )
             assert task_result["resultType"] == "task"
             task_id = task_result["task"]["taskId"]
 
             listen_body, listen_headers = mcp_envelope(
-                "subscriptions/listen",
-                {"notifications": {"taskIds": [task_id]}},
-                msg_id="listen-progress-1",
+                "subscriptions/listen", {"notifications": {"taskIds": [task_id]}}, msg_id="listen-progress-1"
             )
             listen_events: list[dict[str, Any]] = []
             async with (
-                httpx2.AsyncClient(
-                    transport=ASGIStreamingTransport(app),
-                    base_url="http://testserver.local",
+                httpx.AsyncClient(
+                    transport=ASGIStreamingTransport(app), base_url="http://testserver.local"
                 ) as listen_http,
                 listen_http.stream("POST", "/mcp", json=listen_body, headers=listen_headers) as listen_resp,
             ):
@@ -431,10 +415,7 @@ async def test_inprocess_promoted_log_and_missing_token() -> None:
         try:
             await _wait_for_streams(plugin)
 
-            task_result = await session_client.request(
-                "tools/call",
-                {"name": "promoted_log_missing", "arguments": {}},
-            )
+            task_result = await session_client.request("tools/call", {"name": "promoted_log_missing", "arguments": {}})
             assert task_result["resultType"] == "task"
             task_id = task_result["task"]["taskId"]
 

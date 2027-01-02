@@ -6,7 +6,7 @@ import inspect
 import logging
 import math
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import anyio
@@ -128,59 +128,42 @@ class _BaseRuntimeHook:
         return None
 
     def before_model(
-        self,
-        ctx: "HookContext",
-        request: "ModelHookRequest",
+        self, ctx: "HookContext", request: "ModelHookRequest"
     ) -> "Awaitable[ModelHookRequest | None] | ModelHookRequest | None":
         """Inspect or replace the `ModelHookRequest` before invoking the model client."""
         del ctx, request
         return None
 
     def after_model(
-        self,
-        ctx: "HookContext",
-        messages: "list[AgentMessage]",
-        tool_calls: "list[ToolCall]",
-        text: "str",
+        self, ctx: "HookContext", messages: "list[AgentMessage]", tool_calls: "list[ToolCall]", text: "str"
     ) -> "Awaitable[str | None] | str | None":
         """Inspect model output or return replacement assistant text for the step."""
         del ctx, messages, tool_calls, text
         return None
 
     def on_model_error(
-        self,
-        ctx: "HookContext",
-        error: "BaseException",
+        self, ctx: "HookContext", error: "BaseException"
     ) -> "Awaitable[BaseException | None] | BaseException | None":
         """Inspect or transform an exception raised during model streaming."""
         del ctx, error
         return None
 
     def before_tool(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        tool: "Tool | None",
+        self, ctx: "HookContext", call: "ToolCall", tool: "Tool | None"
     ) -> "Awaitable[ToolCall | ToolResult | None] | ToolCall | ToolResult | None":
         """Inspect, rewrite, or short-circuit a tool call before execution."""
         del ctx, call, tool
         return None
 
     def after_tool(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        result: "ToolResult",
+        self, ctx: "HookContext", call: "ToolCall", result: "ToolResult"
     ) -> "Awaitable[ToolResult | None] | ToolResult | None":
         """Inspect or replace a tool execution result before emission and persistence."""
         del ctx, call, result
         return None
 
     def on_tool_error(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        error: "BaseException",
+        self, ctx: "HookContext", call: "ToolCall", error: "BaseException"
     ) -> "Awaitable[ToolResult | None] | ToolResult | None":
         """Recover from an uncaught tool execution exception by returning a `ToolResult`."""
         del ctx, call, error
@@ -192,9 +175,7 @@ class _BaseRuntimeHook:
         return None
 
     def on_event(
-        self,
-        ctx: "HookContext",
-        frame: "AgentStreamFrame",
+        self, ctx: "HookContext", frame: "AgentStreamFrame"
     ) -> "Awaitable[Sequence[AgentStreamFrame] | AgentStreamFrame | HookSuppress | None] | Sequence[AgentStreamFrame] | AgentStreamFrame | HookSuppress | None":
         """Inspect, transform, expand, or suppress a streamed `AgentStreamFrame`."""
         del ctx, frame
@@ -349,12 +330,7 @@ class ReflectAndRetryHook(_BaseRuntimeHook):
             msg = f"max_retries must be a non-negative integer, got {self.max_retries!r}"
             raise ValueError(msg)
 
-    def _build_retry_result(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        error_text: "str",
-    ) -> "ToolResult":
+    def _build_retry_result(self, ctx: "HookContext", call: "ToolCall", error_text: "str") -> "ToolResult":
         """Update per-turn tool failure counts and return structured retry guidance."""
         counts: dict[tuple[str, str], int] = ctx.state.setdefault(_RETRY_COUNTS_STATE_KEY, {})
         key = (ctx.turn_id, call.name)
@@ -386,12 +362,7 @@ class ReflectAndRetryHook(_BaseRuntimeHook):
             is_error=True,
         )
 
-    def after_tool(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        result: "ToolResult",
-    ) -> "ToolResult | None":
+    def after_tool(self, ctx: "HookContext", call: "ToolCall", result: "ToolResult") -> "ToolResult | None":
         """Transform failed `ToolResult` entries into structured retry reflection payloads."""
         if not result.is_error:
             return None
@@ -402,12 +373,7 @@ class ReflectAndRetryHook(_BaseRuntimeHook):
         error_text = result.error or "Unknown tool error"
         return self._build_retry_result(ctx, call, error_text)
 
-    def on_tool_error(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        error: "BaseException",
-    ) -> "ToolResult | None":
+    def on_tool_error(self, ctx: "HookContext", call: "ToolCall", error: "BaseException") -> "ToolResult | None":
         """Recover from uncaught retryable exceptions with structured retry guidance."""
         if not isinstance(error, self.retryable_exceptions):
             return None
@@ -423,7 +389,6 @@ class ToolCallIntegrityHook(_BaseRuntimeHook):
 
     secret: "bytes | str"
     """Shared secret normalized to `bytes` used to compute HMAC-SHA256 tool call signatures."""
-    _secret_bytes: "bytes" = field(init=False, repr=False)
 
     def __post_init__(self) -> "None":
         """Normalize `secret` to `bytes` and reject empty values."""
@@ -432,25 +397,15 @@ class ToolCallIntegrityHook(_BaseRuntimeHook):
             msg = "ToolCallIntegrityHook secret must be non-empty"
             raise ValueError(msg)
         self.secret = normalized
-        self._secret_bytes = normalized
 
     def _compute_signature(self, call: "ToolCall") -> "str":
         """Compute canonical HMAC-SHA256 digest over a `ToolCall` identity and arguments."""
-        payload = encode_json(
-            {
-                "call_id": call.call_id,
-                "name": call.name,
-                "arguments": call.arguments,
-            }
-        )
-        return hmac.new(self._secret_bytes, payload, hashlib.sha256).hexdigest()
+        payload = encode_json({"call_id": call.call_id, "name": call.name, "arguments": call.arguments})
+        secret_bytes = self.secret if isinstance(self.secret, bytes) else self.secret.encode("utf-8")
+        return hmac.new(secret_bytes, payload, hashlib.sha256).hexdigest()
 
     def after_model(
-        self,
-        ctx: "HookContext",
-        messages: "list[AgentMessage]",
-        tool_calls: "list[ToolCall]",
-        text: "str",
+        self, ctx: "HookContext", messages: "list[AgentMessage]", tool_calls: "list[ToolCall]", text: "str"
     ) -> "None":
         """Record HMAC-SHA256 signatures for every `ToolCall` emitted by the model."""
         del messages, text
@@ -458,22 +413,14 @@ class ToolCallIntegrityHook(_BaseRuntimeHook):
         for call in tool_calls:
             signatures[(ctx.turn_id, call.call_id)] = self._compute_signature(call)
 
-    def before_tool(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        tool: "Tool | None",
-    ) -> "ToolResult | None":
+    def before_tool(self, ctx: "HookContext", call: "ToolCall", tool: "Tool | None") -> "ToolResult | None":
         """Verify tool call signature in constant time, blocking missing or tampered calls."""
         del tool
         signatures: dict[tuple[str, str], str] = ctx.state.get(_HMAC_STATE_KEY, {})
         expected = signatures.get((ctx.turn_id, call.call_id))
         if expected is None or not hmac.compare_digest(expected, self._compute_signature(call)):
             return ToolResult(
-                call_id=call.call_id,
-                name=call.name,
-                content={"error": _TOOL_INTEGRITY_ERROR},
-                is_error=True,
+                call_id=call.call_id, name=call.name, content={"error": _TOOL_INTEGRITY_ERROR}, is_error=True
             )
         return None
 
@@ -546,18 +493,10 @@ class ClassifierToolGate(_BaseRuntimeHook):
 
     def _reject_result(self, call: "ToolCall") -> "ToolResult":
         """Build a standardized error `ToolResult` blocking tool execution."""
-        return ToolResult(
-            call_id=call.call_id,
-            name=call.name,
-            content={"error": self.reject_message},
-            is_error=True,
-        )
+        return ToolResult(call_id=call.call_id, name=call.name, content={"error": self.reject_message}, is_error=True)
 
     async def before_tool(
-        self,
-        ctx: "HookContext",
-        call: "ToolCall",
-        tool: "Tool | None",
+        self, ctx: "HookContext", call: "ToolCall", tool: "Tool | None"
     ) -> "ToolCall | ToolResult | None":
         """Evaluate the pending tool call against `classifier` and fail closed on rejection or error."""
         del tool
@@ -617,10 +556,7 @@ class OutputScreeningHook(_BaseRuntimeHook):
         return outcome
 
     async def _on_delta_frame(
-        self,
-        ctx: "HookContext",
-        frame: "AgentStreamFrame",
-        buffers: "dict[str, str]",
+        self, ctx: "HookContext", frame: "AgentStreamFrame", buffers: "dict[str, str]"
     ) -> "AgentStreamFrame | HookSuppress | None":
         """Buffer a `delta` frame until `buffer_chars` and return a screened frame when ready."""
         from litestar_mcp.agent.runtime import HookSuppress
@@ -639,10 +575,7 @@ class OutputScreeningHook(_BaseRuntimeHook):
         return msgspec.structs.replace(frame, text=screened)
 
     async def _on_terminal_frame(
-        self,
-        ctx: "HookContext",
-        frame: "AgentStreamFrame",
-        buffers: "dict[str, str]",
+        self, ctx: "HookContext", frame: "AgentStreamFrame", buffers: "dict[str, str]"
     ) -> "list[AgentStreamFrame] | None":
         """Flush and screen any buffered tail text ahead of `complete` or `tool_call`."""
         buffered = buffers.pop(frame.turn_id, "")
@@ -650,17 +583,12 @@ class OutputScreeningHook(_BaseRuntimeHook):
             return None
         screened = await self._screen_text(buffered, ctx)
         flushed = AgentStreamFrame(
-            event_type="delta",
-            turn_id=frame.turn_id,
-            agent_name=frame.agent_name or ctx.agent.name,
-            text=screened,
+            event_type="delta", turn_id=frame.turn_id, agent_name=frame.agent_name or ctx.agent.name, text=screened
         )
         return [flushed, frame]
 
     async def on_event(
-        self,
-        ctx: "HookContext",
-        frame: "AgentStreamFrame",
+        self, ctx: "HookContext", frame: "AgentStreamFrame"
     ) -> "Sequence[AgentStreamFrame] | AgentStreamFrame | HookSuppress | None":
         """Buffer delta frames until `buffer_chars`, screening chunks and flushing before terminal frames."""
         buffers: dict[str, str] = ctx.state.setdefault(_SCREENING_BUFFER_STATE_KEY, {})
@@ -691,11 +619,7 @@ class OutputScreeningHook(_BaseRuntimeHook):
         return msgspec.structs.replace(result, content=screened)
 
     async def after_model(
-        self,
-        ctx: "HookContext",
-        messages: "list[AgentMessage]",
-        tool_calls: "list[ToolCall]",
-        text: "str",
+        self, ctx: "HookContext", messages: "list[AgentMessage]", tool_calls: "list[ToolCall]", text: "str"
     ) -> "str | None":
         """Screen completed assistant text so non-streaming turns also enforce output policy."""
         del messages, tool_calls
@@ -737,11 +661,7 @@ class ModelConsultTool:
         content = f"{context}\n\n{prompt}" if context else prompt
         messages = [AgentMessage(role="user", content=content)]
         stream_iter = stream_turn_with_options(
-            self.model,
-            system_instruction=self.system_instruction,
-            messages=messages,
-            tools=[],
-            options=self.options,
+            self.model, system_instruction=self.system_instruction, messages=messages, tools=[], options=self.options
         )
         chunks: list[str] = []
         try:
@@ -757,8 +677,4 @@ class ModelConsultTool:
 
     def to_tool(self) -> "Tool":
         """Wrap this consult helper as an executable `Tool`."""
-        return Tool(
-            self.__call__,
-            name=self.name,
-            description=self.description,
-        )
+        return Tool(self.__call__, name=self.name, description=self.description)

@@ -17,10 +17,7 @@ async def annotated_list(
     is_paid: "Annotated[bool | None, QueryParameter(name='isPaid', description='Whether the order is paid')]" = None,
     prepared_after: "Annotated[datetime | None, QueryParameter(name='preparedAfter', description='Filter: prepared_at >= this')]" = None,
 ) -> "dict[str, Any]":
-    return {
-        "is_paid": is_paid,
-        "prepared_after": prepared_after.isoformat() if prepared_after else None,
-    }
+    return {"is_paid": is_paid, "prepared_after": prepared_after.isoformat() if prepared_after else None}
 
 
 @pytest.fixture
@@ -51,10 +48,7 @@ def test_annotated_tool_call_dispatches_with_wire_keys(annotated_app: "Litestar"
         rpc_result = rpc(
             client,
             "tools/call",
-            {
-                "name": "annotated_list",
-                "arguments": {"isPaid": True, "preparedAfter": "2026-01-01T00:00:00"},
-            },
+            {"name": "annotated_list", "arguments": {"isPaid": True, "preparedAfter": "2026-01-01T00:00:00"}},
         )
         payload = parse_tool_payload(rpc_result)
         assert payload == {"is_paid": True, "prepared_after": "2026-01-01T00:00:00"}

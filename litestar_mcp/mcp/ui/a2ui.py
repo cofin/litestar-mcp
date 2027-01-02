@@ -62,12 +62,7 @@ A2UI_BASIC_CATALOG_ID: str = "https://a2ui.org/specification/v1_0/catalogs/basic
 A2UI_MCP_CATALOG_ID: str = "https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json"
 """A2UI v1.0 MCP catalog URI."""
 
-A2UI_RESERVED_TOOLS: tuple[str, ...] = (
-    "a2ui_action",
-    "a2ui_error",
-    "a2ui_call_function",
-    "a2ui_function_response",
-)
+A2UI_RESERVED_TOOLS: tuple[str, ...] = ("a2ui_action", "a2ui_error", "a2ui_call_function", "a2ui_function_response")
 """Reserved app-only tool names defined by the A2UI v1.0 MCP extension."""
 
 _A2UI_CLIENT_CAPABILITIES_META_KEY: str = "io.modelcontextprotocol/clientCapabilities"
@@ -210,12 +205,10 @@ class A2UIConfig:
 
     def __post_init__(self) -> "None":
         self.supported_catalog_ids = _normalize_non_empty_str_tuple(
-            self.supported_catalog_ids,
-            field_name="supported_catalog_ids",
+            self.supported_catalog_ids, field_name="supported_catalog_ids"
         )
         self.supported_versions = _normalize_non_empty_str_tuple(
-            self.supported_versions,
-            field_name="supported_versions",
+            self.supported_versions, field_name="supported_versions"
         )
 
 
@@ -242,15 +235,15 @@ def normalize_a2ui_config(value: "bool | A2UIConfig | None") -> "A2UIConfig | No
     raise TypeError(msg)
 
 
-def _validate_surface_id(value: object, *, label: str) -> None:
-    if not isinstance(value, str) or not value.strip():
-        msg = f"{label}.surface_id must be a non-empty string"
-        raise ValueError(msg)
-
-
 def _validate_non_empty_str(value: object, *, label: str) -> None:
     if not isinstance(value, str) or not value.strip():
         msg = f"{label} must be a non-empty string"
+        raise ValueError(msg)
+
+
+def _validate_json_pointer(path: object, *, label: str) -> None:
+    if not isinstance(path, str) or not path.startswith("/"):
+        msg = f"{label} must be an RFC 6901 JSON Pointer starting with '/', got {path!r}"
         raise ValueError(msg)
 
 
@@ -295,18 +288,14 @@ def validate_a2ui_message(message: "A2UIMessage") -> "A2UIMessage":
     if isinstance(op, A2UIAgentFunctionResponse):
         _validate_non_empty_str(op.function_call_id, label="A2UIAgentFunctionResponse.function_call_id")
         if op.surface_id is not msgspec.UNSET:
-            _validate_surface_id(op.surface_id, label="A2UIAgentFunctionResponse")
-        if op.value is not msgspec.UNSET and op.error is not msgspec.UNSET:
-            msg = "A2UIAgentFunctionResponse cannot set both 'value' and 'error'"
-            raise ValueError(msg)
+            _validate_non_empty_str(op.surface_id, label="A2UIAgentFunctionResponse.surface_id")
         return message
 
-    _validate_surface_id(op.surface_id, label=type(op).__name__)
+    _validate_non_empty_str(op.surface_id, label=f"{type(op).__name__}.surface_id")
     if isinstance(op, A2UICreateSurface):
         _validate_non_empty_str(op.catalog_id, label="A2UICreateSurface.catalog_id")
-    if isinstance(op, A2UIUpdateDataModel) and (not isinstance(op.path, str) or not op.path.startswith("/")):
-        msg = f"A2UIUpdateDataModel.path must be a JSON Pointer starting with '/', got {op.path!r}"
-        raise ValueError(msg)
+    if isinstance(op, A2UIUpdateDataModel):
+        _validate_json_pointer(op.path, label="A2UIUpdateDataModel.path")
     if isinstance(op, A2UICallRendererFunction):
         _validate_non_empty_str(op.function_call_id, label="A2UICallRendererFunction.function_call_id")
         _validate_non_empty_str(op.name, label="A2UICallRendererFunction.name")
@@ -318,11 +307,10 @@ def _convert_mapping_to_message(item: "Mapping[str, Any]") -> "A2UIMessage":
         msg = "A2UI message object must include an explicit 'version' key"
         raise ValueError(msg)
     try:
-        converted = msgspec.convert(dict(item), A2UIMessage)
+        return msgspec.convert(dict(item), A2UIMessage)
     except msgspec.ValidationError as exc:
         msg = f"Invalid A2UI message object: {exc}"
         raise ValueError(msg) from exc
-    return validate_a2ui_message(converted)
 
 
 def encode_a2ui_messages(messages: "Sequence[A2UIMessage | Mapping[str, Any]]") -> "bytes":
@@ -397,11 +385,7 @@ def decode_a2ui_messages(payload: "bytes | str | Sequence[Mapping[str, Any]]") -
     return messages
 
 
-def _normalize_visibility(
-    value: "Sequence[Literal['model', 'app']] | None",
-    *,
-    field_name: str,
-) -> "list[str] | None":
+def _normalize_visibility(value: "Sequence[Literal['model', 'app']] | None", *, field_name: str) -> "list[str] | None":
     if value is None:
         return None
     is_valid_seq = isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
@@ -490,10 +474,7 @@ def a2ui_reserved_tool_meta() -> "dict[str, Any]":
     Returns:
         Dictionary enforcing app-only visibility under `"org.a2ui/ui"` and `"ui"`.
     """
-    return {
-        A2UI_EXTENSION: {"visibility": ["app"]},
-        "ui": {"visibility": ["app"]},
-    }
+    return {A2UI_EXTENSION: {"visibility": ["app"]}, "ui": {"visibility": ["app"]}}
 
 
 _RESERVED_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
@@ -511,10 +492,7 @@ _RESERVED_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "string",
                 "description": "Optional ISO-8601 timestamp when the action was triggered.",
             },
-            "context": {
-                "type": "object",
-                "description": "Optional key-value payload associated with the action.",
-            },
+            "context": {"type": "object", "description": "Optional key-value payload associated with the action."},
         },
         "required": ["name", "surfaceId"],
         "additionalProperties": True,
@@ -558,10 +536,7 @@ _RESERVED_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "string",
                 "description": "Correlation identifier matching the renderer function call.",
             },
-            "surfaceId": {
-                "type": "string",
-                "description": "Optional identifier of the A2UI surface.",
-            },
+            "surfaceId": {"type": "string", "description": "Optional identifier of the A2UI surface."},
             "value": {"description": "Return value from the function call when successful."},
             "error": {"type": "object", "description": "Error object returned when the function call failed."},
         },
@@ -621,17 +596,11 @@ def a2ui_tool_result(
         if not isinstance(embed_resource_uri, str) or not embed_resource_uri.startswith(A2UI_URI_SCHEME):
             msg = f"embed_resource_uri must start with {A2UI_URI_SCHEME!r}, got {embed_resource_uri!r}"
             raise ValueError(msg)
-        content_blocks.append(
-            {
-                "type": "resource",
-                "resource": {
-                    "uri": embed_resource_uri,
-                    "mimeType": A2UI_MIME_TYPE,
-                    "text": encoded_bytes.decode("utf-8"),
-                },
-                "annotations": {"audience": ["user"]},
-            }
-        )
+        content_blocks.append({
+            "type": "resource",
+            "resource": {"uri": embed_resource_uri, "mimeType": A2UI_MIME_TYPE, "text": encoded_bytes.decode("utf-8")},
+            "annotations": {"audience": ["user"]},
+        })
 
     a2ui_meta: dict[str, Any] = {"messages": decoded_messages}
     if structured_content_surface_id is not None:
@@ -655,11 +624,7 @@ def a2ui_tool_result(
         merged_meta[A2UI_EXTENSION] = a2ui_meta
 
     if structured_content is None:
-        return MCPToolResult(
-            content=content_blocks,
-            is_error=is_error,
-            meta=merged_meta,
-        )
+        return MCPToolResult(content=content_blocks, is_error=is_error, meta=merged_meta)
 
     return MCPToolResult(
         content=content_blocks,

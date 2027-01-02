@@ -1,44 +1,20 @@
 """Queue task definitions and turn manager for optional litestar-queues integration."""
 
-import importlib.util
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 import msgspec
 from litestar.di import NamedDependency
 from litestar.exceptions import ImproperlyConfiguredException
+from litestar_queues.task import task
 
 from litestar_mcp.agent.runtime import TurnRequest
 from litestar_mcp.agent.sessions import ANONYMOUS_OWNER
 from litestar_mcp.core.context import ToolContext
-from litestar_mcp.core.exceptions import MissingDependencyError
 
 if TYPE_CHECKING:
     from litestar_mcp.agent.runtime import AgentRuntime
-
-_missing_queues_exc: ImportError | None = None
-
-try:
-    import litestar_queues
-
-    task: Any = getattr(litestar_queues, "task", None)
-except ImportError as exc:
-    _missing_queues_exc = exc
-    litestar_queues = None  # type: ignore[assignment]
-    task = None
-
-QUEUES_INSTALLED: bool = importlib.util.find_spec("litestar_queues") is not None
-
-
-def get_queues_module() -> Any:
-    """Lazily import litestar_queues or raise informative error."""
-    if _missing_queues_exc is not None or litestar_queues is None:
-        raise MissingDependencyError(
-            package="litestar-queues",
-            extra="queues",
-        ) from _missing_queues_exc
-    return litestar_queues
 
 
 class PrincipalSnapshot(msgspec.Struct, kw_only=True):
@@ -182,31 +158,19 @@ async def _run_agent_turn_body(envelope: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-if task is not None:
-    run_agent_turn = task(
-        "litestar_mcp.agent.run_turn",
-        queue="agent",
-        retries=0,
-        timeout=1800,
-    )(_run_agent_turn_body)
-else:
-    run_agent_turn = _run_agent_turn_body
-
-run_agent_turn_task = run_agent_turn
+run_agent_turn = task("litestar_mcp.agent.run_turn", queue="agent", retries=0, timeout=1800)(_run_agent_turn_body)
 
 
 class QueuedTurnManager:
     """Manages queuing agent turns and publishing realtime frames to Channels."""
 
     queue_service: Any
-    """Optional `litestar-queues` `QueueService` used to enqueue background agent turns."""
+    """`litestar-queues` `QueueService` required to enqueue background agent turns."""
     channels: Any
     """Optional Litestar `ChannelsPlugin` service used to publish streamed agent frames."""
 
     def __init__(
-        self,
-        queue_service: NamedDependency[Any | None] = None,
-        channels: NamedDependency[Any | None] = None,
+        self, queue_service: NamedDependency[Any | None] = None, channels: NamedDependency[Any | None] = None
     ) -> None:
         """Initialize QueuedTurnManager with queue_service and channels dependencies."""
         self.queue_service = queue_service
@@ -236,37 +200,23 @@ class QueuedTurnManager:
         )
         envelope_dict = msgspec.to_builtins(envelope)
 
-        if self.queue_service is not None:
-            await self.queue_service.enqueue(
-                run_agent_turn,
-                envelope=envelope_dict,
-                key=f"agent-turn:{session_id}:{tid}",
-                queue="agent",
-            )
-        else:
-            enqueue_fn = getattr(run_agent_turn, "enqueue", None)
-            if not callable(enqueue_fn):
-                msg = "QueuedTurnManager requires a configured queue_service or callable enqueue task"
-                raise ImproperlyConfiguredException(msg)
-            await cast("Any", enqueue_fn)(
-                envelope=envelope_dict,
-                key=f"agent-turn:{session_id}:{tid}",
-                queue="agent",
-            )
+        if self.queue_service is None:
+            msg = "QueuedTurnManager requires a configured queue_service"
+            raise ImproperlyConfiguredException(msg)
+        await self.queue_service.enqueue(
+            run_agent_turn, envelope=envelope_dict, key=f"agent-turn:{session_id}:{tid}", queue="agent"
+        )
         return tid
 
 
 __all__ = (
-    "QUEUES_INSTALLED",
     "AgentRegistry",
     "PrincipalSnapshot",
     "QueuedTurn",
     "QueuedTurnManager",
     "get_agent_registry",
     "get_channels_service",
-    "get_queues_module",
     "run_agent_turn",
-    "run_agent_turn_task",
     "set_agent_registry",
     "set_channels_service",
 )

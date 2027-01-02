@@ -19,10 +19,7 @@ from tests.integration.conftest import parse_tool_payload, rpc
 if TYPE_CHECKING:
     from pathlib import Path
 
-VARIANTS = [
-    pytest.param(False, id="dishka-off"),
-    pytest.param(True, id="dishka-on"),
-]
+VARIANTS = [pytest.param(False, id="dishka-off"), pytest.param(True, id="dishka-on")]
 
 
 def _load_create_app(*, dishka: "bool") -> "Any":
@@ -48,22 +45,12 @@ def test_notes_sqlspec_round_trip(tmp_path: "Path", dishka: "bool") -> "None":
         resource_names = {resource["name"] for resource in resources}
         assert {"notes_schema", "app_info"}.issubset(resource_names)
 
-        schema_resource = rpc(
-            client,
-            "resources/read",
-            {"uri": "litestar://notes_schema"},
-            headers=headers,
-        )
+        schema_resource = rpc(client, "resources/read", {"uri": "litestar://notes_schema"}, headers=headers)
         schema_payload = json.loads(schema_resource["result"]["contents"][0]["text"])
         assert schema_payload["entity"] == "Note"
         assert schema_payload["tools"] == ["list_notes", "create_note", "delete_note"]
 
-        app_info_resource = rpc(
-            client,
-            "resources/read",
-            {"uri": "litestar://app_info"},
-            headers=headers,
-        )
+        app_info_resource = rpc(client, "resources/read", {"uri": "litestar://app_info"}, headers=headers)
         app_info_payload = json.loads(app_info_resource["result"]["contents"][0]["text"])
         assert app_info_payload["backend"] == "sqlspec"
         assert app_info_payload["auth_mode"] == "none"
@@ -88,11 +75,6 @@ def test_notes_sqlspec_round_trip(tmp_path: "Path", dishka: "bool") -> "None":
         assert isinstance(items, list)
         assert any(item["id"] == note_id for item in items)
 
-        deleted = rpc(
-            client,
-            "tools/call",
-            {"name": "delete_note", "arguments": {"note_id": note_id}},
-            headers=headers,
-        )
+        deleted = rpc(client, "tools/call", {"name": "delete_note", "arguments": {"note_id": note_id}}, headers=headers)
         deleted_payload = parse_tool_payload(deleted)
         assert deleted_payload == {"deleted": True, "note_id": note_id}

@@ -13,8 +13,9 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 import msgspec
 
-from litestar_mcp._cli_compat import echo, load_click_module
+from litestar_mcp._cli_compat import load_click_module
 from litestar_mcp.core.serialization import decode_json, format_json
+from litestar_mcp.mcp.cli import _join_base_url_and_path, _parse_header
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -177,12 +178,6 @@ def _validate_no_control_chars(value: "str", *, label: "str") -> "None":
         raise ValueError(msg)
 
 
-def _join_base_url_and_path(base_url: "str", path: "str") -> "str":
-    base = base_url.rstrip("/")
-    route_path = path.strip("/")
-    return f"{base}/{route_path}" if route_path else base
-
-
 def _validate_http_url(url: "str", *, label: "str") -> "str":
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
@@ -247,10 +242,7 @@ def _validate_env_vars(env_vars: "Mapping[Any, Any] | None") -> "dict[str, str]"
     return validated
 
 
-def _build_runner_command(
-    runner: "str",
-    app_path: "str | None",
-) -> "tuple[str, list[str]]":
+def _build_runner_command(runner: "str", app_path: "str | None") -> "tuple[str, list[str]]":
     app_args = ["--app", app_path] if app_path is not None else []
     if runner == "litestar":
         return "litestar", app_args
@@ -402,15 +394,7 @@ def _consume_toml_quoted_segment(text: "str", pos: "int", quote: "str") -> "tupl
     idx = pos + 1
     chars: list[str] = []
     length = len(text)
-    escape_map = {
-        '"': '"',
-        "\\": "\\",
-        "b": "\b",
-        "f": "\f",
-        "n": "\n",
-        "r": "\r",
-        "t": "\t",
-    }
+    escape_map = {'"': '"', "\\": "\\", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
     while idx < length:
         ch = text[idx]
         if quote == '"' and ch == "\\":
@@ -493,9 +477,7 @@ def _parse_toml_table_header(line: "str") -> "tuple[list[str], bool] | None":
 
 
 def _advance_toml_scan_state(
-    line: "str",
-    multiline_delim: "str | None",
-    bracket_depth: "int",
+    line: "str", multiline_delim: "str | None", bracket_depth: "int"
 ) -> "tuple[str | None, int]":
     idx = 0
     length = len(line)
@@ -591,12 +573,7 @@ def _parse_toml_assignment_key(line: "str") -> "tuple[list[str], str] | None":
 
 
 def _is_target_toml_assignment(
-    line: "str",
-    *,
-    current_table: "list[str]",
-    servers_key: "str",
-    server_name: "str",
-    config_path: "Path",
+    line: "str", *, current_table: "list[str]", servers_key: "str", server_name: "str", config_path: "Path"
 ) -> "bool":
     kv = _parse_toml_assignment_key(line)
     if kv is None:
@@ -624,12 +601,7 @@ def _flush_toml_trailing(output_lines: "list[str]", pending_trailing: "list[str]
     pending_trailing.clear()
 
 
-def _finalize_toml_output_lines(
-    output_lines: "list[str]",
-    *,
-    rendered_block: "str",
-    inserted: "bool",
-) -> "list[str]":
+def _finalize_toml_output_lines(output_lines: "list[str]", *, rendered_block: "str", inserted: "bool") -> "list[str]":
     if not inserted:
         while output_lines and output_lines[-1] == "":
             output_lines.pop()
@@ -643,12 +615,7 @@ def _finalize_toml_output_lines(
 
 
 def _rewrite_toml_lines(
-    lines: "list[str]",
-    *,
-    servers_key: "str",
-    server_name: "str",
-    rendered_block: "str",
-    config_path: "Path",
+    lines: "list[str]", *, servers_key: "str", server_name: "str", rendered_block: "str", config_path: "Path"
 ) -> "list[str]":
     output_lines: list[str] = []
     pending_trailing: list[str] = []
@@ -696,11 +663,7 @@ def _rewrite_toml_lines(
             else:
                 pending_trailing.clear()
         elif at_top_boundary and _is_target_toml_assignment(
-            line,
-            current_table=current_table,
-            servers_key=servers_key,
-            server_name=server_name,
-            config_path=config_path,
+            line, current_table=current_table, servers_key=servers_key, server_name=server_name, config_path=config_path
         ):
             multiline_delim, bracket_depth = _advance_toml_scan_state(line, multiline_delim, bracket_depth)
             skipping_kv = multiline_delim is not None or bracket_depth != 0
@@ -718,12 +681,7 @@ def _rewrite_toml_lines(
 
 
 def _merge_toml_server_section(
-    existing_text: "str",
-    *,
-    servers_key: "str",
-    server_name: "str",
-    entry: "dict[str, Any]",
-    config_path: "Path",
+    existing_text: "str", *, servers_key: "str", server_name: "str", entry: "dict[str, Any]", config_path: "Path"
 ) -> "str":
     toml_mod = _load_toml_module()
     has_existing = bool(existing_text.strip())
@@ -755,12 +713,7 @@ def _merge_toml_server_section(
     return rendered
 
 
-def _validate_rendered_toml(
-    rendered: "str",
-    *,
-    toml_mod: "Any | None",
-    had_existing_content: "bool" = False,
-) -> "None":
+def _validate_rendered_toml(rendered: "str", *, toml_mod: "Any | None", had_existing_content: "bool" = False) -> "None":
     if toml_mod is None:
         if had_existing_content:
             msg = (
@@ -777,12 +730,7 @@ def _validate_rendered_toml(
 
 
 def _merge_json_server_entry(
-    existing_text: "str",
-    *,
-    servers_key: "str",
-    server_name: "str",
-    entry: "dict[str, Any]",
-    config_path: "Path",
+    existing_text: "str", *, servers_key: "str", server_name: "str", entry: "dict[str, Any]", config_path: "Path"
 ) -> "str":
     if not existing_text.strip():
         root_obj: dict[str, Any] = {}
@@ -974,12 +922,7 @@ def plan_host_install(
     )
 
     resolved_path = resolve_host_config_path(
-        target,
-        scope=scope,
-        config_path=config_path,
-        home=home,
-        cwd=cwd,
-        platform_name=platform_name,
+        target, scope=scope, config_path=config_path, home=home, cwd=cwd, platform_name=platform_name
     )
 
     resolved_format: Literal["json", "toml"]
@@ -1027,20 +970,11 @@ def plan_host_install(
     )
 
 
-def _atomic_write_bytes(
-    target_path: "Path",
-    data: "bytes",
-    *,
-    mode_source: "Path | None" = None,
-) -> "None":
+def _atomic_write_bytes(target_path: "Path", data: "bytes", *, mode_source: "Path | None" = None) -> "None":
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=target_path.parent,
-            delete=False,
-            prefix=".litestar-mcp-",
-            suffix=".tmp",
+            mode="wb", dir=target_path.parent, delete=False, prefix=".litestar-mcp-", suffix=".tmp"
         ) as handle:
             tmp_path = Path(handle.name)
             handle.write(data)
@@ -1056,12 +990,7 @@ def _atomic_write_bytes(
         raise
 
 
-def apply_host_install(
-    plan: "InstallPlan",
-    *,
-    dry_run: "bool" = False,
-    backup: "bool" = True,
-) -> "InstallResult":
+def apply_host_install(plan: "InstallPlan", *, dry_run: "bool" = False, backup: "bool" = True) -> "InstallResult":
     """Apply a planned MCP host configuration update atomically to disk.
 
     Args:
@@ -1107,9 +1036,7 @@ def apply_host_install(
         backup_path_str = str(bak_path)
 
     _atomic_write_bytes(
-        target_path,
-        plan.rendered_content.encode("utf-8"),
-        mode_source=target_path if target_existed else None,
+        target_path, plan.rendered_content.encode("utf-8"), mode_source=target_path if target_existed else None
     )
     return InstallResult(
         target=plan.target,
@@ -1118,21 +1045,6 @@ def apply_host_install(
         status="updated" if target_existed else "created",
         backup_path=backup_path_str,
     )
-
-
-def _parse_header_options(header_values: "tuple[str, ...]") -> "dict[str, str]":
-    parsed: dict[str, str] = {}
-    for item in header_values:
-        if ":" not in item:
-            msg = "Headers must use 'Name: value' format."
-            raise click.BadParameter(msg, param_hint="--header")
-        name, value = item.split(":", 1)
-        cleaned_name = name.strip()
-        if not cleaned_name:
-            msg = "Header name cannot be empty."
-            raise click.BadParameter(msg, param_hint="--header")
-        parsed[cleaned_name] = value.strip()
-    return parsed
 
 
 def _parse_env_options(env_values: "tuple[str, ...]") -> "dict[str, str]":
@@ -1233,7 +1145,10 @@ def install_command(
             plugin = _get_ctx_plugin(ctx)
             base_path = plugin.config.base_path
 
-    parsed_headers = _parse_header_options(header_values)
+    try:
+        parsed_headers = dict(_parse_header(item) for item in header_values)
+    except click.BadParameter as exc:
+        raise click.BadParameter(exc.message, param_hint="--header") from exc
     parsed_env_vars = _parse_env_options(env_values)
 
     try:
@@ -1258,10 +1173,10 @@ def install_command(
     except (ValueError, OSError) as exc:
         raise click.ClickException(str(exc)) from exc
 
-    echo(f"Target: {HOST_TARGETS[plan.target].display_name} ({plan.target})")
-    echo(f"Config: {result.config_path} [{plan.config_format}]")
-    echo(f"Status: {result.status}")
+    click.echo(f"Target: {HOST_TARGETS[plan.target].display_name} ({plan.target})")
+    click.echo(f"Config: {result.config_path} [{plan.config_format}]")
+    click.echo(f"Status: {result.status}")
     if result.backup_path is not None:
-        echo(f"Backup: {result.backup_path}")
+        click.echo(f"Backup: {result.backup_path}")
     if dry_run:
-        echo(plan.rendered_content.rstrip("\n"))
+        click.echo(plan.rendered_content.rstrip("\n"))

@@ -45,11 +45,7 @@ def _make_target(kind: str) -> tuple[Agent | AgentGroup | AgentRuntime, MockMode
 def test_plugin_mounts_websocket_completes_session_and_provides_service(target_kind: str) -> None:
     """LitestarACP mounts /acp, completes initialize/session/prompt, and provides ACPService via DI."""
     target, default_model = _make_target(target_kind)
-    plugin = LitestarACP(
-        target,
-        config=ACPConfig(path="/acp"),
-        default_model=default_model,
-    )
+    plugin = LitestarACP(target, config=ACPConfig(path="/acp"), default_model=default_model)
 
     assert plugin.config.path == "/acp"
     assert isinstance(plugin.runtime, AgentRuntime)
@@ -57,10 +53,7 @@ def test_plugin_mounts_websocket_completes_session_and_provides_service(target_k
 
     @get("/acp-service-check")
     async def check_service(acp_service: NamedDependency[ACPService]) -> dict[str, Any]:
-        return {
-            "same_instance": acp_service is plugin.service,
-            "path": acp_service.config.path,
-        }
+        return {"same_instance": acp_service is plugin.service, "path": acp_service.config.path}
 
     with create_test_client(route_handlers=[check_service], plugins=[plugin]) as client:
         resp = client.get("/acp-service-check")
@@ -81,15 +74,7 @@ def test_plugin_mounts_websocket_completes_session_and_provides_service(target_k
             assert init_resp["id"] == 1
             assert init_resp["result"]["protocolVersion"] == 1
 
-            _send_rpc(
-                ws,
-                {
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "session/new",
-                    "params": {"cwd": "/workspace"},
-                },
-            )
+            _send_rpc(ws, {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/workspace"}})
             new_resp = decode_json(ws.receive_text())
             assert new_resp["id"] == 2
             session_id = new_resp["result"]["sessionId"]
@@ -101,10 +86,7 @@ def test_plugin_mounts_websocket_completes_session_and_provides_service(target_k
                     "jsonrpc": "2.0",
                     "id": 3,
                     "method": "session/prompt",
-                    "params": {
-                        "sessionId": session_id,
-                        "prompt": [{"type": "text", "text": "Say hi"}],
-                    },
+                    "params": {"sessionId": session_id, "prompt": [{"type": "text", "text": "Say hi"}]},
                 },
             )
             chunks: list[str] = []
@@ -148,31 +130,20 @@ def test_plugin_links_mcp_skills_and_prompts_for_slash_commands(mcp_first: bool)
         return f"Review diff against {branch}"
 
     skill_file = SkillFile.from_content("lint-check", "SKILL.md", "Run make lint.")
-    skill_source = InMemorySkillSource(
-        (
-            Skill(
-                name="lint-check",
-                description="Run repository lint checks.",
-                uri="skill://lint-check/SKILL.md",
-                frontmatter={"name": "lint-check", "description": "Run repository lint checks."},
-                files=(skill_file,),
-            ),
-        )
-    )
-    mcp_plugin = LitestarMCP(
-        config=MCPConfig(skills=MCPSkillsConfig(sources=(skill_source,))),
-        prompts=[review_diff],
-    )
-    acp_plugin = LitestarACP(
-        Agent(name="assistant", instructions="Be concise."),
-        default_model=MockModelClient(),
-    )
+    skill_source = InMemorySkillSource((
+        Skill(
+            name="lint-check",
+            description="Run repository lint checks.",
+            uri="skill://lint-check/SKILL.md",
+            frontmatter={"name": "lint-check", "description": "Run repository lint checks."},
+            files=(skill_file,),
+        ),
+    ))
+    mcp_plugin = LitestarMCP(config=MCPConfig(skills=MCPSkillsConfig(sources=(skill_source,))), prompts=[review_diff])
+    acp_plugin = LitestarACP(Agent(name="assistant", instructions="Be concise."), default_model=MockModelClient())
     plugins = [mcp_plugin, acp_plugin] if mcp_first else [acp_plugin, mcp_plugin]
 
-    with (
-        create_test_client(route_handlers=[], plugins=plugins) as client,
-        client.websocket_connect("/acp") as ws,
-    ):
+    with create_test_client(route_handlers=[], plugins=plugins) as client, client.websocket_connect("/acp") as ws:
         _send_rpc(
             ws,
             {
@@ -184,15 +155,7 @@ def test_plugin_links_mcp_skills_and_prompts_for_slash_commands(mcp_first: bool)
         )
         assert decode_json(ws.receive_text())["id"] == 1
 
-        _send_rpc(
-            ws,
-            {
-                "jsonrpc": "2.0",
-                "id": 2,
-                "method": "session/new",
-                "params": {"cwd": "/workspace"},
-            },
-        )
+        _send_rpc(ws, {"jsonrpc": "2.0", "id": 2, "method": "session/new", "params": {"cwd": "/workspace"}})
 
         available_commands: list[dict[str, Any]] | None = None
         got_new_result = False

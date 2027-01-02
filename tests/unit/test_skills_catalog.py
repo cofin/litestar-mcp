@@ -37,13 +37,7 @@ def _dummy_request() -> "Request[Any, Any, Any]":
     return MagicMock(spec=Request)
 
 
-def _write_skill(
-    root: "Path",
-    name: "str",
-    files: "dict[str, bytes]",
-    *,
-    frontmatter: "str | None" = None,
-) -> "Path":
+def _write_skill(root: "Path", name: "str", files: "dict[str, bytes]", *, frontmatter: "str | None" = None) -> "Path":
     """Create ``root/name`` with a ``SKILL.md`` and the given extra files."""
     skill_dir = root / name
     skill_dir.mkdir(parents=True, exist_ok=True)
@@ -109,11 +103,7 @@ async def test_from_config_builds_manifest_with_digests_and_sizes(tmp_path: "Pat
     """The catalog computes correct digests, sizes, and URIs for every file."""
     reference_bytes = b"# Reference\n"
     script_bytes = b"print('hi')\n"
-    _write_skill(
-        tmp_path,
-        "demo",
-        {"reference.md": reference_bytes, "scripts/run.py": script_bytes},
-    )
+    _write_skill(tmp_path, "demo", {"reference.md": reference_bytes, "scripts/run.py": script_bytes})
     catalog = SkillCatalog.from_config(MCPSkillsConfig(paths=[tmp_path]))
     req = _dummy_request()
 
@@ -231,24 +221,14 @@ async def test_to_entry_frontmatter_is_a_copy(tmp_path: "Path") -> "None":
 
 def test_from_config_rejects_name_mismatch(tmp_path: "Path") -> "None":
     """A skill whose frontmatter ``name`` differs from the folder name is rejected."""
-    _write_skill(
-        tmp_path,
-        "demo",
-        {},
-        frontmatter="---\nname: other\ndescription: Test skill\n---\n\n# Body\n",
-    )
+    _write_skill(tmp_path, "demo", {}, frontmatter="---\nname: other\ndescription: Test skill\n---\n\n# Body\n")
     with pytest.raises(ImproperlyConfiguredException):
         SkillCatalog.from_config(MCPSkillsConfig(paths=[tmp_path]))
 
 
 def test_from_config_rejects_missing_description(tmp_path: "Path") -> "None":
     """A skill whose frontmatter lacks a non-empty ``description`` is rejected."""
-    _write_skill(
-        tmp_path,
-        "demo",
-        {},
-        frontmatter="---\nname: demo\n---\n\n# Body\n",
-    )
+    _write_skill(tmp_path, "demo", {}, frontmatter="---\nname: demo\n---\n\n# Body\n")
     with pytest.raises(ImproperlyConfiguredException):
         SkillCatalog.from_config(MCPSkillsConfig(paths=[tmp_path]))
 
@@ -291,11 +271,7 @@ def test_from_config_enforces_file_and_byte_limits(tmp_path: "Path") -> "None":
 @pytest.mark.anyio
 async def test_mime_types(tmp_path: "Path") -> "None":
     """MIME types are derived from the file extension, with a fallback."""
-    _write_skill(
-        tmp_path,
-        "demo",
-        {"data.json": b"{}", "blob.bin": b"\x00\x01"},
-    )
+    _write_skill(tmp_path, "demo", {"data.json": b"{}", "blob.bin": b"\x00\x01"})
     catalog = SkillCatalog.from_config(MCPSkillsConfig(paths=[tmp_path]))
     skill = await catalog.get(_dummy_request(), "skill://demo/SKILL.md")
     assert skill is not None
@@ -309,11 +285,7 @@ async def test_mime_types(tmp_path: "Path") -> "None":
 @pytest.mark.anyio
 async def test_get_and_get_file(tmp_path: "Path") -> "None":
     """``get`` resolves ``SKILL.md`` URIs; ``get_file`` resolves any file URI."""
-    _write_skill(
-        tmp_path,
-        "demo",
-        {"reference.md": b"# Reference\n", "scripts/run.py": b"print('hi')\n"},
-    )
+    _write_skill(tmp_path, "demo", {"reference.md": b"# Reference\n", "scripts/run.py": b"print('hi')\n"})
     catalog = SkillCatalog.from_config(MCPSkillsConfig(paths=[tmp_path]))
     req = _dummy_request()
 
@@ -334,11 +306,7 @@ async def test_get_and_get_file(tmp_path: "Path") -> "None":
 @pytest.mark.anyio
 async def test_list_directory_root_and_nested(tmp_path: "Path") -> "None":
     """``list_directory`` lists files and directories, or ``None`` when invalid."""
-    _write_skill(
-        tmp_path,
-        "demo",
-        {"reference.md": b"# Reference\n", "scripts/run.py": b"print('hi')\n"},
-    )
+    _write_skill(tmp_path, "demo", {"reference.md": b"# Reference\n", "scripts/run.py": b"print('hi')\n"})
     catalog = SkillCatalog.from_config(MCPSkillsConfig(paths=[tmp_path]))
     req = _dummy_request()
 
@@ -377,17 +345,12 @@ async def test_read_file_verifies_digest(tmp_path: "Path") -> "None":
 
 @pytest.mark.anyio
 async def test_manifest_and_catalog_ordering_is_deterministic(
-    tmp_path: "Path",
-    monkeypatch: "pytest.MonkeyPatch",
+    tmp_path: "Path", monkeypatch: "pytest.MonkeyPatch"
 ) -> "None":
     """Resources are ordered by path; the catalog sorts skills regardless of input order."""
     reference_bytes = b"# Reference\n"
     script_bytes = b"print('hi')\n"
-    _write_skill(
-        tmp_path,
-        "demo",
-        {"reference.md": reference_bytes, "scripts/run.py": script_bytes},
-    )
+    _write_skill(tmp_path, "demo", {"reference.md": reference_bytes, "scripts/run.py": script_bytes})
 
     real_walk = os.walk
 
@@ -420,11 +383,7 @@ async def test_manifest_and_catalog_ordering_is_deterministic(
 @pytest.mark.anyio
 async def test_list_directory_sorts_by_emitted_name(tmp_path: "Path") -> "None":
     """``list_directory`` sorts by the emitted ``name`` value, not the bare path segment."""
-    _write_skill(
-        tmp_path,
-        "demo",
-        {"a/zeta.txt": b"zeta", "a/m/x.txt": b"x"},
-    )
+    _write_skill(tmp_path, "demo", {"a/zeta.txt": b"zeta", "a/m/x.txt": b"x"})
     catalog = SkillCatalog.from_config(MCPSkillsConfig(paths=[tmp_path]))
 
     entries = await catalog.list_directory(_dummy_request(), "skill://demo/a")
@@ -437,20 +396,12 @@ async def test_resource_entries_covers_every_file_with_size(tmp_path: "Path") ->
     """``resource_entries`` lists every file once, each with a size, and scopes ``description``."""
     reference_bytes = b"# Reference\n"
     script_bytes = b"print('hi')\n"
-    _write_skill(
-        tmp_path,
-        "demo",
-        {"reference.md": reference_bytes, "scripts/run.py": script_bytes},
-    )
+    _write_skill(tmp_path, "demo", {"reference.md": reference_bytes, "scripts/run.py": script_bytes})
     catalog = SkillCatalog.from_config(MCPSkillsConfig(paths=[tmp_path]))
     entries = await catalog.resource_entries(_dummy_request())
 
     uris = [entry["uri"] for entry in entries]
-    assert sorted(uris) == [
-        "skill://demo/SKILL.md",
-        "skill://demo/reference.md",
-        "skill://demo/scripts/run.py",
-    ]
+    assert sorted(uris) == ["skill://demo/SKILL.md", "skill://demo/reference.md", "skill://demo/scripts/run.py"]
     assert len(uris) == len(set(uris))
 
     for entry in entries:
@@ -475,12 +426,7 @@ async def test_plugin_builds_catalog_only_when_configured(tmp_path: "Path") -> "
 
     invalid_root = tmp_path / "invalid"
     invalid_root.mkdir()
-    _write_skill(
-        invalid_root,
-        "bad",
-        {},
-        frontmatter="---\nname: mismatch\ndescription: Test skill\n---\n\n# Body\n",
-    )
+    _write_skill(invalid_root, "bad", {}, frontmatter="---\nname: mismatch\ndescription: Test skill\n---\n\n# Body\n")
     with pytest.raises(ImproperlyConfiguredException):
         LitestarMCP(MCPConfig(skills=MCPSkillsConfig(paths=[invalid_root])))
 
@@ -500,12 +446,7 @@ class _RecordingSkillSource:
         marker = request.app.state.get("marker") if request.app is not None else None
         if marker is not None:
             return [
-                Skill.build(
-                    f"{skill.name}-{marker}",
-                    skill.description,
-                    tags=list(skill.tags),
-                    title=skill.title,
-                )
+                Skill.build(f"{skill.name}-{marker}", skill.description, tags=list(skill.tags), title=skill.title)
                 for skill in self._skills
             ]
         _ = (
@@ -653,10 +594,7 @@ def test_app_di_skills_none_injects_none() -> "None":
     async def check_catalog(skill_catalog: "NamedDependency[SkillCatalog | None]") -> "dict[str, bool]":
         return {"is_none": skill_catalog is None}
 
-    app = Litestar(
-        route_handlers=[check_catalog],
-        plugins=[LitestarMCP(MCPConfig(skills=None))],
-    )
+    app = Litestar(route_handlers=[check_catalog], plugins=[LitestarMCP(MCPConfig(skills=None))])
     with TestClient(app=app) as client:
         response = client.get("/maybe-skills")
         assert response.status_code == 200

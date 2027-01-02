@@ -7,12 +7,7 @@ from litestar_mcp.core import _typing
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-__all__ = (
-    "A2AAsyncAPIKind",
-    "MCPAsyncAPIKind",
-    "build_a2a_sse_metadata",
-    "build_mcp_sse_metadata",
-)
+__all__ = ("A2AAsyncAPIKind", "MCPAsyncAPIKind", "build_a2a_sse_metadata", "build_mcp_sse_metadata")
 
 MCPAsyncAPIKind = Literal["session", "subscription"]
 """Supported MCP SSE endpoint kinds for AsyncAPI metadata generation."""
@@ -215,12 +210,7 @@ def build_a2a_sse_metadata(kind: "A2AAsyncAPIKind") -> "Any | None":
     return _build_sse_metadata(_A2A_SSE_SPECS, kind, label="A2A")
 
 
-def _build_sse_metadata(
-    specs: "Mapping[str, _OperationSpec]",
-    kind: "str",
-    *,
-    label: "str",
-) -> "Any | None":
+def _build_sse_metadata(specs: "Mapping[str, _OperationSpec]", kind: "str", *, label: "str") -> "Any | None":
     spec = specs.get(kind)
     if spec is None:
         msg = f"Unsupported {label} AsyncAPI metadata kind: {kind!r}"
@@ -240,11 +230,6 @@ def _build_sse_metadata(
         for msg_name, msg_title, msg_summary, msg_description, msg_payload in message_specs
     ]
     operation = _typing.AsyncAPIOperationDefinition(
-        action="send",
-        operation_id=None,
-        title=title,
-        summary=summary,
-        description=description,
-        messages=messages,
+        action="send", operation_id=None, title=title, summary=summary, description=description, messages=messages
     )
     return _typing.AsyncAPIMetadata(operations={operation.action: operation})

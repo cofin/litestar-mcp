@@ -129,12 +129,7 @@ def test_middleware_module_unknown_attribute_raises_attribute_error() -> None:
 
 
 @pytest.mark.parametrize(
-    "factory",
-    [
-        ResponseCachingMiddleware,
-        lambda: RateLimitingMiddleware(rate=5.0),
-        RetryMiddleware,
-    ],
+    "factory", [ResponseCachingMiddleware, lambda: RateLimitingMiddleware(rate=5.0), RetryMiddleware]
 )
 def test_policy_middleware_satisfies_protocols(factory: Any) -> None:
     """All three policy middleware classes inherit MCPMiddleware and satisfy JSONRPCMiddleware."""
@@ -144,13 +139,7 @@ def test_policy_middleware_satisfies_protocols(factory: Any) -> None:
 
 
 @pytest.mark.parametrize(
-    "kwargs",
-    [
-        {"ttl_seconds": 0},
-        {"ttl_seconds": -5},
-        {"ttl_seconds": True},
-        {"cache_scope": "tenant"},
-    ],
+    "kwargs", [{"ttl_seconds": 0}, {"ttl_seconds": -5}, {"ttl_seconds": True}, {"cache_scope": "tenant"}]
 )
 def test_response_caching_middleware_rejects_invalid_config(kwargs: dict[str, Any]) -> None:
     """ResponseCachingMiddleware validates ttl_seconds and cache_scope."""
@@ -239,20 +228,16 @@ async def test_response_caching_private_vs_public_owner_isolation() -> None:
     private_router.register("tools/list", handle_private)
 
     resp_a1 = await private_router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"),
-        _make_context(owner_id="user:a"),
+        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"), _make_context(owner_id="user:a")
     )
     resp_b1 = await private_router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"),
-        _make_context(owner_id="user:b"),
+        JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"), _make_context(owner_id="user:b")
     )
     resp_anon = await private_router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=3, method="tools/list"),
-        _make_context(owner_id=None),
+        JSONRPCRequest(jsonrpc="2.0", id=3, method="tools/list"), _make_context(owner_id=None)
     )
     resp_a2 = await private_router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=4, method="tools/list"),
-        _make_context(owner_id="user:a"),
+        JSONRPCRequest(jsonrpc="2.0", id=4, method="tools/list"), _make_context(owner_id="user:a")
     )
 
     assert resp_a1 == {"jsonrpc": "2.0", "id": 1, "result": {"owner": "user:a"}}
@@ -311,12 +296,10 @@ async def test_response_caching_isolates_ui_mode_and_protocol_version() -> None:
     router.register("tools/list", handle_list)
 
     r_none = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"),
-        _make_context(client_capabilities=None),
+        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"), _make_context(client_capabilities=None)
     )
     r_no_ui = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"),
-        _make_context(client_capabilities={}),
+        JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"), _make_context(client_capabilities={})
     )
     r_ui = await router.dispatch(
         JSONRPCRequest(jsonrpc="2.0", id=3, method="tools/list"),
@@ -357,8 +340,7 @@ async def test_response_caching_isolates_a2ui_and_ui_modes() -> None:
     router.register("tools/list", handle_list)
 
     r_no_ui = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"),
-        _make_context(client_capabilities={}),
+        JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"), _make_context(client_capabilities={})
     )
     r_a2ui_only = await router.dispatch(
         JSONRPCRequest(jsonrpc="2.0", id=2, method="tools/list"),
@@ -446,8 +428,7 @@ async def test_response_caching_isolates_oauth_scopes_for_same_owner() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("context_cache_scope", "expected_calls"), [("private", 2), ("public", 1)])
 async def test_response_caching_public_middleware_respects_context_cache_scope(
-    context_cache_scope: str,
-    expected_calls: int,
+    context_cache_scope: str, expected_calls: int
 ) -> None:
     """Public ResponseCachingMiddleware skips caching when context.cache_scope is private even before _finalize_result."""
     calls = 0
@@ -525,12 +506,10 @@ async def test_response_caching_bypass_conditions_and_unserializable_params() ->
     router.register("tools/call", handle_call)
 
     err_1 = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=1, method="resources/read", params={"fail": True}),
-        _make_context(),
+        JSONRPCRequest(jsonrpc="2.0", id=1, method="resources/read", params={"fail": True}), _make_context()
     )
     err_2 = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=2, method="resources/read", params={"fail": True}),
-        _make_context(),
+        JSONRPCRequest(jsonrpc="2.0", id=2, method="resources/read", params={"fail": True}), _make_context()
     )
     assert err_1 is not None
     assert err_2 is not None
@@ -559,12 +538,10 @@ async def test_response_caching_bypass_conditions_and_unserializable_params() ->
     assert calls == 5
 
     tool_1 = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=5, method="tools/call", params={"name": "go"}),
-        _make_context(),
+        JSONRPCRequest(jsonrpc="2.0", id=5, method="tools/call", params={"name": "go"}), _make_context()
     )
     tool_2 = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=6, method="tools/call", params={"name": "go"}),
-        _make_context(),
+        JSONRPCRequest(jsonrpc="2.0", id=6, method="tools/call", params={"name": "go"}), _make_context()
     )
     assert tool_1 is not None
     assert tool_2 is not None
@@ -572,12 +549,10 @@ async def test_response_caching_bypass_conditions_and_unserializable_params() ->
     assert tool_2["result"] == {"toolCall": 7}
 
     unserializable_1 = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=7, method="resources/read", params={"raw": object()}),
-        _make_context(),
+        JSONRPCRequest(jsonrpc="2.0", id=7, method="resources/read", params={"raw": object()}), _make_context()
     )
     unserializable_2 = await router.dispatch(
-        JSONRPCRequest(jsonrpc="2.0", id=8, method="resources/read", params={"raw": object()}),
-        _make_context(),
+        JSONRPCRequest(jsonrpc="2.0", id=8, method="resources/read", params={"raw": object()}), _make_context()
     )
     assert unserializable_1 is not None
     assert unserializable_2 is not None
@@ -695,10 +670,7 @@ async def test_rate_limiting_method_filter_and_bucket_eviction() -> None:
     ],
 )
 async def test_rate_limiting_default_key_precedence_and_client_id_rotation(
-    owner_id: str | None,
-    session_id: str | None,
-    client_host: str | None,
-    expected_bucket_key: str,
+    owner_id: str | None, session_id: str | None, client_host: str | None, expected_bucket_key: str
 ) -> None:
     """RateLimitingMiddleware keys on owner_id -> session_id -> request.client.host -> anonymous, ignoring client_id."""
     clock = _FakeClock(initial=10.0)
@@ -715,16 +687,10 @@ async def test_rate_limiting_default_key_precedence_and_client_id_rotation(
 
     fake_request = SimpleNamespace(client=SimpleNamespace(host=client_host)) if client_host is not None else None
     ctx_first = MCPRequestContext(
-        client_id="client-a",
-        owner_id=owner_id,
-        session_id=session_id,
-        request=cast("Any", fake_request),
+        client_id="client-a", owner_id=owner_id, session_id=session_id, request=cast("Any", fake_request)
     )
     ctx_rotated = MCPRequestContext(
-        client_id="client-b-rotated",
-        owner_id=owner_id,
-        session_id=session_id,
-        request=cast("Any", fake_request),
+        client_id="client-b-rotated", owner_id=owner_id, session_id=session_id, request=cast("Any", fake_request)
     )
 
     first = await router.dispatch(JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/call"), ctx_first)
@@ -773,12 +739,7 @@ async def test_retry_middleware_recovery_and_backoff_progression() -> None:
             raise TimeoutError(msg)
         return {"tools": ["ok"]}
 
-    mw = RetryMiddleware(
-        max_retries=2,
-        base_delay_seconds=0.1,
-        backoff_multiplier=2.0,
-        sleep_func=fake_sleep,
-    )
+    mw = RetryMiddleware(max_retries=2, base_delay_seconds=0.1, backoff_multiplier=2.0, sleep_func=fake_sleep)
     router = JSONRPCRouter(middleware=[mw])
     router.register("tools/list", flaky_list)
 
@@ -804,11 +765,7 @@ async def test_retry_middleware_exhaustion_and_max_delay_cap() -> None:
         raise ConnectionError(msg)
 
     mw = RetryMiddleware(
-        max_retries=3,
-        base_delay_seconds=0.1,
-        max_delay_seconds=0.25,
-        backoff_multiplier=2.0,
-        sleep_func=fake_sleep,
+        max_retries=3, base_delay_seconds=0.1, max_delay_seconds=0.25, backoff_multiplier=2.0, sleep_func=fake_sleep
     )
 
     async def direct_next(req: JSONRPCRequest, ctx: MCPRequestContext) -> dict[str, Any]:
@@ -831,10 +788,7 @@ async def test_retry_middleware_skips_tools_call_by_default_and_never_retries_no
         delays.append(delay)
 
     mw = RetryMiddleware(
-        max_retries=3,
-        base_delay_seconds=0.1,
-        retryable_exceptions=(Exception,),
-        sleep_func=fake_sleep,
+        max_retries=3, base_delay_seconds=0.1, retryable_exceptions=(Exception,), sleep_func=fake_sleep
     )
 
     async def fail_timeout(req: JSONRPCRequest, ctx: MCPRequestContext) -> dict[str, Any]:
@@ -886,12 +840,7 @@ async def test_retry_middleware_applies_bounded_jitter() -> None:
             raise TimeoutError(msg)
         return {"jsonrpc": "2.0", "id": req.id, "result": {"ok": True}}
 
-    mw = RetryMiddleware(
-        max_retries=1,
-        base_delay_seconds=0.2,
-        jitter_ratio=0.5,
-        sleep_func=fake_sleep,
-    )
+    mw = RetryMiddleware(max_retries=1, base_delay_seconds=0.2, jitter_ratio=0.5, sleep_func=fake_sleep)
     resp = await mw(JSONRPCRequest(jsonrpc="2.0", id=1, method="tools/list"), _make_context(), flaky)
     assert resp == {"jsonrpc": "2.0", "id": 1, "result": {"ok": True}}
     assert len(delays) == 1

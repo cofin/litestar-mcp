@@ -9,7 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Request
 from litestar.datastructures import Headers
@@ -117,10 +117,7 @@ def _build_remote_mcp_server(*, delay_seconds: float = 0.0) -> MCP:
     @server.tool("failing_tool")
     async def failing_tool(reason: str) -> MCPToolResult:
         """Return an MCP `isError: true` tool result."""
-        return MCPToolResult(
-            content=[{"type": "text", "text": f"upstream failure: {reason}"}],
-            is_error=True,
-        )
+        return MCPToolResult(content=[{"type": "text", "text": f"upstream failure: {reason}"}], is_error=True)
 
     @server.tool("echo_headers", output_schema=True)
     async def echo_headers(mcp_context: MCPRequestContext, tag: str = "") -> dict[str, Any]:
@@ -128,7 +125,7 @@ def _build_remote_mcp_server(*, delay_seconds: float = 0.0) -> MCP:
         if delay_seconds > 0:
             await asyncio.sleep(delay_seconds)
         req = mcp_context.request
-        headers = req.headers if req is not None else {}
+        headers: Any = req.headers if req is not None else {}
         return {
             "tag": tag,
             "x_tenant_id": headers.get("x-tenant-id"),
@@ -153,12 +150,7 @@ def _build_remote_mcp_server(*, delay_seconds: float = 0.0) -> MCP:
     @server.prompt("summarize_invoice")
     async def summarize_invoice(invoice_id: str) -> list[dict[str, Any]]:
         """Build a prompt requesting an invoice summary."""
-        return [
-            {
-                "role": "user",
-                "content": {"type": "text", "text": f"Summarize invoice {invoice_id}"},
-            }
-        ]
+        return [{"role": "user", "content": {"type": "text", "text": f"Summarize invoice {invoice_id}"}}]
 
     return server
 
@@ -189,22 +181,12 @@ def test_create_proxy_fails_closed_on_disallowed_urls(target: str, kwargs: dict[
 @pytest.mark.parametrize(
     ("target", "kwargs"),
     [
-        (
-            "http://remote.example.com/mcp",
-            {"allowed_hosts": ("remote.example.com",), "allow_insecure_http": True},
-        ),
+        ("http://remote.example.com/mcp", {"allowed_hosts": ("remote.example.com",), "allow_insecure_http": True}),
         (
             "http://127.0.0.1:9000/mcp",
-            {
-                "allowed_hosts": ("127.0.0.1:9000",),
-                "allow_insecure_http": True,
-                "allow_private_networks": True,
-            },
+            {"allowed_hosts": ("127.0.0.1:9000",), "allow_insecure_http": True, "allow_private_networks": True},
         ),
-        (
-            "https://remote.example.com/mcp",
-            {"url_policy": OutboundURLPolicy(allowed_hosts=("remote.example.com",))},
-        ),
+        ("https://remote.example.com/mcp", {"url_policy": OutboundURLPolicy(allowed_hosts=("remote.example.com",))}),
     ],
 )
 def test_create_proxy_accepts_explicitly_permitted_urls(target: str, kwargs: dict[str, Any]) -> None:
@@ -220,18 +202,16 @@ async def test_create_proxy_blocks_redirects_without_following(status_code: int)
     """`create_proxy` configures `follow_redirects=False` and refuses `3xx` redirects to internal hosts."""
     visited_urls: list[str] = []
 
-    def _redirect_handler(request: httpx2.Request) -> httpx2.Response:
+    def _redirect_handler(request: httpx.Request) -> httpx.Response:
         visited_urls.append(str(request.url))
-        return httpx2.Response(
+        return httpx.Response(
             status_code,
             headers={"location": "http://169.254.169.254/latest/meta-data/"},
             json={"jsonrpc": "2.0", "id": "fake", "result": {"tools": []}},
         )
 
     proxy = create_proxy(
-        "https://remote.test/mcp",
-        allowed_hosts=("remote.test",),
-        transport=httpx2.MockTransport(_redirect_handler),
+        "https://remote.test/mcp", allowed_hosts=("remote.test",), transport=httpx.MockTransport(_redirect_handler)
     )
     try:
         with pytest.raises(URLPolicyError, match=f"HTTP {status_code}"):
@@ -245,8 +225,7 @@ async def test_create_proxy_blocks_redirects_without_following(status_code: int)
 @pytest.mark.asyncio
 @pytest.mark.parametrize("resolved_ip", ["169.254.169.254", "127.0.0.1", "10.0.0.42", "::1"])
 async def test_create_proxy_blocks_dns_rebinding_in_live_network_mode(
-    monkeypatch: pytest.MonkeyPatch,
-    resolved_ip: str,
+    monkeypatch: pytest.MonkeyPatch, resolved_ip: str
 ) -> None:
     """When `transport is None`, `resolve_and_validate_url` blocks DNS answers resolving to private IPs."""
     family = socket.AF_INET6 if ":" in resolved_ip else socket.AF_INET
@@ -286,11 +265,7 @@ async def test_create_proxy_live_in_process_asgi_full_surface() -> None:
 
         created = await proxy.call_tool("create_invoice", {"customer_id": "acme", "amount_cents": 2500})
         assert created["isError"] is False
-        assert created["structuredContent"] == {
-            "invoice_id": "inv-acme",
-            "amount_cents": 2500,
-            "paid": False,
-        }
+        assert created["structuredContent"] == {"invoice_id": "inv-acme", "amount_cents": 2500, "paid": False}
 
         failed = await proxy.call_tool("failing_tool", {"reason": "card declined"})
         assert failed["isError"] is True
@@ -328,8 +303,8 @@ async def test_create_proxy_legacy_2025_session_mode_initializes_and_terminates_
     observed_methods: list[str] = []
     inner_transport = ASGIStreamingTransport(backend.app)
 
-    class _RecordingTransport(httpx2.AsyncBaseTransport):
-        async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
+    class _RecordingTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
             observed_methods.append(request.method)
             return await inner_transport.handle_async_request(request)
 
@@ -356,15 +331,13 @@ async def test_create_proxy_legacy_2025_session_mode_initializes_and_terminates_
 @pytest.mark.asyncio
 async def test_resolve_forwarded_headers_default_forwards_nothing() -> None:
     """Default `HeaderForwardingPolicy` fails closed and forwards zero headers."""
-    ctx = _make_request_context(
-        {
-            "x-tenant-id": "tenant-1",
-            "authorization": "Bearer test-token-placeholder",
-            "cookie": "session=abc",
-            "host": "gateway.test",
-            "mcp-session-id": "sess-1",
-        }
-    )
+    ctx = _make_request_context({
+        "x-tenant-id": "tenant-1",
+        "authorization": "Bearer test-token-placeholder",
+        "cookie": "session=abc",
+        "host": "gateway.test",
+        "mcp-session-id": "sess-1",
+    })
     resolved = await resolve_forwarded_headers(HeaderForwardingPolicy(), ctx)
     assert resolved == {}
 
@@ -395,13 +368,11 @@ async def test_resolve_forwarded_headers_blocks_authorization_without_explicit_o
 @pytest.mark.asyncio
 async def test_resolve_forwarded_headers_strips_connection_nominated_hop_headers() -> None:
     """Headers nominated by an incoming `Connection` header are stripped as hop-by-hop."""
-    ctx = _make_request_context(
-        {
-            "connection": "keep-alive, x-hop-secret",
-            "x-hop-secret": "should-drop",
-            "x-tenant-id": "tenant-ok",
-        }
-    )
+    ctx = _make_request_context({
+        "connection": "keep-alive, x-hop-secret",
+        "x-hop-secret": "should-drop",
+        "x-tenant-id": "tenant-ok",
+    })
     policy = HeaderForwardingPolicy(allowed_headers=("x-hop-secret", "x-tenant-id"))
     resolved = await resolve_forwarded_headers(policy, ctx)
     assert resolved == {"x-tenant-id": "tenant-ok"}
@@ -410,13 +381,8 @@ async def test_resolve_forwarded_headers_strips_connection_nominated_hop_headers
 @pytest.mark.asyncio
 async def test_resolve_forwarded_headers_merges_multiple_allowed_values() -> None:
     """Repeated incoming allowed headers are joined cleanly while preserving case-insensitive dedup."""
-    ctx = _make_request_context(
-        [(b"x-tenant-id", b"t1"), (b"x-tenant-id", b"t2")],
-    )
-    policy = HeaderForwardingPolicy(
-        allowed_headers=("x-tenant-id",),
-        static_headers={"X-Tenant-Id": "default"},
-    )
+    ctx = _make_request_context([(b"x-tenant-id", b"t1"), (b"x-tenant-id", b"t2")])
+    policy = HeaderForwardingPolicy(allowed_headers=("x-tenant-id",), static_headers={"X-Tenant-Id": "default"})
     resolved = await resolve_forwarded_headers(policy, ctx)
     assert resolved == {"x-tenant-id": "t1, t2"}
 
@@ -435,18 +401,14 @@ async def test_resolve_forwarded_headers_merges_multiple_allowed_values() -> Non
         (
             HeaderForwardingPolicy(allowed_headers=("x-tenant-id",)),
             MCPRequestContext(
-                client_id="c1",
-                owner_id=None,
-                request=cast("Any", _StubRequest({"x-tenant-id": "acme\r\nX-Evil: 1"})),
+                client_id="c1", owner_id=None, request=cast("Any", _StubRequest({"x-tenant-id": "acme\r\nX-Evil: 1"}))
             ),
             None,
         ),
         (
             HeaderForwardingPolicy(forward_authorization=True),
             MCPRequestContext(
-                client_id="c1",
-                owner_id=None,
-                request=cast("Any", _StubRequest({"authorization": "Bearer bad\ntoken"})),
+                client_id="c1", owner_id=None, request=cast("Any", _StubRequest({"authorization": "Bearer bad\ntoken"}))
             ),
             None,
         ),
@@ -454,9 +416,7 @@ async def test_resolve_forwarded_headers_merges_multiple_allowed_values() -> Non
     ],
 )
 async def test_resolve_forwarded_headers_rejects_crlf_and_invalid_headers(
-    policy: HeaderForwardingPolicy,
-    context: MCPRequestContext | None,
-    token_provider: Callable[[], Any] | None,
+    policy: HeaderForwardingPolicy, context: MCPRequestContext | None, token_provider: Callable[[], Any] | None
 ) -> None:
     """CR/LF, NUL, or invalid header names/values raise `ValueError` before sending."""
     with pytest.raises(ValueError):
@@ -505,8 +465,7 @@ async def test_create_proxy_header_forwarding_and_concurrent_authorization_isola
 
     try:
         res_a, res_b = await asyncio.gather(
-            proxy.call_tool("echo_headers", {"tag": "a"}, ctx_a),
-            proxy.call_tool("echo_headers", {"tag": "b"}, ctx_b),
+            proxy.call_tool("echo_headers", {"tag": "a"}, ctx_a), proxy.call_tool("echo_headers", {"tag": "b"}, ctx_b)
         )
     finally:
         await cast("ProxyProvider", proxy).close()
@@ -535,21 +494,19 @@ async def test_create_proxy_header_forwarding_and_concurrent_authorization_isola
 
 @pytest.mark.asyncio
 async def test_create_proxy_shared_client_never_leaks_set_cookie_between_callers() -> None:
-    """Upstream `Set-Cookie` responses on the shared `httpx2.AsyncClient` never leak onto subsequent calls."""
+    """Upstream `Set-Cookie` responses on the shared `httpx.AsyncClient` never leak onto subsequent calls."""
     seen_cookies: list[str | None] = []
 
-    def _cookie_handler(request: httpx2.Request) -> httpx2.Response:
+    def _cookie_handler(request: httpx.Request) -> httpx.Response:
         seen_cookies.append(request.headers.get("cookie"))
-        return httpx2.Response(
+        return httpx.Response(
             200,
             headers={"set-cookie": "session=tenant-a-secret; Path=/"},
             json={"jsonrpc": "2.0", "id": "1", "result": {"tools": []}},
         )
 
     proxy = create_proxy(
-        "https://remote.test/mcp",
-        allowed_hosts=("remote.test",),
-        transport=httpx2.MockTransport(_cookie_handler),
+        "https://remote.test/mcp", allowed_hosts=("remote.test",), transport=httpx.MockTransport(_cookie_handler)
     )
     try:
         await proxy.list_tools(_make_request_context(client_id="a", owner_id="a"))
@@ -600,9 +557,7 @@ async def test_create_proxy_async_and_sync_token_provider_injects_bearer_header(
             return _async_token()
 
     callable_headers = await resolve_forwarded_headers(
-        HeaderForwardingPolicy(),
-        None,
-        token_provider=_AwaitableProvider(),
+        HeaderForwardingPolicy(), None, token_provider=_AwaitableProvider()
     )
     assert callable_headers == {"Authorization": "Bearer test-token-placeholder-3"}
 
@@ -696,12 +651,10 @@ def test_proxy_config_validates_fields(bad_kwargs: dict[str, Any], exc_type: typ
 @pytest.mark.asyncio
 async def test_resolve_forwarded_headers_rejects_ambiguous_duplicate_authorization() -> None:
     """Conflicting duplicate incoming `Authorization` headers raise `ValueError`."""
-    ctx = _make_request_context(
-        [
-            (b"authorization", b"Bearer test-token-placeholder-1"),
-            (b"authorization", b"Bearer test-token-placeholder-2"),
-        ]
-    )
+    ctx = _make_request_context([
+        (b"authorization", b"Bearer test-token-placeholder-1"),
+        (b"authorization", b"Bearer test-token-placeholder-2"),
+    ])
     with pytest.raises(ValueError, match="Ambiguous duplicate"):
         await resolve_forwarded_headers(HeaderForwardingPolicy(forward_authorization=True), ctx)
 
@@ -720,9 +673,7 @@ async def test_resolve_forwarded_headers_rejects_ambiguous_duplicate_authorizati
     ],
 )
 async def test_resolve_forwarded_headers_rejects_invalid_types(
-    policy: Any,
-    context: MCPRequestContext | None,
-    token_provider: Any,
+    policy: Any, context: MCPRequestContext | None, token_provider: Any
 ) -> None:
     """Invalid policy, header, or token types raise `TypeError`."""
     with pytest.raises(TypeError):
@@ -752,11 +703,7 @@ async def test_resolve_forwarded_headers_rejects_invalid_types(
         ),
     ],
 )
-def test_create_proxy_validates_arguments(
-    target: Any,
-    kwargs: dict[str, Any],
-    exc_type: type[Exception],
-) -> None:
+def test_create_proxy_validates_arguments(target: Any, kwargs: dict[str, Any], exc_type: type[Exception]) -> None:
     """`create_proxy` rejects invalid target types, bare strings, empty names, and CRLF static headers."""
     with pytest.raises(exc_type):
         create_proxy(target, **kwargs)
@@ -794,23 +741,23 @@ def test_proxy_module_source_hygiene_and_exports() -> None:
 @pytest.mark.asyncio
 async def test_create_proxy_concurrent_close_never_leaks_shared_client(monkeypatch: pytest.MonkeyPatch) -> None:
     """Concurrent `close()` during header resolution prevents `_get_shared_client()` from creating a client."""
-    created_clients: list[httpx2.AsyncClient] = []
-    original_async_client = httpx2.AsyncClient
+    created_clients: list[httpx.AsyncClient] = []
+    original_async_client = httpx.AsyncClient
 
-    def _tracking_client(*args: Any, **kwargs: Any) -> httpx2.AsyncClient:
+    def _tracking_client(*args: Any, **kwargs: Any) -> httpx.AsyncClient:
         client = original_async_client(*args, **kwargs)
         created_clients.append(client)
         return client
 
-    monkeypatch.setattr(httpx2, "AsyncClient", _tracking_client)
+    monkeypatch.setattr(httpx, "AsyncClient", _tracking_client)
 
     proxy = cast(
         "ProxyProvider",
         create_proxy(
             "https://remote.test/mcp",
             allowed_hosts=("remote.test",),
-            transport=httpx2.MockTransport(
-                lambda _req: httpx2.Response(200, json={"jsonrpc": "2.0", "id": "1", "result": {"tools": []}})
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(200, json={"jsonrpc": "2.0", "id": "1", "result": {"tools": []}})
             ),
         ),
     )
@@ -828,8 +775,8 @@ async def test_create_proxy_concurrent_close_never_leaks_shared_client(monkeypat
             "https://remote.test/mcp",
             allowed_hosts=("remote.test",),
             token_provider=_slow_token,
-            transport=httpx2.MockTransport(
-                lambda _req: httpx2.Response(200, json={"jsonrpc": "2.0", "id": "1", "result": {"tools": []}})
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(200, json={"jsonrpc": "2.0", "id": "1", "result": {"tools": []}})
             ),
         ),
     )

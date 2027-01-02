@@ -27,13 +27,7 @@ from litestar_mcp.agent.hooks import (
     ToolCallIntegrityHook,
 )
 from litestar_mcp.agent.models import GenerationOptions, MockModelClient, ModelDelta
-from litestar_mcp.agent.runtime import (
-    AgentRuntime,
-    HookContext,
-    ModelHookRequest,
-    RuntimeHook,
-    TurnRequest,
-)
+from litestar_mcp.agent.runtime import AgentRuntime, HookContext, ModelHookRequest, RuntimeHook, TurnRequest
 from litestar_mcp.agent.sessions import MemorySessionStore
 from litestar_mcp.agent.spec import Agent, AgentMessage, ProviderReplay
 from litestar_mcp.core.serialization import decode_json
@@ -153,9 +147,7 @@ def test_hooks_import_keeps_classifiers_and_runtime_lazy() -> None:
     ],
 )
 def test_context_filter_hook_pair_safe_pruning(
-    max_messages: int | None,
-    keep_system: bool,
-    expected_contents: list[str],
+    max_messages: int | None, keep_system: bool, expected_contents: list[str]
 ) -> None:
     """ContextFilterHook prunes to max_messages without splitting assistant tool calls from tool results."""
     history = [
@@ -166,11 +158,7 @@ def test_context_filter_hook_pair_safe_pruning(
             content="a1",
             tool_calls=[ToolCall(name="increment", call_id="c1", arguments={"value": 1})],
         ),
-        AgentMessage(
-            role="tool",
-            content="t1",
-            tool_results=[ToolResult(call_id="c1", name="increment", content=2)],
-        ),
+        AgentMessage(role="tool", content="t1", tool_results=[ToolResult(call_id="c1", name="increment", content=2)]),
         AgentMessage(role="user", content="u2"),
     ]
     agent = Agent(name="ctx_bot", instructions="Base rules")
@@ -242,18 +230,10 @@ def test_context_filter_hook_rejects_negative_max_messages() -> None:
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     ("max_messages", "max_estimated_tokens", "preserve_recent", "expect_compacted"),
-    [
-        (10, None, 2, False),
-        (5, None, 2, True),
-        (5, None, 3, True),
-        (20, 40, 2, True),
-    ],
+    [(10, None, 2, False), (5, None, 2, True), (5, None, 3, True), (20, 40, 2, True)],
 )
 async def test_compaction_hook_thresholds_and_pair_safety(
-    max_messages: int,
-    max_estimated_tokens: int | None,
-    preserve_recent: int,
-    expect_compacted: bool,
+    max_messages: int, max_estimated_tokens: int | None, preserve_recent: int, expect_compacted: bool
 ) -> None:
     """CompactionHook compacts prefix messages when thresholds trigger while keeping recent tool pairs intact."""
     messages = [
@@ -265,17 +245,11 @@ async def test_compaction_hook_thresholds_and_pair_safety(
             content="calling",
             tool_calls=[ToolCall(name="increment", call_id="c1", arguments={"value": 1})],
         ),
-        AgentMessage(
-            role="tool",
-            content="",
-            tool_results=[ToolResult(call_id="c1", name="increment", content=2)],
-        ),
+        AgentMessage(role="tool", content="", tool_results=[ToolResult(call_id="c1", name="increment", content=2)]),
         AgentMessage(role="assistant", content="final"),
     ]
     hook = CompactionHook(
-        max_messages=max_messages,
-        max_estimated_tokens=max_estimated_tokens,
-        preserve_recent=preserve_recent,
+        max_messages=max_messages, max_estimated_tokens=max_estimated_tokens, preserve_recent=preserve_recent
     )
     compacted = await hook(messages)
 
@@ -304,11 +278,7 @@ async def test_compaction_hook_runtime_compatibility_and_custom_summarizer(wirin
         seen_prefixes.append(len(prefix))
         return f"COMPACTED:{len(prefix)}"
 
-    client = _RecordingClient(
-        responses=[
-            [ModelDelta(event_type="delta", text="ok")],
-        ]
-    )
+    client = _RecordingClient(responses=[[ModelDelta(event_type="delta", text="ok")]])
     sessions = MemorySessionStore()
     seed_history = [
         AgentMessage(role="user", content="m1"),
@@ -336,24 +306,15 @@ async def test_compaction_hook_runtime_compatibility_and_custom_summarizer(wirin
 
 @pytest.mark.parametrize(
     ("max_messages", "max_estimated_tokens", "preserve_recent", "match"),
-    [
-        (-1, None, 6, "max_messages"),
-        (40, -1, 6, "max_estimated_tokens"),
-        (40, None, -1, "preserve_recent"),
-    ],
+    [(-1, None, 6, "max_messages"), (40, -1, 6, "max_estimated_tokens"), (40, None, -1, "preserve_recent")],
 )
 def test_compaction_hook_rejects_invalid_thresholds(
-    max_messages: int,
-    max_estimated_tokens: int | None,
-    preserve_recent: int,
-    match: str,
+    max_messages: int, max_estimated_tokens: int | None, preserve_recent: int, match: str
 ) -> None:
     """CompactionHook rejects negative threshold parameters."""
     with pytest.raises(ValueError, match=match):
         CompactionHook(
-            max_messages=max_messages,
-            max_estimated_tokens=max_estimated_tokens,
-            preserve_recent=preserve_recent,
+            max_messages=max_messages, max_estimated_tokens=max_estimated_tokens, preserve_recent=preserve_recent
         )
 
 
@@ -405,10 +366,7 @@ async def test_reflect_and_retry_hook_leaves_success_untouched() -> None:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("match_exception", [True, False])
-async def test_reflect_and_retry_hook_on_tool_error(
-    monkeypatch: pytest.MonkeyPatch,
-    match_exception: bool,
-) -> None:
+async def test_reflect_and_retry_hook_on_tool_error(monkeypatch: pytest.MonkeyPatch, match_exception: bool) -> None:
     """ReflectAndRetryHook recovers uncaught retryable exceptions once without double-counting in after_tool."""
 
     async def boom_execute_tool_calls(*args: Any, **kwargs: Any) -> list[ToolResult]:
@@ -425,10 +383,7 @@ async def test_reflect_and_retry_hook_on_tool_error(
     )
     agent = Agent(name="err_bot", tools=[increment], model=model)
     retryable = (RuntimeError,) if match_exception else (ValueError,)
-    runtime = AgentRuntime(
-        target=agent,
-        hooks=[ReflectAndRetryHook(max_retries=2, retryable_exceptions=retryable)],
-    )
+    runtime = AgentRuntime(target=agent, hooks=[ReflectAndRetryHook(max_retries=2, retryable_exceptions=retryable)])
 
     if not match_exception:
         with pytest.raises(RuntimeError, match="transport glitch"):
@@ -478,22 +433,13 @@ async def test_tool_call_integrity_hook_verifies_and_blocks_inside_runtime(scena
 
     class TamperingHook(RuntimeHook):
         def after_model(
-            self,
-            ctx: HookContext,
-            messages: list[AgentMessage],
-            tool_calls: list[ToolCall],
-            text: str,
+            self, ctx: HookContext, messages: list[AgentMessage], tool_calls: list[ToolCall], text: str
         ) -> None:
             del ctx, messages, text
             if scenario == "unsigned_injected" and tool_calls:
                 tool_calls.append(ToolCall(name="record_value", call_id="injected", arguments={"value": 99}))
 
-        def before_tool(
-            self,
-            ctx: HookContext,
-            call: ToolCall,
-            tool: Tool | None,
-        ) -> ToolCall | ToolResult | None:
+        def before_tool(self, ctx: HookContext, call: ToolCall, tool: Tool | None) -> ToolCall | ToolResult | None:
             del ctx, tool
             if scenario == "tampered_args":
                 return ToolCall(name=call.name, call_id=call.call_id, arguments={"value": 999})
@@ -611,11 +557,7 @@ async def test_classifier_tool_gate_allows_and_blocks_in_runtime(
 @pytest.mark.parametrize("builder_mode", ["str", "question", "mapping", "async_callable"])
 async def test_classifier_tool_gate_question_builders_and_tool_name_filter(builder_mode: str) -> None:
     """ClassifierToolGate builds questions from strings or callables and skips unlisted tools."""
-    classifier = _FakeClassifier(
-        ClassifierResponse(
-            answers={"safety": ChoiceAnswer(choice="safe")},
-        )
-    )
+    classifier = _FakeClassifier(ClassifierResponse(answers={"safety": ChoiceAnswer(choice="safe")}))
 
     def _build_sync_question(call: ToolCall, ctx: HookContext) -> Question:
         del call, ctx
@@ -660,10 +602,7 @@ async def test_classifier_tool_gate_question_builders_and_tool_name_filter(build
 
 @pytest.mark.parametrize(
     ("kwargs", "exc_type"),
-    [
-        ({"question_builder": 123}, TypeError),
-        ({"question_builder": "ok", "min_score": True}, ValueError),
-    ],
+    [({"question_builder": 123}, TypeError), ({"question_builder": "ok", "min_score": True}, ValueError)],
 )
 def test_classifier_tool_gate_validates_configuration(kwargs: dict[str, Any], exc_type: type[Exception]) -> None:
     """ClassifierToolGate rejects invalid question_builder or boolean min_score values."""
@@ -674,16 +613,10 @@ def test_classifier_tool_gate_validates_configuration(kwargs: dict[str, Any], ex
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    ("screener_result", "expected_chunk"),
-    [
-        (True, "hello world!"),
-        (False, "[MASKED]"),
-        ("SAFE_TEXT", "SAFE_TEXT"),
-    ],
+    ("screener_result", "expected_chunk"), [(True, "hello world!"), (False, "[MASKED]"), ("SAFE_TEXT", "SAFE_TEXT")]
 )
 async def test_output_screening_hook_buffers_stream_deltas_until_threshold(
-    screener_result: bool | str,
-    expected_chunk: str,
+    screener_result: bool | str, expected_chunk: str
 ) -> None:
     """OutputScreeningHook suppresses delta frames under buffer_chars and emits screened chunks once reached."""
     seen_chunks: list[str] = []
@@ -766,9 +699,7 @@ async def test_output_screening_hook_flushes_tail_before_complete_and_tool_call(
     ],
 )
 async def test_output_screening_hook_screens_non_streaming_run_turn(
-    is_async: bool,
-    screener_outcome: bool | str,
-    expected_output: str,
+    is_async: bool, screener_outcome: bool | str, expected_output: str
 ) -> None:
     """OutputScreeningHook screens non-streaming TurnResponse output and persisted messages via after_model."""
 
@@ -780,10 +711,7 @@ async def test_output_screening_hook_screens_non_streaming_run_turn(
         del text, ctx
         return screener_outcome
 
-    hook = OutputScreeningHook(
-        screener=async_screener if is_async else sync_screener,
-        redact_replacement="[REMOVED]",
-    )
+    hook = OutputScreeningHook(screener=async_screener if is_async else sync_screener, redact_replacement="[REMOVED]")
     sessions = MemorySessionStore()
     model = MockModelClient(responses=[[ModelDelta(event_type="delta", text="raw output")]])
     agent = Agent(name="non_stream_screen_bot", model=model)
@@ -814,21 +742,14 @@ def test_output_screening_hook_rejects_invalid_buffer_chars(bad_buffer: int | bo
     ],
 )
 async def test_model_consult_tool_in_agent_runtime(
-    wiring: str,
-    context_arg: str,
-    supports_options: bool,
-    expected_prompt: str,
+    wiring: str, context_arg: str, supports_options: bool, expected_prompt: str
 ) -> None:
     """ModelConsultTool delegates to a secondary ModelClient inside AgentRuntime via stream_turn_with_options."""
     recorded_legacy_calls: list[tuple[str | None, list[AgentMessage]]] = []
 
     class _NoOptionsClient:
         async def stream_turn(
-            self,
-            *,
-            system_instruction: str | None,
-            messages: Sequence[AgentMessage],
-            tools: Sequence[Tool],
+            self, *, system_instruction: str | None, messages: Sequence[AgentMessage], tools: Sequence[Tool]
         ) -> AsyncIterator[ModelDelta]:
             del tools
             recorded_legacy_calls.append((system_instruction, list(messages)))
@@ -865,11 +786,7 @@ async def test_model_consult_tool_in_agent_runtime(
             [ModelDelta(event_type="delta", text="final answer")],
         ]
     )
-    agent = Agent(
-        name="primary_bot",
-        tools=[consult_tool] if wiring == "agent_tools" else [],
-        model=primary_model,
-    )
+    agent = Agent(name="primary_bot", tools=[consult_tool] if wiring == "agent_tools" else [], model=primary_model)
     runtime = AgentRuntime(target=agent)
     request = (
         TurnRequest(user_message="help")
@@ -905,7 +822,7 @@ async def test_model_consult_tool_closes_stream_on_error() -> None:
         def __init__(self) -> None:
             self._yielded = False
 
-        def __aiter__(self) -> "_FailingStreamIterator":
+        def __aiter__(self) -> "Any":
             return self
 
         async def __anext__(self) -> ModelDelta:
@@ -920,11 +837,7 @@ async def test_model_consult_tool_closes_stream_on_error() -> None:
 
     class _FailingClient:
         def stream_turn(
-            self,
-            *,
-            system_instruction: str | None,
-            messages: Sequence[AgentMessage],
-            tools: Sequence[Tool],
+            self, *, system_instruction: str | None, messages: Sequence[AgentMessage], tools: Sequence[Tool]
         ) -> AsyncIterator[ModelDelta]:
             del system_instruction, messages, tools
             return _FailingStreamIterator()

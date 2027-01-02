@@ -1,10 +1,11 @@
 """Optional CLI and Rich compatibility facade for ``rich-click``, ``click``, and ``rich``."""
 
 import importlib
-import importlib.util
 import re
 import sys
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any
+
+from litestar.exceptions import MissingDependencyException
 
 from litestar_mcp.core.exceptions import MissingDependencyError
 from litestar_mcp.core.serialization import format_json
@@ -18,49 +19,30 @@ __all__ = (
     "Console",
     "LitestarCLIPrimitives",
     "PlainConsole",
-    "PlainJSON",
     "PlainTable",
     "PlainText",
     "Table",
     "Text",
     "create_console",
-    "echo",
     "echo_error",
     "echo_json",
-    "load_click_core",
     "load_click_module",
     "load_litestar_cli_primitives",
-    "module_available",
     "strip_rich_markup",
 )
 
 _RICH_MARKUP_RE = re.compile(r"(\\*)\[(/?(?:[a-zA-Z][a-zA-Z0-9_ ]*)?)\]|(\\*)\[")
+_CLI_OPTIONAL_PACKAGES = frozenset({"click", "rich", "rich_click"})
 
 
 class LitestarCLIPrimitives:
-    """Resolved Litestar CLI group, environment, and optional console classes."""
+    """Resolved Litestar CLI group and environment classes."""
 
-    __slots__ = ("console", "env", "group")
+    __slots__ = ("env", "group")
 
-    def __init__(self, *, group: Any, env: Any, console: Any = None) -> None:
+    def __init__(self, *, group: Any, env: Any) -> None:
         self.group = group
         self.env = env
-        self.console = console
-
-
-def module_available(name: str) -> bool:
-    """Return whether ``name`` can be imported without loading it.
-
-    Args:
-        name: Dotted module name to check via ``importlib.util.find_spec``.
-
-    Returns:
-        ``True`` when a module spec exists, otherwise ``False``.
-    """
-    try:
-        return importlib.util.find_spec(name) is not None
-    except (ImportError, ValueError):
-        return False
 
 
 def strip_rich_markup(text: str) -> str:
@@ -111,25 +93,6 @@ class PlainText:
         return "".join(self._parts)
 
 
-class PlainJSON:
-    """Plain-text replacement for ``rich.json.JSON``."""
-
-    __slots__ = ("text",)
-
-    def __init__(self, json_text: str, **kwargs: Any) -> None:
-        del kwargs
-        self.text = json_text
-
-    @classmethod
-    def from_data(cls, data: Any, indent: int = 2, **kwargs: Any) -> "PlainJSON":
-        """Render ``data`` as indented JSON using ``format_json``."""
-        del kwargs
-        return cls(format_json(data, indent=indent))
-
-    def __str__(self) -> str:
-        return self.text
-
-
 class PlainTable:
     """Plain-text replacement for ``rich.table.Table``."""
 
@@ -178,21 +141,12 @@ class PlainConsole:
 
     __slots__ = ("_file", "_stderr")
 
-    is_terminal: ClassVar[bool] = False
-
     def __init__(self, *, stderr: bool = False, file: Any = None, **kwargs: Any) -> None:
         del kwargs
         self._stderr = stderr
         self._file = file
 
-    def print(
-        self,
-        *objects: Any,
-        sep: str = " ",
-        end: str = "\n",
-        markup: bool = True,
-        **kwargs: Any,
-    ) -> None:
+    def print(self, *objects: Any, sep: str = " ", end: str = "\n", markup: bool = True, **kwargs: Any) -> None:
         """Write rendered values after optionally stripping Rich markup tags."""
         del kwargs
         rendered = [strip_rich_markup(obj) if markup and isinstance(obj, str) else str(obj) for obj in objects]
@@ -200,14 +154,12 @@ class PlainConsole:
         stream.write(f"{sep.join(rendered)}{end}")
         stream.flush()
 
-    def rule(self, title: Any = "", **kwargs: Any) -> None:
-        """Write a non-empty section heading after stripping Rich markup."""
-        del kwargs
-        cleaned = strip_rich_markup(str(title)).strip() if title else ""
-        if cleaned:
-            stream = self._file if self._file is not None else (sys.stderr if self._stderr else sys.stdout)
-            stream.write(f"{cleaned}\n")
-            stream.flush()
+
+def _is_missing_package(exc: ModuleNotFoundError, packages: frozenset[str]) -> bool:
+    missing = exc.name
+    if not missing:
+        return False
+    return missing.split(".", 1)[0] in packages
 
 
 _rich_installed: bool
@@ -224,10 +176,12 @@ else:
         from rich.json import JSON
         from rich.table import Table
         from rich.text import Text
-    except ImportError:
+    except ModuleNotFoundError as exc:
+        if not _is_missing_package(exc, frozenset({"rich"})):
+            raise
         _rich_installed = False
         Console = PlainConsole
-        JSON = PlainJSON
+        JSON = None
         Table = PlainTable
         Text = PlainText
     else:
@@ -259,87 +213,42 @@ def load_click_module() -> Any:
     """
     try:
         return importlib.import_module("rich_click")
-    except ImportError:
-        pass
+    except ModuleNotFoundError as exc:
+        if not _is_missing_package(exc, frozenset({"rich_click", "rich"})):
+            raise
     try:
         return importlib.import_module("click")
-    except ImportError as exc:
+    except ModuleNotFoundError as exc:
+        if not _is_missing_package(exc, frozenset({"click"})):
+            raise
         raise MissingDependencyError(package="click", extra="cli") from exc
-
-
-def load_click_core() -> tuple[Any, Any]:
-    """Load ``ParameterSource`` and ``Exit`` from ``click``.
-
-    Returns:
-        Tuple of ``(ParameterSource, Exit)``.
-
-    Raises:
-        MissingDependencyError: When ``click`` is not installed.
-    """
-    try:
-        click_core: Any = importlib.import_module("click.core")
-        click_exceptions: Any = importlib.import_module("click.exceptions")
-    except ImportError as exc:
-        raise MissingDependencyError(package="click", extra="cli") from exc
-    return click_core.ParameterSource, click_exceptions.Exit
 
 
 def load_litestar_cli_primitives() -> LitestarCLIPrimitives:
     """Resolve Litestar CLI classes, checking public ``litestar.cli`` before ``litestar.cli._utils``.
 
     Returns:
-        Resolved ``LitestarCLIPrimitives`` carrying ``group``, ``env``, and optional ``console``.
+        Resolved ``LitestarCLIPrimitives`` carrying ``group`` and ``env``.
 
     Raises:
-        MissingDependencyError: When Litestar CLI dependencies (``click``) are unavailable.
+        MissingDependencyError: When Litestar CLI dependencies (``click``, ``rich``, or ``rich_click``)
+            are unavailable.
     """
     last_error: ImportError | None = None
     resolved: dict[str, Any] = {}
 
     for module_name in ("litestar.cli", "litestar.cli._utils"):
         module, last_error = _try_import(module_name, last_error)
-        _collect_attrs(module, resolved, ("LitestarGroup", "LitestarEnv", "console"))
+        _collect_attrs(module, resolved, ("LitestarGroup", "LitestarEnv"))
         if "LitestarGroup" in resolved and "LitestarEnv" in resolved:
-            return LitestarCLIPrimitives(
-                group=resolved["LitestarGroup"],
-                env=resolved["LitestarEnv"],
-                console=resolved.get("console"),
-            )
+            return LitestarCLIPrimitives(group=resolved["LitestarGroup"], env=resolved["LitestarEnv"])
 
     package = _missing_package_name(last_error)
-    if last_error is not None:
-        raise MissingDependencyError(package=package, extra="cli") from last_error
-    raise MissingDependencyError(package=package, extra="cli")
+    distribution = "litestar" if package in {"rich", "rich_click"} else "litestar-mcp"
+    raise MissingDependencyError(package=package, extra="cli", distribution=distribution) from last_error
 
 
-def echo(message: Any = "", *, err: bool = False) -> None:
-    """Write a line to stdout or stderr using ``click.echo`` when installed, else standard streams.
-
-    Args:
-        message: Value to display.
-        err: Write to stderr instead of stdout when ``True``.
-    """
-    click_module = sys.modules.get("click")
-    if click_module is None:
-        try:
-            click_module = importlib.import_module("click")
-        except ImportError:
-            click_module = None
-    if click_module is not None:
-        click_module.echo(message, err=err)
-        return
-    stream = sys.stderr if err else sys.stdout
-    stream.write(f"{message}\n")
-    stream.flush()
-
-
-def echo_json(
-    data: Any,
-    *,
-    indent: int = 2,
-    pretty: bool = False,
-    console: Any | None = None,
-) -> None:
+def echo_json(data: Any, *, indent: int = 2, pretty: bool = False, console: Any | None = None) -> None:
     """Write JSON output to stdout, using Rich formatting only for interactive ``pretty=True`` output.
 
     Args:
@@ -353,7 +262,8 @@ def echo_json(
         target = console if console is not None else create_console()
         target.print(JSON.from_data(data))
         return
-    echo(format_json(data, indent=indent))
+    click_module = load_click_module()
+    click_module.echo(format_json(data, indent=indent))
 
 
 def echo_error(message: str, detail: str | None = None, *, console: Any | None = None) -> None:
@@ -373,7 +283,11 @@ def echo_error(message: str, detail: str | None = None, *, console: Any | None =
 def _try_import(module_name: str, last_error: ImportError | None) -> tuple["ModuleType | None", ImportError | None]:
     try:
         return importlib.import_module(module_name), last_error
-    except ImportError as exc:
+    except MissingDependencyException as exc:
+        return None, exc
+    except ModuleNotFoundError as exc:
+        if not _is_missing_package(exc, _CLI_OPTIONAL_PACKAGES):
+            raise
         return None, exc
 
 
@@ -393,4 +307,6 @@ def _missing_package_name(error: ImportError | None) -> str:
     if not missing_name and error is not None:
         missing_name = getattr(getattr(error, "__cause__", None), "name", None)
     top_level = missing_name.split(".", 1)[0] if isinstance(missing_name, str) and missing_name else None
-    return top_level if top_level and top_level != "litestar" else "click"
+    if top_level in _CLI_OPTIONAL_PACKAGES:
+        return top_level
+    return "click"

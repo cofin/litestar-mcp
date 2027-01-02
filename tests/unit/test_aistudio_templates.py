@@ -51,10 +51,10 @@ def _sample_project_inputs() -> dict[str, Any]:
                                     "total": {"type": "number", "minimum": 10.0},
                                 },
                             },
-                        },
+                        }
                     },
                 },
-            },
+            }
         ],
         "resources": [
             {
@@ -75,14 +75,14 @@ def _sample_project_inputs() -> dict[str, Any]:
                 "name": "summarize_orders",
                 "description": "Summarize customer orders",
                 "arguments": [{"name": "customer_email", "required": True}],
-            },
+            }
         ],
         "skills": [
             {
                 "name": "order-triage",
                 "description": "Guide order troubleshooting",
                 "uri": "skill://order-triage/SKILL.md",
-            },
+            }
         ],
         "surfaces": [
             _DummySurfaceLink(
@@ -91,7 +91,7 @@ def _sample_project_inputs() -> dict[str, Any]:
                 a2ui_uri="a2ui://orders/dashboard",
                 mcp_app_uri="ui://orders/fallback",
                 structured_content_surface_id="orders-dashboard",
-            ),
+            )
         ],
     }
 
@@ -120,55 +120,18 @@ def _sample_project_inputs() -> dict[str, Any]:
         ({"oneOf": [{"type": "integer", "minimum": 7}, {"type": "null"}]}, "days", 7),
         ({"type": "object"}, "empty_obj", {}),
         (
-            {
-                "type": "object",
-                "properties": {
-                    "b": {"type": "integer"},
-                    "a": {"type": "boolean"},
-                },
-            },
+            {"type": "object", "properties": {"b": {"type": "integer"}, "a": {"type": "boolean"}}},
             "pair",
             {"a": True, "b": 1},
         ),
+        ({"type": "array", "items": {"type": "string"}}, "tag", ["sample_tag-0", "sample_tag-1"]),
+        ({"type": "array", "minItems": 5, "items": {"type": "integer"}}, "num", [1, 1, 1]),
+        ({"type": "array", "maxItems": 1, "items": {"type": "boolean"}}, "flag", [True]),
         (
             {
-                "type": "array",
-                "items": {"type": "string"},
-            },
-            "tag",
-            ["sample_tag-0", "sample_tag-1"],
-        ),
-        (
-            {
-                "type": "array",
-                "minItems": 5,
-                "items": {"type": "integer"},
-            },
-            "num",
-            [1, 1, 1],
-        ),
-        (
-            {
-                "type": "array",
-                "maxItems": 1,
-                "items": {"type": "boolean"},
-            },
-            "flag",
-            [True],
-        ),
-        (
-            {
-                "$defs": {
-                    "Address": {
-                        "type": "object",
-                        "properties": {"city": {"type": "string"}},
-                    },
-                },
+                "$defs": {"Address": {"type": "object", "properties": {"city": {"type": "string"}}}},
                 "type": "object",
-                "properties": {
-                    "billing": {"$ref": "#/$defs/Address"},
-                    "shipping": {"$ref": "#/$defs/Address"},
-                },
+                "properties": {"billing": {"$ref": "#/$defs/Address"}, "shipping": {"$ref": "#/$defs/Address"}},
             },
             "customer",
             {"billing": {"city": "sample_city"}, "shipping": {"city": "sample_city"}},
@@ -178,11 +141,8 @@ def _sample_project_inputs() -> dict[str, Any]:
                 "$defs": {
                     "Node": {
                         "type": "object",
-                        "properties": {
-                            "label": {"type": "string"},
-                            "next": {"$ref": "#/$defs/Node"},
-                        },
-                    },
+                        "properties": {"label": {"type": "string"}, "next": {"$ref": "#/$defs/Node"}},
+                    }
                 },
                 "$ref": "#/$defs/Node",
             },
@@ -209,14 +169,7 @@ def test_generate_mock_value_uuid_is_rfc4122_and_repeatable() -> None:
 def test_generate_mock_value_respects_max_depth() -> None:
     schema = {
         "type": "object",
-        "properties": {
-            "nested": {
-                "type": "object",
-                "properties": {
-                    "leaf": {"type": "string"},
-                },
-            },
-        },
+        "properties": {"nested": {"type": "object", "properties": {"leaf": {"type": "string"}}}},
     }
     assert generate_mock_value_from_schema(schema, max_depth=0) == {"nested": {}}
     assert generate_mock_value_from_schema(schema, max_depth=1) == {"nested": {"leaf": None}}
@@ -227,10 +180,7 @@ def test_build_tool_mocks_and_render_are_repeatable() -> None:
     mocks_a = build_tool_mocks(inputs["tools"])
     mocks_b = build_tool_mocks(inputs["tools"])
     assert mocks_a == mocks_b
-    assert mocks_a["list_orders"]["sampleArguments"] == {
-        "customer_email": "customer-email@example.com",
-        "limit": 5,
-    }
+    assert mocks_a["list_orders"]["sampleArguments"] == {"customer_email": "customer-email@example.com", "limit": 5}
     assert mocks_a["list_orders"]["mockResult"]["isError"] is False
     assert isinstance(mocks_a["list_orders"]["mockResult"]["structuredContent"]["orders"], list)
 
@@ -255,9 +205,7 @@ def test_build_tool_mocks_and_render_are_repeatable() -> None:
     ],
 )
 def test_render_aistudio_app_name_sanitization_and_escaping(
-    app_name: str,
-    expected_pkg_name: str,
-    expected_escaped_title: str,
+    app_name: str, expected_pkg_name: str, expected_escaped_title: str
 ) -> None:
     inputs = _sample_project_inputs()
     inputs["app_name"] = app_name
@@ -297,11 +245,7 @@ def test_render_aistudio_runtime_and_proxy_compliance() -> None:
         "vite",
     }.issubset(pkg["devDependencies"].keys())
 
-    assert files[".env.example"].splitlines() == [
-        "MCP_SERVER_URL=",
-        "MCP_BEARER_TOKEN=",
-        "GEMINI_API_KEY=",
-    ]
+    assert files[".env.example"].splitlines() == ["MCP_SERVER_URL=", "MCP_BEARER_TOKEN=", "GEMINI_API_KEY="]
     assert '@import "tailwindcss";' in files["src/index.css"]
     assert expected_bind_host in files["vite.config.ts"]
     assert "3000" in files["vite.config.ts"]
@@ -396,8 +340,7 @@ def test_a2ui_surface_renderer_supports_all_components_and_iframe_sandbox(expect
     ],
 )
 def test_aistudio_templates_include_prototype_guards_and_meta_a2ui_messages(
-    file_path: str,
-    expected_snippet: str,
+    file_path: str, expected_snippet: str
 ) -> None:
     files = render_aistudio_project_files(**_sample_project_inputs())
     assert expected_snippet in files[file_path]

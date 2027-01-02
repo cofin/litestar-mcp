@@ -28,10 +28,7 @@ from litestar_mcp.mcp.transforms import (
 
 
 def _ctx(
-    *,
-    client_id: str = "client-1",
-    owner_id: str | None = "tenant-a",
-    meta: dict[str, Any] | None = None,
+    *, client_id: str = "client-1", owner_id: str | None = "tenant-a", meta: dict[str, Any] | None = None
 ) -> MCPRequestContext:
     """Create a test `MCPRequestContext` with optional frozen metadata."""
     frozen = MappingProxyType(meta) if meta is not None else None
@@ -206,10 +203,7 @@ async def test_stateless_pipeline_enforces_visibility_and_version_per_tenant() -
             annotations={"readOnlyHint": True},
         ),
         ToolDescriptor(
-            name="beta_ledger",
-            description="Tenant B accounting ledger",
-            tags=("tenant-b", "reports"),
-            version="2.0.0",
+            name="beta_ledger", description="Tenant B accounting ledger", tags=("tenant-b", "reports"), version="2.0.0"
         ),
         ToolDescriptor(name="shared_ping", description="Shared ping v1", tags=("shared",), version="1.0.0"),
         ToolDescriptor(name="shared_ping", description="Shared ping v2", tags=("shared",), version="2.0.0"),
@@ -348,10 +342,7 @@ async def test_stateless_pipeline_enforces_visibility_and_version_per_tenant() -
 )
 @pytest.mark.asyncio
 async def test_search_tools_filtering_and_limit_clamping(
-    max_search_results: int,
-    search_args: dict[str, Any],
-    expected_names: list[str],
-    expected_total: int,
+    max_search_results: int, search_args: dict[str, Any], expected_names: list[str], expected_total: int
 ) -> None:
     """`search_tools` performs case-insensitive multi-token matching, tag filtering, and limit clamping."""
     tools = [
@@ -529,10 +520,7 @@ async def test_execute_code_happy_path_chaining_comprehensions_and_safe_methods(
         ('result = ["ababa".find("ba"), "ababa".rfind("ba"), "ababa".count("ba"), [1, 2, 1].count(1)]', [1, 3, 2, 2]),
         ("result = (2 ** 8) // 4 + (7 % 4)", 67),
         ("result = [not False, +5, -5, 10 / 4, False and (1 / 0), True or (1 / 0)]", [True, 5, -5, 2.5, False, True]),
-        (
-            "result = [1 == 1, 1 != 2, None is None, 1 is not None, 3 > 2, 2 >= 2]",
-            [True, True, True, True, True, True],
-        ),
+        ("result = [1 == 1, 1 != 2, None is None, 1 is not None, 3 > 2, 2 >= 2]", [True, True, True, True, True, True]),
         ('result = (0, "a") in enumerate(["a", "b"])', True),
         ("result = sorted(list({1, 2, 3} - {2}))", [1, 3]),
         ("result = [list(range(1, 6, 2)), list(range(6, 0, -2))]", [[1, 3, 5], [6, 4, 2]]),
@@ -768,10 +756,7 @@ async def test_sandbox_rejects_attack_and_dos_scripts(attack_code: str) -> None:
 @pytest.mark.asyncio
 async def test_sandbox_enforces_step_limit_tool_call_limit_and_timeout() -> None:
     """`CodeMode` enforces `max_steps`, `max_tool_calls`, cooperative checkpointing, and `timeout_seconds`."""
-    tools = [
-        ToolDescriptor(name="fast", description="Fast tool"),
-        ToolDescriptor(name="slow", description="Slow tool"),
-    ]
+    tools = [ToolDescriptor(name="fast", description="Fast tool"), ToolDescriptor(name="slow", description="Slow tool")]
     call_count = 0
 
     async def terminal(
@@ -914,11 +899,7 @@ async def test_direct_hidden_tool_call_and_disabled_execute_rejected() -> None:
 
 @pytest.mark.parametrize(
     ("tool_name", "arguments"),
-    [
-        ("search_tools", {"query": ""}),
-        ("get_tool_schema", {"names": ["echo"]}),
-        ("execute_code", {"code": "1 + 1"}),
-    ],
+    [("search_tools", {"query": ""}), ("get_tool_schema", {"names": ["echo"]}), ("execute_code", {"code": "1 + 1"})],
 )
 @pytest.mark.asyncio
 async def test_codemode_missing_catalog_raises_internal_error(tool_name: str, arguments: dict[str, Any]) -> None:
@@ -1003,12 +984,7 @@ async def test_get_tool_schema_keeps_highest_ranked_version() -> None:
         return {"name": name, "args": args}
 
     res = await run_tool_call_pipeline(
-        [CodeMode()],
-        "get_tool_schema",
-        {"names": ["calc"]},
-        _ctx(),
-        terminal,
-        list_tools=_async_tools(tools),
+        [CodeMode()], "get_tool_schema", {"names": ["calc"]}, _ctx(), terminal, list_tools=_async_tools(tools)
     )
     assert res["isError"] is False
     calc_schema = res["structuredContent"]["schemas"]["calc"]
@@ -1040,10 +1016,7 @@ async def test_execute_code_rejects_double_await_and_tool_returned_dag_compariso
             return {"a": dag_a, "b": dag_b}
         return {"ok": True, "calls": calls}
 
-    tools = [
-        ToolDescriptor(name="echo", description="Echo"),
-        ToolDescriptor(name="dag", description="Return deep DAG"),
-    ]
+    tools = [ToolDescriptor(name="echo", description="Echo"), ToolDescriptor(name="dag", description="Return deep DAG")]
 
     double_await_res = await run_tool_call_pipeline(
         [CodeMode()],
@@ -1084,12 +1057,7 @@ async def test_execute_code_catches_recursion_error(monkeypatch: pytest.MonkeyPa
         return {"name": name, "args": args}
 
     res = await run_tool_call_pipeline(
-        [CodeMode()],
-        "execute_code",
-        {"code": "1 + 1"},
-        _ctx(),
-        terminal,
-        list_tools=_async_tools([]),
+        [CodeMode()], "execute_code", {"code": "1 + 1"}, _ctx(), terminal, list_tools=_async_tools([])
     )
     assert res["isError"] is True
     assert "recursion" in res["content"][0]["text"].lower()

@@ -1,41 +1,43 @@
 [build-system]
 build-backend = "hatchling.build"
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 
 [project]
 authors = [{ name = "Cody Fincher", email = "cody@litestar.dev" }]
 classifiers = [
     "Development Status :: 4 - Beta",
     "Environment :: Web Environment",
-    "License :: OSI Approved :: MIT License",
+    "Framework :: AsyncIO",
+    "Framework :: Litestar",
+    "Intended Audience :: Developers",
     "Natural Language :: English",
     "Operating System :: OS Independent",
-    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python",
+    "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
     "Programming Language :: Python :: 3.14",
-    "Programming Language :: Python",
-    "Topic :: Software Development",
-    "Typing :: Typed",
-    "Intended Audience :: Developers",
-    "Intended Audience :: System Administrators",
-    "Topic :: Scientific/Engineering :: Artificial Intelligence",
     "Topic :: Internet :: WWW/HTTP :: Dynamic Content",
+    "Topic :: Internet :: WWW/HTTP :: HTTP Servers",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development",
     "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Typing :: Typed",
 ]
-dependencies = ["litestar>=2.25.0", "msgspec>=0.19.0", "typing-extensions>=4.0.0", "httpx2>=2.13.1", "anyio>=4.1", "pyyaml>=6.0"]
-description = "Litestar plugin for Model Context Protocol (MCP) integration"
-keywords = ["litestar", "mcp", "model-context-protocol", "ai", "plugin"]
-license = { text = "MIT" }
+dependencies = ["litestar>=2.25.0", "typing-extensions>=4.0.0", "httpx>=0.29,<1", "anyio>=4.1", "pyyaml>=6.0"]
+description = "Turn Litestar routes into Model Context Protocol (MCP) tools, resources, and prompts for AI agents. Auth, guards, validation, and dependency injection keep working."
+keywords = ["a2a", "acp", "agent-client-protocol", "agent2agent", "agents", "ai-agents", "asgi", "litestar", "litestar-plugin", "llm", "mcp", "mcp-client", "mcp-server", "mcp-tools", "model-context-protocol", "oauth2", "openapi"]
+license = "MIT"
+license-files = ["LICENSE"]
 maintainers = [
     { name = "Litestar Developers", email = "hello@litestar.dev" },
     { name = "Cody Fincher", email = "cody@litestar.dev" },
 ]
 name = "litestar-mcp"
 readme = "README.md"
-requires-python = ">=3.10"
-version = "0.26.0"
+requires-python = ">=3.11"
+version = "0.27.0"
 
 [project.urls]
 Changelog = "https://cofin.github.io/litestar-mcp/changelog/"
@@ -43,18 +45,19 @@ Discord = "https://discord.gg/litestar"
 Documentation = "https://cofin.github.io/litestar-mcp/"
 Funding = "https://github.com/sponsors/litestar-org"
 Homepage = "https://cofin.github.io/litestar-mcp/"
-Issue = "https://github.com/cofin/litestar-mcp/issues/"
+Issues = "https://github.com/cofin/litestar-mcp/issues"
 Source = "https://github.com/cofin/litestar-mcp"
 
 [project.optional-dependencies]
 a2a = ["a2a-sdk>=1.4.1", "protobuf>=5.29.5"]
 acp = ["websockets>=15.0"]
-all = ["a2a-sdk>=1.4.1", "click", "google-genai>=2.29.0", "litestar-queues>=0.13.0", "opentelemetry-api>=1.20.0", "protobuf>=5.29.5", "pyjwt[crypto]>=2.10.1", "websockets>=15.0"]
+all = ["a2a-sdk>=1.4.1", "click", "google-genai>=2.29.0", "litestar-queues>=0.21.0", "opentelemetry-api>=1.20.0", "protobuf>=5.29.5", "pyjwt[crypto]>=2.10.1", "websockets>=15.0"]
 cli = ["click"]
 google-genai = ["google-genai>=2.29.0"]
+httpx2 = ["httpx2>=2.13.1"]
 oauth = ["pyjwt[crypto]>=2.10.1"]
 opentelemetry = ["opentelemetry-api>=1.20.0"]
-queues = ["litestar-queues>=0.13.0"]
+queues = ["litestar-queues>=0.21.0"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["litestar_mcp"]
@@ -71,13 +74,13 @@ doc = [
     "griffe-fieldz>=0.4.0",
     "mkdocstrings-python>=2.0.1",
     "pymdown-extensions>=10.16,<12",
-    "tomli>=2.4.1; python_version < '3.11'",
     "zensical>=0.0.29",
 ]
-lint = ["mypy>=1.13.0", "pre-commit>=3.5.0", "pyright>=1.1.386", "ruff>=0.7.1", "slotscheck>=0.16.5", "tomli>=2.4.1"]
+lint = ["mypy>=1.13.0", "pre-commit>=3.5.0", "ruff>=0.17.8", "slotscheck>=0.16.5", "zuban>=0.11.0"]
 test = [
+    "anyio>=4.10",
     "litestar[standard,jwt]",
-    "pytest>=7.4.1",
+    "pytest>=8.4",
     "pytest-cov",
     "coverage",
     "pytest-asyncio",
@@ -90,20 +93,19 @@ test = [
     "pytest-sugar",
     "pytest-mock>=3.11.1",
     "pytest-xdist>=3.6.1",
-    "httpx>=0.24.1",
+    "httpx2>=2.13.1",
     "opentelemetry-sdk",
     "pyjwt[crypto]>=2.10.1",
     "attrs",
     "cattrs",
     "pydantic",
-    "tomli>=2.4.1",
 ]
 
 [tool.bumpversion]
 allow_dirty = true
 commit = false
 commit_args = "--no-verify"
-current_version = "0.26.0"
+current_version = "0.27.0"
 ignore_missing_files = false
 ignore_missing_version = false
 message = "chore(release): bump to v{new_version}"
@@ -133,79 +135,77 @@ filename = "pyproject.toml"
 replace = 'version = "{new_version}"'
 search = 'version = "{current_version}"'
 
+[[tool.bumpversion.files]]
+filename = "docs/reference/index.md"
+replace = "through `v{new_version}`."
+search = "through `v{current_version}`."
+
 # Ruff configuration
 [tool.ruff]
 line-length = 120
 src = ["litestar_mcp", "tests", "examples", "docs", "docs/examples"]
-target-version = "py310"
+target-version = "py311"
 
 [tool.ruff.format]
+docstring-code-format = true
 exclude = ["*.md"]
+preview = true
+skip-magic-trailing-comma = true
 
 [tool.ruff.lint]
+dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 fixable = ["ALL"]
 ignore = [
-    "A003",    # flake8-builtins - class attribute {name} is shadowing a python builtin
-    "A005",    # flake8-builtins - module {name} shadows a Python standard-library module
-    "B010",    # flake8-bugbear - do not call setattr with a constant attribute value
-    "D100",    # pydocstyle - missing docstring in public module
-    "D101",    # pydocstyle - missing docstring in public class
-    "D102",    # pydocstyle - missing docstring in public method
-    "D103",    # pydocstyle - missing docstring in public function
-    "D104",    # pydocstyle - missing docstring in public package
-    "D105",    # pydocstyle - missing docstring in magic method
-    "D106",    # pydocstyle - missing docstring in public nested class
-    "D107",    # pydocstyle - missing docstring in __init__
-    "D202",    # pydocstyle - no blank lines allowed after function docstring
-    "D205",    # pydocstyle - 1 blank line required between summary line and description
-    "D415",    # pydocstyle - first line should end with a period, question mark, or exclamation point
-    "E501",    # pydocstyle line too long, handled by black
-    "PLW2901", # pylint - for loop variable overwritten by assignment target
-    "RUF012",  # Ruff-specific rule - annotated with classvar
     "ANN401",
-    "FBT",
-    "PLR0913", # too many arguments
-    "PT",
-    "TD",
-    "ARG002",  # ignore for now; investigate
-    "ARG003",  # ignore for now; investigate
-    "PERF203", # ignore for now; investigate
-    "PD011",   # pandas
-    "PLR0912",
-    "ISC001",
+    "ARG002",
+    "B010",
     "COM812",
     "CPY001",
-    "PGH003",
-    "FA100",
-    "PLC0415", # import should be at the top of the file
-    "PLR0904", # too many public methods
+    "D100",
+    "D101",
+    "D102",
+    "D103",
+    "D104",
+    "D105",
+    "D106",
+    "D107",
+    "D202",
+    "D205",
+    "D415",
+    "E501",
+    "FBT",
+    "ISC001",
+    "PERF203",
+    "PLC0415",
+    "PLR0912",
+    "PLR0913",
     "PLR0917",
-    "PLC2701",
-    "PLW3201",
-    "PLR6301",
-    "DOC201",
-    "DOC501",
+    "PLW2901",
+    "RUF012",
 ]
 select = ["ALL"]
-# Allow unused variables when underscore-prefixed.
-dummy-variable-rgx = "^(_+|(_+[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
-
 
 [tool.ruff.lint.per-file-ignores]
-"__init__.py" = ['F401', 'D104']
+"__init__.py" = ["F401", "D104"]
 "litestar_mcp/core/tools.py" = ["BLE001"]
 "litestar_mcp/queues/workflow.py" = ["BLE001"]
+"litestar_mcp/acp/http_transport.py" = ["ASYNC109"]
+"litestar_mcp/mcp/auth/providers.py" = ["ASYNC109"]
+"litestar_mcp/mcp/auth/verifiers.py" = ["ASYNC109"]
 "docs/**/*.*" = ["S", "B", "DTZ", "A", "TC", "ERA", "D", "RET", "E731", "RUF012", "FA100", "ARG001"]
-"docs/examples/**/test_*.py" = ["PLR2004", "S101", "S105", "S106", "ARG001", "SLF001", "DOC"]
+"docs/examples/**/test_*.py" = ["PLR2004", "PT", "S101", "S105", "S106", "ARG001", "SLF001", "DOC"]
 "docs/examples/**/*.py" = ["RUF029"]
-"tests/**/*.py" = ['D103', 'S101', "S105", "S106", 'D104', "PLR2004", "RUF029", "ARG001", "SLF001", "DOC"]
+"tests/**/*.py" = ["D103", "S101", "S105", "S106", "D104", "PLR2004", "PT", "RUF029", "ARG001", "SLF001", "DOC"]
+"tests/unit/test_acp_tools.py" = ["ASYNC109"]
 "tools/*.py" = ["INP001", "ERA001", "N999"]
 "tools/**/*.*" = ["D", "ARG", "EM", "TRY", "G", "FBT", "INP001", "S603", "S404", "PLR0915"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
+
 [tool.ruff.lint.isort]
 known-first-party = ["litestar_mcp", "tests"]
+split-on-trailing-comma = false
 
 [tool.ruff.lint.mccabe]
 max-complexity = 16
@@ -215,6 +215,9 @@ classmethod-decorators = ["classmethod"]
 
 [tool.ruff.lint.flake8-tidy-imports]
 ban-relative-imports = "all"
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+"__future__.annotations".msg = "Do not use `from __future__ import annotations`; quote TYPE_CHECKING-only annotations instead."
 
 [tool.slotscheck]
 strict-imports = false
@@ -233,7 +236,7 @@ disallow_untyped_decorators = true
 disallow_untyped_defs = true
 no_implicit_optional = true
 pretty = true
-python_version = "3.10"
+python_version = "3.11"
 show_column_numbers = true
 show_error_codes = true
 show_error_context = true
@@ -254,6 +257,12 @@ module = ["yaml", "yaml.*"]
 [[tool.mypy.overrides]]
 disallow_untyped_decorators = false
 module = ["tests.*"]
+
+[tool.zuban]
+files = ["litestar_mcp", "tests"]
+mode = "mypy"
+python_version = "3.11"
+warn_unreachable = false
 
 # Pytest configuration
 [tool.pytest.ini_options]

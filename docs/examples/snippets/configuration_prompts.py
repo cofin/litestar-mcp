@@ -16,15 +16,7 @@ async def greet(name: str) -> str:
     return f"Please greet {name} warmly."
 
 
-app = Litestar(
-    route_handlers=[],
-    plugins=[
-        LitestarMCP(
-            MCPConfig(name="prompt-demo"),
-            prompts=[greet],
-        ),
-    ],
-)
+app = Litestar(route_handlers=[], plugins=[LitestarMCP(MCPConfig(name="prompt-demo"), prompts=[greet])])
 # --8<-- [end:example]
 
 

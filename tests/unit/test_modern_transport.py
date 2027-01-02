@@ -4,7 +4,7 @@ import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Annotated, Any, cast
 
-import httpx2
+import httpx
 import msgspec
 import pytest
 from litestar import Litestar, get, post
@@ -88,7 +88,7 @@ async def _wait_for_active_stream(plugin: LitestarMCP) -> None:
         if plugin.registry.subscription_manager.active_stream_count > 0:
             return
         await asyncio.sleep(0.005)
-    raise asyncio.TimeoutError
+    raise TimeoutError
 
 
 def _app(config: MCPConfig | None = None) -> Litestar:
@@ -211,7 +211,7 @@ async def test_request_meta_is_isolated_between_concurrent_calls() -> None:
         return str(metadata["example.org/entries"][0]["value"])
 
     app = Litestar(route_handlers=[read_meta], plugins=[LitestarMCP()])
-    async with httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client:
+    async with httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver") as client:
         requests = [
             mcp_envelope("tools/call", {"name": "read_meta", "_meta": {"example.org/entries": [{"value": value}]}})
             for value in ("first", "second")
@@ -246,10 +246,7 @@ def test_header_body_protocol_version_mismatch_is_header_mismatch() -> None:
 def test_unsupported_protocol_version_lists_supported_versions() -> None:
     with TestClient(app=_app()) as client:
         response = _request(
-            client,
-            "tools/list",
-            headers={"MCP-Protocol-Version": "2099-01-01"},
-            meta_version="2099-01-01",
+            client, "tools/list", headers={"MCP-Protocol-Version": "2099-01-01"}, meta_version="2099-01-01"
         )
         body = response.json()
 
@@ -267,14 +264,7 @@ def test_method_header_mismatch_is_header_mismatch() -> None:
 
 
 @pytest.mark.parametrize(
-    "method",
-    [
-        "initialize",
-        "ping",
-        "unknown/method",
-        "resources/subscribe",
-        "resources/unsubscribe",
-    ],
+    "method", ["initialize", "ping", "unknown/method", "resources/subscribe", "resources/unsubscribe"]
 )
 def test_unknown_method_uses_http_404_and_jsonrpc_method_not_found(method: str) -> None:
     with TestClient(app=_app()) as client:
@@ -323,9 +313,7 @@ def test_exact_configured_origin_is_allowed() -> None:
     ],
 )
 def test_initialize_negotiates_versions_and_issues_session_header(
-    req_version: str,
-    expected_version: str,
-    expect_session_header: bool,
+    req_version: str, expected_version: str, expect_session_header: bool
 ) -> None:
     config = MCPConfig(instructions="Follow workspace rules.")
     with TestClient(app=_app(config)) as client:
@@ -373,16 +361,13 @@ def test_dual_version_initialize_notifications_and_ping_interoperability() -> No
         assert notif_resp.content == b""
 
         cancelled_resp = client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}},
+            "/mcp", json={"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}}
         )
         assert cancelled_resp.status_code == 202
         assert cancelled_resp.content == b""
 
         ping_resp = client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "id": 2, "method": "ping"},
-            headers={"MCP-Protocol-Version": "2025-06-18"},
+            "/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "ping"}, headers={"MCP-Protocol-Version": "2025-06-18"}
         )
         assert ping_resp.status_code == 200
         assert ping_resp.headers["mcp-protocol-version"] == "2025-06-18"
@@ -399,12 +384,7 @@ def test_dual_version_initialize_notifications_and_ping_interoperability() -> No
 
         call_resp = client.post(
             "/mcp",
-            json={
-                "jsonrpc": "2.0",
-                "id": 4,
-                "method": "tools/call",
-                "params": {"name": "a_tool", "arguments": {}},
-            },
+            json={"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "a_tool", "arguments": {}}},
             headers={"MCP-Protocol-Version": "2025-03-26"},
         )
         assert call_resp.status_code == 200
@@ -429,9 +409,7 @@ def test_explicit_null_structured_content_is_not_omitted() -> None:
 
 def test_parameter_header_annotation_is_discovered_and_validated() -> None:
     @get("/region", mcp_tool="region", sync_to_thread=False)
-    def region(
-        region_name: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "Region"})],
-    ) -> str:
+    def region(region_name: Annotated[str, QueryParameter(schema_extra={"x-mcp-header": "Region"})]) -> str:
         return region_name
 
     app = Litestar(route_handlers=[region], plugins=[LitestarMCP()])
@@ -440,11 +418,7 @@ def test_parameter_header_annotation_is_discovered_and_validated() -> None:
         prop = listed["result"]["tools"][0]["inputSchema"]["properties"]["region_name"]
         assert prop["x-mcp-header"] == "Region"
 
-        missing = _request(
-            client,
-            "tools/call",
-            params={"name": "region", "arguments": {"region_name": "eu-west1"}},
-        )
+        missing = _request(client, "tools/call", params={"name": "region", "arguments": {"region_name": "eu-west1"}})
         matching = _request(
             client,
             "tools/call",
@@ -527,9 +501,7 @@ def test_2025_11_25_session_lifecycle_headers_and_malformed_id() -> None:
         assert sid
 
         notif_resp = client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-            headers={"Mcp-Session-Id": sid},
+            "/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers={"Mcp-Session-Id": sid}
         )
         assert notif_resp.status_code == 202
         assert notif_resp.headers["mcp-protocol-version"] == "2025-11-25"
@@ -585,10 +557,7 @@ def test_delete_ignores_session_on_2026_and_rejects_invalid_protocol_version() -
         )
         sid = init_resp.headers["mcp-session-id"]
 
-        modern_del = client.delete(
-            "/mcp",
-            headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Session-Id": sid},
-        )
+        modern_del = client.delete("/mcp", headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Session-Id": sid})
         assert modern_del.status_code == 204
         assert modern_del.headers["mcp-protocol-version"] == "2026-07-28"
 
@@ -615,10 +584,7 @@ def test_delete_ignores_session_on_2026_and_rejects_invalid_protocol_version() -
     ],
 )
 def test_client_notification_header_version_and_session_validation(
-    version_header: str | None,
-    session_mode: str,
-    expected_status: int,
-    expected_header_version: str,
+    version_header: str | None, session_mode: str, expected_status: int, expected_header_version: str
 ) -> None:
     with TestClient(app=_app()) as client:
         headers: dict[str, str] = {}
@@ -640,11 +606,7 @@ def test_client_notification_header_version_and_session_validation(
             )
             headers["Mcp-Session-Id"] = init_resp.headers["mcp-session-id"]
 
-        resp = client.post(
-            "/mcp",
-            json={"jsonrpc": "2.0", "method": "notifications/initialized"},
-            headers=headers,
-        )
+        resp = client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"}, headers=headers)
 
     assert resp.status_code == expected_status
     assert resp.headers["mcp-protocol-version"] == expected_header_version
@@ -688,11 +650,7 @@ def test_progress_response_threads_2025_11_25_session_context_and_request_meta()
                 "jsonrpc": "2.0",
                 "id": 2,
                 "method": "tools/call",
-                "params": {
-                    "name": "ctx_tool",
-                    "arguments": {},
-                    "_meta": {"progressToken": "p1"},
-                },
+                "params": {"name": "ctx_tool", "arguments": {}, "_meta": {"progressToken": "p1"}},
             },
             headers={"Mcp-Session-Id": sid},
         ) as resp:
@@ -716,11 +674,7 @@ def test_progress_response_threads_2025_11_25_session_context_and_request_meta()
 
 @pytest.mark.asyncio
 async def test_session_owner_isolation_across_post_notifications_get_and_delete() -> None:
-    app = Litestar(
-        route_handlers=[],
-        middleware=[_HeaderAuthMiddleware()],
-        plugins=[LitestarMCP()],
-    )
+    app = Litestar(route_handlers=[], middleware=[_HeaderAuthMiddleware()], plugins=[LitestarMCP()])
     async with AsyncTestClient(app=app) as client:
         init_resp = await client.post(
             "/mcp",
@@ -745,13 +699,9 @@ async def test_session_owner_isolation_across_post_notifications_get_and_delete(
             headers={"X-Test-User": "bob", "Mcp-Session-Id": sid},
         )
         bob_get = await client.get(
-            "/mcp",
-            headers={"X-Test-User": "bob", "Accept": "text/event-stream", "Mcp-Session-Id": sid},
+            "/mcp", headers={"X-Test-User": "bob", "Accept": "text/event-stream", "Mcp-Session-Id": sid}
         )
-        bob_delete = await client.delete(
-            "/mcp",
-            headers={"X-Test-User": "bob", "Mcp-Session-Id": sid},
-        )
+        bob_delete = await client.delete("/mcp", headers={"X-Test-User": "bob", "Mcp-Session-Id": sid})
         alice_post = await client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}},
@@ -790,8 +740,7 @@ async def test_mcp_session_store_concurrent_mutations_and_fallback_resolution() 
     assert updated.subscriptions == ["b://2"]
 
     fallback_app = Litestar(
-        route_handlers=[],
-        stores=StoreRegistry(stores={"unrelated": MemoryStore()}, default_factory=cast("Any", None)),
+        route_handlers=[], stores=StoreRegistry(stores={"unrelated": MemoryStore()}, default_factory=cast("Any", None))
     )
     first_store = resolve_session_store(fallback_app)
     second_store = resolve_session_store(fallback_app)
@@ -847,10 +796,7 @@ async def test_custom_session_store_persists_encoded_session_with_ttl() -> None:
     ],
 )
 async def test_get_mcp_negotiation_origin_and_session_errors(
-    accept_header: str,
-    extra_headers: dict[str, str],
-    enable_get_sse: bool,
-    expected_status: int,
+    accept_header: str, extra_headers: dict[str, str], enable_get_sse: bool, expected_status: int
 ) -> None:
     app = _app(MCPConfig(enable_get_sse=enable_get_sse))
     headers = {"Accept": accept_header, **extra_headers}
@@ -868,17 +814,13 @@ async def test_get_mcp_negotiation_origin_and_session_errors(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("mode", "expected_version"),
-    [
-        ("explicit_header", "2025-06-18"),
-        ("session_fallback", "2025-06-18"),
-        ("headerless_sessionless", "2025-11-25"),
-    ],
+    [("explicit_header", "2025-06-18"), ("session_fallback", "2025-06-18"), ("headerless_sessionless", "2025-11-25")],
 )
 async def test_get_mcp_resolved_protocol_version_header(mode: str, expected_version: str) -> None:
     app = _app()
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         headers: dict[str, str] = {"Accept": "text/event-stream, application/json"}
         if mode == "explicit_header":
@@ -907,7 +849,7 @@ async def test_get_mcp_returns_503_when_stream_limit_exceeded() -> None:
     app = _app(MCPConfig(subscription_max_streams=1))
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
         client.stream("GET", "/mcp", headers={"Accept": "text/event-stream"}) as first,
     ):
         assert first.status_code == 200
@@ -930,17 +872,10 @@ async def test_get_mcp_enforces_configured_guards() -> None:
 
 @pytest.mark.parametrize(
     ("resource_subs", "authorizer_mode"),
-    [
-        ("doc://secret", "none"),
-        ([123], "none"),
-        ([""], "none"),
-        (["denied://x"], "sync"),
-        (["denied://y"], "async"),
-    ],
+    [("doc://secret", "none"), ([123], "none"), ([""], "none"), (["denied://x"], "sync"), (["denied://y"], "async")],
 )
 def test_post_subscriptions_listen_rejects_invalid_or_unauthorized_resources(
-    resource_subs: Any,
-    authorizer_mode: str,
+    resource_subs: Any, authorizer_mode: str
 ) -> None:
     authorizer: Callable[[Request[Any, Any, Any], str], Awaitable[bool] | bool] | None = None
     if authorizer_mode == "sync":
@@ -959,9 +894,7 @@ def test_post_subscriptions_listen_rejects_invalid_or_unauthorized_resources(
     app = _app(MCPConfig(subscription_authorizer=authorizer))
     with TestClient(app=app) as client:
         response = _request(
-            client,
-            "subscriptions/listen",
-            params={"notifications": {"resourceSubscriptions": resource_subs}},
+            client, "subscriptions/listen", params={"notifications": {"resourceSubscriptions": resource_subs}}
         )
 
     assert response.status_code == 400
@@ -976,12 +909,10 @@ async def test_post_subscriptions_listen_accepts_authorized_resources() -> None:
     app = _app(MCPConfig(subscription_authorizer=async_auth))
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         body, headers = mcp_envelope(
-            "subscriptions/listen",
-            {"notifications": {"resourceSubscriptions": ["allowed://doc"]}},
-            msg_id="sub-auth",
+            "subscriptions/listen", {"notifications": {"resourceSubscriptions": ["allowed://doc"]}}, msg_id="sub-auth"
         )
         async with client.stream("POST", "/mcp", json=body, headers=headers) as response:
             assert response.status_code == 200
@@ -1002,7 +933,7 @@ async def test_get_mcp_session_sse_delivers_events_strips_2026_meta_and_closes_o
     plugin = app.plugins.get(LitestarMCP)
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         init_resp = await client.post(
             "/mcp",
@@ -1017,9 +948,7 @@ async def test_get_mcp_session_sse_delivers_events_strips_2026_meta_and_closes_o
         await get_session_store(app, plugin.config).add_subscription(sid, None, "doc://1")
 
         async with client.stream(
-            "GET",
-            "/mcp",
-            headers={"Accept": "text/event-stream", "Mcp-Session-Id": sid},
+            "GET", "/mcp", headers={"Accept": "text/event-stream", "Mcp-Session-Id": sid}
         ) as sse_resp:
             assert sse_resp.status_code == 200
             assert sse_resp.headers["mcp-protocol-version"] == "2025-11-25"
@@ -1029,10 +958,7 @@ async def test_get_mcp_session_sse_delivers_events_strips_2026_meta_and_closes_o
             await plugin.registry.notify_tools_list_changed()
             await plugin.registry.subscription_manager.publish(
                 "notifications/resources/updated",
-                {
-                    "uri": "doc://1",
-                    "_meta": {"io.modelcontextprotocol/subscriptionId": "2026-leak", "trace": "ok"},
-                },
+                {"uri": "doc://1", "_meta": {"io.modelcontextprotocol/subscriptionId": "2026-leak", "trace": "ok"}},
             )
 
             first_event = await _next_sse_payload(lines)
@@ -1079,14 +1005,7 @@ def test_capabilities_logging_toggle(logging_enabled: bool, expect_logging: bool
         assert "logging" not in init_caps
 
 
-@pytest.mark.parametrize(
-    "params",
-    [
-        {"level": "debug"},
-        {"level": "emergency"},
-        {},
-    ],
-)
+@pytest.mark.parametrize("params", [{"level": "debug"}, {"level": "emergency"}, {}])
 def test_logging_set_level_rejected_in_modern_2026_mode(params: dict[str, Any]) -> None:
     app = _app(MCPConfig(default_log_level="info"))
     with TestClient(app=app) as client:
@@ -1111,9 +1030,7 @@ def test_logging_set_level_rejected_in_modern_2026_mode(params: dict[str, Any]) 
     ],
 )
 def test_logging_set_level_rpc_validation_legacy_session(
-    params: dict[str, Any],
-    expected_status: int,
-    expected_code: int | None,
+    params: dict[str, Any], expected_status: int, expected_code: int | None
 ) -> None:
     app = _app(MCPConfig(default_log_level="info"))
     plugin = app.plugins.get(LitestarMCP)
@@ -1188,16 +1105,12 @@ async def test_logging_set_level_disabled_and_expired_session_errors() -> None:
     )
     with pytest.raises(JSONRPCErrorException, match="Session not found or expired") as exc_info:
         await service.logging_set_level(
-            {"level": "error"},
-            MCPRequestContext(client_id="unit", owner_id=None, session_id="expired-session"),
+            {"level": "error"}, MCPRequestContext(client_id="unit", owner_id=None, session_id="expired-session")
         )
     assert exc_info.value.error.code == INVALID_PARAMS
 
 
-@pytest.mark.parametrize(
-    "bad_meta_level",
-    ["bogus", "", 123, True, None, ["debug"], {"level": "info"}],
-)
+@pytest.mark.parametrize("bad_meta_level", ["bogus", "", 123, True, None, ["debug"], {"level": "info"}])
 def test_invalid_meta_log_level_returns_400_before_tool_execution(bad_meta_level: Any) -> None:
     calls: list[str] = []
 
@@ -1211,11 +1124,7 @@ def test_invalid_meta_log_level_returns_400_before_tool_execution(bad_meta_level
         resp = _request(
             client,
             "tools/call",
-            params={
-                "name": "tracked",
-                "arguments": {},
-                "_meta": {"io.modelcontextprotocol/logLevel": bad_meta_level},
-            },
+            params={"name": "tracked", "arguments": {}, "_meta": {"io.modelcontextprotocol/logLevel": bad_meta_level}},
         )
 
     assert resp.status_code == 400
@@ -1244,15 +1153,10 @@ def test_post_subscriptions_listen_rejects_invalid_logging_filters(bad_filter: d
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("meta_level", "expected_post_levels", "expected_listen_levels"),
-    [
-        ("warning", ["error"], ["error"]),
-        (None, ["info", "error"], ["debug", "info", "error"]),
-    ],
+    [("warning", ["error"], ["error"]), (None, ["info", "error"], ["debug", "info", "error"])],
 )
 async def test_meta_log_level_2026_and_post_sse_gating(
-    meta_level: str | None,
-    expected_post_levels: list[str],
-    expected_listen_levels: list[str],
+    meta_level: str | None, expected_post_levels: list[str], expected_listen_levels: list[str]
 ) -> None:
     @get("/emit-logs", mcp_tool="emit_logs")
     async def emit_logs(mcp_context: NamedDependency[MCPRequestContext]) -> dict[str, bool]:
@@ -1264,27 +1168,21 @@ async def test_meta_log_level_2026_and_post_sse_gating(
     app = Litestar(route_handlers=[emit_logs], plugins=[LitestarMCP(MCPConfig(default_log_level="info"))])
     plugin = app.plugins.get(LitestarMCP)
     dbg_body, dbg_headers = mcp_envelope(
-        "subscriptions/listen",
-        {"notifications": {"logLevel": "debug"}},
-        msg_id="sub-dbg",
+        "subscriptions/listen", {"notifications": {"logLevel": "debug"}}, msg_id="sub-dbg"
     )
     tools_body, tools_headers = mcp_envelope(
-        "subscriptions/listen",
-        {"notifications": {"toolsListChanged": True}},
-        msg_id="sub-tools",
+        "subscriptions/listen", {"notifications": {"toolsListChanged": True}}, msg_id="sub-tools"
     )
     call_meta: dict[str, Any] = {"progressToken": "p1"}
     if meta_level is not None:
         call_meta["io.modelcontextprotocol/logLevel"] = meta_level
     call_body, call_headers = mcp_envelope(
-        "tools/call",
-        {"name": "emit_logs", "arguments": {}, "_meta": call_meta},
-        msg_id="call-1",
+        "tools/call", {"name": "emit_logs", "arguments": {}, "_meta": call_meta}, msg_id="call-1"
     )
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
         client.stream("POST", "/mcp", json=dbg_body, headers=dbg_headers) as dbg_resp,
         client.stream("POST", "/mcp", json=tools_body, headers=tools_headers) as tools_resp,
     ):
@@ -1333,11 +1231,9 @@ async def test_session_set_level_store_sync_and_get_sse() -> None:
     async with (
         app.lifespan(),
         MCPStreamableHTTPClient(
-            "http://testserver.local/mcp",
-            transport=ASGIStreamingTransport(app),
-            protocol_version="2025-11-25",
+            "http://testserver.local/mcp", transport=ASGIStreamingTransport(app), protocol_version="2025-11-25"
         ) as mcp_client,
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as http_client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as http_client,
     ):
         await mcp_client.initialize()
         sid = mcp_client.session_id
@@ -1494,7 +1390,7 @@ async def test_legacy_post_streams_logs_inline_without_get_sse_and_isolates_mode
 
     async with (
         app.lifespan(),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
     ):
         init_resp = await client.post(
             "/mcp",
@@ -1584,14 +1480,9 @@ def test_legacy_session_meta_ui_extension_is_accepted() -> None:
 
 @pytest.mark.parametrize(
     "headers",
-    [
-        {"MCP-Protocol-Version": "1999-01-01"},
-        {"MCP-Protocol-Version": "1999-01-01", "Accept": "text/event-stream"},
-    ],
+    [{"MCP-Protocol-Version": "1999-01-01"}, {"MCP-Protocol-Version": "1999-01-01", "Accept": "text/event-stream"}],
 )
-def test_get_mcp_unsupported_protocol_version_returns_400_before_accept_check(
-    headers: dict[str, str],
-) -> None:
+def test_get_mcp_unsupported_protocol_version_returns_400_before_accept_check(headers: dict[str, str]) -> None:
     """Verify GET /mcp rejects unsupported MCP-Protocol-Version with 400 -32022 regardless of Accept."""
     app = _app()
     with TestClient(app=app) as client:
@@ -1641,7 +1532,7 @@ async def test_aborted_sse_response_runs_stream_cleanup_and_releases_slot() -> N
         assert plugin.registry.subscription_manager._streams == {}
 
         async with (
-            httpx2.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
+            httpx.AsyncClient(transport=ASGIStreamingTransport(app), base_url="http://testserver.local") as client,
             client.stream("GET", "/mcp", headers={"Accept": "text/event-stream"}) as followup,
         ):
             assert followup.status_code == 200
@@ -1664,8 +1555,9 @@ def test_mcp_session_lifecycle_follows_app_csrf_policy(explicit_exemption: bool)
         csrf_config=csrf_config,
         plugins=[LitestarMCP(MCPConfig(route_opt=route_opt))],
     )
+    method_map: Any = app.route_handler_method_map["/mcp"]
     for method in ("POST", "DELETE"):
-        handler = app.route_handler_method_map["/mcp"][method]
+        handler = method_map[method]
         assert bool(handler.opt.get(csrf_config.exclude_from_csrf_key)) is explicit_exemption
 
     version = "2025-11-25"
@@ -1733,9 +1625,7 @@ def test_legacy_non_object_meta_echoes_client_protocol_version() -> None:
     ],
 )
 def test_param_header_enforced_across_typed_tool_aliases(
-    arguments: dict[str, Any],
-    header_name: str,
-    expected_value: str,
+    arguments: dict[str, Any], header_name: str, expected_value: str
 ) -> None:
     @tool("aliased_header_tool", description="Tool requiring Mcp-Param headers")
     async def aliased_header_tool(
@@ -1877,10 +1767,7 @@ def test_2025_session_request_with_mcp_meta_uses_the_session_version(version: st
         {"io.modelcontextprotocol/subscriptionId": "sub-1"},
     ],
 )
-def test_explicit_2025_header_overrides_mcp_meta_without_modern_headers(
-    version: str,
-    meta: dict[str, Any],
-) -> None:
+def test_explicit_2025_header_overrides_mcp_meta_without_modern_headers(version: str, meta: dict[str, Any]) -> None:
     """Verify explicit supported 2025-* headers keep requests in legacy mode and win response version."""
     with TestClient(app=_app()) as client:
         resp = client.post(

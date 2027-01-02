@@ -4,7 +4,7 @@ import asyncio
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Annotated, Any, Literal, cast
 
-import httpx2
+import httpx
 import pytest
 from litestar import Litestar, get
 from litestar.di import NamedDependency
@@ -130,9 +130,7 @@ class _MetaObservingTransform(BaseTransform):
         self.observed_labels: list[str] = []
 
     async def transform_tools(
-        self,
-        tools: "Sequence[ToolDescriptor]",
-        context: "MCPRequestContext | None",
+        self, tools: "Sequence[ToolDescriptor]", context: "MCPRequestContext | None"
     ) -> "list[ToolDescriptor]":
         assert context is not None
         self.observed_labels.append(_assert_frozen_meta_payload(context.meta))
@@ -248,7 +246,7 @@ async def test_request_meta_absent_empty_and_invalid_across_rpcs(method: "str", 
 
     async with (
         AsyncTestClient(app=server.app),
-        httpx2.AsyncClient(transport=ASGIStreamingTransport(server.app), base_url="http://testserver") as http_client,
+        httpx.AsyncClient(transport=ASGIStreamingTransport(server.app), base_url="http://testserver") as http_client,
     ):
         init_resp = await http_client.post(
             "/mcp",
@@ -273,9 +271,7 @@ async def test_request_meta_absent_empty_and_invalid_across_rpcs(method: "str", 
         }
         try:
             rpc_resp = await http_client.post(
-                "/mcp",
-                headers=session_headers,
-                json={"jsonrpc": "2.0", "id": 2, "method": method, "params": params},
+                "/mcp", headers=session_headers, json={"jsonrpc": "2.0", "id": 2, "method": method, "params": params}
             )
             data = rpc_resp.json()
         finally:
@@ -325,11 +321,7 @@ def test_param_header_validation_skipped_when_transforms_active() -> "None":
 
     plain_app = Litestar(route_handlers=[vault_read, raw_lookup], plugins=[LitestarMCP()], **NO_LOGGING_KWARGS)
     with TestClient(app=plain_app) as plain_client:
-        mismatch_resp = _post_modern(
-            plain_client,
-            "tools/call",
-            {"name": "vault_read", "arguments": {"key": "k1"}},
-        )
+        mismatch_resp = _post_modern(plain_client, "tools/call", {"name": "vault_read", "arguments": {"key": "k1"}})
         assert mismatch_resp.status_code == 400
         assert mismatch_resp.json()["error"]["code"] == HEADER_MISMATCH
 
@@ -340,32 +332,21 @@ def test_param_header_validation_skipped_when_transforms_active() -> "None":
         ]
     )
     transformed_app = Litestar(
-        route_handlers=[vault_read, raw_lookup],
-        plugins=[LitestarMCP(transformed_config)],
-        **NO_LOGGING_KWARGS,
+        route_handlers=[vault_read, raw_lookup], plugins=[LitestarMCP(transformed_config)], **NO_LOGGING_KWARGS
     )
     with TestClient(app=transformed_app) as transformed_client:
-        hidden_resp = _post_modern(
-            transformed_client,
-            "tools/call",
-            {"name": "vault_read", "arguments": {"key": "k1"}},
-        )
+        hidden_resp = _post_modern(transformed_client, "tools/call", {"name": "vault_read", "arguments": {"key": "k1"}})
         assert hidden_resp.status_code == 400
         assert hidden_resp.json()["error"]["code"] == INVALID_PARAMS
 
         renamed_resp = _post_modern(
-            transformed_client,
-            "tools/call",
-            {"name": "public_lookup", "arguments": {"item_key": "item-9"}},
+            transformed_client, "tools/call", {"name": "public_lookup", "arguments": {"item_key": "item-9"}}
         )
         assert renamed_resp.status_code == 200
         assert from_json(renamed_resp.json()["result"]["content"][0]["text"]) == {"found": "item-9"}
 
 
-@pytest.mark.parametrize(
-    "transform_kind",
-    ["visibility", "version_filter", "visibility_and_version"],
-)
+@pytest.mark.parametrize("transform_kind", ["visibility", "version_filter", "visibility_and_version"])
 def test_param_header_validation_enforced_with_non_reshaping_transforms(transform_kind: "str") -> "None":
     """Verify `Mcp-Param-*` validation still runs when only `Visibility` or `VersionFilter` transforms are active."""
 
@@ -393,11 +374,7 @@ def test_param_header_validation_enforced_with_non_reshaping_transforms(transfor
         **NO_LOGGING_KWARGS,
     )
     with TestClient(app=app) as client:
-        mismatch_resp = _post_modern(
-            client,
-            "tools/call",
-            {"name": "item_lookup", "arguments": {"item_id": "item-7"}},
-        )
+        mismatch_resp = _post_modern(client, "tools/call", {"name": "item_lookup", "arguments": {"item_id": "item-7"}})
         assert mismatch_resp.status_code == 400
         assert mismatch_resp.json()["error"]["code"] == HEADER_MISMATCH
 
@@ -430,10 +407,7 @@ def test_stateless_2026_codemode_direct_calls_and_hidden_tool_rejection() -> "No
 
     with TestClient(app=server.app) as client:
         search_resp = _post_modern(
-            client,
-            "tools/call",
-            {"name": "search_tools", "arguments": {"query": "price"}},
-            msg_id=1,
+            client, "tools/call", {"name": "search_tools", "arguments": {"query": "price"}}, msg_id=1
         )
         assert search_resp.status_code == 200
         search_data = search_resp.json()["result"]["structuredContent"]
@@ -456,10 +430,7 @@ def test_stateless_2026_codemode_direct_calls_and_hidden_tool_rejection() -> "No
             'result = final["structuredContent"]["discounted"]'
         )
         exec_resp = _post_modern(
-            client,
-            "tools/call",
-            {"name": "execute_code", "arguments": {"code": script}},
-            msg_id=3,
+            client, "tools/call", {"name": "execute_code", "arguments": {"code": script}}, msg_id=3
         )
         assert exec_resp.status_code == 200
         exec_result = exec_resp.json()["result"]
@@ -467,10 +438,7 @@ def test_stateless_2026_codemode_direct_calls_and_hidden_tool_rejection() -> "No
         assert exec_result["structuredContent"] == {"result": 80}
 
         hidden_resp = _post_modern(
-            client,
-            "tools/call",
-            {"name": "fetch_price", "arguments": {"sku": "widget"}},
-            msg_id=4,
+            client, "tools/call", {"name": "fetch_price", "arguments": {"sku": "widget"}}, msg_id=4
         )
         assert hidden_resp.status_code == 400
         assert hidden_resp.json()["error"]["code"] == INVALID_PARAMS
@@ -732,9 +700,7 @@ def test_version_filter_over_http_across_tools_resources_and_prompts(
             assert v1_prompt.json()["error"]["code"] == INVALID_PARAMS
 
         missing_ver = _post_modern(
-            client,
-            "resources/read",
-            {"uri": "doc://guide", "_meta": {VERSION_META_KEY: "9.9.9"}},
+            client, "resources/read", {"uri": "doc://guide", "_meta": {VERSION_META_KEY: "9.9.9"}}
         )
         assert missing_ver.status_code == 400
         assert missing_ver.json()["error"]["code"] == INVALID_PARAMS
@@ -777,10 +743,7 @@ async def test_mount_namespace_tool_transform_and_visibility_across_protocols(pr
         namespace="billing",
         transforms=[
             ToolTransform(
-                "create_charge",
-                name="charge",
-                arg_renames={"customer_id": "account"},
-                hidden_args={"env": "live"},
+                "create_charge", name="charge", arg_renames={"customer_id": "account"}, hidden_args={"env": "live"}
             )
         ],
     )
@@ -789,9 +752,7 @@ async def test_mount_namespace_tool_transform_and_visibility_across_protocols(pr
     async with (
         AsyncTestClient(app=parent.app),
         MCPStreamableHTTPClient(
-            "http://testserver/mcp",
-            transport=ASGIStreamingTransport(parent.app),
-            protocol_version=protocol_version,
+            "http://testserver/mcp", transport=ASGIStreamingTransport(parent.app), protocol_version=protocol_version
         ) as mcp_client,
     ):
         await mcp_client.initialize()
@@ -855,11 +816,7 @@ async def test_as_proxy_end_to_end_over_streamable_http() -> "None":
     def inspect_caller(query: "str", mcp_context: MCPRequestContext) -> "dict[str, Any]":
         req = mcp_context.request
         assert req is not None
-        return {
-            "query": query,
-            "tenant": req.headers.get("x-tenant-id"),
-            "secret": req.headers.get("x-secret"),
-        }
+        return {"query": query, "tenant": req.headers.get("x-tenant-id"), "secret": req.headers.get("x-secret")}
 
     @upstream.resource("upstream://status", name="status")
     def upstream_status() -> "str":
@@ -908,18 +865,14 @@ async def test_as_proxy_end_to_end_over_streamable_http() -> "None":
         assert [p["name"] for p in prompt_list["result"]["prompts"]] == ["up_help_prompt"]
 
         prompt_get = (
-            await _post_modern_async(
-                client,
-                "prompts/get",
-                {"name": "up_help_prompt", "arguments": {"topic": "proxy"}},
-            )
+            await _post_modern_async(client, "prompts/get", {"name": "up_help_prompt", "arguments": {"topic": "proxy"}})
         ).json()
         assert prompt_get["result"]["messages"][0]["content"]["text"] == "Help on proxy"
 
 
 @pytest.mark.asyncio
 async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "None":
-    """Verify `MCP.from_openapi` executes OpenAPI 3.1 `GET` and `POST` tools via `httpx2.MockTransport`."""
+    """Verify `MCP.from_openapi` executes OpenAPI 3.1 `GET` and `POST` tools via `httpx.MockTransport`."""
     spec: dict[str, Any] = {
         "openapi": "3.1.0",
         "info": {"title": "Orders API", "version": "1.0.0"},
@@ -929,10 +882,7 @@ async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "N
                 "NewOrder": {
                     "type": "object",
                     "required": ["sku", "qty"],
-                    "properties": {
-                        "sku": {"type": "string"},
-                        "qty": {"type": "integer"},
-                    },
+                    "properties": {"sku": {"type": "string"}, "qty": {"type": "integer"}},
                 }
             }
         },
@@ -954,11 +904,7 @@ async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "N
                     "summary": "Create a new order",
                     "requestBody": {
                         "required": True,
-                        "content": {
-                            "application/json": {
-                                "schema": {"$ref": "#/components/schemas/NewOrder"},
-                            }
-                        },
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewOrder"}}},
                     },
                     "responses": {"201": {"description": "Created"}},
                 }
@@ -968,19 +914,19 @@ async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "N
 
     seen_requests: list[tuple[str, str, str | None]] = []
 
-    def _mock_handler(request: "httpx2.Request") -> "httpx2.Response":
+    def _mock_handler(request: "httpx.Request") -> "httpx.Response":
         seen_requests.append((request.method, str(request.url), request.headers.get("authorization")))
         if request.method == "GET":
             assert str(request.url) == "https://orders.example.com/orders/ord%2F42?expand=items"
-            return httpx2.Response(200, json={"order_id": "ord/42", "expand": "items", "status": "shipped"})
+            return httpx.Response(200, json={"order_id": "ord/42", "expand": "items", "status": "shipped"})
         if request.method == "POST":
             assert str(request.url) == "https://orders.example.com/orders"
             body_obj = decode_json(request.content)
             assert body_obj == {"sku": "widget-1", "qty": 3}
-            return httpx2.Response(201, json={"order_id": "ord-99", "sku": "widget-1", "qty": 3})
-        return httpx2.Response(405, json={"error": "method not allowed"})
+            return httpx.Response(201, json={"order_id": "ord-99", "sku": "widget-1", "qty": 3})
+        return httpx.Response(405, json={"error": "method not allowed"})
 
-    async with httpx2.AsyncClient(transport=httpx2.MockTransport(_mock_handler)) as mock_client:
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_mock_handler)) as mock_client:
         server = MCP.from_openapi(
             spec,
             allowed_hosts=["orders.example.com"],
@@ -996,9 +942,7 @@ async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "N
             assert tools_by_name["create_order"]["annotations"]["readOnlyHint"] is False
 
             get_resp = await _post_modern_async(
-                client,
-                "tools/call",
-                {"name": "get_order", "arguments": {"order_id": "ord/42", "expand": "items"}},
+                client, "tools/call", {"name": "get_order", "arguments": {"order_id": "ord/42", "expand": "items"}}
             )
             assert get_resp.status_code == 200
             get_result = get_resp.json()["result"]
@@ -1006,9 +950,7 @@ async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "N
             assert get_result["structuredContent"] == {"order_id": "ord/42", "expand": "items", "status": "shipped"}
 
             post_resp = await _post_modern_async(
-                client,
-                "tools/call",
-                {"name": "create_order", "arguments": {"body": {"sku": "widget-1", "qty": 3}}},
+                client, "tools/call", {"name": "create_order", "arguments": {"body": {"sku": "widget-1", "qty": 3}}}
             )
             assert post_resp.status_code == 200
             post_result = post_resp.json()["result"]
@@ -1016,9 +958,7 @@ async def test_from_openapi_end_to_end_get_and_post_over_streamable_http() -> "N
             assert post_result["structuredContent"] == {"order_id": "ord-99", "sku": "widget-1", "qty": 3}
 
             missing_body_resp = await _post_modern_async(
-                client,
-                "tools/call",
-                {"name": "create_order", "arguments": {}},
+                client, "tools/call", {"name": "create_order", "arguments": {}}
             )
             assert missing_body_resp.status_code == 400
             assert missing_body_resp.json()["error"]["code"] == INVALID_PARAMS
@@ -1033,8 +973,7 @@ def test_elicit_and_multi_round_resolve_preserve_responses_under_request_state()
     """Verify answered `Elicit` responses survive subsequent `Resolve` rounds under `tool_request_state`."""
 
     async def multi_round_resolver(
-        context: "MCPRequestContext",
-        input_responses: "dict[str, Any] | None" = None,
+        context: "MCPRequestContext", input_responses: "dict[str, Any] | None" = None
     ) -> "MCPInputRequiredResult | str":
         if context.request_state is None:
             return MCPInputRequiredResult(
@@ -1071,8 +1010,7 @@ def test_elicit_and_multi_round_resolve_preserve_responses_under_request_state()
         "mrtr-elicit-resolve",
         config=MCPConfig(
             tool_request_state=MCPRequestStateConfig(
-                secret=b"test-token-placeholder-secret-32b",
-                owner_key=lambda ctx: ctx.client_id,
+                secret=b"test-token-placeholder-secret-32b", owner_key=lambda ctx: ctx.client_id
             )
         ),
         logging_config=None,
@@ -1080,19 +1018,15 @@ def test_elicit_and_multi_round_resolve_preserve_responses_under_request_state()
 
     @server.tool("ship")
     def ship(
-        confirm: Annotated[bool, Elicit("Confirm deploy?")],
-        ticket: Annotated[str, Resolve(multi_round_resolver)],
+        confirm: Annotated[bool, Elicit("Confirm deploy?")], ticket: Annotated[str, Resolve(multi_round_resolver)]
     ) -> dict[str, Any]:
         return {"confirm": confirm, "ticket": ticket}
 
     caps_meta: dict[str, Any] = {"io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
     with TestClient(app=server.app) as client:
-        r1 = _post_modern(
-            client,
-            "tools/call",
-            {"name": "ship", "arguments": {}, "_meta": caps_meta},
-            msg_id=1,
-        ).json()["result"]
+        r1 = _post_modern(client, "tools/call", {"name": "ship", "arguments": {}, "_meta": caps_meta}, msg_id=1).json()[
+            "result"
+        ]
         assert r1["resultType"] == "input_required"
         assert set(r1["inputRequests"]) == {"confirm", "step_one"}
 
@@ -1121,9 +1055,7 @@ def test_elicit_and_multi_round_resolve_preserve_responses_under_request_state()
                 "name": "ship",
                 "arguments": {},
                 "requestState": r2["requestState"],
-                "inputResponses": {
-                    "step_two": {"action": "accept", "content": {"b": "beta"}},
-                },
+                "inputResponses": {"step_two": {"action": "accept", "content": {"b": "beta"}}},
                 "_meta": caps_meta,
             },
             msg_id=3,

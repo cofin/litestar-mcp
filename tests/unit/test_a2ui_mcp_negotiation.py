@@ -10,13 +10,7 @@ from litestar.testing import AsyncTestClient
 
 from litestar_mcp import MCP, LitestarMCP, MCPConfig, mcp_resource
 from litestar_mcp.core.serialization import decode_json, encode_json
-from litestar_mcp.mcp.config import (
-    A2UI_EXTENSION,
-    A2UI_MIME_TYPE,
-    UI_EXTENSION,
-    UI_MIME_TYPE,
-    A2UIConfig,
-)
+from litestar_mcp.mcp.config import A2UI_EXTENSION, A2UI_MIME_TYPE, UI_EXTENSION, UI_MIME_TYPE, A2UIConfig
 from litestar_mcp.mcp.service import MCPRequestContext
 from litestar_mcp.mcp.ui.a2ui import (
     A2UI_BASIC_CATALOG_ID,
@@ -56,9 +50,7 @@ SAMPLE_RAW_MESSAGES: list[dict[str, Any]] = [
 
 
 async def _init_2025_session(
-    client: AsyncTestClient[Any],
-    *,
-    capabilities: dict[str, Any] | None = None,
+    client: AsyncTestClient[Any], *, capabilities: dict[str, Any] | None = None
 ) -> tuple[str, dict[str, Any]]:
     resp = await client.post(
         "/mcp",
@@ -121,12 +113,7 @@ def _cap_app_pure_a2ui_tool() -> Litestar:
 
 
 def _cap_app_reserved_tool_only() -> Litestar:
-    @get(
-        "/a2ui-action",
-        mcp_tool="a2ui_action",
-        mcp_tool_meta=a2ui_reserved_tool_meta(),
-        sync_to_thread=False,
-    )
+    @get("/a2ui-action", mcp_tool="a2ui_action", mcp_tool_meta=a2ui_reserved_tool_meta(), sync_to_thread=False)
     def reserved_action() -> dict[str, str]:
         return {"status": "ok"}
 
@@ -166,10 +153,7 @@ def _cap_app_suppressed() -> Litestar:
 
 def _cap_app_custom() -> Litestar:
     custom_cfg = A2UIConfig(
-        enabled=True,
-        supported_catalog_ids=("custom:cat",),
-        accepts_inline_catalogs=True,
-        supported_versions=("1.0",),
+        enabled=True, supported_catalog_ids=("custom:cat",), accepts_inline_catalogs=True, supported_versions=("1.0",)
     )
 
     @get("/plain", mcp_tool="plain_tool", sync_to_thread=False)
@@ -292,9 +276,7 @@ def _build_capability_app(scenario: str) -> Litestar:
     ],
 )
 async def test_a2ui_capability_advertisement_matrix(
-    scenario: str,
-    expected_a2ui: dict[str, Any] | None,
-    expected_sep1865: dict[str, Any] | None,
+    scenario: str, expected_a2ui: dict[str, Any] | None, expected_sep1865: dict[str, Any] | None
 ) -> None:
     """Advertise `org.a2ui/ui` `agentCapabilities` across `server/discover` and `initialize` without SEP-1865 bleed."""
     app = _build_capability_app(scenario)
@@ -563,13 +545,7 @@ async def test_dual_era_a2ui_renderer_capabilities_precedence() -> None:
     app = Litestar(route_handlers=[inspect_a2ui], plugins=[LitestarMCP()])
     async with AsyncTestClient(app=app) as client:
         session_id, _ = await _init_2025_session(
-            client,
-            capabilities={
-                "extensions": {
-                    A2UI_EXTENSION: session_a2ui_caps,
-                    UI_EXTENSION: session_sep_caps,
-                }
-            },
+            client, capabilities={"extensions": {A2UI_EXTENSION: session_a2ui_caps, UI_EXTENSION: session_sep_caps}}
         )
         headers_2025 = {"MCP-Protocol-Version": "2025-11-25", "Mcp-Session-Id": session_id}
 
@@ -616,9 +592,7 @@ async def test_dual_era_a2ui_renderer_capabilities_precedence() -> None:
                 "name": "inspect_a2ui",
                 "arguments": {},
                 "_meta": {
-                    "io.modelcontextprotocol/clientCapabilities": {
-                        "extensions": {A2UI_EXTENSION: modern_a2ui_caps},
-                    },
+                    "io.modelcontextprotocol/clientCapabilities": {"extensions": {A2UI_EXTENSION: modern_a2ui_caps}},
                     "a2ui": {"rendererCapabilities": override_a2ui_caps},
                 },
             },
@@ -642,16 +616,12 @@ async def test_dual_era_a2ui_renderer_capabilities_precedence() -> None:
             {"a2ui": {"rendererDataModel": {"surfaceId": "s2", "items": ["a", "b"]}}},
             {"surfaceId": "s2", "items": ["a", "b"]},
         ),
-        (
-            {"a2ui": {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID]}},
-            None,
-        ),
+        ({"a2ui": {"supportedCatalogIds": [A2UI_BASIC_CATALOG_ID]}}, None),
     ],
     ids=["top_level_precedence", "nested_a2ui_fallback", "absent_data_model"],
 )
 async def test_a2ui_renderer_data_model_extraction_both_eras(
-    meta_payload: dict[str, Any],
-    expected_model: dict[str, Any] | None,
+    meta_payload: dict[str, Any], expected_model: dict[str, Any] | None
 ) -> None:
     """Extract `a2ui_data_model` on both `2026-07-28` and `2025-11-25` without 2026 misclassification."""
 
@@ -662,9 +632,7 @@ async def test_a2ui_renderer_data_model_extraction_both_eras(
     app = Litestar(route_handlers=[inspect_model], plugins=[LitestarMCP()])
     async with AsyncTestClient(app=app) as client:
         modern_resp = await mcp_post_async(
-            client,
-            "tools/call",
-            {"name": "inspect_model", "arguments": {}, "_meta": meta_payload},
+            client, "tools/call", {"name": "inspect_model", "arguments": {}, "_meta": meta_payload}
         )
         assert modern_resp.status_code == 200
         assert modern_resp.json()["result"]["structuredContent"]["dataModel"] == expected_model

@@ -118,10 +118,7 @@ class QueuedAgentChatController(Controller):
         principal: PrincipalSnapshot | None = None
         if ctx.user is not None or ctx.auth is not None or tenant_str or ctx.roles or ctx.scopes:
             principal = PrincipalSnapshot(
-                user_id=user_id,
-                tenant=tenant_str or None,
-                roles=list(ctx.roles),
-                scopes=list(ctx.scopes),
+                user_id=user_id, tenant=tenant_str or None, roles=list(ctx.roles), scopes=list(ctx.scopes)
             )
 
         enqueued_turn_id = await turn_manager.enqueue_turn(
@@ -142,15 +139,9 @@ class QueuedAgentChatController(Controller):
             status_code=HTTP_202_ACCEPTED,
         )
 
-    @get(
-        "/turns/{turn_id:str}/stream",
-        middleware=[StreamCleanupMiddleware()],
-    )
+    @get("/turns/{turn_id:str}/stream", middleware=[StreamCleanupMiddleware()])
     async def stream_turn(
-        self,
-        turn_id: FromPath[str],
-        request: Request[Any, Any, Any],
-        channels: NamedDependency[Any | None] = None,
+        self, turn_id: FromPath[str], request: Request[Any, Any, Any], channels: NamedDependency[Any | None] = None
     ) -> ServerSentEvent:
         """Stream real-time SSE frames for a queued agent turn from Litestar Channels.
 
@@ -177,10 +168,7 @@ class QueuedAgentChatController(Controller):
                     await send.send(raw)
 
         stream_owner = start_stream(
-            request.scope,
-            _producer,
-            capacity=64,
-            cleanup_timeout=DEFAULT_STREAM_CLEANUP_TIMEOUT,
+            request.scope, _producer, capacity=64, cleanup_timeout=DEFAULT_STREAM_CLEANUP_TIMEOUT
         )
 
         async def _generator() -> "AsyncIterator[ServerSentEventMessage]":
@@ -225,9 +213,4 @@ class QueuedAgentChatController(Controller):
         return ServerSentEvent(_generator())
 
 
-__all__ = (
-    "QueuedAgentChatController",
-    "QueuedTurnRequest",
-    "agent_turn_channel",
-    "emit_agent_frame",
-)
+__all__ = ("QueuedAgentChatController", "QueuedTurnRequest", "agent_turn_channel", "emit_agent_frame")

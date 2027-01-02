@@ -5,6 +5,7 @@ import hashlib
 import socket
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -27,11 +28,6 @@ from litestar_mcp.mcp.auth.security import (
     validate_redirect_uri,
     verify_pkce_s256,
 )
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 
 class _StubVerifier:
@@ -100,9 +96,7 @@ def test_token_verification_error_defaults_and_custom_fields() -> None:
     ],
 )
 def test_verified_token_has_scopes_and_serialization(
-    granted: tuple[str, ...],
-    required: tuple[str, ...] | list[str],
-    expected: bool,
+    granted: tuple[str, ...], required: tuple[str, ...] | list[str], expected: bool
 ) -> None:
     token = VerifiedToken(
         subject="user-42",
@@ -127,8 +121,7 @@ def test_verified_token_has_scopes_rejects_bare_string() -> None:
 
 def test_protected_resource_metadata_to_dict_defaults_and_optional_fields() -> None:
     minimal = ProtectedResourceMetadata(
-        resource="https://api.example.com/mcp",
-        authorization_servers=("https://auth.example.com",),
+        resource="https://api.example.com/mcp", authorization_servers=("https://auth.example.com",)
     )
     minimal_dict = minimal.to_dict()
     assert minimal_dict == {
@@ -164,16 +157,8 @@ def test_protected_resource_metadata_to_dict_defaults_and_optional_fields() -> N
 @pytest.mark.parametrize(
     ("resource", "base_path", "expected"),
     [
-        (
-            "https://api.example.com/mcp",
-            "/mcp",
-            "https://api.example.com/.well-known/oauth-protected-resource/mcp",
-        ),
-        (
-            "https://api.example.com/mcp",
-            "/",
-            "https://api.example.com/.well-known/oauth-protected-resource",
-        ),
+        ("https://api.example.com/mcp", "/mcp", "https://api.example.com/.well-known/oauth-protected-resource/mcp"),
+        ("https://api.example.com/mcp", "/", "https://api.example.com/.well-known/oauth-protected-resource"),
         (
             "https://api.example.com/api/v1/mcp",
             "/api/v1/mcp",
@@ -184,18 +169,11 @@ def test_protected_resource_metadata_to_dict_defaults_and_optional_fields() -> N
             "/api/v1/mcp/",
             "https://api.example.com/.well-known/oauth-protected-resource/api/v1/mcp",
         ),
-        (
-            "http://127.0.0.1:8000/mcp",
-            "/mcp",
-            "http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp",
-        ),
+        ("http://127.0.0.1:8000/mcp", "/mcp", "http://127.0.0.1:8000/.well-known/oauth-protected-resource/mcp"),
     ],
 )
 def test_oauth_metadata_config_metadata_url_for(resource: str, base_path: str, expected: str) -> None:
-    config = OAuthMetadataConfig(
-        resource=resource,
-        authorization_servers=["https://auth.example.com"],
-    )
+    config = OAuthMetadataConfig(resource=resource, authorization_servers=["https://auth.example.com"])
     assert config.metadata_url_for(base_path) == expected
 
 
@@ -235,14 +213,10 @@ def test_oauth_metadata_config_normalizes_sequences_and_builds_metadata() -> Non
     ],
 )
 def test_oauth_metadata_config_allows_loopback_or_explicit_insecure_http(
-    resource: str,
-    auth_servers: list[str],
-    allow_insecure_http: bool,
+    resource: str, auth_servers: list[str], allow_insecure_http: bool
 ) -> None:
     config = OAuthMetadataConfig(
-        resource=resource,
-        authorization_servers=auth_servers,
-        allow_insecure_http=allow_insecure_http,
+        resource=resource, authorization_servers=auth_servers, allow_insecure_http=allow_insecure_http
     )
     assert config.resource == resource
     assert config.authorization_servers == tuple(auth_servers)
@@ -290,16 +264,12 @@ def test_oauth_metadata_config_rejects_invalid_configuration(kwargs: dict[str, A
 
 def test_oauth_metadata_config_rejects_bare_string_sequences() -> None:
     with pytest.raises(TypeError, match="authorization_servers"):
-        OAuthMetadataConfig(
-            resource="https://api.example.com/mcp",
-            authorization_servers="https://auth.example.com",
-        )
+        OAuthMetadataConfig(resource="https://api.example.com/mcp", authorization_servers="https://auth.example.com")
 
 
 def test_oauth_auth_config_defaults_and_fields() -> None:
     metadata = OAuthMetadataConfig(
-        resource="https://api.example.com/mcp",
-        authorization_servers=("https://auth.example.com",),
+        resource="https://api.example.com/mcp", authorization_servers=("https://auth.example.com",)
     )
     verifier = _StubVerifier()
     auth_config = OAuthAuthConfig(verifier=verifier, metadata=metadata, realm="mcp")
@@ -356,10 +326,7 @@ def test_build_www_authenticate_header_formatting_and_escaping(kwargs: dict[str,
     [
         {"resource_metadata": "https://api.example.com\r\nX-Injected: 1"},
         {"resource_metadata": ""},
-        {
-            "resource_metadata": "https://api.example.com/.well-known/oauth-protected-resource",
-            "realm": "bad\nrealm",
-        },
+        {"resource_metadata": "https://api.example.com/.well-known/oauth-protected-resource", "realm": "bad\nrealm"},
         {
             "resource_metadata": "https://api.example.com/.well-known/oauth-protected-resource",
             "error": "invalid_token\r",
@@ -433,15 +400,11 @@ def test_validate_outbound_url_blocks_unsafe_targets(url: str) -> None:
     ],
 )
 def test_validate_outbound_url_accepts_permitted_targets(
-    url: str,
-    allow_insecure_http: bool,
-    allow_private_networks: bool,
+    url: str, allow_insecure_http: bool, allow_private_networks: bool
 ) -> None:
     assert (
         validate_outbound_url(
-            url,
-            allow_insecure_http=allow_insecure_http,
-            allow_private_networks=allow_private_networks,
+            url, allow_insecure_http=allow_insecure_http, allow_private_networks=allow_private_networks
         )
         == url
     )
@@ -463,18 +426,11 @@ def test_validate_outbound_url_accepts_permitted_targets(
     ],
 )
 async def test_resolve_and_validate_url_blocks_private_dns_resolutions(
-    monkeypatch: pytest.MonkeyPatch,
-    resolved_ips: list[str],
+    monkeypatch: pytest.MonkeyPatch, resolved_ips: list[str]
 ) -> None:
     def fake_getaddrinfo(host: str, port: int, *_args: Any, **_kwargs: Any) -> list[Any]:
         return [
-            (
-                socket.AF_INET6 if ":" in ip else socket.AF_INET,
-                socket.SOCK_STREAM,
-                6,
-                "",
-                (ip, port),
-            )
+            (socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))
             for ip in resolved_ips
         ]
 
@@ -503,9 +459,7 @@ async def test_resolve_and_validate_url_accepts_public_dns_and_rejects_resolutio
         await resolve_and_validate_url("https://nonexistent.example.invalid/jwks")
 
     allowed = await resolve_and_validate_url(
-        "http://127.0.0.1:8080/jwks",
-        allow_insecure_http=True,
-        allow_private_networks=True,
+        "http://127.0.0.1:8080/jwks", allow_insecure_http=True, allow_private_networks=True
     )
     assert allowed == "http://127.0.0.1:8080/jwks"
 
@@ -524,10 +478,7 @@ async def test_resolve_and_validate_url_accepts_public_dns_and_rejects_resolutio
     ],
 )
 def test_validate_redirect_uri_accepts_allowlisted_and_loopback_uris(
-    uri: str,
-    allowed_uris: tuple[str, ...],
-    allowed_hosts: tuple[str, ...],
-    allow_loopback_http: bool,
+    uri: str, allowed_uris: tuple[str, ...], allowed_hosts: tuple[str, ...], allow_loopback_http: bool
 ) -> None:
     assert (
         validate_redirect_uri(
@@ -567,10 +518,7 @@ def test_validate_redirect_uri_accepts_allowlisted_and_loopback_uris(
     ],
 )
 def test_validate_redirect_uri_rejects_disallowed_or_unsafe_uris(
-    uri: str,
-    allowed_uris: tuple[str, ...],
-    allowed_hosts: tuple[str, ...],
-    allow_loopback_http: bool,
+    uri: str, allowed_uris: tuple[str, ...], allowed_hosts: tuple[str, ...], allow_loopback_http: bool
 ) -> None:
     with pytest.raises(ValueError):
         validate_redirect_uri(
@@ -606,32 +554,33 @@ def test_generate_pkce_pair_rejects_out_of_bounds_length(invalid_length: int) ->
         ("a" * 129, base64.urlsafe_b64encode(hashlib.sha256(b"a" * 129).digest()).rstrip(b"=").decode("ascii")),
         (
             "invalid+char" + "a" * 40,
-            base64.urlsafe_b64encode(hashlib.sha256(("invalid+char" + "a" * 40).encode("ascii")).digest())
+            base64
+            .urlsafe_b64encode(hashlib.sha256(("invalid+char" + "a" * 40).encode("ascii")).digest())
             .rstrip(b"=")
             .decode("ascii"),
         ),
         (
             "invalid/char" + "a" * 40,
-            base64.urlsafe_b64encode(hashlib.sha256(("invalid/char" + "a" * 40).encode("ascii")).digest())
+            base64
+            .urlsafe_b64encode(hashlib.sha256(("invalid/char" + "a" * 40).encode("ascii")).digest())
             .rstrip(b"=")
             .decode("ascii"),
         ),
         (
             "invalid char" + "a" * 40,
-            base64.urlsafe_b64encode(hashlib.sha256(("invalid char" + "a" * 40).encode("ascii")).digest())
+            base64
+            .urlsafe_b64encode(hashlib.sha256(("invalid char" + "a" * 40).encode("ascii")).digest())
             .rstrip(b"=")
             .decode("ascii"),
         ),
         (
             "a" * 43 + "\n",
-            base64.urlsafe_b64encode(hashlib.sha256(("a" * 43 + "\n").encode("ascii")).digest())
+            base64
+            .urlsafe_b64encode(hashlib.sha256(("a" * 43 + "\n").encode("ascii")).digest())
             .rstrip(b"=")
             .decode("ascii"),
         ),
-        (
-            "a" * 43,
-            base64.urlsafe_b64encode(hashlib.sha256(b"a" * 43).digest()).decode("ascii"),
-        ),
+        ("a" * 43, base64.urlsafe_b64encode(hashlib.sha256(b"a" * 43).digest()).decode("ascii")),
         ("a" * 43, "tampered-challenge"),
         ("", ""),
     ],

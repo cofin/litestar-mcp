@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from litestar.plugins import CLIPlugin, InitPlugin
 
-from litestar_mcp._compat import register_provider
+from litestar_mcp._compat import has_single_plugin, register_provider
 from litestar_mcp.acp.config import ACPConfig
 from litestar_mcp.acp.http_transport import ACPHTTPConnectionManager
 from litestar_mcp.acp.routes import create_acp_http_controller, create_acp_websocket_handler
@@ -78,12 +78,7 @@ class LitestarACP(InitPlugin, CLIPlugin):
         self._runtime: AgentRuntime = (
             target
             if isinstance(target, AgentRuntime)
-            else AgentRuntime(
-                target,
-                default_model=default_model,
-                budget=budget,
-                sessions=sessions,
-            )
+            else AgentRuntime(target, default_model=default_model, budget=budget, sessions=sessions)
         )
         self._explicit_session_index: ACPSessionIndex | None = session_index
         self._explicit_skill_catalog: SkillCatalog | None = skill_catalog
@@ -183,8 +178,7 @@ class LitestarACP(InitPlugin, CLIPlugin):
         app_config.route_handlers.append(create_acp_websocket_handler(self._service, self._config))
         if self._config.enable_http_transport:
             self._http_connection_manager = ACPHTTPConnectionManager(
-                max_pending_rpc=self._config.max_pending_requests,
-                rpc_timeout_seconds=self._config.client_rpc_timeout,
+                max_pending_rpc=self._config.max_pending_requests, rpc_timeout_seconds=self._config.client_rpc_timeout
             )
             app_config.route_handlers.append(
                 create_acp_http_controller(self._service, self._config, self._http_connection_manager)
@@ -193,8 +187,8 @@ class LitestarACP(InitPlugin, CLIPlugin):
         register_provider(
             app_config,
             name="acp_service",
-            factory=self._provide_service,
-            dep_type=ACPService,
+            factory=lambda: self._service,
+            dep_type=ACPService if has_single_plugin(app_config, type(self)) else None,
             sync_to_thread=False,
         )
         app_config.signature_namespace.setdefault("ACPService", ACPService)
@@ -209,9 +203,6 @@ class LitestarACP(InitPlugin, CLIPlugin):
         from litestar_mcp.acp.cli import acp_group
 
         cli.add_command(acp_group)
-
-    def _provide_service(self) -> ACPService:
-        return self._service
 
     @asynccontextmanager
     async def _http_lifespan(self, _app: "Litestar") -> "AsyncIterator[None]":

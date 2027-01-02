@@ -80,8 +80,7 @@ def _build_composite_surface() -> UISurface:
                                     label="Track Event",
                                     variant="secondary",
                                     action=EventAction(
-                                        name="order.viewed",
-                                        context={"order_id": DataBinding("/order/id")},
+                                        name="order.viewed", context={"order_id": DataBinding("/order/id")}
                                     ),
                                 ),
                             ),
@@ -91,8 +90,7 @@ def _build_composite_surface() -> UISurface:
                             title="Update Order",
                             submit_label="Save Order",
                             action=CallMcpToolAction(
-                                name="update_order",
-                                arguments={"order_id": DataBinding("/order/id")},
+                                name="update_order", arguments={"order_id": DataBinding("/order/id")}
                             ),
                             fields=(
                                 Input(
@@ -119,12 +117,7 @@ def _build_composite_surface() -> UISurface:
                                     input_type="email",
                                     value="buyer@example.com",
                                 ),
-                                Input(
-                                    id="field-textarea",
-                                    name="comments",
-                                    label="Comments",
-                                    input_type="textarea",
-                                ),
+                                Input(id="field-textarea", name="comments", label="Comments", input_type="textarea"),
                                 Input(
                                     id="field-select",
                                     name="priority",
@@ -225,18 +218,12 @@ def test_composite_surface_compiles_to_a2ui_messages_and_json() -> None:
         "catalogId": A2UI_MCP_CATALOG_ID,
         "args": {
             "name": "get_order",
-            "arguments": {
-                "order_id": {"@path": "/order/id"},
-                "nested": [{"@path": "/order/total"}],
-            },
+            "arguments": {"order_id": {"@path": "/order/id"}, "nested": [{"@path": "/order/total"}]},
             "targetDataPath": "/order",
         },
     }
     assert components["track-btn"]["action"] == {
-        "event": {
-            "name": "order.viewed",
-            "context": {"order_id": {"@path": "/order/id"}},
-        }
+        "event": {"name": "order.viewed", "context": {"order_id": {"@path": "/order/id"}}}
     }
     assert components["order-form"]["fields"] == [
         "field-text",
@@ -249,10 +236,7 @@ def test_composite_surface_compiles_to_a2ui_messages_and_json() -> None:
     assert components["order-form"]["action"] == {
         "@call": "callMcpTool",
         "catalogId": A2UI_MCP_CATALOG_ID,
-        "args": {
-            "name": "update_order",
-            "arguments": {"order_id": {"@path": "/order/id"}},
-        },
+        "args": {"name": "update_order", "arguments": {"order_id": {"@path": "/order/id"}}},
     }
     assert components["field-select"]["inputType"] == "select"
     assert components["field-select"]["options"] == ["low", "normal", "high"]
@@ -289,16 +273,11 @@ def test_static_layout_omits_data_model_and_supports_override() -> None:
 def test_to_tool_result_per_call_update_and_embedded_layout() -> None:
     """to_tool_result supports per-call data updates and full embedded layout responses."""
     surface = UISurface(
-        surface_id="s1",
-        root=Text(id="count-label", text=DataBinding("/count"), variant="h2"),
-        data_model={"count": 0},
+        surface_id="s1", root=Text(id="count-label", text=DataBinding("/count"), variant="h2"), data_model={"count": 0}
     )
 
     per_call = surface.to_tool_result(
-        text_fallback="Count is 5",
-        data={"count": 5},
-        include_layout=False,
-        structured_content_surface_id="s1",
+        text_fallback="Count is 5", data={"count": 5}, include_layout=False, structured_content_surface_id="s1"
     )
     assert per_call.content == [{"type": "text", "text": "Count is 5"}]
     assert per_call.structured_content == {"count": 5}
@@ -316,9 +295,7 @@ def test_to_tool_result_per_call_update_and_embedded_layout() -> None:
     assert empty_update.meta[A2UI_EXTENSION]["messages"] == []
 
     full_embedded = surface.to_tool_result(
-        text_fallback="Full layout",
-        embed_resource_uri="a2ui://s1",
-        include_layout=True,
+        text_fallback="Full layout", embed_resource_uri="a2ui://s1", include_layout=True
     )
     assert "structuredContent" not in full_embedded.to_result()
     assert len(full_embedded.content) == 2
@@ -329,10 +306,7 @@ def test_to_tool_result_per_call_update_and_embedded_layout() -> None:
     assert len(full_embedded.meta[A2UI_EXTENSION]["messages"]) == 3
 
 
-@pytest.mark.parametrize(
-    ("chart_type",),
-    [("bar",), ("line",), ("pie",)],
-)
+@pytest.mark.parametrize(("chart_type",), [("bar",), ("line",), ("pie",)])
 def test_chart_supports_all_chart_types(chart_type: Literal["bar", "line", "pie"]) -> None:
     """Chart compiles bar, line, and pie visualizations with static or bound data."""
     surface = UISurface(
@@ -372,10 +346,7 @@ def test_chart_supports_all_chart_types(chart_type: Literal["bar", "line", "pie"
         (lambda: Input(id="i1", name="  ", label="Name"), "Input.name"),
         (lambda: Input(id="i1", name="kind", label="Kind", input_type="select", options=()), "option"),
         (lambda: Table(id="t1", columns=(), rows=[]), "TableColumn"),
-        (
-            lambda: Chart(id="c1", chart_type="bar", label_key="x", series=(), data=[]),
-            "ChartSeries",
-        ),
+        (lambda: Chart(id="c1", chart_type="bar", label_key="x", series=(), data=[]), "ChartSeries"),
         (lambda: UISurface(surface_id="", root=Text(id="t1", text="ok")), "surface_id"),
         (lambda: UISurface(surface_id="  ", root=Text(id="t1", text="ok")), "surface_id"),
         (lambda: UISurface(surface_id="s1", root=Text(id="", text="ok")), "Text.id"),
@@ -393,11 +364,7 @@ def test_chart_supports_all_chart_types(chart_type: Literal["bar", "line", "pie"
                                     id="row",
                                     children=(
                                         Text(id="dup-id", text="a"),
-                                        Button(
-                                            id="dup-id",
-                                            label="b",
-                                            action=EventAction(name="click"),
-                                        ),
+                                        Button(id="dup-id", label="b", action=EventAction(name="click")),
                                     ),
                                 ),
                             ),
@@ -412,12 +379,7 @@ def test_chart_supports_all_chart_types(chart_type: Literal["bar", "line", "pie"
                 surface_id="s1",
                 root=Card(
                     id="card",
-                    children=(
-                        Form(
-                            id="shared-id",
-                            fields=(Input(id="shared-id", name="field", label="Field"),),
-                        ),
-                    ),
+                    children=(Form(id="shared-id", fields=(Input(id="shared-id", name="field", label="Field"),)),),
                 ),
             ),
             "shared-id",

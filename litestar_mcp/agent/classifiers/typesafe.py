@@ -1,4 +1,4 @@
-"""Typesafe SystemOne classifier adapter over ``httpx2``."""
+"""Typesafe SystemOne classifier adapter over ``httpx``."""
 
 import os
 from typing import TYPE_CHECKING
@@ -10,16 +10,13 @@ from litestar_mcp.agent.classifiers._types import (
     _encode_question,
     validate_questions,
 )
-from litestar_mcp.agent.providers._http import (
-    ProviderStreamError,
-    ProviderTransport,
-)
+from litestar_mcp.agent.providers._http import ProviderStreamError, ProviderTransport
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from typing import Self
 
-    import httpx2
-    from typing_extensions import Self
+    import httpx
 
 __all__ = ("TypesafeDecisionsClassifier",)
 
@@ -35,7 +32,7 @@ class TypesafeDecisionsClassifier:
         *,
         api_key: "str | None" = None,
         base_url: "str" = _TYPESAFE_BASE_URL,
-        client: "httpx2.AsyncClient | None" = None,
+        client: "httpx.AsyncClient | None" = None,
         timeout: "float" = 30.0,
     ) -> "None":
         """Initialize the Typesafe SystemOne classifier."""
@@ -59,7 +56,7 @@ class TypesafeDecisionsClassifier:
         await self.aclose()
 
     async def aclose(self) -> "None":
-        """Close an internally created ``httpx2.AsyncClient``."""
+        """Close an internally created ``httpx.AsyncClient``."""
         await self._transport.aclose()
 
     async def classify(self, content: "str", questions: "Mapping[str, Question]") -> "ClassifierResponse":
@@ -74,10 +71,7 @@ class TypesafeDecisionsClassifier:
             },
         }
         raw = await self._transport.post_json(
-            self.url,
-            headers=headers,
-            payload=payload,
-            error_message="Typesafe Decisions API returned invalid JSON",
+            self.url, headers=headers, payload=payload, error_message="Typesafe Decisions API returned invalid JSON"
         )
         return _decode_decisions_response(
             raw,

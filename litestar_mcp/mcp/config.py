@@ -59,11 +59,7 @@ class BeforeToolCallHook(Protocol):
     """Callback invoked before an MCP ``tools/call`` dispatch."""
 
     def __call__(
-        self,
-        tool_name: "str",
-        arguments: "dict[str, Any]",
-        request: "Request[Any, Any, Any]",
-        /,
+        self, tool_name: "str", arguments: "dict[str, Any]", request: "Request[Any, Any, Any]", /
     ) -> "Awaitable[None] | None":
         """Observe a tool call before guards and handler execution."""
 

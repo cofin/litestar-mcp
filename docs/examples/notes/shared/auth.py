@@ -1,11 +1,11 @@
 """Shared auth helpers for the reference notes examples."""
 
 from collections.abc import Awaitable, Callable, Mapping
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Any, Final, cast
 
-import httpx2
+import httpx
 import jwt
 import msgspec
 from litestar import Controller, post
@@ -80,7 +80,7 @@ def mint_hs256_token(
     extra_claims: "Mapping[str, Any] | None" = None,
 ) -> "str":
     """Mint an HS256-signed bearer token with the shared claim set."""
-    now = datetime.now(tz=timezone.utc)
+    now = datetime.now(tz=UTC)
     payload: dict[str, Any] = {
         "sub": subject,
         "iss": issuer,
@@ -138,10 +138,7 @@ def build_oauth_backend(
 
 
 def build_login_controller(
-    *,
-    user_directory: "Mapping[str, str]",
-    token_signer: "Callable[[str], str]",
-    path: "str" = DEFAULT_TOKEN_PATH,
+    *, user_directory: "Mapping[str, str]", token_signer: "Callable[[str], str]", path: "str" = DEFAULT_TOKEN_PATH
 ) -> "type[Controller]":
     """Build the minimal ``/auth/login`` controller used by JWT variants."""
     directory: dict[str, str] = dict(user_directory)
@@ -174,7 +171,7 @@ async def fetch_jwks(url: "str", *, ttl: "int" = IAP_JWKS_CACHE_TTL) -> "dict[st
     cached = _JWKS_CACHE.get(url)
     if cached is not None and cached[0] > monotonic():
         return cached[1]
-    async with httpx2.AsyncClient(timeout=10.0) as client:
+    async with httpx.AsyncClient(timeout=10.0) as client:
         response = await client.get(url)
         response.raise_for_status()
         document = cast("dict[str, Any]", response.json())
@@ -222,7 +219,7 @@ def build_iap_token_validator(
                 issuer=issuer,
                 leeway=leeway_seconds,
             )
-        except (jwt.PyJWTError, httpx2.HTTPError, ValueError, KeyError, TypeError):
+        except (jwt.PyJWTError, httpx.HTTPError, ValueError, KeyError, TypeError):
             return None
         if not isinstance(claims, dict):
             return None

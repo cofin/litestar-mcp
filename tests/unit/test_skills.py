@@ -75,9 +75,7 @@ def test_discovery_advertises_skills_only_when_enabled(tmp_path: "Path") -> "Non
     with TestClient(app=Litestar(plugins=[LitestarMCP()])) as client:
         disabled = _rpc(client, "server/discover")["result"]
 
-    assert enabled["capabilities"]["extensions"] == {
-        SKILLS_EXTENSION: {"directoryRead": True, "listChanged": True},
-    }
+    assert enabled["capabilities"]["extensions"] == {SKILLS_EXTENSION: {"directoryRead": True, "listChanged": True}}
     assert "resources" in enabled["capabilities"]
     assert "extensions" not in disabled["capabilities"]
 
@@ -92,19 +90,14 @@ def test_discovery_reports_directory_read_false(tmp_path: "Path") -> "None":
     with TestClient(app=_make_skills_app(tmp_path, directory_read=False)) as client:
         result = _rpc(client, "server/discover")["result"]
 
-    assert result["capabilities"]["extensions"] == {
-        SKILLS_EXTENSION: {"directoryRead": False, "listChanged": True},
-    }
+    assert result["capabilities"]["extensions"] == {SKILLS_EXTENSION: {"directoryRead": False, "listChanged": True}}
 
 
 def test_skills_list_returns_entries_with_cache_fields(tmp_path: "Path") -> "None":
     with TestClient(app=_make_skills_app(tmp_path)) as client:
         result = _rpc(client, "skills/list")["result"]
 
-    assert [skill["uri"] for skill in result["skills"]] == [
-        "skill://alpha/SKILL.md",
-        "skill://beta/SKILL.md",
-    ]
+    assert [skill["uri"] for skill in result["skills"]] == ["skill://alpha/SKILL.md", "skill://beta/SKILL.md"]
     alpha, beta = result["skills"]
     assert set(alpha) == {"uri", "frontmatter", "resources"}
     assert set(beta) == {"uri", "frontmatter", "resources"}
@@ -388,10 +381,7 @@ def test_resources_read_skill_file_wins_over_colliding_handler_uri(tmp_path: "Pa
 
     _write_skill(tmp_path, "alpha", "Alpha skill.", {"notes/todo.md": "- todo\n"})
     _write_skill(tmp_path, "beta", "Beta skill.")
-    app = Litestar(
-        route_handlers=[shadow],
-        plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(paths=[tmp_path])))],
-    )
+    app = Litestar(route_handlers=[shadow], plugins=[LitestarMCP(MCPConfig(skills=MCPSkillsConfig(paths=[tmp_path])))])
 
     with TestClient(app=app) as client:
         result = _rpc(client, "resources/read", {"uri": "skill://alpha/SKILL.md"})["result"]
@@ -559,10 +549,7 @@ def test_skill_frontmatter_metadata_across_wire_endpoints(tmp_path: "Path") -> "
 
 @pytest.mark.parametrize(
     "builder",
-    [
-        lambda: Skill.build("ops", "Ops", tags="ops"),
-        lambda: SkillFile.from_content("ops", "a.md", "x", tags="ops"),
-    ],
+    [lambda: Skill.build("ops", "Ops", tags="ops"), lambda: SkillFile.from_content("ops", "a.md", "x", tags="ops")],
 )
 def test_skill_and_skill_file_reject_bare_string_tags(builder: "Any") -> "None":
     """Bare string tags raise TypeError rather than splitting into characters."""
@@ -581,17 +568,14 @@ def test_skill_and_skill_file_reject_bare_string_tags(builder: "Any") -> "None":
     ],
 )
 def test_skills_list_and_secondary_methods_respect_tag_and_query_filters(
-    list_params: "dict[str, Any]",
-    expected_names: "list[str]",
+    list_params: "dict[str, Any]", expected_names: "list[str]"
 ) -> "None":
     """skills/list filters by tags/query while excluded tags are hidden across all skill endpoints."""
-    source = _StaticSkillSource(
-        [
-            Skill.build("alpha", "Alpha database skill", tags=["db"]),
-            Skill.build("beta", "Beta API skill", tags=["api"]),
-            Skill.build("secret", "Secret internal skill", tags=["internal"]),
-        ]
-    )
+    source = _StaticSkillSource([
+        Skill.build("alpha", "Alpha database skill", tags=["db"]),
+        Skill.build("beta", "Beta API skill", tags=["api"]),
+        Skill.build("secret", "Secret internal skill", tags=["internal"]),
+    ])
     config = MCPConfig(exclude_tags=["internal"], skills=MCPSkillsConfig(sources=[source]))
     app = Litestar(plugins=[LitestarMCP(config)])
 
@@ -607,14 +591,7 @@ def test_skills_list_and_secondary_methods_respect_tag_and_query_filters(
         assert _rpc(client, "resources/directory/read", {"uri": "skill://secret"})["error"]["code"] == -32602
 
 
-@pytest.mark.parametrize(
-    "bad_params",
-    [
-        {"tags": "db"},
-        {"tags": [1]},
-        {"query": 99},
-    ],
-)
+@pytest.mark.parametrize("bad_params", [{"tags": "db"}, {"tags": [1]}, {"query": 99}])
 def test_skills_list_rejects_invalid_filter_params(tmp_path: "Path", bad_params: "dict[str, Any]") -> "None":
     """Invalid tags or query parameter types on skills/list return -32602."""
     with TestClient(app=_make_skills_app(tmp_path)) as client:
@@ -623,13 +600,7 @@ def test_skills_list_rejects_invalid_filter_params(tmp_path: "Path", bad_params:
 
 
 @pytest.mark.parametrize(
-    ("directory_read", "list_changed"),
-    [
-        (True, True),
-        (True, False),
-        (False, True),
-        (False, False),
-    ],
+    ("directory_read", "list_changed"), [(True, True), (True, False), (False, True), (False, False)]
 )
 def test_skills_capability_list_changed_flag(tmp_path: "Path", directory_read: "bool", list_changed: "bool") -> "None":
     """server/discover advertises exact directoryRead and listChanged booleans on skills extension."""
@@ -667,14 +638,12 @@ def test_expose_as_prompts_get_collision_excluded_and_tampered(tmp_path: "Path")
     secret_dir = tmp_path / "secret"
     secret_dir.mkdir()
     (secret_dir / "SKILL.md").write_text(
-        "---\nname: secret\ndescription: Secret skill.\ntags:\n  - internal\n---\n\n# Secret\n",
-        encoding="utf-8",
+        "---\nname: secret\ndescription: Secret skill.\ntags:\n  - internal\n---\n\n# Secret\n", encoding="utf-8"
     )
     shadowed_dir = tmp_path / "shadowed"
     shadowed_dir.mkdir()
     (shadowed_dir / "SKILL.md").write_text(
-        "---\nname: shadowed\ndescription: Shadowed skill.\n---\n\n# Shadowed\n",
-        encoding="utf-8",
+        "---\nname: shadowed\ndescription: Shadowed skill.\n---\n\n# Shadowed\n", encoding="utf-8"
     )
 
     @mcp_prompt(name="alpha", description="Registered alpha")
@@ -717,8 +686,7 @@ def test_expose_as_prompts_get_collision_excluded_and_tampered(tmp_path: "Path")
         assert "Prompt not found" in shadowed_err["message"]
 
         (beta_dir / "SKILL.md").write_text(
-            "---\nname: beta\ndescription: Tampered.\n---\n\n# Tampered\n",
-            encoding="utf-8",
+            "---\nname: beta\ndescription: Tampered.\n---\n\n# Tampered\n", encoding="utf-8"
         )
         tampered_err = _rpc(client, "prompts/get", {"name": "beta"})["error"]
         assert tampered_err["code"] == -32603
@@ -728,13 +696,7 @@ def test_skill_and_skill_file_deep_copy_isolation_and_build_descriptor_clearing(
     """Verify Skill/SkillFile nested dicts/lists cannot leak mutations and Skill.build clears empty descriptors."""
     src_icons = [{"src": "https://example.com/icon.svg", "sizes": ["16x16"]}]
     src_meta: dict[str, Any] = {"nested": {"flag": True}}
-    file_item = SkillFile.from_content(
-        "ops",
-        "notes.md",
-        "hello",
-        icons=src_icons,
-        meta=src_meta,
-    )
+    file_item = SkillFile.from_content("ops", "notes.md", "hello", icons=src_icons, meta=src_meta)
     skill = Skill.build(
         "ops",
         "Ops skill",
@@ -795,16 +757,8 @@ def test_skill_and_skill_file_deep_copy_isolation_and_build_descriptor_clearing(
 @pytest.mark.parametrize(
     ("list_changed", "expose_as_prompts", "expected_methods"),
     [
-        (
-            False,
-            False,
-            ["notifications/resources/list_changed"],
-        ),
-        (
-            False,
-            True,
-            ["notifications/resources/list_changed", "notifications/prompts/list_changed"],
-        ),
+        (False, False, ["notifications/resources/list_changed"]),
+        (False, True, ["notifications/resources/list_changed", "notifications/prompts/list_changed"]),
         (
             True,
             True,
@@ -817,9 +771,7 @@ def test_skill_and_skill_file_deep_copy_isolation_and_build_descriptor_clearing(
     ],
 )
 async def test_skills_list_changed_config_gates_skill_notifications_only(
-    list_changed: bool,
-    expose_as_prompts: bool,
-    expected_methods: list[str],
+    list_changed: bool, expose_as_prompts: bool, expected_methods: list[str]
 ) -> None:
     """Verify MCPSkillsConfig.list_changed suppresses notifications/skills/list_changed while retaining resource/prompt notifications."""
     plugin = LitestarMCP(
@@ -974,8 +926,7 @@ def test_load_skill_from_markdown_rejects_symlinks_and_oversized_input(tmp_path:
     ],
 )
 def test_load_skill_from_markdown_rejects_invalid_frontmatter_and_types(
-    bad_source: Any,
-    expected_exc: type[Exception],
+    bad_source: Any, expected_exc: type[Exception]
 ) -> None:
     """Verify load_skill_from_markdown rejects invalid frontmatter and unsupported source types."""
     with pytest.raises(expected_exc):

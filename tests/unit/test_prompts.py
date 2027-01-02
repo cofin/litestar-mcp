@@ -14,7 +14,7 @@ from litestar.status_codes import HTTP_400_BAD_REQUEST, HTTP_500_INTERNAL_SERVER
 from litestar.testing import TestClient
 
 from litestar_mcp import LitestarMCP, MCPConfig, PromptController, SkillController, _compat, mcp_prompt, prompt
-from litestar_mcp.mcp.executor import MCPToolErrorResult, execute_handler
+from litestar_mcp.mcp.executor import MCPToolErrorResult, execute_tool
 from litestar_mcp.mcp.registry import (
     PromptRegistration,
     Registry,
@@ -211,9 +211,7 @@ class TestPromptRegistration:
         plugin = LitestarMCP(config=MCPConfig())
         with warnings.catch_warnings():
             warnings.filterwarnings(
-                "ignore",
-                message=r".*Parameter 'headers' declares 'Headers'.*",
-                category=LitestarDeprecationWarning,
+                "ignore", message=r".*Parameter 'headers' declares 'Headers'.*", category=LitestarDeprecationWarning
             )
             Litestar(route_handlers=[needs_hdr], plugins=[plugin])
         names = [a["name"] for a in plugin.discovered_prompts["needs_hdr"].get_arguments()]
@@ -239,10 +237,7 @@ class TestPromptRegistration:
         assert "text" in names
         assert "secret" not in names, "DI dependency leaked into advertised arguments"
 
-    def test_introspect_handler_resolve_dependencies_failure_is_silent(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> "None":
+    def test_introspect_handler_resolve_dependencies_failure_is_silent(self, monkeypatch: pytest.MonkeyPatch) -> "None":
         """resolve_handler_dependencies raising AttributeError omits only DI params without propagating."""
 
         @get("/broken-di", mcp_prompt="broken_di", sync_to_thread=False)
@@ -251,9 +246,7 @@ class TestPromptRegistration:
 
         Litestar(route_handlers=[broken_di], plugins=[LitestarMCP(config=MCPConfig())])
         monkeypatch.setattr(
-            _compat,
-            "resolve_handler_dependencies",
-            lambda _handler: (_ for _ in ()).throw(AttributeError("nope")),
+            _compat, "resolve_handler_dependencies", lambda _handler: (_ for _ in ()).throw(AttributeError("nope"))
         )
         assert extract_advertised_handler_arguments(broken_di) == [{"name": "topic", "required": True}]
 
@@ -493,31 +486,19 @@ class TestNormalizePromptResult:
 
     def test_image_content_block_passes_through(self) -> "None":
         """Per MCP spec a message w/ image content survives normalization."""
-        msg = {
-            "role": "user",
-            "content": {"type": "image", "data": "Zg==", "mimeType": "image/png"},
-        }
+        msg = {"role": "user", "content": {"type": "image", "data": "Zg==", "mimeType": "image/png"}}
         assert _normalize_prompt_result(msg) == [msg]
 
     def test_audio_content_block_passes_through(self) -> "None":
-        msg = {
-            "role": "user",
-            "content": {"type": "audio", "data": "Zg==", "mimeType": "audio/wav"},
-        }
+        msg = {"role": "user", "content": {"type": "audio", "data": "Zg==", "mimeType": "audio/wav"}}
         assert _normalize_prompt_result(msg) == [msg]
 
     def test_resource_link_content_block_passes_through(self) -> "None":
-        msg = {
-            "role": "user",
-            "content": {"type": "resource_link", "uri": "file://x", "name": "x"},
-        }
+        msg = {"role": "user", "content": {"type": "resource_link", "uri": "file://x", "name": "x"}}
         assert _normalize_prompt_result(msg) == [msg]
 
     def test_resource_content_block_passes_through(self) -> "None":
-        msg = {
-            "role": "user",
-            "content": {"type": "resource", "resource": {"uri": "file://x", "text": "y"}},
-        }
+        msg = {"role": "user", "content": {"type": "resource", "resource": {"uri": "file://x", "text": "y"}}}
         assert _normalize_prompt_result(msg) == [msg]
 
     def test_unwrapped_image_block_wrapped_in_user_envelope(self) -> "None":
@@ -535,10 +516,7 @@ class TestNormalizePromptResult:
 
     def test_content_list_inside_message_preserved(self) -> "None":
         """A list of content blocks under message.content is not flattened."""
-        blocks = [
-            {"type": "text", "text": "hi"},
-            {"type": "image", "data": "Zg==", "mimeType": "image/png"},
-        ]
+        blocks = [{"type": "text", "text": "hi"}, {"type": "image", "data": "Zg==", "mimeType": "image/png"}]
         msg = {"role": "user", "content": blocks}
         assert _normalize_prompt_result(msg) == [msg]
 
@@ -651,11 +629,7 @@ class TestPromptsGetRPC:
 
         app = _make_app_with_prompts(greet)
         with TestClient(app) as client:
-            data = _rpc(
-                client,
-                "prompts/get",
-                params={"name": "greet", "arguments": {"name": "World"}},
-            )
+            data = _rpc(client, "prompts/get", params={"name": "greet", "arguments": {"name": "World"}})
             result = data["result"]
             assert result["description"] == "Greet someone"
             assert len(result["messages"]) == 1
@@ -669,11 +643,7 @@ class TestPromptsGetRPC:
 
         app = _make_app_with_prompts(async_greet)
         with TestClient(app) as client:
-            data = _rpc(
-                client,
-                "prompts/get",
-                params={"name": "async_greet", "arguments": {"name": "Bob"}},
-            )
+            data = _rpc(client, "prompts/get", params={"name": "async_greet", "arguments": {"name": "Bob"}})
             assert data["result"]["messages"][0]["content"]["text"] == "Async hello, Bob!"
 
     def test_get_prompt_returns_messages_list(self) -> "None":
@@ -713,11 +683,7 @@ class TestPromptsGetRPC:
 
         app = _make_app_with_prompts(typed)
         with TestClient(app) as client:
-            data = _rpc(
-                client,
-                "prompts/get",
-                params={"name": "typed", "arguments": []},
-            )
+            data = _rpc(client, "prompts/get", params={"name": "typed", "arguments": []})
             assert "error" in data
             assert data["error"]["code"] == -32602
 
@@ -728,11 +694,7 @@ class TestPromptsGetRPC:
 
         app = _make_app_with_prompts(typed)
         with TestClient(app) as client:
-            data = _rpc(
-                client,
-                "prompts/get",
-                params={"name": "typed", "arguments": {"name": 42}},
-            )
+            data = _rpc(client, "prompts/get", params={"name": "typed", "arguments": {"name": 42}})
             assert "error" in data
             assert data["error"]["code"] == -32602
             assert "must be a string" in data["error"]["message"]
@@ -744,11 +706,7 @@ class TestPromptsGetRPC:
 
         app = _make_app_with_prompts(strict)
         with TestClient(app) as client:
-            data = _rpc(
-                client,
-                "prompts/get",
-                params={"name": "strict", "arguments": {"wrong_arg": "val"}},
-            )
+            data = _rpc(client, "prompts/get", params={"name": "strict", "arguments": {"wrong_arg": "val"}})
             assert "error" in data
 
 
@@ -803,11 +761,7 @@ class TestHandlerBasedPromptDiscovery:
         plugin = LitestarMCP(config=MCPConfig())
         app = Litestar(route_handlers=[greet_handler], plugins=[plugin])
         with TestClient(app) as client:
-            data = _rpc(
-                client,
-                "prompts/get",
-                params={"name": "handler_greet"},
-            )
+            data = _rpc(client, "prompts/get", params={"name": "handler_greet"})
             result = data["result"]
             assert result["description"] == "Handler greet"
             assert len(result["messages"]) == 1
@@ -824,11 +778,7 @@ class TestHandlerBasedPromptDiscovery:
         plugin = LitestarMCP(config=MCPConfig())
         app = Litestar(route_handlers=[raw_handler], plugins=[plugin])
         with TestClient(app) as client:
-            data = _rpc(
-                client,
-                "prompts/get",
-                params={"name": "raw_prompt"},
-            )
+            data = _rpc(client, "prompts/get", params={"name": "raw_prompt"})
             result = data["result"]
             assert result["description"] == "Raw prompt"
             assert result["messages"] == [{"role": "user", "content": {"type": "text", "text": "Normalized"}}]
@@ -859,9 +809,7 @@ class TestHandlerBasedPromptDiscovery:
         app = Litestar(route_handlers=[typed_handler], plugins=[plugin])
         with TestClient(app) as client:
             data = _rpc(
-                client,
-                "prompts/get",
-                params={"name": "typed_handler", "arguments": {"name": "x", "wrong": "y"}},
+                client, "prompts/get", params={"name": "typed_handler", "arguments": {"name": "x", "wrong": "y"}}
             )
             assert "error" in data
             assert data["error"]["code"] == -32602
@@ -940,9 +888,7 @@ class TestPromptArgumentTitle:
         the ``BaseMetadata`` mixin. It cannot be derived from a function
         signature; explicit ``arguments=[...]`` carries it through verbatim.
         """
-        explicit = [
-            {"name": "code", "title": "Source Code", "description": "The code", "required": True},
-        ]
+        explicit = [{"name": "code", "title": "Source Code", "description": "The code", "required": True}]
 
         @mcp_prompt(name="titled", arguments=explicit)
         def titled(code: "str") -> "str":
@@ -1055,10 +1001,7 @@ class TestPromptFiltering:
         def hidden_fn() -> "str":
             return ""
 
-        plugin = LitestarMCP(
-            config=MCPConfig(exclude_operations=["hidden_fn"]),
-            prompts=[hidden_fn],
-        )
+        plugin = LitestarMCP(config=MCPConfig(exclude_operations=["hidden_fn"]), prompts=[hidden_fn])
         app = Litestar(route_handlers=[], plugins=[plugin])
         with TestClient(app) as client:
             data = _rpc(client, "prompts/list")
@@ -1095,10 +1038,7 @@ class TestPromptsManifest:
         def hidden() -> "str":
             return ""
 
-        plugin = LitestarMCP(
-            config=MCPConfig(exclude_operations=["hidden"]),
-            prompts=[hidden],
-        )
+        plugin = LitestarMCP(config=MCPConfig(exclude_operations=["hidden"]), prompts=[hidden])
         app = Litestar(route_handlers=[], plugins=[plugin])
         with TestClient(app) as client:
             assert client.get("/.well-known/mcp-server.json").status_code == 404
@@ -1122,7 +1062,7 @@ class TestCaptureAsgiResponseStatusZero:
 
         app = Litestar(route_handlers=[silent_handler])
         with pytest.raises(MCPToolErrorResult) as exc_info:
-            await execute_handler(silent_handler, app, {})
+            await execute_tool(silent_handler, app, {})
         assert exc_info.value.status_code == 500
         assert isinstance(exc_info.value.content, dict)
         assert "without sending" in exc_info.value.content["error"].lower()
@@ -1271,10 +1211,7 @@ def test_prompt_meta_emits_across_controller_route_and_standalone_surfaces() -> 
     def route_p() -> dict[str, Any]:
         return {"messages": [{"role": "user", "content": {"type": "text", "text": "hi"}}]}
 
-    plugin = LitestarMCP(
-        config=MCPConfig(prompt_controllers=[TriagePrompts]),
-        prompts=[gold],
-    )
+    plugin = LitestarMCP(config=MCPConfig(prompt_controllers=[TriagePrompts]), prompts=[gold])
     app = Litestar(route_handlers=[route_p], plugins=[plugin])
     with TestClient(app) as client:
         listed = {item["name"]: item for item in _rpc(client, "prompts/list")["result"]["prompts"]}
@@ -1321,13 +1258,7 @@ def test_prompt_registration_and_resource_template_normalize_and_hash(
 
     icons_in = [dict(item) for item in raw_icons] if raw_icons is not None else None
     meta_in = dict(raw_meta) if raw_meta is not None else None
-    reg = PromptRegistration(
-        name="p",
-        handler=sample_handler,
-        title=raw_title,
-        icons=icons_in,
-        meta=meta_in,
-    )
+    reg = PromptRegistration(name="p", handler=sample_handler, title=raw_title, icons=icons_in, meta=meta_in)
     tpl = ResourceTemplate(
         name="r",
         template="ui://demo/{slug}.html",
@@ -1353,12 +1284,7 @@ def test_prompt_registration_and_resource_template_normalize_and_hash(
     registry = Registry()
     registry.register_prompt("p", sample_handler, title=raw_title, icons=raw_icons, meta=raw_meta)
     registry.register_resource_template(
-        "r",
-        sample_handler,
-        "ui://demo/{slug}.html",
-        title=raw_title,
-        icons=raw_icons,
-        meta=raw_meta,
+        "r", sample_handler, "ui://demo/{slug}.html", title=raw_title, icons=raw_icons, meta=raw_meta
     )
     assert registry.prompts["p"].meta == exp_meta
     assert registry.templates["r"].title == exp_title
@@ -1370,11 +1296,7 @@ def test_prompt_registration_and_resource_template_normalize_and_hash(
     ("reg_kwargs", "handler_opt", "expected_fields", "absent_fields"),
     [
         (
-            {
-                "title": "Reg Title",
-                "icons": [{"src": "https://example.com/reg.svg"}],
-                "meta": {"a": 1, "b": 2},
-            },
+            {"title": "Reg Title", "icons": [{"src": "https://example.com/reg.svg"}], "meta": {"a": 1, "b": 2}},
             {
                 "mcp_prompt_title": "  Opt Title  ",
                 "mcp_prompt_icons": [{"src": "https://example.com/opt.svg"}],
@@ -1388,37 +1310,17 @@ def test_prompt_registration_and_resource_template_normalize_and_hash(
             set(),
         ),
         (
-            {
-                "title": "Reg Title",
-                "icons": [{"src": "https://example.com/reg.svg"}],
-                "meta": {"a": 1},
-            },
-            {
-                "mcp_prompt_title": "   ",
-                "mcp_prompt_icons": [],
-                "mcp_prompt_meta": {},
-            },
-            {
-                "title": "Reg Title",
-                "icons": [{"src": "https://example.com/reg.svg"}],
-                "_meta": {"a": 1},
-            },
+            {"title": "Reg Title", "icons": [{"src": "https://example.com/reg.svg"}], "meta": {"a": 1}},
+            {"mcp_prompt_title": "   ", "mcp_prompt_icons": [], "mcp_prompt_meta": {}},
+            {"title": "Reg Title", "icons": [{"src": "https://example.com/reg.svg"}], "_meta": {"a": 1}},
             set(),
         ),
-        (
-            {"title": None, "icons": None, "meta": None},
-            {},
-            {},
-            {"title", "icons", "_meta"},
-        ),
+        ({"title": None, "icons": None, "meta": None}, {}, {}, {"title", "icons", "_meta"}),
     ],
     ids=["opt_precedence_and_shallow_merge", "empty_opt_falls_back_to_reg", "omits_all_empty_descriptors"],
 )
 def test_render_prompt_entry_opt_precedence_and_meta_shallow_merge(
-    reg_kwargs: dict[str, Any],
-    handler_opt: dict[str, Any],
-    expected_fields: dict[str, Any],
-    absent_fields: set[str],
+    reg_kwargs: dict[str, Any], handler_opt: dict[str, Any], expected_fields: dict[str, Any], absent_fields: set[str]
 ) -> None:
     @get("/p", opt=handler_opt, sync_to_thread=False)
     def prompt_handler() -> dict[str, Any]:
@@ -1456,8 +1358,7 @@ def test_prompts_inherit_router_and_controller_tags_for_exclusion_and_inclusion_
 
     internal_router = Router(path="/internal", tags=["internal"], route_handlers=[router_hidden, InternalPrompts])
     excluded_app = Litestar(
-        route_handlers=[internal_router, public_prompt],
-        plugins=[LitestarMCP(MCPConfig(exclude_tags=["internal"]))],
+        route_handlers=[internal_router, public_prompt], plugins=[LitestarMCP(MCPConfig(exclude_tags=["internal"]))]
     )
     with TestClient(app=excluded_app) as client:
         listed = [item["name"] for item in _rpc(client, "prompts/list")["result"]["prompts"]]
@@ -1466,8 +1367,7 @@ def test_prompts_inherit_router_and_controller_tags_for_exclusion_and_inclusion_
         assert _rpc(client, "prompts/get", {"name": "ops/secret_runbook"})["error"]["code"] == -32602
 
     included_app = Litestar(
-        route_handlers=[internal_router, public_prompt],
-        plugins=[LitestarMCP(MCPConfig(include_tags=["internal"]))],
+        route_handlers=[internal_router, public_prompt], plugins=[LitestarMCP(MCPConfig(include_tags=["internal"]))]
     )
     with TestClient(app=included_app) as client:
         inc_listed = {item["name"] for item in _rpc(client, "prompts/list")["result"]["prompts"]}

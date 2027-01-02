@@ -6,8 +6,7 @@ MCP metadata decorators (``@mcp_tool``, ``@mcp_resource``, ``@mcp_prompt``,
 ``get_mcp_metadata``, ``MetadataRegistry``), LLM-facing description
 rendering (``render_description``, ``extract_description_sources``,
 ``DescriptionSources``), and the RFC 6570 Level 1 URI template helpers
-(``classify_resource_uri``, ``parse_template``, ``match_uri``,
-``expand_template``). Before v0.5.0
+(``classify_resource_uri``, ``parse_template``, ``match_uri``). Before v0.5.0
 these lived in separate modules (``filters.py``, ``decorators.py``,
 ``_descriptions.py``, ``_uri_template.py``); they are now flattened into
 this single module.
@@ -26,12 +25,14 @@ from urllib.parse import unquote
 from litestar.stores.registry import StoreRegistry
 
 from litestar_mcp.mcp.config import MCPOptKeys
+from litestar_mcp.mcp.skills import _copy_icons, _copy_meta, _normalize_title
 
 if TYPE_CHECKING:
+    from typing import Self
+
     from litestar.config.app import AppConfig
     from litestar.handlers import BaseRouteHandler
     from litestar.stores.base import Store
-    from typing_extensions import Self
 
     from litestar_mcp.mcp.config import MCPConfig
 
@@ -42,7 +43,6 @@ __all__ = (
     "clean_icons",
     "clean_meta",
     "clean_title",
-    "expand_template",
     "extract_description_sources",
     "get_all_mcp_metadata",
     "get_handler_function",
@@ -81,51 +81,46 @@ _SINGLE_SUBSCHEMA_SPECS: "tuple[tuple[str, str | None, bool], ...]" = (
 )
 _VAR_RE = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 _MAX_DESCRIPTION_WALK_DEPTH = 128
-_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-_GOOGLE_HEADER_LOWER = frozenset(
-    {
-        "args:",
-        "arguments:",
-        "params:",
-        "parameters:",
-        "keyword args:",
-        "keyword arguments:",
-        "other parameters:",
-        "returns:",
-        "return:",
-        "raises:",
-        "yields:",
-        "yield:",
-        "notes:",
-        "note:",
-        "examples:",
-        "example:",
-        "attributes:",
-        "references:",
-        "see also:",
-        "warnings:",
-        "warning:",
-        "todo:",
-        "todos:",
-    }
-)
-_NUMPY_SECTION_TITLES = frozenset(
-    {
-        "parameters",
-        "args",
-        "arguments",
-        "other parameters",
-        "returns",
-        "yields",
-        "raises",
-        "attributes",
-        "see also",
-        "notes",
-        "references",
-        "examples",
-        "warnings",
-    }
-)
+_GOOGLE_HEADER_LOWER = frozenset({
+    "args:",
+    "arguments:",
+    "params:",
+    "parameters:",
+    "keyword args:",
+    "keyword arguments:",
+    "other parameters:",
+    "returns:",
+    "return:",
+    "raises:",
+    "yields:",
+    "yield:",
+    "notes:",
+    "note:",
+    "examples:",
+    "example:",
+    "attributes:",
+    "references:",
+    "see also:",
+    "warnings:",
+    "warning:",
+    "todo:",
+    "todos:",
+})
+_NUMPY_SECTION_TITLES = frozenset({
+    "parameters",
+    "args",
+    "arguments",
+    "other parameters",
+    "returns",
+    "yields",
+    "raises",
+    "attributes",
+    "see also",
+    "notes",
+    "references",
+    "examples",
+    "warnings",
+})
 _SPHINX_FIELD_RE = re.compile(
     r"^:(?:param|parameter|arg|argument|key|keyword|type|vartype|returns|return|rtype|raises|raise|except|exception)\b",
     re.IGNORECASE,
@@ -516,13 +511,13 @@ def mcp_resource(
         async def get_config() -> dict:
             return {"debug": True}
 
+
         @get(
             "/workspaces/{workspace_id:str}/files/{file_id:str}",
             mcp_resource="workspace_file",
             mcp_resource_template="app://workspaces/{workspace_id}/files/{file_id}",
         )
-        async def read_workspace_file(workspace_id: str, file_id: str) -> dict:
-            ...
+        async def read_workspace_file(workspace_id: str, file_id: str) -> dict: ...
         ```
 
         The decorator form is retained for parity; it carries the same
@@ -665,12 +660,7 @@ def get_all_mcp_metadata(obj: "Any") -> "list[dict[str, Any]]":
     return entries
 
 
-def set_mcp_metadata(
-    obj: "Any",
-    metadata: "dict[str, Any]",
-    *,
-    kind: "Kind | str | None" = None,
-) -> "None":
+def set_mcp_metadata(obj: "Any", metadata: "dict[str, Any]", *, kind: "Kind | str | None" = None) -> "None":
     """Set MCP metadata for an object in the registry.
 
     Args:
@@ -682,12 +672,7 @@ def set_mcp_metadata(
 
 
 def extract_description_sources(
-    handler: "Any",
-    fn: "Any",
-    *,
-    kind: "Kind",
-    fallback_name: "str",
-    opt_keys: "MCPOptKeys | None" = None,
+    handler: "Any", fn: "Any", *, kind: "Kind", fallback_name: "str", opt_keys: "MCPOptKeys | None" = None
 ) -> "DescriptionSources":
     """Resolve every description field for a handler."""
     keys = opt_keys if opt_keys is not None else MCPOptKeys()
@@ -802,9 +787,7 @@ def render_description(
 
 
 def classify_resource_uri(
-    *,
-    uri: "str | None" = None,
-    uri_template: "str | None" = None,
+    *, uri: "str | None" = None, uri_template: "str | None" = None
 ) -> "tuple[str | None, str | None]":
     """Validate and classify a resource URI or template into `(static_uri, template_uri)`.
 
@@ -895,22 +878,6 @@ def match_uri(template: "str", uri: "str") -> "dict[str, str] | None":
     return values
 
 
-def expand_template(template: "str", values: "dict[str, str]") -> "str":
-    """Substitute ``{var}`` placeholders with values from ``values``."""
-    for name in values:
-        if not _IDENT_RE.match(name):
-            msg = f"Invalid variable name: {name!r}"
-            raise ValueError(msg)
-    segments = parse_template(template)
-    parts: list[str] = []
-    for seg in segments:
-        if isinstance(seg, _Literal):
-            parts.append(seg.text)
-        else:
-            parts.append(values[seg.name])
-    return "".join(parts)
-
-
 def resolve_app_store(app_config: "AppConfig", name: "str") -> "Store":
     """Return the named store from the application's store registry.
 
@@ -971,8 +938,7 @@ def _unescape_json_pointer_segment(segment: "str") -> "str":
 
 
 def _merge_schema_defs(
-    raw_local: "Any",
-    inherited: "Mapping[str, Any]",
+    raw_local: "Any", inherited: "Mapping[str, Any]"
 ) -> "tuple[Mapping[str, Any], Mapping[str, Any]]":
     """Merge local `$defs` or `definitions` entries over inherited scope definitions."""
     if not isinstance(raw_local, Mapping) or not raw_local:
@@ -983,9 +949,7 @@ def _merge_schema_defs(
 
 
 def _resolve_scoped_schema_ref(
-    schema: "Mapping[str, Any]",
-    defs: "Mapping[str, Any]",
-    definitions: "Mapping[str, Any]",
+    schema: "Mapping[str, Any]", defs: "Mapping[str, Any]", definitions: "Mapping[str, Any]"
 ) -> "Mapping[str, Any] | None":
     """Resolve `#/$defs/<Name>` or `#/definitions/<Name>` against active scopes."""
     ref = schema.get("$ref")
@@ -1056,38 +1020,12 @@ class _SchemaDescriptionWalker:
 
         ref_target = _resolve_scoped_schema_ref(schema, active_defs, active_definitions)
         if ref_target is not None:
-            self.walk(
-                ref_target,
-                defs=active_defs,
-                definitions=active_definitions,
-                path=path,
-                self_path=self_path,
-            )
+            self.walk(ref_target, defs=active_defs, definitions=active_definitions, path=path, self_path=self_path)
 
-        self._walk_mapping_children(
-            schema,
-            defs=active_defs,
-            definitions=active_definitions,
-            path=path,
-        )
-        self._walk_array_and_combinator_children(
-            schema,
-            defs=active_defs,
-            definitions=active_definitions,
-            path=path,
-        )
-        self._walk_unreferenced_defs(
-            local_defs,
-            defs=active_defs,
-            definitions=active_definitions,
-            path=path,
-        )
-        self._walk_unreferenced_defs(
-            local_definitions,
-            defs=active_defs,
-            definitions=active_definitions,
-            path=path,
-        )
+        self._walk_mapping_children(schema, defs=active_defs, definitions=active_definitions, path=path)
+        self._walk_array_and_combinator_children(schema, defs=active_defs, definitions=active_definitions, path=path)
+        self._walk_unreferenced_defs(local_defs, defs=active_defs, definitions=active_definitions, path=path)
+        self._walk_unreferenced_defs(local_definitions, defs=active_defs, definitions=active_definitions, path=path)
 
     def _walk_mapping_children(
         self,
@@ -1103,24 +1041,14 @@ class _SchemaDescriptionWalker:
                 for key, subschema in mapping.items():
                     if isinstance(subschema, Mapping):
                         child_path = (*path, str(key))
-                        self.walk(
-                            subschema,
-                            defs=defs,
-                            definitions=definitions,
-                            path=child_path,
-                            self_path=child_path,
-                        )
+                        self.walk(subschema, defs=defs, definitions=definitions, path=child_path, self_path=child_path)
 
         dependent_schemas = schema.get("dependentSchemas")
         if isinstance(dependent_schemas, Mapping):
             for dep_key, dep_schema in dependent_schemas.items():
                 if isinstance(dep_schema, Mapping):
                     self.walk(
-                        dep_schema,
-                        defs=defs,
-                        definitions=definitions,
-                        path=path,
-                        self_path=(*path, str(dep_key)),
+                        dep_schema, defs=defs, definitions=definitions, path=path, self_path=(*path, str(dep_key))
                     )
 
         for keyword, self_segment, extend_child_path in _SINGLE_SUBSCHEMA_SPECS:
@@ -1133,13 +1061,7 @@ class _SchemaDescriptionWalker:
             else:
                 next_path = path
                 next_self_path = path or (keyword,)
-            self.walk(
-                subschema,
-                defs=defs,
-                definitions=definitions,
-                path=next_path,
-                self_path=next_self_path,
-            )
+            self.walk(subschema, defs=defs, definitions=definitions, path=next_path, self_path=next_self_path)
 
     def _walk_array_and_combinator_children(
         self,
@@ -1151,29 +1073,13 @@ class _SchemaDescriptionWalker:
     ) -> "None":
         items_schema = schema.get("items")
         if isinstance(items_schema, Mapping):
-            self.walk(
-                items_schema,
-                defs=defs,
-                definitions=definitions,
-                path=path,
-                self_path=(*path, "[]"),
-            )
+            self.walk(items_schema, defs=defs, definitions=definitions, path=path, self_path=(*path, "[]"))
         elif isinstance(items_schema, Sequence) and not isinstance(items_schema, (str, bytes)):
-            self._walk_indexed_schemas(
-                items_schema,
-                defs=defs,
-                definitions=definitions,
-                path=path,
-            )
+            self._walk_indexed_schemas(items_schema, defs=defs, definitions=definitions, path=path)
 
         prefix_items = schema.get("prefixItems")
         if isinstance(prefix_items, Sequence) and not isinstance(prefix_items, (str, bytes)):
-            self._walk_indexed_schemas(
-                prefix_items,
-                defs=defs,
-                definitions=definitions,
-                path=path,
-            )
+            self._walk_indexed_schemas(prefix_items, defs=defs, definitions=definitions, path=path)
 
         for keyword in _COMBINATOR_KEYWORDS:
             branches = schema.get(keyword)
@@ -1181,13 +1087,7 @@ class _SchemaDescriptionWalker:
                 for idx, branch in enumerate(branches):
                     if isinstance(branch, Mapping):
                         branch_self_path = path or (f"{keyword}[{idx}]",)
-                        self.walk(
-                            branch,
-                            defs=defs,
-                            definitions=definitions,
-                            path=path,
-                            self_path=branch_self_path,
-                        )
+                        self.walk(branch, defs=defs, definitions=definitions, path=path, self_path=branch_self_path)
 
     def _walk_indexed_schemas(
         self,
@@ -1199,13 +1099,7 @@ class _SchemaDescriptionWalker:
     ) -> "None":
         for idx, branch in enumerate(branches):
             if isinstance(branch, Mapping):
-                self.walk(
-                    branch,
-                    defs=defs,
-                    definitions=definitions,
-                    path=path,
-                    self_path=(*path, f"[{idx}]"),
-                )
+                self.walk(branch, defs=defs, definitions=definitions, path=path, self_path=(*path, f"[{idx}]"))
 
     def _walk_unreferenced_defs(
         self,
@@ -1218,13 +1112,7 @@ class _SchemaDescriptionWalker:
         for def_name, def_schema in local_defs.items():
             if isinstance(def_schema, Mapping):
                 def_path = (*path, str(def_name))
-                self.walk(
-                    def_schema,
-                    defs=defs,
-                    definitions=definitions,
-                    path=def_path,
-                    self_path=def_path,
-                )
+                self.walk(def_schema, defs=defs, definitions=definitions, path=def_path, self_path=def_path)
 
 
 def _iter_schema_field_descriptions(schema: "Mapping[str, Any]") -> "list[tuple[str, str]]":
@@ -1273,23 +1161,17 @@ def _validate_version(version: "str | None") -> "str | None":
 
 def clean_title(value: "Any") -> "str | None":
     """Return stripped string title when non-empty, otherwise ``None``."""
-    return _clean(value)
+    return _normalize_title(value)
 
 
 def clean_icons(value: "Any") -> "list[dict[str, Any]] | None":
     """Return deep-copied mapping entries from an icon sequence, or ``None``."""
-    if not value or isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
-        return None
-    copied = [copy.deepcopy(dict(item)) for item in value if isinstance(item, Mapping)]
-    return copied or None
+    return _copy_icons(value)
 
 
 def clean_meta(value: "Any") -> "dict[str, Any] | None":
     """Return a deep-copied descriptor ``_meta`` mapping when non-empty, or ``None``."""
-    if not value or not isinstance(value, Mapping):
-        return None
-    copied = copy.deepcopy(dict(value))
-    return copied or None
+    return _copy_meta(value)
 
 
 def _apply_descriptor_metadata(
@@ -1334,13 +1216,7 @@ def _external_tool_metadata(obj: "Any") -> "dict[str, Any] | None":
     return None
 
 
-def _read_field(
-    handler: "Any",
-    fn: "Any",
-    field_name: "str",
-    kind: "Kind",
-    opt_keys: "MCPOptKeys",
-) -> "str | None":
+def _read_field(handler: "Any", fn: "Any", field_name: "str", kind: "Kind", opt_keys: "MCPOptKeys") -> "str | None":
     opt = getattr(handler, "opt", None) or {}
     opt_value = _clean(opt.get(opt_keys.for_field(field_name, kind)))
     if opt_value is not None:

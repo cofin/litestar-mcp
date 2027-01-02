@@ -3,7 +3,7 @@ import json
 import time
 from collections.abc import AsyncGenerator
 from types import MappingProxyType, SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import anyio
@@ -87,11 +87,7 @@ def make_card(path: str = "/a2a") -> AgentCard:
         skills=[AgentSkill(id="test", name="Test", description="Test request handling", tags=["test"])],
         capabilities=AgentCapabilities(streaming=True, extended_agent_card=True),
         supported_interfaces=[
-            AgentInterface(
-                url=f"https://example.com{path}",
-                protocol_binding="JSONRPC",
-                protocol_version="1.0",
-            )
+            AgentInterface(url=f"https://example.com{path}", protocol_binding="JSONRPC", protocol_version="1.0")
         ],
     )
 
@@ -170,9 +166,7 @@ def test_config_requires_absolute_paths() -> None:
 async def test_dispatches_jsonrpc_to_official_request_handler() -> None:
     handler = AsyncMock()
     handler.on_message_send.return_value = Message(
-        message_id="reply-1",
-        role=Role.ROLE_AGENT,
-        parts=[Part(text="hello")],
+        message_id="reply-1", role=Role.ROLE_AGENT, parts=[Part(text="hello")]
     )
     app = Litestar(plugins=[LitestarA2A(make_card(), handler)])
 
@@ -184,13 +178,7 @@ async def test_dispatches_jsonrpc_to_official_request_handler() -> None:
                 "jsonrpc": "2.0",
                 "id": 1,
                 "method": "SendMessage",
-                "params": {
-                    "message": {
-                        "messageId": "request-1",
-                        "role": "ROLE_USER",
-                        "parts": [{"text": "hello"}],
-                    }
-                },
+                "params": {"message": {"messageId": "request-1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}},
             },
         )
 
@@ -203,9 +191,7 @@ async def test_dispatches_jsonrpc_to_official_request_handler() -> None:
 async def test_official_jsonrpc_client_dispatches_through_litestar() -> None:
     handler = AsyncMock()
     handler.on_message_send.return_value = Message(
-        message_id="official-reply",
-        role=Role.ROLE_AGENT,
-        parts=[Part(text="hello")],
+        message_id="official-reply", role=Role.ROLE_AGENT, parts=[Part(text="hello")]
     )
     card = make_card()
     app = Litestar(plugins=[LitestarA2A(card, handler)])
@@ -215,11 +201,7 @@ async def test_official_jsonrpc_client_dispatches_through_litestar() -> None:
         transport = JsonRpcTransport(http_client, card, "http://testserver.local/a2a")
         response = await transport.send_message(
             SendMessageRequest(
-                message=Message(
-                    message_id="official-request",
-                    role=Role.ROLE_USER,
-                    parts=[Part(text="hello")],
-                )
+                message=Message(message_id="official-request", role=Role.ROLE_USER, parts=[Part(text="hello")])
             )
         )
 
@@ -597,8 +579,7 @@ async def test_supported_version_semantics(version: str) -> None:
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "version",
-    [None, "", " \t", "0.3", "1", "1.1", "1.999", "2.0", "1.0.0.0", "1.0-rc1", "1. 0", "01.0", "1.00"],
+    "version", [None, "", " \t", "0.3", "1", "1.1", "1.999", "2.0", "1.0.0.0", "1.0-rc1", "1. 0", "01.0", "1.00"]
 )
 async def test_unsupported_versions_never_invoke_context_or_handler(version: str | None) -> None:
     context_builder = Mock(return_value=ServerCallContext())
@@ -699,8 +680,7 @@ class _StaticPrincipalMiddleware(ASGIMiddleware):
 async def test_anonymous_principal_on_scope_is_not_authenticated() -> None:
     handler = StubHandler()
     app = Litestar(
-        middleware=[_StaticPrincipalMiddleware(_AnonymousPrincipal())],
-        plugins=[LitestarA2A(make_card(), handler)],
+        middleware=[_StaticPrincipalMiddleware(_AnonymousPrincipal())], plugins=[LitestarA2A(make_card(), handler)]
     )
 
     async with AsyncTestClient(app=app) as client:
@@ -1038,8 +1018,9 @@ async def test_prefetch_receive_failure_aborts_and_awaits_producer_cleanup(caplo
     async def send(message: Any) -> None:
         sent.append(message)
 
-    with anyio.fail_after(1):
-        await app(scope, receive, send)
+    async with app.lifespan():
+        with anyio.fail_after(1):
+            await app(scope, receive, send)
     assert not sent
     assert finalized.is_set()
     assert "ASGI receive failed during stream prefetch" in caplog.text
@@ -1063,13 +1044,7 @@ def test_config_normalises_trailing_slashes() -> None:
 
 @pytest.mark.parametrize(
     ("principal", "expected"),
-    [
-        (None, ""),
-        ({"email": "a@example.com"}, ""),
-        (object(), ""),
-        ({"id": 7}, "7"),
-        ({"sub": "user-1"}, "user-1"),
-    ],
+    [(None, ""), ({"email": "a@example.com"}, ""), (object(), ""), ({"id": 7}, "7"), ({"sub": "user-1"}, "user-1")],
 )
 def test_owner_key_is_stable_without_recognised_identity_attributes(principal: Any, expected: str) -> None:
     from litestar_mcp.a2a.plugin import _LitestarUser
@@ -1168,8 +1143,7 @@ async def test_default_context_exposes_litestar_request_state() -> None:
 
 
 @pytest.mark.parametrize(
-    "url",
-    ["https://example.com/a2a", "https://example.com/agents/a2a", "https://example.com/agents/a2a/"],
+    "url", ["https://example.com/a2a", "https://example.com/agents/a2a", "https://example.com/agents/a2a/"]
 )
 def test_card_interface_may_include_a_mount_prefix(url: str) -> None:
     card = make_card()
@@ -1328,36 +1302,21 @@ async def test_tenant_resolution_priority_params_then_path_then_header() -> None
         matching_payload = send_payload()
         matching_payload["params"]["tenant"] = "path-tenant"
         ok_match = await client.post(
-            "/a2a/path-tenant",
-            headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"},
-            json=matching_payload,
+            "/a2a/path-tenant", headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"}, json=matching_payload
         )
         assert ok_match.status_code == 200
         param_payload = send_payload()
         param_payload["params"]["tenant"] = "param-tenant"
         ok_param = await client.post(
-            "/a2a",
-            headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"},
-            json=param_payload,
+            "/a2a", headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"}, json=param_payload
         )
         assert ok_param.status_code == 200
         await client.post(
-            "/a2a/path-tenant",
-            headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"},
-            json=send_payload(),
+            "/a2a/path-tenant", headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"}, json=send_payload()
         )
-        await client.post(
-            "/a2a",
-            headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"},
-            json=send_payload(),
-        )
+        await client.post("/a2a", headers={"A2A-Version": "1.0", "X-A2A-Tenant": "header-tenant"}, json=send_payload())
 
-    assert [ctx.tenant for ctx in handler.contexts] == [
-        "path-tenant",
-        "param-tenant",
-        "path-tenant",
-        "header-tenant",
-    ]
+    assert [ctx.tenant for ctx in handler.contexts] == ["path-tenant", "param-tenant", "path-tenant", "header-tenant"]
 
 
 @pytest.mark.anyio
@@ -1369,11 +1328,7 @@ async def test_conflicting_path_and_param_tenant_rejected() -> None:
     async with AsyncTestClient(app=app) as client:
         rpc_payload = send_payload()
         rpc_payload["params"]["tenant"] = "other-tenant"
-        rpc_res = await client.post(
-            "/a2a/path-tenant",
-            headers={"A2A-Version": "1.0"},
-            json=rpc_payload,
-        )
+        rpc_res = await client.post("/a2a/path-tenant", headers={"A2A-Version": "1.0"}, json=rpc_payload)
         assert rpc_res.status_code == 200
         assert rpc_res.json()["error"]["code"] == -32602
 
@@ -1393,11 +1348,7 @@ async def test_conflicting_path_and_param_tenant_rejected() -> None:
 
 @pytest.mark.parametrize(
     ("url", "path"),
-    [
-        ("ftp://example.com/a2a", "/a2a"),
-        ("javascript://example.com/a2a", "/a2a"),
-        ("https://example.com/nested", "/"),
-    ],
+    [("ftp://example.com/a2a", "/a2a"), ("javascript://example.com/a2a", "/a2a"), ("https://example.com/nested", "/")],
 )
 def test_validate_card_rejects_non_http_scheme_and_non_root_url_for_root_path(url: str, path: str) -> None:
     """_validate_card requires http/https schemes and exact root path when mounted at '/'."""
@@ -1440,20 +1391,18 @@ async def test_version_header_truncation_conflicting_headers_and_rest_error_hand
         assert long_ver not in err_msg
 
         conflict_res = await client.post(
-            "/a2a",
-            headers=[("A2A-Version", "1.0"), ("A2A-Version", "2.0")],
-            json=send_payload(),
+            "/a2a", headers=[("A2A-Version", "1.0"), ("A2A-Version", "2.0")], json=send_payload()
         )
         assert "not supported" in conflict_res.json()["error"]["message"]
 
-        multi_headers = Headers.from_scope({"headers": [(b"a2a-version", b"1.0"), (b"a2a-version", b"2.0")]})  # type: ignore[arg-type]
+        multi_headers = Headers.from_scope(
+            cast("Any", {"headers": [(b"a2a-version", b"1.0"), (b"a2a-version", b"2.0")]})
+        )
         with pytest.raises(Exception, match="Conflicting"):
             _JsonRpcTransport.validate_version(SimpleNamespace(headers=multi_headers))  # type: ignore[arg-type]
 
         bad_utf8 = await client.post(
-            "/a2a/message:send",
-            headers={"A2A-Version": "1.0", "content-type": "application/json"},
-            content=b"\xff\xfe",
+            "/a2a/message:send", headers={"A2A-Version": "1.0", "content-type": "application/json"}, content=b"\xff\xfe"
         )
         assert bad_utf8.status_code == 400
 
@@ -1533,8 +1482,7 @@ def test_a2a_asyncapi_metadata_omitted_when_asyncapi_not_installed(monkeypatch: 
 
 @pytest.mark.parametrize("include_in_schema", [False, True])
 def test_a2a_asyncapi_metadata_attachment_and_unary_isolation(
-    monkeypatch: pytest.MonkeyPatch,
-    include_in_schema: bool,
+    monkeypatch: pytest.MonkeyPatch, include_in_schema: bool
 ) -> None:
     """Verify A2A attaches AsyncAPI metadata only to SSE routes when include_in_schema=True."""
     monkeypatch.setattr(_typing, "ASYNCAPI_INSTALLED", True)
@@ -1596,86 +1544,26 @@ def test_a2a_asyncapi_metadata_preserves_user_route_opt(monkeypatch: pytest.Monk
 @pytest.mark.parametrize(
     ("uri", "policy", "should_accept"),
     [
-        (
-            "https://cdn.example.com/reports/q1.pdf",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            True,
-        ),
-        (
-            "http://cdn.example.com/reports/q1.pdf",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            False,
-        ),
+        ("https://cdn.example.com/reports/q1.pdf", FileUriPolicy(allowed_hosts=("cdn.example.com",)), True),
+        ("http://cdn.example.com/reports/q1.pdf", FileUriPolicy(allowed_hosts=("cdn.example.com",)), False),
         (
             "http://cdn.example.com/reports/q1.pdf",
             FileUriPolicy(allowed_schemes=("https", "http"), allowed_hosts=("cdn.example.com",)),
             True,
         ),
-        (
-            "file:///etc/passwd",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            False,
-        ),
-        (
-            "data:text/plain,hi",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            False,
-        ),
-        (
-            "https://user:pass@cdn.example.com/a",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            False,
-        ),
-        (
-            "https://cdn.example.com/a/../secret",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            False,
-        ),
-        (
-            "https://cdn.example.com/%2e%2e/secret",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            False,
-        ),
-        (
-            "https://127.0.0.1/a",
-            FileUriPolicy(allowed_hosts=("127.0.0.1",)),
-            False,
-        ),
-        (
-            "https://169.254.169.254/latest",
-            FileUriPolicy(allowed_hosts=("169.254.169.254",)),
-            False,
-        ),
-        (
-            "https://[::ffff:127.0.0.1]/a",
-            FileUriPolicy(allowed_hosts=("[::ffff:127.0.0.1]",)),
-            False,
-        ),
-        (
-            "https://cdn.example.com/a#x",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            False,
-        ),
-        (
-            "https://evil.example.com/a",
-            FileUriPolicy(allowed_hosts=("cdn.example.com",)),
-            False,
-        ),
-        (
-            "https://cdn.example.com/a",
-            FileUriPolicy(),
-            False,
-        ),
-        (
-            "gs://my-bucket/reports/q1.pdf",
-            FileUriPolicy(allowed_schemes=("gs",)),
-            True,
-        ),
-        (
-            "gs://my-bucket/%2e%2e/secret.pdf",
-            FileUriPolicy(allowed_schemes=("gs",)),
-            False,
-        ),
+        ("file:///etc/passwd", FileUriPolicy(allowed_hosts=("cdn.example.com",)), False),
+        ("data:text/plain,hi", FileUriPolicy(allowed_hosts=("cdn.example.com",)), False),
+        ("https://user:pass@cdn.example.com/a", FileUriPolicy(allowed_hosts=("cdn.example.com",)), False),
+        ("https://cdn.example.com/a/../secret", FileUriPolicy(allowed_hosts=("cdn.example.com",)), False),
+        ("https://cdn.example.com/%2e%2e/secret", FileUriPolicy(allowed_hosts=("cdn.example.com",)), False),
+        ("https://127.0.0.1/a", FileUriPolicy(allowed_hosts=("127.0.0.1",)), False),
+        ("https://169.254.169.254/latest", FileUriPolicy(allowed_hosts=("169.254.169.254",)), False),
+        ("https://[::ffff:127.0.0.1]/a", FileUriPolicy(allowed_hosts=("[::ffff:127.0.0.1]",)), False),
+        ("https://cdn.example.com/a#x", FileUriPolicy(allowed_hosts=("cdn.example.com",)), False),
+        ("https://evil.example.com/a", FileUriPolicy(allowed_hosts=("cdn.example.com",)), False),
+        ("https://cdn.example.com/a", FileUriPolicy(), False),
+        ("gs://my-bucket/reports/q1.pdf", FileUriPolicy(allowed_schemes=("gs",)), True),
+        ("gs://my-bucket/%2e%2e/secret.pdf", FileUriPolicy(allowed_schemes=("gs",)), False),
         (
             "gs://other-bucket/reports/q1.pdf",
             FileUriPolicy(allowed_schemes=("gs",), allowed_hosts=("my-bucket",)),
@@ -1694,9 +1582,7 @@ def test_a2a_asyncapi_metadata_preserves_user_route_opt(monkeypatch: pytest.Monk
     ],
 )
 def test_file_uri_policy_accepts_allowlisted_https_and_rejects_unsafe_uris(
-    uri: str,
-    policy: FileUriPolicy,
-    should_accept: bool,
+    uri: str, policy: FileUriPolicy, should_accept: bool
 ) -> None:
     """FileUriPolicy accepts allowlisted safe URIs and fails closed on unsafe schemes, traversal, userinfo, and SSRF."""
     if should_accept:
@@ -1725,9 +1611,7 @@ def test_a2a_config_validates_max_tasks_and_task_ttl_seconds(bad_ttl: Any) -> No
 
 
 @pytest.mark.anyio
-async def test_bounded_in_memory_task_store_evicts_lru_and_expired_per_owner(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_bounded_in_memory_task_store_evicts_lru_and_expired_per_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     """BoundedInMemoryTaskStore enforces per-owner LRU eviction, MRU refresh, delete, and TTL expiry."""
     now = 100.0
     monkeypatch.setattr(time, "monotonic", lambda: now)
@@ -1786,9 +1670,7 @@ async def test_litestar_a2a_enforces_file_uri_policy_across_jsonrpc_and_rest(tra
     executor = _RecordingExecutor()
     card = make_card()
     config = A2AConfig(
-        file_uri_policy=FileUriPolicy(allowed_hosts=("files.example.com",)),
-        max_tasks=16,
-        task_ttl_seconds=120.0,
+        file_uri_policy=FileUriPolicy(allowed_hosts=("files.example.com",)), max_tasks=16, task_ttl_seconds=120.0
     )
     plugin = LitestarA2A(card, executor, config=config)
     assert isinstance(plugin.request_handler, DefaultRequestHandler)
@@ -1796,17 +1678,11 @@ async def test_litestar_a2a_enforces_file_uri_policy_across_jsonrpc_and_rest(tra
 
     app = Litestar(plugins=[plugin])
     unsafe_request = SendMessageRequest(
-        message=Message(
-            message_id="msg-unsafe",
-            role=Role.ROLE_USER,
-            parts=[Part(url="https://127.0.0.1/secret")],
-        )
+        message=Message(message_id="msg-unsafe", role=Role.ROLE_USER, parts=[Part(url="https://127.0.0.1/secret")])
     )
     safe_request = SendMessageRequest(
         message=Message(
-            message_id="msg-safe",
-            role=Role.ROLE_USER,
-            parts=[Part(url="https://files.example.com/report.pdf")],
+            message_id="msg-safe", role=Role.ROLE_USER, parts=[Part(url="https://files.example.com/report.pdf")]
         )
     )
 
@@ -1858,9 +1734,7 @@ class _V03TaskExecutor(AgentExecutor):
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("version_header", [None, "0.3", "0.3.0"])
-async def test_v03_compat_jsonrpc_and_rest_share_context_guards_auth_and_store(
-    version_header: str | None,
-) -> None:
+async def test_v03_compat_jsonrpc_and_rest_share_context_guards_auth_and_store(version_header: str | None) -> None:
     """A2A 0.3.0 JSON-RPC and REST share context_builder, guards, auth opt, extensions, and TaskStore with 1.0."""
     extension_uri = "https://example.com/extensions/trace"
     guard_hits = 0
@@ -1886,9 +1760,7 @@ async def test_v03_compat_jsonrpc_and_rest_share_context_guards_auth_and_store(
         AgentInterface(url="https://example.com/a2a", protocol_binding="HTTP+JSON", protocol_version="1.0")
     )
     request_handler = DefaultRequestHandler(
-        agent_executor=_V03TaskExecutor(),
-        task_store=BoundedInMemoryTaskStore(),
-        agent_card=card,
+        agent_executor=_V03TaskExecutor(), task_store=BoundedInMemoryTaskStore(), agent_card=card
     )
     auth_policy = {"policy": "jwt"}
     config = A2AConfig(guards=[require_token], auth=auth_policy, context_builder=enrich_context)
@@ -1981,9 +1853,7 @@ async def test_v03_compat_stream_preserves_extension_headers_across_delayed_even
             yield Task(id="task-stream", context_id="ctx-1", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
             await anyio.sleep(0.05)
             yield TaskStatusUpdateEvent(
-                task_id="task-stream",
-                context_id="ctx-1",
-                status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
+                task_id="task-stream", context_id="ctx-1", status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED)
             )
 
     card = make_card()
@@ -1991,15 +1861,7 @@ async def test_v03_compat_stream_preserves_extension_headers_across_delayed_even
     card.supported_interfaces.append(
         AgentInterface(url="https://example.com/a2a", protocol_binding="HTTP+JSON", protocol_version="1.0")
     )
-    app = Litestar(
-        plugins=[
-            LitestarA2A(
-                card,
-                _DelayedStreamHandler(),
-                A2AConfig(context_builder=enrich_context),
-            )
-        ]
-    )
+    app = Litestar(plugins=[LitestarA2A(card, _DelayedStreamHandler(), A2AConfig(context_builder=enrich_context))])
 
     url = "/a2a" if transport_mode == "jsonrpc" else "/a2a/v1/message:stream"
     body: dict[str, Any] = (
@@ -2081,12 +1943,7 @@ async def test_v03_compat_stream_preserves_extension_headers_across_delayed_even
             -32601,
             None,
         ),
-        (
-            {},
-            {"jsonrpc": "2.0", "id": "req-no-hdr", "method": "tasks/list", "params": {}},
-            -32601,
-            None,
-        ),
+        ({}, {"jsonrpc": "2.0", "id": "req-no-hdr", "method": "tasks/list", "params": {}}, -32601, None),
         (
             {"A2A-Version": "  "},
             {"jsonrpc": "2.0", "id": "req-blank", "method": "tasks/get", "params": {"id": "t1"}},
@@ -2096,10 +1953,7 @@ async def test_v03_compat_stream_preserves_extension_headers_across_delayed_even
     ],
 )
 async def test_v03_compat_rejects_unsafe_uris_mismatched_versions_and_unknown_methods(
-    headers: dict[str, str],
-    body: dict[str, Any],
-    expected_code: int,
-    expected_fragment: str | None,
+    headers: dict[str, str], body: dict[str, Any], expected_code: int, expected_fragment: str | None
 ) -> None:
     """A2A 0.3.0 enforces FileUriPolicy, strict version headers, and method lookup."""
     handler = StubHandler()
@@ -2181,23 +2035,18 @@ async def test_v03_compat_stream_midstream_errors_and_not_found_mapping() -> Non
         (b"{}", "message"),
         (b"{not-json", None),
         (
-            json.dumps(
-                {
-                    "message": {
-                        "messageId": "m-bad",
-                        "role": "ROLE_USER",
-                        "content": [{"file": {"fileWithUri": "https://127.0.0.1/secret"}}],
-                    }
+            json.dumps({
+                "message": {
+                    "messageId": "m-bad",
+                    "role": "ROLE_USER",
+                    "content": [{"file": {"fileWithUri": "https://127.0.0.1/secret"}}],
                 }
-            ).encode(),
+            }).encode(),
             "allowed_hosts",
         ),
     ],
 )
-async def test_v03_compat_rest_send_rejects_invalid_payloads(
-    content: bytes,
-    expected_fragment: str | None,
-) -> None:
+async def test_v03_compat_rest_send_rejects_invalid_payloads(content: bytes, expected_fragment: str | None) -> None:
     """v0.3 REST message:send rejects empty, missing-message, malformed, and unsafe-URI payloads with 400."""
     handler = StubHandler()
     config = A2AConfig(file_uri_policy=FileUriPolicy(allowed_hosts=("files.example.com",)))
@@ -2230,9 +2079,7 @@ async def test_v03_compat_rest_send_rejects_invalid_payloads(
     ],
 )
 async def test_v03_compat_rest_internal_value_errors_return_500_without_leaking(
-    http_method: str,
-    path: str,
-    body: dict[str, Any] | None,
+    http_method: str, path: str, body: dict[str, Any] | None
 ) -> None:
     """Internal ValueError exceptions on v0.3 REST routes return HTTP 500 INTERNAL without leaking details."""
     secret_msg = "secret internal boom"
@@ -2272,15 +2119,7 @@ async def test_v03_compat_rest_invalid_extension_activation_returns_500() -> Non
         context.state["a2a_activated_extensions"] = {"https://example.com/not-advertised"}
         return context
 
-    app = Litestar(
-        plugins=[
-            LitestarA2A(
-                make_card(),
-                StubHandler(),
-                A2AConfig(context_builder=bad_context),
-            )
-        ]
-    )
+    app = Litestar(plugins=[LitestarA2A(make_card(), StubHandler(), A2AConfig(context_builder=bad_context))])
     async with AsyncTestClient(app=app) as client:
         resp = await client.post(
             "/a2a/v1/message:send",
@@ -2317,12 +2156,7 @@ async def test_v03_compat_sdk_client_round_trip(transport_mode: str) -> None:
             self, params: Any, context: ServerCallContext | None = None
         ) -> Any:
             config_id = params.id or params.task_id
-            saved = TaskPushNotificationConfig(
-                task_id=params.task_id,
-                id=config_id,
-                url=params.url,
-                token=params.token,
-            )
+            saved = TaskPushNotificationConfig(task_id=params.task_id, id=config_id, url=params.url, token=params.token)
             self.configs[config_id] = saved
             return saved
 
@@ -2420,10 +2254,7 @@ async def fetch_card(card: AgentCard, config: A2AConfig | None = None) -> dict[s
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("enable_http_json", "additional_transports"),
-    [(True, ["HTTP+JSON"]), (False, [])],
-)
+@pytest.mark.parametrize(("enable_http_json", "additional_transports"), [(True, ["HTTP+JSON"]), (False, [])])
 async def test_agent_card_adds_0_3_fields_without_changing_the_1_0_card(
     enable_http_json: bool, additional_transports: list[str]
 ) -> None:
@@ -2759,3 +2590,26 @@ async def test_context_builder_rule_blocks_an_operation_in_both_versions(
 
     assert response.status_code == 403
     assert handler.calls == []
+
+
+@pytest.mark.anyio
+async def test_litestar_a2a_shutdown_is_idempotent_and_resets_on_lifespan_reentry() -> None:
+    """LitestarA2A.on_shutdown runs once per lifespan and resets when the app lifespan restarts."""
+    close_calls = 0
+
+    class ClosingHandler(RecordingHandler):
+        async def aclose(self) -> None:
+            nonlocal close_calls
+            close_calls += 1
+
+    plugin = LitestarA2A(make_card(), ClosingHandler())
+    app = Litestar(plugins=[plugin])
+    async with app.lifespan():
+        pass
+    assert close_calls == 1
+    await plugin.on_shutdown(app)
+    assert close_calls == 1
+
+    async with app.lifespan():
+        pass
+    assert close_calls == 2

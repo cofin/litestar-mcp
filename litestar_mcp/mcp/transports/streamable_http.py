@@ -2,31 +2,22 @@
 
 import asyncio
 import contextlib
-import math
 from typing import TYPE_CHECKING, Any
 
 import anyio
-import httpx2
 
-from litestar_mcp.mcp._network import (
-    OutboundURLPolicy,
-    URLPolicyError,
-    resolve_and_validate_url,
-    validate_outbound_url,
-)
-from litestar_mcp.mcp.bridge import (
-    BEARER_TOKEN_PREFIX,
-    DEFAULT_AUTH_HEADER_NAME,
-    _TokenProviderAuth,
-)
+from litestar_mcp._http import http_module_for
+from litestar_mcp.mcp._network import OutboundURLPolicy, URLPolicyError, resolve_and_validate_url, validate_outbound_url
+from litestar_mcp.mcp.bridge import BEARER_TOKEN_PREFIX, DEFAULT_AUTH_HEADER_NAME, _TokenProviderAuth
 from litestar_mcp.mcp.client import MCPClientError, MCPStreamableHTTPClient
 from litestar_mcp.mcp.routes import MCP_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS
-from litestar_mcp.mcp.transports.base import BaseMCPClientTransport
+from litestar_mcp.mcp.transports.base import BaseMCPClientTransport, _raise_for_redirect, _validate_positive_finite
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
+    from typing import Self
 
-    from typing_extensions import Self
+    import httpx
 
     from litestar_mcp.mcp.bridge import TokenProvider
 
@@ -46,10 +37,10 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         self,
         endpoint: "str",
         *,
-        client: "httpx2.AsyncClient | None" = None,
-        transport: "httpx2.AsyncBaseTransport | None" = None,
+        client: "httpx.AsyncClient | None" = None,
+        transport: "httpx.AsyncBaseTransport | None" = None,
         headers: "Mapping[str, str] | None" = None,
-        auth: "httpx2.Auth | None" = None,
+        auth: "httpx.Auth | None" = None,
         token_provider: "TokenProvider | None" = None,
         url_policy: "OutboundURLPolicy | None" = None,
         client_info: "Mapping[str, str] | None" = None,
@@ -62,10 +53,10 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
 
         Args:
             endpoint: Target MCP Streamable HTTP endpoint URL.
-            client: Optional caller-managed `httpx2.AsyncClient` (never closed by this transport).
-            transport: Optional `httpx2.AsyncBaseTransport` (for example `ASGIStreamingTransport`).
+            client: Optional caller-managed `httpx.AsyncClient` (never closed by this transport).
+            transport: Optional `httpx.AsyncBaseTransport` (for example `ASGIStreamingTransport`).
             headers: Optional static HTTP headers merged onto every outbound request.
-            auth: Optional `httpx2.Auth` implementation (mutually exclusive with `token_provider`).
+            auth: Optional `httpx.Auth` implementation (mutually exclusive with `token_provider`).
             token_provider: Optional sync or async bearer token callable (mutually exclusive with `auth`).
             url_policy: Optional fail-closed `OutboundURLPolicy` enforced on `endpoint` and live DNS lookups.
             client_info: Optional `clientInfo` metadata sent during handshake or `2026-07-28` requests.
@@ -94,14 +85,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         if raw_url_policy is not None and not isinstance(raw_url_policy, OutboundURLPolicy):
             msg = f"url_policy must be an OutboundURLPolicy instance, got {type(raw_url_policy).__name__}"
             raise TypeError(msg)
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not math.isfinite(timeout)
-            or timeout <= 0
-        ):
-            msg = "timeout must be a positive finite number of seconds"
-            raise ValueError(msg)
+        validated_timeout = _validate_positive_finite(timeout, field_name="timeout")
         if not isinstance(protocol_version, str) or protocol_version not in SUPPORTED_PROTOCOL_VERSIONS:
             msg = f"Unsupported MCP protocol version: {protocol_version}"
             raise ValueError(msg)
@@ -116,14 +100,12 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         self._custom_client = client
         self._custom_transport = transport
         self._headers: dict[str, str] = dict(headers) if headers is not None else {}
-        self._effective_auth: httpx2.Auth | None = (
+        self._effective_auth: httpx.Auth | None = (
             auth
             if auth is not None
             else (
                 _TokenProviderAuth(
-                    token_provider,
-                    header_name=DEFAULT_AUTH_HEADER_NAME,
-                    token_prefix=BEARER_TOKEN_PREFIX,
+                    token_provider, header_name=DEFAULT_AUTH_HEADER_NAME, token_prefix=BEARER_TOKEN_PREFIX
                 )
                 if token_provider is not None
                 else None
@@ -133,8 +115,8 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         self._client_info: dict[str, str] | None = dict(client_info) if client_info is not None else None
         self._max_event_size = max_event_size
         self._capabilities: dict[str, Any] | None = dict(capabilities) if capabilities is not None else None
-        self._timeout = float(timeout)
-        self._owned_http_client: httpx2.AsyncClient | None = None
+        self._timeout = validated_timeout
+        self._owned_http_client: httpx.AsyncClient | None = None
         self._mcp_client: MCPStreamableHTTPClient | None = None
         self._dns_validated = False
         self._lifecycle_gen: int = 0
@@ -176,7 +158,7 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
         await mcp_client.notify(method, params)
 
     async def close(self) -> "None":
-        """Exit the wrapped `MCPStreamableHTTPClient` and close any locally owned `httpx2.AsyncClient`."""
+        """Exit the wrapped `MCPStreamableHTTPClient` and close any locally owned `httpx.AsyncClient`."""
         self._lifecycle_gen += 1
         mcp_client = self._mcp_client
         owned_http_client = self._owned_http_client
@@ -192,16 +174,14 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
                 if owned_http_client is not None:
                     await owned_http_client.aclose()
 
-    async def _reject_redirect_response(self, response: "httpx2.Response") -> "None":
+    async def _reject_redirect_response(self, response: "httpx.Response") -> "None":
         """Refuse HTTP 3xx responses so redirects are never followed or parsed as RPC payloads."""
         if _HTTP_REDIRECT_MIN <= response.status_code < _HTTP_ERROR_MIN:
-            location = response.headers.get("location", "")
-            msg = f"Outbound Streamable HTTP transport refused HTTP {response.status_code} redirect"
-            if location:
-                msg = f"{msg} to {location!r}"
-            if self._url_policy is not None:
-                raise URLPolicyError(msg)
-            raise MCPClientError(msg)
+            _raise_for_redirect(
+                response,
+                label="Outbound Streamable HTTP transport",
+                error_cls=URLPolicyError if self._url_policy is not None else MCPClientError,
+            )
 
     async def _ensure_open(self) -> "MCPStreamableHTTPClient":
         """Lazily validate live DNS and create the wrapped `MCPStreamableHTTPClient`."""
@@ -225,14 +205,12 @@ class StreamableHTTPTransport(BaseMCPClientTransport):
                     raise MCPClientError(msg)
                 self._dns_validated = True
 
-            created_owned: httpx2.AsyncClient | None = None
-            active_http_client: httpx2.AsyncClient
+            created_owned: httpx.AsyncClient | None = None
+            active_http_client: httpx.AsyncClient
             if self._custom_client is not None:
                 active_http_client = self._custom_client
-            elif self._owned_http_client is not None:
-                active_http_client = self._owned_http_client
             else:
-                created_owned = httpx2.AsyncClient(
+                created_owned = http_module_for(self._custom_transport, self._effective_auth).AsyncClient(
                     auth=self._effective_auth,
                     follow_redirects=False,
                     timeout=self._timeout,

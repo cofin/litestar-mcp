@@ -4,21 +4,8 @@ from typing import Any
 
 from litestar import Litestar
 
-from litestar_mcp import (
-    LitestarMCP,
-    PromptController,
-    PromptMessage,
-    SkillController,
-    prompt,
-    tool,
-)
-from litestar_mcp.agent import (
-    Agent,
-    AgentChatController,
-    AgentGroup,
-    AgentRuntime,
-    GoogleGenAIClient,
-)
+from litestar_mcp import LitestarMCP, PromptController, PromptMessage, SkillController, prompt, tool
+from litestar_mcp.agent import Agent, AgentChatController, AgentGroup, AgentRuntime, GoogleGenAIClient
 
 
 class BaristaSkillController(SkillController):
@@ -111,16 +98,10 @@ def setup_coffee_agent_group() -> AgentGroup:
         instructions="Greet customers warmly. Delegate ordering and coffee questions to the barista.",
     )
 
-    return AgentGroup(
-        coordinator=triage_coordinator,
-        specialists=[barista_agent],
-    )
+    return AgentGroup(coordinator=triage_coordinator, specialists=[barista_agent])
 
 
 app = Litestar(
     route_handlers=[AgentChatController, CoffeePromptController, BaristaSkillController],
-    plugins=[
-        AgentRuntime(setup_coffee_agent_group(), default_model=create_model_client()),
-        LitestarMCP(),
-    ],
+    plugins=[AgentRuntime(setup_coffee_agent_group(), default_model=create_model_client()), LitestarMCP()],
 )

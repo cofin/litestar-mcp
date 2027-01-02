@@ -37,18 +37,16 @@ __all__ = (
 MCP_CACHE_STORE_NAME: str = "litestar_mcp_cache"
 """Default Litestar `StoreRegistry` name used by `ResponseCachingMiddleware`."""
 
-DEFAULT_CACHEABLE_METHODS: frozenset[str] = frozenset(
-    {
-        "server/discover",
-        "tools/list",
-        "resources/list",
-        "resources/templates/list",
-        "resources/read",
-        "prompts/list",
-        "skills/list",
-        "skills/get",
-    }
-)
+DEFAULT_CACHEABLE_METHODS: frozenset[str] = frozenset({
+    "server/discover",
+    "tools/list",
+    "resources/list",
+    "resources/templates/list",
+    "resources/read",
+    "prompts/list",
+    "skills/list",
+    "skills/get",
+})
 """Default read-only MCP JSON-RPC methods eligible for response caching."""
 
 DEFAULT_RETRYABLE_METHODS: frozenset[str] = DEFAULT_CACHEABLE_METHODS
@@ -159,9 +157,7 @@ class ResponseCachingMiddleware(MCPMiddleware):
         return f"{self._key_prefix}:{digest}"
 
     def _should_cache_response(
-        self,
-        response: "dict[str, Any] | None",
-        context: "MCPRequestContext | None" = None,
+        self, response: "dict[str, Any] | None", context: "MCPRequestContext | None" = None
     ) -> "bool":
         if not isinstance(response, dict) or "error" in response:
             return False
@@ -179,10 +175,7 @@ class ResponseCachingMiddleware(MCPMiddleware):
         return True
 
     async def on_request(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Serve cached JSON-RPC responses when eligible, or dispatch and store successful results."""
         if request.method not in self._methods or request.is_notification or context.progress_token is not None:
@@ -264,10 +257,7 @@ class RateLimitingMiddleware(MCPMiddleware):
             self._buckets.pop(next(iter(self._buckets)))
 
     async def on_request(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Enforce the per-key token bucket before forwarding `request` to `call_next`."""
         if self._methods is not None and request.method not in self._methods:
@@ -360,10 +350,7 @@ class RetryMiddleware(MCPMiddleware):
         self._sleep_func: Callable[[float], Awaitable[None]] = sleep_func if sleep_func is not None else anyio.sleep
 
     async def on_request(
-        self,
-        request: "JSONRPCRequest",
-        context: "MCPRequestContext",
-        call_next: "DispatchNext",
+        self, request: "JSONRPCRequest", context: "MCPRequestContext", call_next: "DispatchNext"
     ) -> "dict[str, Any] | None":
         """Execute `call_next` and retry transient failures for allowlisted methods."""
         if request.method not in self._retryable_methods or self._max_retries == 0:
@@ -378,10 +365,7 @@ class RetryMiddleware(MCPMiddleware):
             except self._retryable_exceptions:
                 if attempt >= self._max_retries:
                     raise
-                delay = min(
-                    self._max_delay_seconds,
-                    self._base_delay_seconds * (self._backoff_multiplier**attempt),
-                )
+                delay = min(self._max_delay_seconds, self._base_delay_seconds * (self._backoff_multiplier**attempt))
                 if self._jitter_ratio > 0.0 and delay > 0.0:
                     delay += (secrets.randbelow(1_000_001) / 1_000_000.0) * (delay * self._jitter_ratio)
                 attempt += 1

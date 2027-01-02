@@ -1,7 +1,7 @@
 """No-auth Advanced Alchemy reference notes example."""
 
 # /// script
-# requires-python = ">=3.10"
+# requires-python = ">=3.11"
 # dependencies = [
 #   "litestar[standard]>=2.25.0",
 #   "litestar-mcp",
@@ -14,12 +14,7 @@
 from pathlib import Path
 from uuid import UUID
 
-from advanced_alchemy.extensions.litestar import (
-    AsyncSessionConfig,
-    SQLAlchemyAsyncConfig,
-    SQLAlchemyPlugin,
-    providers,
-)
+from advanced_alchemy.extensions.litestar import AsyncSessionConfig, SQLAlchemyAsyncConfig, SQLAlchemyPlugin, providers
 from advanced_alchemy.service import OffsetPagination
 from litestar import Controller, Litestar, delete, get, post
 from litestar.di import NamedDependency
@@ -83,11 +78,7 @@ def create_app(database_path: "str | None" = None) -> "Litestar":
 
     @get("/app/info", mcp_resource=APP_INFO_RESOURCE_NAME, sync_to_thread=False)
     def get_api_info() -> "AppInfo":
-        return AppInfo(
-            name="Reference Notes",
-            backend="advanced_alchemy",
-            auth_mode="none",
-        )
+        return AppInfo(name="Reference Notes", backend="advanced_alchemy", auth_mode="none")
 
     return Litestar(
         route_handlers=[NoteController, notes_schema, get_api_info],
